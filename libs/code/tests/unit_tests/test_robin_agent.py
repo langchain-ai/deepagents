@@ -745,6 +745,58 @@ async def test_esc_pressed_again_while_the_first_is_seen_to_still_stops_robin() 
     assert robin.cancelled == ["typed-1"]
 
 
+async def test_esc_pressed_again_stops_robin_even_if_the_app_never_gets_to_ask() -> (
+    None
+):
+    """The second press cancels the app's clearing up, and its request with it."""
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        turn = await _started(agent)
+        agent.stop_asked()
+        await turn.aclose()
+        agent.stop_asked()
+        await asyncio.wait_for(asyncio.gather(*agent._stops), timeout=5)
+
+    assert robin.cancelled == ["typed-1"]
+
+
+async def test_a_stop_the_app_gives_up_waiting_for_still_reaches_robin() -> None:
+    """And the next message waits for it, so the stop cannot catch that one."""
+    robin = _Robin()
+    listing = asyncio.Event()
+    answer = asyncio.Event()
+
+    async def held(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/runs"):
+            listing.set()
+            await answer.wait()
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(held)
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD)
+        turn = await _started(agent)
+        agent.stop_asked()
+        await turn.aclose()
+        asking = asyncio.create_task(agent.acancel_active_runs(_config()))
+        await asyncio.wait_for(listing.wait(), timeout=5)
+        asking.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asking
+
+        following = asyncio.create_task(_turn(agent, "Next"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert len(robin.started) == 1
+
+        answer.set()
+        await asyncio.wait_for(following, timeout=5)
+
+    assert robin.cancelled == ["typed-1"]
+    assert len(robin.started) == 2
+
+
 async def test_esc_pressed_again_before_robin_answers_still_stops_robin() -> None:
     robin = _Robin()
     async with _slow_to_answer(robin) as (agent, taken, answer):

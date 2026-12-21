@@ -108,6 +108,9 @@ _RECENT = 10
 _RETRY_FIRST = 1.0
 _RETRY_LONGEST = 30.0
 
+_STOP_WAIT = 15.0
+"""Seconds a new message waits for a stop of the turn before it to reach Robin."""
+
 _ANSWER_WAIT = 30.0
 """Seconds to keep waiting for Robin to answer a message the person took back.
 
@@ -273,6 +276,12 @@ class RobinAgent(HostedAgent):
         self._unanswered: _Unanswered | None = None
         self._reading: asyncio.Task[None] | None = None
         self._late_stops: set[asyncio.Task[None]] = set()
+        self._stops: set[asyncio.Task[None]] = set()
+        """Requests under way that tell Robin to stop what it is doing."""
+        self._stopping: asyncio.Task[None] | None = None
+        """One of them, begun before the app asked and not handed to it yet."""
+        self._turn_thread: str | None = None
+        """The app's thread ID of the turn in progress, or of the last one."""
 
     def robin_thread(self, thread_id: str | None) -> str | None:
         """Look up the Robin thread behind one of the app's thread IDs.
@@ -326,9 +335,13 @@ class RobinAgent(HostedAgent):
         """Stop Robin's run when the turn in progress is cancelled."""
         # Asked with no turn under way, there is nothing of this terminal's to
         # stop, and the request must not wait for a turn nobody asked to stop.
-        # Asked again while the app is still clearing up after the first, the
-        # turn is over by now and the first request must stand all the same.
-        self._stop_asked = self._stop_asked or self._in_turn
+        if self._in_turn:
+            self._stop_asked = True
+        elif self._stop_asked and self._stopping is None and self._turn_thread:
+            # Asked again while the app is still clearing up after the first.
+            # The app cancels that clearing up along with the turn, and may
+            # never get as far as `acancel_active_runs`, so Robin is told now.
+            self._stopping = self._begin_stop(self._turn_thread)
 
     @override
     def detach(self) -> None:
@@ -570,8 +583,14 @@ class RobinAgent(HostedAgent):
         """
         del context, stream_mode
         local = _require_thread_id(config)
+        # A stop still on its way to Robin is for the turn before this one. It
+        # stops whatever it finds running, so this turn's message waits for it.
+        if self._stops:
+            await asyncio.wait(set(self._stops), timeout=_STOP_WAIT)
         # Nobody has asked for this turn to stop yet.
         self._stop_asked = False
+        self._stopping = None
+        self._turn_thread = local
         self._in_turn = True
         if (stale := self._let_go()) is not None:
             stale.reading.cancel()
@@ -1137,8 +1156,27 @@ class RobinAgent(HostedAgent):
             RobinError: Robin could not be told to stop, so it may still be
                 working. The app shows a stopped turn either way, and only
                 this says otherwise.
+        """  # noqa: DOC502 - raised by the request this waits for
+        local = _require_thread_id(config)
+        stopping, self._stopping = self._stopping, None
+        if stopping is None:
+            stopping = self._begin_stop(local)
+        if stopping is not None:
+            # The app can be cancelled while it waits here, by a second Esc.
+            # Robin is told all the same.
+            await asyncio.shield(stopping)
+
+    def _begin_stop(self, local: str) -> asyncio.Task[None] | None:
+        """Start telling Robin to stop, if a person asked for that.
+
+        Args:
+            local: The app's thread ID.
+
+        Returns:
+            The request, under way and kept going whoever waits for it, or
+                `None` when there is nothing to stop or nobody asked.
         """
-        thread = self._threads.get(_require_thread_id(config))
+        thread = self._threads.get(local)
         asked, self._stop_asked = self._stop_asked, False
         unanswered = self._let_go()
         if thread is None or self._detached or not asked:
@@ -1146,13 +1184,37 @@ class RobinAgent(HostedAgent):
                 # Nobody asked Robin to stop, so the message stands. Robin
                 # works on whether or not anyone here is listening.
                 unanswered.reading.cancel()
-            return
+            return None
         if unanswered is not None:
             # Esc came before Robin said which run the message started, and
-            # the list below may not hold that run yet.
+            # the list of runs may not hold that run yet.
             late = asyncio.create_task(self._stop_once_answered(unanswered))
             self._late_stops.add(late)
             late.add_done_callback(self._late_stops.discard)
+        stop = asyncio.create_task(self._stop(thread))
+        self._stops.add(stop)
+        stop.add_done_callback(self._stopped)
+        return stop
+
+    def _stopped(self, stop: asyncio.Task[None]) -> None:
+        """Let go of a finished request to stop, noting one nobody waited for.
+
+        Args:
+            stop: The request.
+        """
+        self._stops.discard(stop)
+        if not stop.cancelled() and (failed := stop.exception()) is not None:
+            logger.warning("Robin was not told to stop: %s", failed)
+
+    async def _stop(self, thread: str) -> None:
+        """Stop the runs under way in a Robin thread.
+
+        Args:
+            thread: The Robin thread.
+
+        Raises:
+            RobinError: Robin could not be told to stop.
+        """
         runs = self._client.sdk.runs
         failed: Exception | None = None
         try:

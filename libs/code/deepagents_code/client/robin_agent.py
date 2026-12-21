@@ -364,6 +364,13 @@ class RobinAgent(HostedAgent):
         summary = await self._client.thread_summary(thread)
         if not summary:
             return None
+        opened = summary.get("pr")
+        pull_request: dict[str, object] = (
+            {str(field): value for field, value in opened.items()}
+            if isinstance(opened, dict)
+            else {}
+        )
+        number = pull_request.get("number")
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
@@ -372,6 +379,9 @@ class RobinAgent(HostedAgent):
             effort=effort if model else _named(summary, "effort"),
             cost_usd=_spent(summary),
             trace_url=_link(summary, "traceUrl"),
+            pull_request_url=_link(pull_request, "url"),
+            # `bool` is an `int`, and no pull request is numbered `True`.
+            pull_request=f"#{number}" if type(number) is int else "",
         )
 
     @override
@@ -1016,8 +1026,12 @@ def _link(summary: dict[str, object], field: str) -> str:
             to hand to a browser.
     """
     link = _named(summary, field)
-    parts = urlsplit(link)
-    safe = parts.scheme == "https" and parts.hostname and link.isprintable()
+    try:
+        parts = urlsplit(link)
+        safe = parts.scheme == "https" and parts.hostname and link.isprintable()
+    except ValueError:
+        # Not an address at all, such as one with half a bracketed host.
+        return ""
     return link if safe else ""
 
 

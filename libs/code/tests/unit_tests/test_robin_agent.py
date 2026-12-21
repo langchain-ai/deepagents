@@ -926,3 +926,33 @@ async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
 
     # Shown as what the thread will run with, and not as a thread Robin has.
     assert described == HostedThread(model="b:fast", effort="low", started=False)
+
+
+@pytest.mark.parametrize(
+    ("opened", "url", "called"),
+    [
+        (
+            {"number": 7, "url": "https://github.com/org/repo/pull/7", "state": "open"},
+            "https://github.com/org/repo/pull/7",
+            "#7",
+        ),
+        # Only an HTTPS address is handed to a browser.
+        ({"number": 7, "url": "file:///etc/passwd"}, "", "#7"),
+        ({"number": True, "url": "javascript:alert(1)"}, "", ""),
+        # Nor is something that cannot be read as an address at all.
+        ({"number": 7, "url": "https://[half/pull/7"}, "", "#7"),
+        ("https://github.com/org/repo/pull/7", "", ""),
+        (None, "", ""),
+    ],
+)
+async def test_a_thread_names_the_pull_request_robin_opened(
+    opened: object, url: str, called: str
+) -> None:
+    robin = _Robin()
+    assert robin.summary is not None
+    robin.summary["pr"] = opened
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.pull_request_url, described.pull_request) == (url, called)

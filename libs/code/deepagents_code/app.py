@@ -5191,6 +5191,8 @@ class DeepAgentsApp(App):
         """Lookups of a hosted thread's details still in flight."""
 
         self._hosted_thread: HostedThread | None = None
+        self._hosted_pull_request: tuple[str, str] | None = None
+        """The thread last asked about, and the pull request it had then."""
         """What the hosting service last said about the open thread."""
 
         self._relaunch: tuple[str, ...] | None = None
@@ -15559,8 +15561,10 @@ class DeepAgentsApp(App):
                 "This thread lives on this machine, so there is nowhere else to "
                 "open it."
             )
+        elif place == "pr":
+            output = await self._open_hosted_pull_request(hosted)
         elif place not in {"web", "desktop"}:
-            output = "Usage: /open [web|desktop]"
+            output = "Usage: /open [web|desktop|pr]"
         else:
             output = await self._open_hosted_thread(hosted, desktop=place == "desktop")
         await self._show_command_output(command, output)
@@ -15986,6 +15990,24 @@ class DeepAgentsApp(App):
             return f"{hosted.label} has no trace of this thread yet."
         outcome = await self._open_in_browser(thread.trace_url)
         return self._with_link(outcome, thread.trace_url)
+
+    async def _open_hosted_pull_request(self, hosted: HostedAgent) -> str | Content:
+        """Open the pull request the hosting service opened in the current thread.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+
+        Returns:
+            What happened, with the pull request's link when there is one.
+        """
+        thread_id = self._session_state.thread_id if self._session_state else None
+        thread = await hosted.describe(thread_id) if thread_id else None
+        if thread is None or not thread.pull_request_url:
+            return f"{hosted.label} has not opened a pull request in this thread."
+        outcome = await self._open_in_browser(thread.pull_request_url)
+        if thread.pull_request:
+            outcome = f"Pull request {thread.pull_request}. {outcome}"
+        return self._with_link(outcome, thread.pull_request_url)
 
     @staticmethod
     async def _open_in_browser(url: str) -> str:
@@ -21850,24 +21872,32 @@ class DeepAgentsApp(App):
         except NoMatches, ScreenStackError:
             logger.debug("Welcome banner unavailable for MCP tool mode")
 
-    def _refresh_hosted_thread(self) -> None:
+    def _refresh_hosted_thread(self, *, turn_ended: bool = False) -> None:
         """Start showing where a hosted thread runs, without waiting for it.
 
         The hosting service is asked over the network, which must not hold up
         the start of the app or the end of a turn.
+
+        Args:
+            turn_ended: Whether a turn just ended, which is when the service
+                may have opened a pull request worth pointing out.
         """
         if self._hosted_agent() is None:
             return
-        task = asyncio.create_task(self._show_hosted_thread())
+        task = asyncio.create_task(self._show_hosted_thread(turn_ended=turn_ended))
         self._hosted_thread_tasks.add(task)
         task.add_done_callback(self._hosted_thread_tasks.discard)
         task.add_done_callback(_log_task_exception)
 
-    async def _show_hosted_thread(self) -> None:
+    async def _show_hosted_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.
 
         The hosting service decides these and can change them between turns,
         so what it says replaces what this machine would otherwise show.
+
+        Args:
+            turn_ended: Whether a turn just ended, which is when a pull request
+                the thread did not have before is pointed out.
         """
         hosted = self._hosted_agent()
         asked = self._lc_thread_id
@@ -21878,6 +21908,7 @@ class DeepAgentsApp(App):
         if thread is None or self._status_bar is None or asked != self._lc_thread_id:
             return
         self._hosted_thread = thread
+        await self._note_hosted_pull_request(asked, thread, turn_ended=turn_ended)
         # The service names its threads, so its title is the thread's name: once
         # it has the thread, and unless the thread was renamed here while the
         # service was answering, which is newer than what it said.
@@ -21893,6 +21924,37 @@ class DeepAgentsApp(App):
         self._status_bar.set_model(provider=provider, model=model, effort=thread.effort)
         self._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
+        )
+
+    async def _note_hosted_pull_request(
+        self, asked: str, thread: HostedThread, *, turn_ended: bool
+    ) -> None:
+        """Point out a pull request a hosted thread did not have before.
+
+        A thread that already had one when it was opened here says nothing:
+        only a turn can bring news.
+
+        Args:
+            asked: The thread the hosting service was asked about.
+            thread: What the service said about it.
+            turn_ended: Whether a turn just ended.
+        """
+        found = (asked, thread.pull_request_url)
+        known = self._hosted_pull_request
+        if not turn_ended:
+            # Only a turn brings news. Anything else settles what the thread
+            # had when it was opened here, and leaves later changes for the
+            # end of the turn that made them.
+            if known is None or known[0] != asked:
+                self._hosted_pull_request = found
+            return
+        self._hosted_pull_request = found
+        if not thread.pull_request_url or known == found:
+            return
+        named = f" {thread.pull_request}" if thread.pull_request else ""
+        note = f"This thread has pull request{named}. /open pr opens it:"
+        await self._mount_message(
+            AppMessage(self._with_link(note, thread.pull_request_url))
         )
 
     def _sync_status_model(self) -> None:
@@ -22669,7 +22731,7 @@ class DeepAgentsApp(App):
             # The cleanup can start the next turn from the queue, so record
             # the end of this turn first. See `TurnHeap.turn_started`.
             self._turn_heap.turn_ended()
-            self._refresh_hosted_thread()
+            self._refresh_hosted_thread(turn_ended=True)
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,

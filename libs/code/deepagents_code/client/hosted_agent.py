@@ -53,6 +53,12 @@ class HostedThread:
     trace_url: str = ""
     """Where the service's trace of the thread can be read."""
 
+    pull_request_url: str = ""
+    """Where the latest pull request the thread opened can be read."""
+
+    pull_request: str = ""
+    """What to call that pull request, such as `#123`."""
+
 
 @dataclass(frozen=True)
 class HostedThreadEntry:

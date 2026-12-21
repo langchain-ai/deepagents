@@ -23368,6 +23368,92 @@ class TestOpenHostedThread:
         assert shown.endswith(page)
         browser.assert_not_called()
 
+    async def test_the_pull_request_a_hosted_thread_opened_can_be_opened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        agent = _Hosted()
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+
+        said = await _open(_hosted_app(agent), "/open pr", monkeypatch)
+
+        browser.assert_called_once_with("https://github.test/org/repo/pull/7")
+        assert said == (
+            "Pull request #7. Opened in the browser: "
+            "https://github.test/org/repo/pull/7"
+        )
+
+    async def test_a_pull_request_opened_during_a_turn_is_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        # Opening the thread, which has no pull request yet.
+        await app._show_hosted_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        await app._show_hosted_thread(turn_ended=True)
+        # The next turn leaves the same pull request, which is not news.
+        await app._show_hosted_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        note = mounted.await_args_list[0].args[0]
+        assert isinstance(note, AppMessage)
+        assert str(note._content) == (
+            "This thread has pull request #7. /open pr opens it: "
+            "https://github.test/org/repo/pull/7"
+        )
+
+    async def test_a_pull_request_seen_between_turns_is_still_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+
+        await app._show_hosted_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        # Something other than the end of a turn asks about the thread while
+        # the turn that opens the pull request is still going.
+        await app._show_hosted_thread()
+        mounted.assert_not_awaited()
+        await app._show_hosted_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+
+    async def test_a_pull_request_a_thread_already_had_is_not_news(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+
+        # Coming back to a thread that opened its pull request earlier.
+        await app._show_hosted_thread()
+        await app._show_hosted_thread(turn_ended=True)
+
+        mounted.assert_not_awaited()
+
     async def test_trace_opens_the_services_own_trace(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -23395,7 +23481,12 @@ class TestOpenHostedThread:
             (
                 lambda: _hosted_app(_Hosted()),
                 "/open slack",
-                "Usage: /open [web|desktop]",
+                "Usage: /open [web|desktop|pr]",
+            ),
+            (
+                lambda: _hosted_app(_Hosted()),
+                "/open pr",
+                "Elsewhere has not opened a pull request in this thread.",
             ),
             (
                 DeepAgentsApp,

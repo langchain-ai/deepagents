@@ -34,6 +34,15 @@ for less than that is never sent expired.
 """
 
 
+_ANSWER = httpx.Timeout(15.0)
+"""How long Robin has to answer a question that is not a run's stream.
+
+The client the app is given waits minutes between a run's events, which is
+right for a stream and far too long for a rename or a thread list: the app
+waits on some of those with its keys held.
+"""
+
+
 class RobinError(HostedError):
     """A user-facing error from the Robin client."""
 
@@ -375,7 +384,7 @@ class RobinClient:
             The base URL of the deployment's pages, or `None` when it names none.
         """
         try:
-            response = await self._http.get("desktop/environments")
+            response = await self._http.get("desktop/environments", timeout=_ANSWER)
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPError, ValueError:
@@ -397,7 +406,7 @@ class RobinClient:
             The thread's summary, or nothing when Robin did not answer with one.
         """
         try:
-            response = await self._http.get(f"threads/{thread}")
+            response = await self._http.get(f"threads/{thread}", timeout=_ANSWER)
             response.raise_for_status()
             summary = response.json()
         except httpx.HTTPError, ValueError:
@@ -415,7 +424,7 @@ class RobinClient:
                 list.
         """
         try:
-            response = await self._http.get("threads")
+            response = await self._http.get("threads", timeout=_ANSWER)
             response.raise_for_status()
             listed = response.json()
         except httpx.HTTPStatusError as exc:
@@ -443,7 +452,7 @@ class RobinClient:
                 options.
         """
         try:
-            response = await self._http.get("options")
+            response = await self._http.get("options", timeout=_ANSWER)
             response.raise_for_status()
             options = response.json()
         except httpx.HTTPStatusError as exc:
@@ -471,7 +480,7 @@ class RobinClient:
         """
         try:
             response = await self._http.patch(
-                f"threads/{thread}", json={"title": title}
+                f"threads/{thread}", json={"title": title}, timeout=_ANSWER
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -518,9 +527,15 @@ class RobinClient:
                 "start": False,
                 "visibility": "private",
             },
+            timeout=_ANSWER,
         )
         response.raise_for_status()
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            # A proxy's page in place of Robin's answer, for one.
+            msg = "Robin did not return a thread ID."
+            raise RobinError(msg) from exc
         thread_id = payload.get("thread_id") if isinstance(payload, dict) else None
         if not isinstance(thread_id, str):
             msg = "Robin did not return a thread ID."

@@ -622,6 +622,9 @@ class RobinAgent(HostedAgent):
             except httpx.HTTPError as exc:
                 # No thread, so nowhere the message could have gone.
                 raise RobinError(_trouble(exc, sent=False)) from exc
+            except RobinError as exc:
+                msg = f"{exc} Your message was not sent."
+                raise RobinError(msg) from exc
             self._threads[local] = thread
             if self._followed is None:
                 self._followed = thread

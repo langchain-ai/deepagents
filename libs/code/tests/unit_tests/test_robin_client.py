@@ -85,6 +85,40 @@ async def test_a_new_thread_is_private_and_does_not_start_running() -> None:
         assert await client.create_thread("Hello", "org/repo") == _TEST_THREAD
 
 
+async def test_a_question_is_not_given_as_long_as_a_run_to_answer() -> None:
+    """The app's client waits minutes between a run's events, not for a rename."""
+    waits: dict[tuple[str, str], object] = {}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/dashboard/api/")
+        waits[request.method, path] = request.extensions["timeout"]["read"]
+        if (request.method, path) == ("POST", "threads"):
+            return httpx.Response(201, json={"thread_id": _TEST_THREAD})
+        return httpx.Response(200, json=[] if path == "threads" else {})
+
+    async with httpx.AsyncClient(
+        base_url=_API,
+        transport=httpx.MockTransport(answer),
+        timeout=httpx.Timeout(15, read=300),
+    ) as http:
+        client = robin.RobinClient(http)
+        await client.pages_url()
+        await client.thread_summary(_TEST_THREAD)
+        await client.threads()
+        await client.options()
+        await client.rename_thread(_TEST_THREAD, "A new name")
+        await client.create_thread("Hello", None)
+
+    assert waits == {
+        ("GET", "desktop/environments"): 15,
+        ("GET", f"threads/{_TEST_THREAD}"): 15,
+        ("GET", "threads"): 15,
+        ("GET", "options"): 15,
+        ("PATCH", f"threads/{_TEST_THREAD}"): 15,
+        ("POST", "threads"): 15,
+    }
+
+
 def test_command_sends_robins_own_origin_on_sign_in_and_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

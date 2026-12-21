@@ -503,6 +503,24 @@ async def test_a_thread_robin_cannot_create_says_the_message_was_not_sent() -> N
     assert robin.started == []
 
 
+async def test_a_page_in_place_of_a_new_thread_says_the_message_was_not_sent() -> None:
+    class _AnswersWithAPage(_Robin):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path.endswith("/threads"):
+                return httpx.Response(200, text="<html>Sign in to continue</html>")
+            return super().__call__(request)
+
+    robin = _AnswersWithAPage()
+    async with _agent(robin, thread=None) as agent:
+        with pytest.raises(RobinError) as trouble:
+            await _turn(agent, "Hello", thread="new")
+
+    assert str(trouble.value) == (
+        "Robin did not return a thread ID. Your message was not sent."
+    )
+    assert robin.started == []
+
+
 async def test_a_connection_lost_mid_run_says_robin_keeps_working(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

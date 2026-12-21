@@ -1545,11 +1545,12 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
             "Quit and open Robin again to sign in."
         )
     if status == _REFUSED:
-        # Signed in, and turned down: a thread that is someone else's, say.
-        # Signing in again would not change the answer.
+        # Signed in, and turned down: a thread that is someone else's, say,
+        # or a repository Robin may not start one in. Signing in again would
+        # not change the answer.
         return (
             f"Robin refused the request (HTTP {status}).{became} You may not "
-            "have access to this thread."
+            "have access to this thread or repository."
         )
     if status == _GONE:
         return f"Robin no longer has this thread.{became}"

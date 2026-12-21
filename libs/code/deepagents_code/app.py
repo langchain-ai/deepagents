@@ -153,11 +153,13 @@ from deepagents_code.notifications import (
     UpdateAvailablePayload,
 )
 from deepagents_code.tool_display import is_skill_read
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import open_url_async
 from deepagents_code.tui.widgets.chat_input import ChatInput
 from deepagents_code.tui.widgets.context_usage import ContextUsageScreen
 from deepagents_code.tui.widgets.goal_status import GoalStatusPanel
 from deepagents_code.tui.widgets.loading import LoadingWidget
+from deepagents_code.tui.widgets.message_list import MessageList
 from deepagents_code.tui.widgets.message_store import (
     MessageData,
     MessageStore,
@@ -3374,6 +3376,7 @@ class _TranscriptSpacer(Static):
         return self._rows
 
 
+@lays_out_once(unless_resized=True)
 class _ChatScroll(VerticalScroll):
     """Chat scroll container that doesn't steal focus when clicked.
 
@@ -5441,7 +5444,7 @@ class DeepAgentsApp(App):
                 mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
-            yield Container(id="messages")
+            yield MessageList(id="messages")
         with _BottomChrome(id="bottom-app-container"):
             # Live fan-out panel for subagents spawned from js_eval. Hidden
             # until the first spawn event; sits at the top of the bottom

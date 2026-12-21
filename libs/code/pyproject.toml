@@ -130,7 +130,7 @@ nvidia = [
 ]
 ollama = ["langchain-ollama>=1.2.0,<2.0.0"]
 openai = ["langchain-openai>=1.8.11,<2.0.0"]
-openrouter = ["langchain-openrouter>=0.3.0,<2.0.0"]
+openrouter = ["langchain-openrouter>=0.3.1,<2.0.0"]
 perplexity = ["langchain-perplexity>=1.5.0,<2.0.0"]
 together = ["langchain-together>=0.4.0,<2.0.0"]
 vertex = ["langchain-google-vertexai>=3.3.0,<4.0.0"]

@@ -336,6 +336,53 @@ def _override_model(
 class TestPriceOverrides:
     """Local pricing catalogs consulted after a primary `LookupError`."""
 
+    def test_supplemental_bedrock_cost_counts_cache_once(self) -> None:
+        model = "amazon.nova-2-lite-v1:0"
+        usage = _usage(100_000, 2_000, cache_read=10_000)
+        usage["output_token_details"] = {"reasoning": 500}
+        # Force a primary miss even if genai-prices adds the model later.
+        with patch("genai_prices.calc_price", side_effect=LookupError):
+            estimate = cost_tracking._estimate_cost(usage, model, "bedrock")
+
+        assert estimate is not None
+        assert estimate.cache_read_cost_usd == pytest.approx(0.000825)
+        assert estimate.input_cost_usd == pytest.approx(0.030525)
+        assert estimate.reasoning_cost_usd == pytest.approx(0.001375)
+        assert estimate.total_cost_usd == pytest.approx(0.036025)
+
+    def test_supplemental_rates_do_not_replace_other_catalogs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._install_built_ins(
+            monkeypatch,
+            [_override_model(_OVERRIDE_MODEL, {"input_mtok": 2.0, "output_mtok": 8.0})],
+        )
+        with patch("llm_prices.lookup_provider") as lookup:
+            assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
+            assert estimate_cost(
+                _usage(), _OVERRIDE_MODEL, "dcode-test"
+            ) == pytest.approx(0.0028)
+        lookup.assert_not_called()
+
+    def test_supplemental_rates_need_exact_host_model_and_text_usage(self) -> None:
+        model = "amazon.nova-2-lite-v1:0"
+        audio = _usage(cache_read=10)
+        audio["input_token_details"]["audio"] = 1
+        with patch("genai_prices.calc_price", side_effect=LookupError):
+            assert estimate_cost(_usage(), model, "my-proxy") is None
+            assert estimate_cost(_usage(), f"us.{model}", "bedrock") is None
+            assert estimate_cost(_usage(), "claude-sonnet-4-6", "bedrock") is None
+            assert estimate_cost(audio, model, "bedrock") is None
+            assert estimate_cost(_usage(cache_write=5), model, "bedrock") is None
+
+    def test_supplemental_failure_does_not_interrupt_pricing(self) -> None:
+        with (
+            patch("genai_prices.calc_price", side_effect=LookupError),
+            patch("llm_prices.lookup_provider", side_effect=ValueError),
+        ):
+            assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is None
+        assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
+
     @pytest.mark.parametrize("reasoning_rate", [None, 20.0, 0.0])
     def test_reasoning_cost_preserves_explicit_override_rates(
         self, monkeypatch: pytest.MonkeyPatch, reasoning_rate: float | None

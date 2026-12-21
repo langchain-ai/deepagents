@@ -47,8 +47,9 @@ When the active genai-prices catalog -- the bundled data, or the auto-updated
 snapshot once one is installed -- has no rates for a model, a local override
 catalog is consulted as a fallback-on-miss (see `_override_price`): the user's
 own `~/.deepagents/prices.json` first, then a maintainer-curated file shipped
-as package data. `PRICING.md` documents the former for users and
-`bundled_prices.README.md` the latter for maintainers. Unsupported models and
+as package data. A final offline llm-prices lookup requires an exact provider
+and model id. `PRICING.md` documents the user override and
+`bundled_prices.README.md` covers the maintainer file. Unsupported models and
 malformed usage return `None`; pricing must never interrupt a model turn.
 """
 
@@ -1549,11 +1550,96 @@ def _report_override_miss(
     )
 
 
+def _supplemental_price(
+    provider_key: str,
+    model_ref: str,
+    usage: Usage,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_creation_tokens: int | None,
+    cache_read_tokens: int | None,
+    reasoning_tokens: int | None,
+) -> _CostEstimate | None:
+    """Use the offline llm-prices table only on an exact host and model match.
+
+    Returns:
+        A structured estimate or `None` for an unsupported request.
+    """
+    short = _token_count(usage.cache_write_5m_tokens)
+    long = _token_count(usage.cache_write_1h_tokens)
+    if (cache_creation_tokens or 0) != short + long:
+        # A generic write has no TTL. Do not guess the retention charge.
+        return None
+    try:
+        from llm_prices import Usage as TokenUsage, lookup_provider
+
+        host = {"google_genai": "google", "mistralai": "mistral"}.get(
+            provider_key, provider_key
+        )
+        row = lookup_provider(host, model_ref)
+        if (
+            row is None
+            or row.provider != host
+            or row.model != model_ref
+            or row.status != "listed"
+        ):
+            return None
+        # LangChain counts cache tokens in input. llm-prices takes disjoint counts.
+        reads = cache_read_tokens or 0
+        result = row.cost_usage(
+            TokenUsage(
+                input=input_tokens - reads - short - long,
+                output=output_tokens,
+                cache_read=reads,
+                cache_write_5m=short,
+                cache_write_1h=long,
+            )
+        )
+        if result is None:
+            return None
+        input_cost = float(result.input + result.cache_read + result.cache_write)
+        output_cost = float(result.output)
+        total = float(result.total)
+    except Exception:
+        logger.debug(
+            "Supplemental pricing failed for %r/%r",
+            provider_key,
+            model_ref,
+            exc_info=True,
+        )
+        return None
+    if not all(math.isfinite(c) and c >= 0 for c in (total, input_cost, output_cost)):
+        return None
+    return _CostEstimate(
+        total_cost_usd=total,
+        input_cost_usd=input_cost,
+        output_cost_usd=output_cost,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_creation_tokens=cache_creation_tokens,
+        cache_read_tokens=cache_read_tokens,
+        reasoning_tokens=reasoning_tokens,
+        cache_creation_cost_usd=float(result.cache_write)
+        if cache_creation_tokens is not None
+        else None,
+        cache_read_cost_usd=float(result.cache_read)
+        if cache_read_tokens is not None
+        else None,
+        reasoning_cost_usd=(
+            output_cost * (reasoning_tokens / max(output_tokens, 1))
+            if reasoning_tokens is not None
+            else None
+        ),
+    )
+
+
 def _override_price(
     usage: Usage,
     model_ref: str,
     provider_id: str | None,
     *,
+    text_provider: str | None,
     input_tokens: int,
     output_tokens: int,
     cache_creation_tokens: int | None,
@@ -1562,7 +1648,8 @@ def _override_price(
 ) -> _CostEstimate | None:
     """Price one request from the override catalog after a primary miss.
 
-    Pricing goes through `ModelInfo.calc_price` with the already-built `Usage`,
+    A final `llm-prices` lookup handles text requests neither catalog knows.
+    For matching overrides, pricing goes through `ModelInfo.calc_price`,
     never hand-rolled arithmetic, so the cache/audio/reasoning bucket
     decomposition behaves identically to a natively cataloged model -- and the
     result clears the same finite/non-negative guard `estimate_cost` applies on
@@ -1575,6 +1662,7 @@ def _override_price(
         usage: The `Usage` object already built for this request.
         model_ref: Model identifier used for the request.
         provider_id: genai-prices provider identifier, or `None` to infer.
+        text_provider: Original provider id, absent for audio or unknown hosts.
         input_tokens: Inclusive input token count.
         output_tokens: Inclusive output token count.
         cache_creation_tokens: Cache-write detail, or `None` when unreported.
@@ -1597,7 +1685,18 @@ def _override_price(
         )
         if found is None:
             _report_override_miss(providers, model_ref, provider_id)
-            return None
+            if not text_provider:
+                return None
+            return _supplemental_price(
+                text_provider,
+                model_ref,
+                usage,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cache_creation_tokens=cache_creation_tokens,
+                cache_read_tokens=cache_read_tokens,
+                reasoning_tokens=reasoning_tokens,
+            )
         provider, model = found
         price = model.calc_price(usage, provider)
         estimate = _estimate_from_price(
@@ -1971,6 +2070,7 @@ def _estimate_cost(
     # missing intersection count and reject the request, dropping it from the
     # total entirely. Forgoing the audio split keeps the request priced, at the
     # cost of billing those tokens at the ordinary input rate.
+    has_audio = bool(input_audio_tokens or output_audio_tokens)
     if input_audio_tokens and (cache_read_tokens or any(cache_writes)):
         if not _AUDIO_CACHE_OVERLAP_REPORTED:
             # Once per process: for a model that prices the intersection this is
@@ -2053,6 +2153,7 @@ def _estimate_cost(
             usage,
             model_ref,
             provider_id,
+            text_provider=None if has_audio else provider_key,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cache_creation_tokens=cache_creation_detail,

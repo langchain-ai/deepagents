@@ -11,7 +11,14 @@ them, so a wrong rate costs you an inaccurate number and nothing else.
 
 ## When a model has no rates
 
-A model the catalog does not cover is left out of the total. `/cost` distinguishes
+If genai-prices has no match, dcode checks your custom rates, then its built-in
+stopgaps. For text requests still missing an estimate, dcode tries the offline
+[llm-prices](https://pypi.org/project/llm-prices/) catalog on an exact provider
+and model ID match. This last source supplies standard token rates from the
+installed package. It skips audio and cache writes of unknown duration.
+It makes no network requests and does not refresh hourly.
+
+Requests with no match are left out of the total. `/cost` distinguishes
 that from a genuinely free request: it reports how many of the recorded requests
 are included in the figure.
 

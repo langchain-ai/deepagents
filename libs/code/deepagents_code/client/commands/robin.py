@@ -454,12 +454,15 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
 def _known_backend(backend: str | None) -> str:
     """Return the deployment to chat with: the one named, else the last used.
 
+    With neither, a person at a terminal is asked for it, so a first launch
+    does not have to be typed twice.
+
     Raises:
-        RobinError: None was named and none is remembered.
+        RobinError: None was named, none is remembered, and nobody said.
     """
     from deepagents_code._invocation import invoked_name
 
-    origin = backend or robin_session.recent()
+    origin = backend or robin_session.recent() or _asked_where()
     if origin is None:
         msg = (
             "pass your Robin deployment's URL once, and it is remembered: "
@@ -467,6 +470,31 @@ def _known_backend(backend: str | None) -> str:
         )
         raise RobinError(msg)
     return origin.rstrip("/")
+
+
+def _asked_where() -> str | None:
+    """Ask a person at a terminal where their Robin is.
+
+    Returns:
+        The URL they typed, with `https://` in front of a bare host name, or
+            `None` when nobody is there to ask or they typed nothing. It is
+            checked like one passed on the command line, and only remembered
+            once a chat has started with it.
+    """
+    if not _at_a_terminal():
+        return None
+    sys.stdout.write(
+        "dcode does not know where your Robin is yet. It is asked once, and "
+        "remembered.\n"
+    )
+    try:
+        answer = input("Robin deployment URL: ").strip()
+    except EOFError, KeyboardInterrupt:
+        sys.stdout.write("\n")
+        return None
+    if not answer:
+        return None
+    return answer if "://" in answer else f"https://{answer}"
 
 
 def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:

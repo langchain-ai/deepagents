@@ -465,6 +465,53 @@ def test_a_chat_remembers_its_deployment_for_the_next_launch(
     assert chat.restarted_with == []
 
 
+@pytest.mark.parametrize("typed", [_ORIGIN, _ORIGIN.removeprefix("https://") + " "])
+def test_a_first_launch_at_a_terminal_asks_where_robin_is(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str
+) -> None:
+    chat = _Chat(monkeypatch, leaves_for=None)
+    asked: list[str] = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        return typed
+
+    monkeypatch.setattr(robin_command, "_at_a_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert robin_command.run_robin_command(None, thread=None, repo=None) == 0
+    # Remembered, so the next launch does not ask.
+    assert robin_command.run_robin_command(None, thread=None, repo=None) == 0
+
+    assert asked == ["Robin deployment URL: "]
+    assert "does not know where your Robin is yet" in capsys.readouterr().out
+    assert robin_session.recent() == _ORIGIN
+    assert len(chat.agents) == 2
+
+
+@pytest.mark.parametrize("typed", ["", EOFError(), "ftp://robin.example.com"])
+def test_a_first_launch_given_no_usable_url_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    typed: str | Exception,
+) -> None:
+    chat = _Chat(monkeypatch, leaves_for=None)
+
+    def answer(_prompt: str) -> str:
+        if isinstance(typed, Exception):
+            raise typed
+        return typed
+
+    monkeypatch.setattr(robin_command, "_at_a_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert robin_command.run_robin_command(None, thread=None, repo=None) == 1
+
+    assert capsys.readouterr().err.startswith("Robin: ")
+    assert robin_session.recent() is None
+    assert chat.agents == []
+
+
 def test_leaving_a_robin_chat_starts_the_session_it_came_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

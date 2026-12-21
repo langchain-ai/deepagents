@@ -18,6 +18,35 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "evals" / "benchmark_rows.py"
 MODEL = "anthropic:claude-opus-5-5"
+# A slice of models.dev's catalog in its real shape (USD per 1M tokens).
+CATALOG = {
+    "anthropic": {
+        "models": {
+            "claude-opus-5-5": {
+                "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}
+            }
+        }
+    },
+    "openai": {
+        "models": {
+            "gpt-6.2-sol": {
+                "cost": {
+                    "input": 2,
+                    "output": 10,
+                    "cache_read": 0.1,
+                    "cache_write": 2.5,
+                }
+            }
+        }
+    },
+    "fireworks-ai": {
+        "models": {
+            "accounts/fireworks/models/kimi-k3p1-pro": {
+                "cost": {"input": 2, "output": 10, "cache_read": 0.2}
+            }
+        }
+    },
+}
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +98,11 @@ def _rows(
     baseline = out.parent / "baseline.json"
     task_sets = {benchmark: {model: tasks}} if tasks else {}
     baseline.write_text(json.dumps({"results": [], "tasks": task_sets}))
+    catalog = out.parent / "models_dev.json"
+    catalog.write_text(json.dumps(CATALOG))
     args = [
+        "--prices-url",
+        catalog.as_uri(),
         "--baseline",
         str(baseline),
         "--results-dir",
@@ -207,7 +240,7 @@ def test_terminal_bench_science_pass_past_the_suite_timeout_fails(
     assert row["score"] == 0.0
 
 
-def test_model_outside_the_suite_is_left_unpriced(
+def test_model_missing_from_models_dev_is_left_unpriced(
     mod: ModuleType, tmp_path: Path
 ) -> None:
     root = tmp_path / "shards"
@@ -385,3 +418,47 @@ def test_docs_baseline_scores_every_task_set(mod: ModuleType) -> None:
         tasks = mod.task_set(baseline, row["benchmark"], row["model"])
         assert tasks is not None
         assert row["n_tasks"] == len(tasks)
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # Anthropic bills uncached input at the cache-write rate.
+        (MODEL, {"uncached_input": 5, "cached_input": 0.2, "output": 20}),
+        # OpenAI lists a cache-write price, but caches automatically at input.
+        (
+            "openai:gpt-6.2-sol",
+            {"uncached_input": 2, "cached_input": 0.1, "output": 10},
+        ),
+        # Our `fireworks` prefix is models.dev's `fireworks-ai`.
+        (
+            "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+            {"uncached_input": 2, "cached_input": 0.2, "output": 10},
+        ),
+        ("openai:not-listed", None),
+    ],
+)
+def test_catalog_prices_follow_the_docs_method(
+    mod: ModuleType, model: str, expected: dict[str, float] | None
+) -> None:
+    assert mod.catalog_prices(CATALOG, model) == expected
+
+
+def test_suite_override_beats_models_dev(mod: ModuleType) -> None:
+    prices = {"uncached_input": 1.0, "cached_input": 0.1, "output": 2.0}
+    suite = {"models": {"x": {"ref": MODEL, "prices": prices}}}
+
+    assert mod.resolve_prices(suite, MODEL, "file:///nonexistent.json") == (
+        prices,
+        "suite.toml",
+    )
+
+
+def test_unreadable_models_dev_leaves_the_run_unpriced(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    missing = (tmp_path / "missing.json").as_uri()
+
+    prices, _ = mod.resolve_prices({}, MODEL, missing)
+
+    assert prices is None

@@ -213,6 +213,23 @@ def _passed_skills_sources(middleware: Sequence[AgentMiddleware[Any, Any, Any]])
     return next((m.sources for m in middleware if isinstance(m, SkillsMiddleware) and m.name == "SkillsMiddleware"), None)
 
 
+def _reject_fork_async_middleware(spec: SubAgent, parent_middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> None:
+    """Reject an `AsyncSubAgentMiddleware` that only a fork's own spec lists.
+
+    A declarative fork can't start async tasks, so that middleware could never launch one,
+    and its tools would stop the fork from reusing the parent's cached prompt.
+    Listing an instance the parent also passes is allowed: the fork inherits it
+    anyway.
+    """
+    inherited = {id(m) for m in parent_middleware}
+    if any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in spec.get("middleware", [])):
+        msg = (
+            f"SubAgent '{spec['name']}' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'; "
+            "a declarative fork cannot start async tasks. Remove it from the subagent's `middleware`."
+        )
+        raise ValueError(msg)
+
+
 def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend: BackendProtocol) -> None:
     """Give `backend` to each middleware that asks for the agent's backend."""
     for m in middleware:
@@ -468,7 +485,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Setting `mode="fork"` on a `SubAgent` is experimental. A fork
             continues the parent's conversation and rebuilds its system prompt
             instead of starting isolated; its own `system_prompt` is sent with the
-            task, and it cannot define `skills`. It does not inherit the parent's
+            task, and it cannot define `skills` or its own
+            `AsyncSubAgentMiddleware`. It does not inherit the parent's
             `response_format`. To align structured-output settings when the fork
             should also return structured data, set the same format on its spec;
             otherwise the provider requests may differ and reduce cache reuse.
@@ -766,11 +784,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # override, and so its middleware stack (including any factory-based
     # `extra_middleware`) isn't built and then discarded.
     inline_subagents: list[SubAgent | CompiledSubAgent] = []
-    async_subagents: list[AsyncSubAgent] = []
+    async_subagents = [cast("AsyncSubAgent", spec) for spec in subagents or [] if "graph_id" in spec]
+    async_middleware = AsyncSubAgentMiddleware(async_subagents=async_subagents) if async_subagents else None
     for spec in subagents or []:
         if "graph_id" in spec:
-            # Then spec is an AsyncSubAgent
-            async_subagents.append(cast("AsyncSubAgent", spec))
             continue
         if _is_compiled_subagent(spec):
             # CompiledSubAgent - use as-is
@@ -778,6 +795,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         else:
             # Declarative subagent - fill in defaults and prepend base middleware
             is_forked = _is_forked_subagent(spec)
+            if is_forked:
+                _reject_fork_async_middleware(spec, middleware or ())
             raw_subagent_model = spec.get("model", model)
             subagent_model = resolve_model(raw_subagent_model)
 
@@ -807,6 +826,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
             ]
+            if is_forked and async_middleware is not None:
+                subagent_middleware.append(async_middleware)
             # Core names captured before the tail so new spec middleware (and a
             # fork's inherited parent middleware) splices in ahead of it,
             # including ahead of Skills.
@@ -995,10 +1016,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         ]
     )
 
-    if async_subagents:
+    if async_middleware is not None:
         # Async here means that we run these subagents in a non-blocking manner.
         # Currently this supports agents deployed via LangSmith deployments.
-        deepagent_middleware.append(AsyncSubAgentMiddleware(async_subagents=async_subagents))
+        deepagent_middleware.append(async_middleware)
 
     # Names of the core stack, captured before the tail is appended so new user
     # middleware can splice in ahead of the profile/prompt-caching/memory tail.

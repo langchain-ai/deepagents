@@ -125,6 +125,9 @@ def show_help() -> None:
     console.print(
         "  dcode [OPTIONS]                           Start interactive thread"
     )
+    console.print(
+        "  dcode robin URL                          Chat with Robin (experimental)"
+    )
     console.print("  dcode agents <list|reset>                 Manage agents")
     console.print("  dcode skills <list|create|info|delete>    Manage agent skills")
     console.print(

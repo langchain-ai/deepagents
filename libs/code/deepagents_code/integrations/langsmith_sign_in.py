@@ -158,7 +158,45 @@ def get_session() -> LangSmithSession | None:
         logger.warning("Could not read the LangSmith profile file", exc_info=True)
         return None
     name = _active_profile(config)
-    profile = _profile(config, name)
+    return _session_in(name, _profile(config, name))
+
+
+def find_session(api_url: str) -> LangSmithSession | None:
+    """Return a browser sign-in for one LangSmith, whichever profile holds it.
+
+    For a service that names the LangSmith it trusts. The active profile is
+    preferred; otherwise any profile signed in to that LangSmith will do, so
+    someone who keeps several does not have to switch between them first.
+
+    Args:
+        api_url: API URL of the LangSmith the session must be with.
+
+    Returns:
+        The session, or `None` when no profile is signed in there or the
+            profile file cannot be read.
+    """
+    try:
+        config = _read_profiles()
+    except LangSmithSignInError:
+        logger.warning("Could not read the LangSmith profile file", exc_info=True)
+        return None
+    profiles = config.get("profiles")
+    names = (
+        [name for name in profiles if isinstance(name, str)]
+        if isinstance(profiles, dict)
+        else []
+    )
+    active = _active_profile(config)
+    wanted = _same_deployment(api_url)
+    for name in sorted(names, key=lambda name: name != active):
+        session = _session_in(name, _profile(config, name))
+        if session is not None and _same_deployment(session.api_url) == wanted:
+            return session
+    return None
+
+
+def _session_in(name: str, profile: dict[str, Any]) -> LangSmithSession | None:
+    """Return the browser sign-in `profile` holds, if it holds one."""
     if not _refresh_token(profile) and not _text(_oauth(profile), "access_token"):
         return None
     return LangSmithSession(
@@ -166,6 +204,29 @@ def get_session() -> LangSmithSession | None:
         api_url=_text(profile, "api_url") or DEFAULT_API_URL,
         workspace_id=_text(profile, "workspace_id") or None,
     )
+
+
+def same_langsmith(api_url: str | None, other: str | None) -> bool:
+    """Tell whether two API URLs name one LangSmith, however each is spelled.
+
+    Args:
+        api_url: An API URL. `None` or empty means LangSmith's own.
+        other: Another, read the same way.
+
+    Returns:
+        Whether a credential for one is a credential for the other.
+    """
+    return _same_deployment(api_url or DEFAULT_API_URL) == _same_deployment(
+        other or DEFAULT_API_URL
+    )
+
+
+def _same_deployment(api_url: str) -> str:
+    """Return `api_url` in a form equal for every spelling of one deployment."""
+    cleaned = api_url.strip().rstrip("/").lower()
+    for suffix in _API_PATH_SUFFIXES:
+        cleaned = cleaned.removesuffix(suffix)
+    return cleaned
 
 
 async def sign_in(
@@ -652,8 +713,10 @@ __all__ = [
     "LangSmithSignInError",
     "SignInInteraction",
     "default_api_url",
+    "find_session",
     "get_session",
     "profile_path",
+    "same_langsmith",
     "sign_in",
     "sign_out",
 ]

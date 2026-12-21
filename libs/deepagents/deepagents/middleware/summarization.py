@@ -139,7 +139,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langchain_core.tools import BaseTool
 
-    from deepagents.backends.protocol import BackendProtocol, FileUploadResponse
+    from deepagents.backends.protocol import BackendProtocol, FileDownloadResponse, FileUploadResponse
 
 logger = logging.getLogger(__name__)
 
@@ -1589,16 +1589,17 @@ A condensed summary follows:
         if not create:
             try:
                 responses = backend.download_files([path])
-                if responses and responses[0].content is not None and responses[0].error is None:
-                    existing_content = responses[0].content.decode("utf-8")
             except Exception as e:  # noqa: BLE001
-                # File likely doesn't exist yet, but log for observability
-                logger.debug(
-                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                logger.warning(
+                    "Could not read existing history from %s; skipping offload so it is not overwritten: %s: %s",
                     path,
                     type(e).__name__,
                     e,
                 )
+                return None
+            existing_content = self._read_existing_history(responses, path)
+            if existing_content is None:
+                return None
 
         combined_content = existing_content + new_section
 
@@ -1625,6 +1626,30 @@ A condensed summary follows:
         else:
             logger.debug("Offloaded %d messages to %s", len(filtered_messages), path)
             return path
+
+    @staticmethod
+    def _read_existing_history(responses: list[FileDownloadResponse], path: str) -> str | None:
+        """Return the history file's text for appending.
+
+        Returns `""` when the file does not exist yet, and `None` when it exists
+        but could not be read, so the caller skips the write instead of
+        overwriting the earlier history.
+        """
+        response = responses[0] if responses else None
+        if response is not None and response.error == "file_not_found":
+            return ""
+        reason: object = response.error if response is not None else "no response"
+        if response is not None and response.error is None and response.content is not None:
+            try:
+                return response.content.decode("utf-8")
+            except UnicodeDecodeError as e:
+                reason = e
+        logger.warning(
+            "Could not read existing history from %s; skipping offload so it is not overwritten: %s",
+            path,
+            reason,
+        )
+        return None
 
     async def _aoffload_to_backend(
         self,
@@ -1671,16 +1696,17 @@ A condensed summary follows:
         if not create:
             try:
                 responses = await backend.adownload_files([path])
-                if responses and responses[0].content is not None and responses[0].error is None:
-                    existing_content = responses[0].content.decode("utf-8")
             except Exception as e:  # noqa: BLE001
-                # File likely doesn't exist yet, but log for observability
-                logger.debug(
-                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                logger.warning(
+                    "Could not read existing history from %s; skipping offload so it is not overwritten: %s: %s",
                     path,
                     type(e).__name__,
                     e,
                 )
+                return None
+            existing_content = self._read_existing_history(responses, path)
+            if existing_content is None:
+                return None
 
         combined_content = existing_content + new_section
 

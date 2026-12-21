@@ -1744,15 +1744,18 @@ class TestDownloadFilesException:
         runtime = make_mock_runtime()
 
         # Should not raise - summarization should continue
-        result, _ = call_wrap_model_call(middleware, state, runtime)
+        with pytest.warns(UserWarning, match="Offloading conversation history to backend failed"):
+            result, _ = call_wrap_model_call(middleware, state, runtime)
 
         assert isinstance(result, ExtendedModelResponse)
         assert result.command is not None
         assert result.command.update is not None
         # download_files was called (and raised)
         assert len(backend.download_files_calls) == 1
-        # write should still be called (with no existing content)
-        assert len(backend.write_calls) == 1
+        # An unreadable history file is left alone rather than overwritten.
+        assert backend.write_calls == []
+        assert backend.edit_calls == []
+        assert result.command.update["_summarization_event"]["file_path"] is None
 
     @pytest.mark.anyio
     async def test_async_summarization_continues_on_download_files_exception(self) -> None:
@@ -1777,13 +1780,46 @@ class TestDownloadFilesException:
         runtime = make_mock_runtime()
 
         # Should not raise - summarization should continue
-        result, _ = await call_awrap_model_call(middleware, state, runtime)
+        with pytest.warns(UserWarning, match="Offloading conversation history to backend failed"):
+            result, _ = await call_awrap_model_call(middleware, state, runtime)
 
         assert isinstance(result, ExtendedModelResponse)
         assert result.command is not None
         assert result.command.update is not None
-        # write should still be called (with no existing content)
-        assert len(backend.write_calls) == 1
+        # An unreadable history file is left alone rather than overwritten.
+        assert backend.write_calls == []
+        assert backend.edit_calls == []
+        assert result.command.update["_summarization_event"]["file_path"] is None
+
+    def test_undecodable_history_is_not_overwritten(self) -> None:
+        """A history file that is not UTF-8 is kept instead of being replaced."""
+
+        class Utf16Backend(MockBackend):
+            def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+                self.download_files_calls.append(paths)
+                return [FileDownloadResponse(path=p, content="old".encode("utf-16"), error=None) for p in paths]
+
+        backend = Utf16Backend()
+        middleware = SummarizationMiddleware(
+            model=make_mock_model(),
+            backend=backend,
+            trigger=("messages", 5),
+            keep=("messages", 2),
+        )
+        state = cast(
+            "AgentState[Any]",
+            {"messages": make_conversation_messages(num_old=6, num_recent=2), "_summarization_session_id": "session_deadbeef"},
+        )
+
+        with pytest.warns(UserWarning, match="Offloading conversation history to backend failed"):
+            result, _ = call_wrap_model_call(middleware, state, make_mock_runtime())
+
+        assert backend.write_calls == []
+        assert backend.edit_calls == []
+        assert isinstance(result, ExtendedModelResponse)
+        assert result.command is not None
+        assert result.command.update is not None
+        assert result.command.update["_summarization_event"]["file_path"] is None
 
 
 class TestWriteEditException:

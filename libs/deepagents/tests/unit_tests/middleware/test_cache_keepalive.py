@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -163,25 +162,24 @@ async def test_parallel_tool_calls_share_one_ping_loop() -> None:
     assert 2 <= len(recorder.pings) <= 4
 
 
-def test_sync_path_pings_and_stops() -> None:
+def test_sync_run_warns_once_and_never_pings(caplog: pytest.LogCaptureFixture) -> None:
     mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL, max_pings=50)
     recorder = _Recorder()
-    lock = threading.Lock()
 
     def model_handler(request: ModelRequest) -> ModelResponse:
-        with lock:
-            return recorder.respond(request, ("t1",))
+        return recorder.respond(request, ("t1", "t2"))
 
     def tool_handler(request: ToolCallRequest) -> ToolMessage:
         time.sleep(INTERVAL * 3.5)
         return ToolMessage("done", tool_call_id=request.tool_call["id"])
 
     mw.wrap_model_call(_request(), model_handler)
-    mw.wrap_tool_call(_tool_request("t1"), tool_handler)
-    pings = len(recorder.pings)
-    assert 2 <= pings <= 4
-    time.sleep(INTERVAL * 3)
-    assert len(recorder.pings) == pings
+    for tool_call_id in ("t1", "t2"):
+        result = mw.wrap_tool_call(_tool_request(tool_call_id), tool_handler)
+        assert isinstance(result, ToolMessage)
+    assert recorder.pings == []
+    assert len(recorder.calls) == 1
+    assert sum("only pings in async runs" in r.getMessage() for r in caplog.records) == 1
 
 
 async def test_tool_starting_after_cache_may_have_expired_is_not_pinged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,35 +262,6 @@ async def test_abandoned_threads_are_dropped(monkeypatch: pytest.MonkeyPatch) ->
     await asyncio.sleep(INTERVAL * 2)
     await asyncio.create_task(register("new"))
     assert list(mw._pending) == ["new"]
-
-
-def test_parallel_sync_tool_calls_start_exactly_one_ping_loop() -> None:
-    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL, max_pings=50)
-    recorder = _Recorder()
-    lock = threading.Lock()
-    ids = tuple(f"t{i}" for i in range(8))
-
-    def model_handler(request: ModelRequest) -> ModelResponse:
-        with lock:
-            return recorder.respond(request, ids)
-
-    barrier = threading.Barrier(len(ids))
-
-    def tool_handler(request: ToolCallRequest) -> ToolMessage:
-        time.sleep(INTERVAL * 2.5)
-        return ToolMessage("done", tool_call_id=request.tool_call["id"])
-
-    def run(tool_call_id: str) -> None:
-        barrier.wait()
-        mw.wrap_tool_call(_tool_request(tool_call_id), tool_handler)
-
-    mw.wrap_model_call(_request(), model_handler)
-    threads = [threading.Thread(target=run, args=(i,)) for i in ids]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert 1 <= len(recorder.pings) <= 3
 
 
 def test_unknown_tool_call_passes_through() -> None:

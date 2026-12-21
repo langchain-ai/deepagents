@@ -7,17 +7,18 @@ the whole conversation at the cache-write price. This middleware re-sends the
 previous model request with `max_tokens=1` before the entry expires: the API
 reads the cached prefix, refreshes its timer, and returns one token, so the
 ping costs one cache read and one output token.
+
+Pings run only in async runs (`ainvoke`, `astream`). Sync runs pass through
+with a one-time warning.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import logging
-import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelResponse
@@ -57,11 +58,9 @@ class _PendingCall:
     request: ModelRequest
     started_at: float
     tool_call_ids: set[str]
-    handler: Callable[[ModelRequest], ModelResponse] | None = None
-    ahandler: Callable[[ModelRequest], Awaitable[ModelResponse]] | None = None
+    handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     active_tools: int = 0
     pings: int = 0
-    stop: threading.Event = field(default_factory=threading.Event)
     task: asyncio.Task[None] | None = None
 
 
@@ -136,6 +135,10 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
     `cache_keepalive` and `nostream` so they never reach a
     `messages` stream. Requests to other providers pass through untouched.
 
+    Pings need an async run (`ainvoke`, `astream`): the ping loop runs as an
+    `asyncio` task beside the tool call. In a sync run (`invoke`, `stream`) the
+    middleware logs a warning once and passes every call through.
+
     !!! warning "Experimental"
 
         This middleware is experimental and may change in a future release.
@@ -169,8 +172,8 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         self.interval = interval
         self.max_pings = max_pings
         self._pending: dict[str, _PendingCall] = {}
-        self._lock = threading.Lock()
         self._warned_thinking = False
+        self._warned_sync = False
 
     def _pingable(self, request: ModelRequest) -> bool:
         """Whether `request` is an Anthropic request whose cache a ping can refresh."""
@@ -193,13 +196,12 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         tool calls running, such as a review nobody resumed or a cancelled run.
         """
         key = _thread_key()
-        with self._lock:
-            for stale in [k for k, c in self._pending.items() if c.active_tools == 0 and self._late(c)]:
-                del self._pending[stale]
-            if call.tool_call_ids:
-                self._pending[key] = call
-            else:
-                self._pending.pop(key, None)
+        for stale in [k for k, c in self._pending.items() if c.active_tools == 0 and self._late(c)]:
+            del self._pending[stale]
+        if call.tool_call_ids:
+            self._pending[key] = call
+        else:
+            self._pending.pop(key, None)
 
     def _claim(self, request: ToolCallRequest) -> tuple[_PendingCall | None, bool]:
         """Count this tool call as running on its model call.
@@ -209,24 +211,22 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         """
         key = _thread_key()
         tool_call_id = request.tool_call.get("id") or ""
-        with self._lock:
-            call = self._pending.get(key)
-            if call is None or tool_call_id not in call.tool_call_ids:
-                return None, False
-            call.tool_call_ids.discard(tool_call_id)
-            if not call.tool_call_ids:
-                del self._pending[key]
-            if call.active_tools == 0 and self._late(call):
-                # The cache entry may already be gone, e.g. after a long human review.
-                return None, False
-            call.active_tools += 1
-            return call, call.active_tools == 1
+        call = self._pending.get(key)
+        if call is None or tool_call_id not in call.tool_call_ids:
+            return None, False
+        call.tool_call_ids.discard(tool_call_id)
+        if not call.tool_call_ids:
+            del self._pending[key]
+        if call.active_tools == 0 and self._late(call):
+            # The cache entry may already be gone, e.g. after a long human review.
+            return None, False
+        call.active_tools += 1
+        return call, call.active_tools == 1
 
     def _release(self, call: _PendingCall) -> bool:
         """Count one tool call as finished; return whether none are left running."""
-        with self._lock:
-            call.active_tools -= 1
-            return call.active_tools == 0
+        call.active_tools -= 1
+        return call.active_tools == 0
 
     def _late(self, call: _PendingCall) -> bool:
         """Whether a ping now would be too late to refresh the cache entry."""
@@ -248,49 +248,39 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
             details.get("cache_creation"),
         )
 
+    def _warn_sync(self) -> None:
+        """Warn once that a sync run gets no pings."""
+        if not self._warned_sync:
+            self._warned_sync = True
+            logger.warning(
+                "AnthropicCacheKeepaliveMiddleware only pings in async runs (ainvoke/astream); "
+                "this run is sync, so the prompt cache is not kept warm."
+            )
+
     def wrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], ModelResponse],
     ) -> ModelCallResult:
-        """Remember an Anthropic request so its tool calls can keep its cache warm."""
-        started_at = time.monotonic()
-        response = handler(request)
-        if self._pingable(request):
-            ids = set(_tool_call_ids(response))
-            self._register(_PendingCall(request=request, started_at=started_at, tool_call_ids=ids, handler=handler))
-        return response
+        """Pass the call through; pings need an async run."""
+        self._warn_sync()
+        return handler(request)
 
     async def awrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelCallResult:
-        """Remember an Anthropic request so its tool calls can keep its cache warm (async version)."""
+        """Remember an Anthropic request so its tool calls can keep its cache warm."""
         started_at = time.monotonic()
         response = await handler(request)
         if self._pingable(request):
             ids = set(_tool_call_ids(response))
-            self._register(_PendingCall(request=request, started_at=started_at, tool_call_ids=ids, ahandler=handler))
+            self._register(_PendingCall(request=request, started_at=started_at, tool_call_ids=ids, handler=handler))
         return response
 
-    def _ping_loop(self, call: _PendingCall) -> None:
-        """Ping until the tool calls finish, `max_pings` is reached, or a ping fails."""
-        while call.pings < self.max_pings and not call.stop.wait(self._next_delay(call)):
-            if self._late(call):
-                return
-            call.started_at = time.monotonic()
-            call.pings += 1
-            try:
-                with _ping_config():
-                    response = call.handler(_ping_request(call.request))  # ty: ignore[call-non-callable]
-            except Exception:  # noqa: BLE001  # A best-effort ping must never fail the running tool call.
-                logger.warning("Prompt-cache keep-alive ping failed; stopping pings.", exc_info=True)
-                return
-            self._log_ping(call, response)
-
-    async def _aping_loop(self, call: _PendingCall) -> None:
-        """Ping until cancelled, `max_pings` is reached, or a ping fails (async version)."""
+    async def _ping_loop(self, call: _PendingCall) -> None:
+        """Ping until cancelled, `max_pings` is reached, or a ping fails."""
         while call.pings < self.max_pings:
             await asyncio.sleep(self._next_delay(call))
             if self._late(call):
@@ -299,7 +289,7 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
             call.pings += 1
             try:
                 with _ping_config():
-                    response = await call.ahandler(_ping_request(call.request))  # ty: ignore[call-non-callable]
+                    response = await call.handler(_ping_request(call.request))
             except Exception:  # noqa: BLE001  # A best-effort ping must never fail the running tool call.
                 logger.warning("Prompt-cache keep-alive ping failed; stopping pings.", exc_info=True)
                 return
@@ -310,31 +300,21 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
-        """Keep the cache warm in a background thread while the tool runs."""
-        call, first = self._claim(request)
-        if call is None or call.handler is None:
-            return handler(request)
-        if first:
-            call.stop = threading.Event()
-            context = contextvars.copy_context()
-            threading.Thread(target=context.run, args=(self._ping_loop, call), daemon=True).start()
-        try:
-            return handler(request)
-        finally:
-            if self._release(call):
-                call.stop.set()
+        """Pass the call through; pings need an async run."""
+        self._warn_sync()
+        return handler(request)
 
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        """Keep the cache warm in a background task while the tool runs (async version)."""
+        """Keep the cache warm in a background task while the tool runs."""
         call, first = self._claim(request)
-        if call is None or call.ahandler is None:
+        if call is None:
             return await handler(request)
         if first:
-            call.task = asyncio.create_task(self._aping_loop(call))
+            call.task = asyncio.create_task(self._ping_loop(call))
         try:
             return await handler(request)
         finally:

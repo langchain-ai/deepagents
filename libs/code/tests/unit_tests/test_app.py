@@ -83,6 +83,7 @@ from deepagents_code.app import (
     _ThreadsResumeTarget,
     _warn_discarded_goal_channels,
 )
+from deepagents_code.client.hosted_agent import HostedAgent
 from deepagents_code.cold_cache import (
     CacheConfidence,
     CacheWriteBucket,
@@ -22857,6 +22858,89 @@ class TestHandleExternalSignal:
 
 class TestExternalEventEnvGating:
     """`_maybe_start_external_event_source` env-var contract."""
+
+
+class _TurnStartedElsewhere:
+    """An event source that reports one turn another client started, when told to."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._sink: Callable[[ExternalEvent], Awaitable[None]] | None = None
+
+    async def start(self, sink: Callable[[ExternalEvent], Awaitable[None]]) -> None:
+        self._sink = sink
+
+    async def serve_forever(self) -> None:
+        await self.started.wait()
+        assert self._sink is not None
+        await self._sink(
+            ExternalEvent(kind="prompt", payload="asked elsewhere", source="test")
+        )
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        self._sink = None
+
+
+class _Hosted(HostedAgent):
+    """A hosted agent that cannot switch models."""
+
+    def __init__(self) -> None:
+        self.elsewhere = _TurnStartedElsewhere()
+
+    @property
+    def label(self) -> str:
+        return "Elsewhere"
+
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        return "Not in this thread." if (value, mode) == ("/model", "command") else None
+
+    def external_events(self) -> _TurnStartedElsewhere:
+        return self.elsewhere
+
+
+def _hosted_app(agent: _Hosted) -> DeepAgentsApp:
+    # The app takes whatever `run_textual_app` hands it, which is typed loosely;
+    # its own annotation names only the graph type.
+    return DeepAgentsApp(agent=cast("Any", agent))
+
+
+class TestHostedAgent:
+    """An agent dcode's own server does not run sets its own limits."""
+
+    async def test_an_input_the_agent_cannot_honor_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        mount_message = AsyncMock()
+        handle_command = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mount_message)
+        monkeypatch.setattr(app, "_handle_command", handle_command)
+
+        await app._process_message("/model", "command")
+        await app._process_message("/help", "command")
+
+        refusal = mount_message.await_args_list[-1].args[0]
+        assert isinstance(refusal, AppMessage)
+        assert str(refusal._content) == "Not in this thread."
+        handle_command.assert_awaited_once_with("/help")
+
+    async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # Busy, so the prompt queues without starting agent work.
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+
+            assert [message.text for message in app._pending_messages] == [
+                "asked elsewhere"
+            ]
 
 
 class TestForceInterruptActiveWork:

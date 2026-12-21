@@ -1,0 +1,45 @@
+"""What the app asks of an agent that dcode's own server does not run."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from deepagents_code.event_bus import EventSource
+
+
+class HostedAgent(ABC):
+    """An agent hosted by a service other than dcode's own server, such as Robin.
+
+    Much of the app assumes dcode's own server: local shell commands, model
+    switching, thread management. A hosted agent has none of that, and the
+    service hosting it has other clients. So it tells the app which inputs it
+    cannot honor, and reports the turns those other clients start.
+    """
+
+    @property
+    @abstractmethod
+    def label(self) -> str:
+        """Name of the service hosting the agent, shown in the status bar."""
+
+    @abstractmethod
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        """Explain why an input cannot be honored.
+
+        Args:
+            value: What was typed.
+            mode: The chat input's mode for it.
+
+        Returns:
+            A sentence to show the person, or `None` when the input is fine.
+        """
+
+    @abstractmethod
+    def external_events(self) -> EventSource:
+        """Offer the turns other clients start to the app.
+
+        Returns:
+            An event source the app drives for as long as it is open. Each turn
+                started elsewhere arrives as a prompt holding what was asked.
+        """

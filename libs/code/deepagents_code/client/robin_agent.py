@@ -1,0 +1,738 @@
+"""Let dcode's own app drive a thread that runs in Robin."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast, override
+from uuid import uuid4
+
+import httpx
+
+from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code.client.hosted_agent import HostedAgent
+from deepagents_code.client.remote_client import (
+    _convert_message_data,
+    _require_thread_id,
+)
+from deepagents_code.client.robin import RobinError, message_text, person_text
+from deepagents_code.event_bus import ExternalEvent
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+
+    from langgraph.types import CheckpointMetadata
+    from langgraph_sdk.schema import StreamMode, StreamPart
+
+    from deepagents_code.client.robin import RobinClient
+
+logger = logging.getLogger(__name__)
+
+_LOCAL_COMMANDS = frozenset(
+    {
+        "/changelog",
+        "/copy",
+        "/docs",
+        "/editor",
+        "/feedback",
+        "/help",
+        "/line-numbers",
+        "/notifications",
+        "/prompts",
+        "/q",
+        "/quit",
+        "/scrollbar",
+        "/theme",
+        "/timestamps",
+        "/version",
+    }
+)
+"""Slash commands that only touch this terminal, so they work in a Robin thread.
+
+Every other command reaches for dcode's own server, a local model, or files on
+this machine, none of which a Robin thread has. Listing what is allowed, not
+what is refused, keeps a command added later refused until someone decides.
+"""
+
+_ACTIVE = ("pending", "running")
+
+_MODES: list[StreamMode] = ["messages-tuple", "updates"]
+"""What a run streams: Robin's words and tool calls. Every client can join these."""
+
+_STARTED_BY = "dcode_client"
+"""Run metadata key that names the dcode session a run was started from."""
+
+_FROM_ITS_START = "-1"
+"""Event ID that makes Robin replay a run's stream from its first event."""
+
+_RECENT = 10
+"""How many of a thread's latest runs are checked for ones started elsewhere."""
+
+_RETRY_FIRST = 1.0
+_RETRY_LONGEST = 30.0
+
+_ASKED_ELSEWHERE = "(Robin was started from outside this terminal)"
+"""Shown as the request of a run that carries no message from a person."""
+
+
+@dataclass(frozen=True)
+class _Elsewhere:
+    """A run another client started in the thread, such as the web app or Slack."""
+
+    thread: str
+    run: str
+    asked: str
+    """What the person asked, as the app shows it for the turn."""
+
+
+class RobinAgent(HostedAgent):
+    """The agent dcode's app talks to, backed by a thread in a Robin deployment.
+
+    Robin serves the LangGraph run protocol but none of dcode's own server
+    routes, and it keeps its own thread state. So this is not a `RemoteAgent`:
+    the app then leaves its server-only features off, and this class answers
+    only what a Robin thread can honor.
+
+    dcode names a new thread before anything is sent; Robin names it when it is
+    created. A new thread is created in Robin with the first message, and the
+    two IDs are paired here.
+
+    A Robin thread is also driven from the web app and Slack. Runs started
+    there reach the app as external prompts (`external_events`), and the turn
+    the app then starts for one joins that run instead of sending anything.
+    """
+
+    def __init__(
+        self, client: RobinClient, *, thread: str | None = None, repo: str | None = None
+    ) -> None:
+        """Pair dcode's app with a Robin deployment.
+
+        Args:
+            client: Signed-in client for the deployment's dashboard API.
+            thread: Existing Robin thread the app resumes under the same ID.
+            repo: GitHub repository, in `owner/repo` form, for new threads.
+        """
+        self._client = client
+        self._repo = repo
+        self._threads: dict[str, str] = {thread: thread} if thread else {}
+        self._followed = thread
+        self._opened = asyncio.Event()
+        if thread:
+            self._opened.set()
+        self._session = uuid4().hex
+        self._accounted: set[str] = set()
+        self._caught_up = False
+        self._accounting = asyncio.Lock()
+        self._elsewhere: deque[_Elsewhere] = deque()
+        self._unannounced: deque[_Elsewhere] = deque()
+        self._follows = False
+
+    def robin_thread(self, thread_id: str | None) -> str | None:
+        """Look up the Robin thread behind one of the app's thread IDs.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The Robin thread ID, or `None` before the first message creates it.
+        """
+        return self._threads.get(thread_id) if thread_id else None
+
+    @property
+    @override
+    def label(self) -> str:
+        """Name shown in the status bar in place of this machine's details."""
+        return "Robin"
+
+    @override
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        """Explain why an input cannot be honored in a Robin thread.
+
+        Args:
+            value: What was typed.
+            mode: The chat input's mode for it.
+
+        Returns:
+            A sentence to show the person, or `None` when the input is fine.
+        """
+        if mode in {"shell", "shell_incognito"}:
+            return (
+                "Shell commands run on this machine, not in Robin's sandbox, "
+                "so they are off in a Robin thread. Ask Robin to run the command."
+            )
+        words = value.strip().lower().split()
+        if mode != "command" or not words or words[0] in _LOCAL_COMMANDS:
+            return None
+        return f"{words[0]} is not available in a Robin thread."
+
+    @override
+    def external_events(self) -> _TurnsElsewhere:
+        """Offer the runs other clients start in the thread to the app.
+
+        Returns:
+            An event source the app drives for as long as it is open. Each run
+                started elsewhere arrives as a prompt holding what was asked.
+        """
+        self._follows = True
+        return _TurnsElsewhere(self)
+
+    async def astream(
+        self,
+        input: dict | Any,  # noqa: A002, ANN401 - matches the agent surface the app calls
+        *,
+        stream_mode: list[str] | None = None,
+        subgraphs: bool = False,
+        config: Mapping[str, Any] | None = None,
+        context: Any | None = None,  # noqa: ANN401 - matches the agent surface the app calls
+    ) -> AsyncIterator[tuple[tuple[str, ...], str, Any]]:
+        """Run a turn in Robin, yielding events in the shape the app renders.
+
+        A turn the app starts for a run begun elsewhere replays that run from
+        its first event and sends nothing: Robin already has the message.
+
+        Args:
+            input: The app's turn input.
+            stream_mode: Stream modes the app asks for. Robin's run streams
+                messages and updates whatever is asked, so any client can join.
+            subgraphs: Whether to stream subagent events.
+            config: Config naming the app's thread in `configurable.thread_id`.
+            context: dcode's run context. It describes this machine (working
+                directory, approval mode), so none of it is sent to Robin.
+
+        Yields:
+            3-tuples of `(namespace, stream_mode, data)`.
+        """
+        del context, stream_mode
+        local = _require_thread_id(config)
+        elsewhere = self._claim(input)
+        if elsewhere is None:
+            events = await self._send(local, input, subgraphs=subgraphs)
+        else:
+            events = self._client.sdk.runs.join_stream(
+                elsewhere.thread,
+                elsewhere.run,
+                stream_mode=_MODES,
+                last_event_id=_FROM_ITS_START,
+            )
+        async for part in events:
+            event = self._event(part, subgraphs=subgraphs)
+            if event is not None:
+                yield event
+
+    async def _send(
+        self,
+        local: str,
+        input: object,  # noqa: A002 - mirrors `astream`
+        *,
+        subgraphs: bool,
+    ) -> AsyncIterator[StreamPart]:
+        """Start a run with what the person typed, creating the thread if needed.
+
+        Args:
+            local: The app's thread ID.
+            input: The app's turn input.
+            subgraphs: Whether to stream subagent events.
+
+        Returns:
+            The run's event stream.
+        """
+        turn = _turn(input)
+        thread = self._threads.get(local)
+        if thread is None:
+            thread = await self._client.create_thread(_title(input), self._repo)
+            self._threads[local] = thread
+            if self._followed is None:
+                self._followed = thread
+                self._opened.set()
+        return self._client.sdk.runs.stream(
+            thread,
+            "agent",
+            input=turn,
+            metadata={_STARTED_BY: self._session},
+            stream_mode=_MODES,
+            stream_subgraphs=subgraphs,
+        )
+
+    def _event(
+        self, part: StreamPart, *, subgraphs: bool
+    ) -> tuple[tuple[str, ...], str, Any] | None:
+        """Turn one of Robin's stream events into what the app renders.
+
+        Args:
+            part: An event of a run's stream.
+            subgraphs: Whether the app asked for subagent events.
+
+        Returns:
+            The event as `(namespace, stream_mode, data)`, or `None` for one
+                the transcript does not show.
+
+        Raises:
+            RobinError: The run failed, or Robin stopped to ask something this
+                client cannot answer.
+        """
+        mode, _, rest = part.event.partition("|")
+        namespace = tuple(rest.split("|")) if rest else ()
+        data: Any = part.data
+        if mode == "metadata" and isinstance(data, dict):
+            # A run this session started is never one to follow.
+            if isinstance(run := data.get("run_id"), str):
+                self._accounted.add(run)
+        elif mode == "error":
+            raise RobinError(_failure(data))
+        elif mode == "messages" and isinstance(data, list | tuple) and data:
+            said = _said(data[0])
+            if said is not None:
+                metadata = data[1] if len(data) > 1 else None
+                return (namespace, mode, (said, metadata or {}))
+        elif mode == "updates" and isinstance(data, dict):
+            if "__interrupt__" in data and not namespace:
+                msg = "Robin is waiting for input. Open the thread in Robin."
+                raise RobinError(msg)
+            if subgraphs or not namespace:
+                return (namespace, mode, data)
+        return None
+
+    def _claim(self, input: object) -> _Elsewhere | None:  # noqa: A002 - mirrors `astream`
+        """Match a turn the app starts to the run started elsewhere it is for.
+
+        The app starts such a turn from the prompt `external_events` handed it,
+        so what was typed is exactly what that run was asked.
+
+        Args:
+            input: The app's turn input.
+
+        Returns:
+            The run to replay, or `None` for a message to send.
+        """
+        typed = _typed(input)
+        for elsewhere in self._elsewhere:
+            if elsewhere.asked == typed:
+                self._elsewhere.remove(elsewhere)
+                return elsewhere
+        return None
+
+    async def _account(self, thread: str) -> None:
+        """Sort the thread's latest runs into ones to replay and ones already seen.
+
+        The first time, what has finished is history the app loads from the
+        thread's state. Only a run still going is replayed, so opening a thread
+        while Robin works shows that work as it happens.
+
+        Args:
+            thread: The Robin thread.
+        """
+        async with self._accounting:
+            runs = await self._client.sdk.runs.list(thread, limit=_RECENT)
+            history = not self._caught_up
+            self._caught_up = True
+            for run in reversed(runs):
+                finished = run.get("status") not in _ACTIVE
+                self._note(thread, run, replay=not (history and finished))
+
+    def _note(self, thread: str, run: Mapping[str, Any], *, replay: bool) -> None:
+        """Queue a run for replay unless it was seen or started from this session.
+
+        Args:
+            thread: The Robin thread the run is in.
+            run: A run as Robin describes it.
+            replay: Whether the run is one to show as a live turn.
+        """
+        run_id = run.get("run_id")
+        if not isinstance(run_id, str) or run_id in self._accounted:
+            return
+        self._accounted.add(run_id)
+        metadata = run.get("metadata")
+        typed_here = isinstance(metadata, dict) and (
+            metadata.get(_STARTED_BY) == self._session
+        )
+        if typed_here or not replay:
+            return
+        elsewhere = _Elsewhere(thread, run_id, _asked(run) or _ASKED_ELSEWHERE)
+        self._elsewhere.append(elsewhere)
+        self._unannounced.append(elsewhere)
+
+    async def _follow(
+        self, announce: Callable[[ExternalEvent], Awaitable[None]]
+    ) -> None:
+        """Hand the app each run another client starts, for as long as it is open.
+
+        Robin's stream of a thread's runs says when one starts. The list of
+        latest runs is read again on every connection, so a run that started
+        while the stream was down is still found.
+
+        Args:
+            announce: Receives a prompt for each run started elsewhere.
+        """
+        await self._opened.wait()
+        thread = self._followed
+        if thread is None:
+            return
+        wait = _RETRY_FIRST
+        while True:
+            try:
+                await self._watch(thread, announce)
+            except httpx.ReadTimeout:
+                # Nothing ran for a while; the stream is simply opened again.
+                wait = _RETRY_FIRST
+            except httpx.HTTPError as exc:
+                logger.warning("Lost the stream of Robin thread %s: %s", thread, exc)
+                wait = min(wait * 2, _RETRY_LONGEST)
+            else:
+                wait = _RETRY_FIRST
+            await asyncio.sleep(wait)
+
+    async def _watch(
+        self, thread: str, announce: Callable[[ExternalEvent], Awaitable[None]]
+    ) -> None:
+        """Catch up on the thread's runs, then announce new ones until the stream ends.
+
+        Args:
+            thread: The Robin thread.
+            announce: Receives a prompt for each run started elsewhere.
+        """
+        await self._account(thread)
+        await self._announce(announce)
+        watched = await self._client.sdk.threads.join_stream(
+            thread, stream_mode="lifecycle"
+        )
+        async for part in watched:
+            await self._started(thread, part)
+            await self._announce(announce)
+
+    async def _started(self, thread: str, part: StreamPart) -> None:
+        """Look up the run a thread event is about, if it is new here.
+
+        Args:
+            thread: The Robin thread.
+            part: An event of the thread's stream.
+        """
+        data: Any = part.data
+        run_id = data.get("run_id") if isinstance(data, dict) else None
+        if not isinstance(run_id, str) or run_id in self._accounted:
+            return
+        run = await self._client.sdk.runs.get(thread, run_id)
+        async with self._accounting:
+            self._note(thread, run, replay=True)
+
+    async def _announce(
+        self, announce: Callable[[ExternalEvent], Awaitable[None]]
+    ) -> None:
+        while self._unannounced:
+            elsewhere = self._unannounced.popleft()
+            await announce(
+                ExternalEvent(kind="prompt", payload=elsewhere.asked, source="robin")
+            )
+
+    async def aget_state(self, config: Mapping[str, Any]) -> Any:  # noqa: ANN401 - `StateSnapshot`, imported lazily
+        """Read a thread's saved state, with only what people said as human turns.
+
+        Robin serves the latest state on `GET state`. It has no route to read
+        the state at a checkpoint, which is what `RemoteGraph.aget_state` asks.
+
+        A run that is about to be replayed as a live turn is left out, so the
+        app does not show it twice.
+
+        Args:
+            config: Config naming the app's thread in `configurable.thread_id`.
+
+        Returns:
+            The thread's state, or `None` for a thread Robin does not have yet.
+        """
+        from langgraph.types import StateSnapshot
+        from langgraph_sdk.errors import NotFoundError
+
+        thread = self._threads.get(_require_thread_id(config))
+        if thread is None:
+            return None
+        try:
+            if self._follows:
+                await self._account(thread)
+            state = await self._client.sdk.threads.get_state(thread)
+        except NotFoundError:
+            return None
+        saved = state.get("values")
+        values = dict(saved) if isinstance(saved, dict) else {}
+        messages = values.get("messages")
+        values["messages"] = _before(
+            self._elsewhere, _transcript(messages if isinstance(messages, list) else [])
+        )
+        return StateSnapshot(
+            values=values,
+            next=tuple(state.get("next") or ()),
+            config={"configurable": {"thread_id": thread}},
+            # The SDK types the metadata it read as a plain dict.
+            metadata=cast("CheckpointMetadata | None", state.get("metadata")),
+            created_at=state.get("created_at"),
+            parent_config=None,
+            tasks=(),
+            interrupts=(),
+        )
+
+    @staticmethod
+    async def aupdate_state(
+        config: Mapping[str, Any],
+        values: dict[str, Any] | None,
+        **kwargs: object,
+    ) -> None:
+        """Accept a state write the app makes for its own bookkeeping, and drop it.
+
+        The app records things such as an interrupted turn in the state of
+        dcode's own server. Robin keeps its thread state itself and serves no
+        route to write it, so there is nothing to record.
+
+        Args:
+            config: Config naming the app's thread.
+            values: The update the app would have written.
+            **kwargs: Options for dcode's own server.
+        """
+        del values, kwargs
+        logger.debug("Dropped a state write for Robin thread %s", _thread_of(config))
+
+    @staticmethod
+    async def aput_store_item(
+        namespace: tuple[str, ...], key: str, value: dict[str, Any]
+    ) -> None:
+        """Accept the approval mode the app saves each turn, and drop it.
+
+        dcode's own server reads it back to decide which tool calls to pause
+        on. Robin decides that itself, but the app will not start a turn until
+        the write succeeds.
+
+        Args:
+            namespace: Store namespace.
+            key: Item key.
+            value: Item value.
+        """
+        del value
+        logger.debug("Dropped store item %s/%s", ".".join(namespace), key)
+
+    async def acancel_active_runs(self, config: Mapping[str, Any]) -> None:
+        """Stop what Robin is doing in a thread.
+
+        Closing the stream does not stop a Robin run, which is built to
+        outlive the tab that started it.
+
+        Args:
+            config: Config naming the app's thread in `configurable.thread_id`.
+        """
+        thread = self._threads.get(_require_thread_id(config))
+        if thread is None:
+            return
+        runs = self._client.sdk.runs
+        for status in _ACTIVE:
+            for run in await runs.list(thread, status=status, limit=10):
+                await runs.cancel(thread, run["run_id"])
+
+
+class _TurnsElsewhere:
+    """The runs other clients start in a Robin thread, as the app's external events."""
+
+    def __init__(self, agent: RobinAgent) -> None:
+        self._agent = agent
+        self._announce: Callable[[ExternalEvent], Awaitable[None]] | None = None
+
+    async def start(self, sink: Callable[[ExternalEvent], Awaitable[None]]) -> None:
+        """Take the callback that hands the app a prompt.
+
+        Args:
+            sink: Receives a prompt for each run started elsewhere.
+        """
+        self._announce = sink
+
+    async def serve_forever(self) -> None:
+        """Follow the thread until the app cancels this."""
+        if self._announce is not None:
+            await self._agent._follow(self._announce)
+
+    async def stop(self) -> None:
+        """Stop handing prompts to the app."""
+        self._announce = None
+
+
+def _thread_of(config: Mapping[str, Any]) -> object:
+    configurable = config.get("configurable")
+    return configurable.get("thread_id") if isinstance(configurable, dict) else None
+
+
+def _said_by_person(input: object) -> list[Any]:  # noqa: A002 - mirrors `astream`
+    """Pick what the person said out of the app's turn input.
+
+    Args:
+        input: The app's turn input.
+
+    Returns:
+        The content of each of the person's messages. The app's own notes to
+            its model, which it sends as system messages, are left out.
+    """
+    messages = input.get("messages") if isinstance(input, dict) else None
+    said: list[Any] = []
+    for message in messages if isinstance(messages, list) else []:
+        if isinstance(message, dict):
+            kind, content = (
+                message.get("role") or message.get("type"),
+                message.get("content"),
+            )
+        else:
+            kind, content = (
+                getattr(message, "type", None),
+                getattr(message, "content", None),
+            )
+        if kind in {"human", "user"} and content:
+            said.append(content)
+    return said
+
+
+def _typed(input: object) -> str:  # noqa: A002 - mirrors `astream`
+    """Read what was typed for a turn, before the app expanded anything in it.
+
+    Args:
+        input: The app's turn input.
+
+    Returns:
+        The text as it was submitted to the app.
+    """
+    messages = input.get("messages") if isinstance(input, dict) else None
+    for message in messages if isinstance(messages, list) else []:
+        extra = message.get("additional_kwargs") if isinstance(message, dict) else None
+        prompt = (
+            extra.get(USER_PROMPT_METADATA_KEY) if isinstance(extra, dict) else None
+        )
+        literal = prompt.get("literal_user_text") if isinstance(prompt, dict) else None
+        if isinstance(literal, str):
+            return literal
+    return "".join(message_text(content) for content in _said_by_person(input))
+
+
+def _asked(run: Mapping[str, Any]) -> str | None:
+    """Read what a person asked a run for.
+
+    Args:
+        run: A run as Robin describes it, with the input it was started with.
+
+    Returns:
+        The person's words, or `None` when the run carries none: one Robin
+            started for an event, or to resume after a question.
+    """
+    kwargs = run.get("kwargs")
+    started_with = kwargs.get("input") if isinstance(kwargs, dict) else None
+    for content in _said_by_person(started_with):
+        if said := person_text(message_text(content)):
+            return said
+    return None
+
+
+def _before(elsewhere: deque[_Elsewhere], messages: list[Any]) -> list[Any]:
+    """Cut a saved transcript where a run that will be replayed began.
+
+    Args:
+        elsewhere: Runs waiting to be replayed as live turns, oldest first.
+        messages: The transcript, with each person's message unwrapped.
+
+    Returns:
+        The messages before the oldest such run's request, or all of them when
+            the state does not hold that request yet.
+    """
+    for run in elsewhere:
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if (
+                isinstance(message, dict)
+                and message.get("type") == "human"
+                and message.get("content") == run.asked
+            ):
+                return messages[:index]
+    return messages
+
+
+def _failure(data: object) -> str:
+    """Describe a run that failed.
+
+    Args:
+        data: The payload of the stream's error event.
+
+    Returns:
+        A sentence to show the person.
+    """
+    detail = (
+        data.get("message") or data.get("error") if isinstance(data, dict) else data
+    )
+    return f"Robin's run failed: {detail}" if detail else "Robin's run failed."
+
+
+def _turn(input: object) -> dict[str, Any]:  # noqa: A002 - mirrors `astream`
+    """Reduce the app's turn input to what a person may send Robin.
+
+    The app adds keys for features of dcode's own graph (goals, pinned skills)
+    and marks its message with bookkeeping for its own server. Robin gets the
+    person's words and nothing else.
+
+    Args:
+        input: The app's turn input.
+
+    Returns:
+        The person's messages as Robin's graph accepts them.
+
+    Raises:
+        RobinError: The input carries no message from the person. A run started
+            with no message makes Robin carry on with whatever it last did.
+    """
+    said = _said_by_person(input)
+    if not said:
+        msg = "There is no message to send to Robin."
+        raise RobinError(msg)
+    return {"messages": [{"type": "human", "content": content} for content in said]}
+
+
+def _title(input: object) -> str:  # noqa: A002 - mirrors `astream`
+    """Read the text Robin titles a new thread from.
+
+    Args:
+        input: The app's turn input.
+
+    Returns:
+        The person's first message as text.
+    """
+    for content in _said_by_person(input):
+        if text := message_text(content).strip():
+            return text
+    return "New thread"
+
+
+def _said(message: Any) -> Any:  # noqa: ANN401 - streamed JSON in, a LangChain message out
+    """Convert a streamed message for the app, keeping only Robin's side.
+
+    Args:
+        message: A streamed message, as a dict or already a message object.
+
+    Returns:
+        The message object, or `None` for one the transcript should not show:
+            Robin streams its own notes to the model as human messages.
+    """
+    if isinstance(message, dict):
+        if message.get("type") == "human":
+            return None
+        return _convert_message_data(message)
+    return None if getattr(message, "type", None) == "human" else message
+
+
+def _transcript(messages: list[Any]) -> list[Any]:
+    """Keep a saved thread's messages, with human turns as the person typed them.
+
+    Args:
+        messages: The messages Robin saved.
+
+    Returns:
+        The messages without Robin's notes to the model, and with each
+            person's message unwrapped from the envelope Robin saves it in.
+    """
+    shown: list[Any] = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("type") == "human":
+            said = person_text(message_text(message.get("content")))
+            if said is not None:
+                shown.append({**message, "content": said})
+        else:
+            shown.append(message)
+    return shown

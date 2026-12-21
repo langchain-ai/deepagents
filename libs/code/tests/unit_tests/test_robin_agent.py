@@ -1,0 +1,388 @@
+"""Exercise how dcode's app drives a Robin thread, without a live deployment."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+import httpx
+import pytest
+
+from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code.client.robin import RobinClient, RobinError
+from deepagents_code.client.robin_agent import RobinAgent
+from deepagents_code.event_bus import ExternalEvent
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+_API = "https://robin.example.com/dashboard/api"
+_THREAD = str(UUID(int=1))
+_RUNS = f"threads/{_THREAD}/runs"
+
+_REPLY: tuple[tuple[str, object], ...] = (
+    ("updates", {"before_model": {"messages": [{"type": "human", "content": "x"}]}}),
+    ("messages", [{"type": "human", "content": "A note Robin wrote itself."}, {}]),
+    ("messages", [{"type": "AIMessageChunk", "content": "On it."}, {"node": "m"}]),
+    ("updates|task:1", {"model": {"messages": []}}),
+    ("end", {"status": "success"}),
+)
+
+
+def _envelope(text: str) -> str:
+    """Wrap text the way Robin saves a message a person sent."""
+    opening = '<input-message sender="user:1" surface="web" kind="human">'
+    return f"{opening}\n{text}\n</input-message>"
+
+
+def _sse(events: tuple[tuple[str, object], ...]) -> httpx.Response:
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ),
+    )
+
+
+def _typed(text: str) -> dict[str, Any]:
+    """Build a turn's input the way dcode's app does."""
+    prompt = {"literal_user_text": text, "referenced_paths": [], "turn_id": "turn"}
+    return {
+        "messages": [
+            {"role": "system", "content": "A note from dcode to its own model."},
+            {
+                "role": "user",
+                "content": text,
+                "additional_kwargs": {USER_PROMPT_METADATA_KEY: prompt},
+            },
+        ],
+        "goal_criteria_request": None,
+    }
+
+
+def _config(thread: str = _THREAD) -> dict[str, Any]:
+    return {"configurable": {"thread_id": thread}}
+
+
+class _Robin:
+    """A Robin deployment with one thread, recording what a client does to it."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.saved: list[dict[str, Any]] = []
+        self.reply = _REPLY
+        self.names_its_run = True
+        self.starting: list[dict[str, Any]] = []
+        self.created: list[dict[str, Any]] = []
+        self.started: list[dict[str, Any]] = []
+        self.joined: list[tuple[str, str | None]] = []
+        self.cancelled: list[str] = []
+
+    def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
+        """Describe a run another client started with `asked`."""
+        said = {"role": "user", "content": _envelope(asked)}
+        return {
+            "run_id": run_id,
+            "status": status,
+            "metadata": {"origin": "dashboard"},
+            "kwargs": {"input": {"messages": [said]}},
+        }
+
+    def _start(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.started.append(body)
+        run_id = f"typed-{len(self.started)}"
+        self.runs[run_id] = {
+            "run_id": run_id,
+            "status": "running",
+            "metadata": body.get("metadata"),
+            "kwargs": {"input": body["input"]},
+        }
+        named = (("metadata", {"run_id": run_id}),) if self.names_its_run else ()
+        return _sse(named + self.reply)
+
+    def _watch(self) -> httpx.Response:
+        """Stream the thread's runs: the ones known, then any that start now."""
+        for run in self.starting:
+            self.runs[run["run_id"]] = run
+        self.starting = []
+        return _sse(tuple(("run_status", {"run_id": run_id}) for run_id in self.runs))
+
+    def _listed(self, request: httpx.Request) -> httpx.Response:
+        status = request.url.params.get("status")
+        latest = reversed(self.runs.values())
+        return httpx.Response(
+            200,
+            json=[run for run in latest if status in {None, run["status"]}],
+        )
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/dashboard/api/")
+        run_id = path.removeprefix(f"{_RUNS}/").split("/")[0]
+        match request.method, path:
+            case "POST", "threads":
+                self.created.append(json.loads(request.content))
+                return httpx.Response(201, json={"thread_id": _THREAD})
+            case "POST", route if route == f"{_RUNS}/stream":
+                return self._start(request)
+            case "GET", route if route == _RUNS:
+                return self._listed(request)
+            case "GET", route if route == f"threads/{_THREAD}/stream":
+                return self._watch()
+            case "GET", route if route == f"threads/{_THREAD}/state":
+                state = {"values": {"messages": self.saved}, "next": []}
+                return httpx.Response(200, json=state)
+            case "GET", route if route == f"{_RUNS}/{run_id}/stream":
+                self.joined.append((run_id, request.headers.get("last-event-id")))
+                return _sse(self.reply)
+            case "POST", route if route == f"{_RUNS}/{run_id}/cancel":
+                self.cancelled.append(run_id)
+                return httpx.Response(204)
+            case "GET", route if route == f"{_RUNS}/{run_id}":
+                return httpx.Response(200, json=self.runs[run_id])
+            case _:
+                pytest.fail(f"Unexpected request: {request.method} {path}")
+
+
+@contextlib.asynccontextmanager
+async def _agent(
+    robin: _Robin, *, thread: str | None = _THREAD, repo: str | None = None
+) -> AsyncIterator[RobinAgent]:
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(robin)
+    ) as http:
+        yield RobinAgent(RobinClient(http), thread=thread, repo=repo)
+
+
+async def _turn(
+    agent: RobinAgent, text: str, thread: str = _THREAD
+) -> list[tuple[tuple[str, ...], str, object]]:
+    """Run a turn and say what the app would render, with messages as their text."""
+    shown: list[tuple[tuple[str, ...], str, object]] = []
+    turn = agent.astream(
+        _typed(text),
+        stream_mode=["messages", "updates", "custom"],
+        subgraphs=True,
+        config=_config(thread),
+        context={"cwd": "/home/me/project"},
+    )
+    async for namespace, mode, data in turn:
+        shown.append((namespace, mode, data[0].content if mode == "messages" else data))
+    return shown
+
+
+@contextlib.asynccontextmanager
+async def _prompts(agent: RobinAgent) -> AsyncIterator[asyncio.Queue[ExternalEvent]]:
+    """Follow the thread the way the app does, collecting the prompts it is handed."""
+    prompts: asyncio.Queue[ExternalEvent] = asyncio.Queue()
+    source = agent.external_events()
+    await source.start(prompts.put)
+    following = asyncio.create_task(source.serve_forever())
+    try:
+        yield prompts
+    finally:
+        following.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await following
+        await source.stop()
+
+
+async def test_a_turn_sends_robin_only_what_the_person_typed() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None, repo="org/repo") as agent:
+        shown = await _turn(agent, "Fix the flaky test", thread="dcode-thread")
+
+        assert agent.robin_thread("dcode-thread") == _THREAD
+
+    assert robin.created == [
+        {
+            "prompt": "Fix the flaky test",
+            "repo": "org/repo",
+            "start": False,
+            "visibility": "private",
+        }
+    ]
+    (run,) = robin.started
+    assert run["input"] == {
+        "messages": [{"type": "human", "content": "Fix the flaky test"}]
+    }
+    assert "context" not in run
+    assert set(run["stream_mode"]) == {"messages-tuple", "updates"}
+    # Robin's own notes to its model are not part of the conversation.
+    assert shown == [
+        ((), "updates", _REPLY[0][1]),
+        ((), "messages", "On it."),
+        (("task:1",), "updates", {"model": {"messages": []}}),
+    ]
+
+
+async def test_a_turn_with_nothing_from_the_person_is_never_sent() -> None:
+    """A run with no message makes Robin carry on with whatever it last did."""
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        only_a_note = {"messages": [{"role": "system", "content": "note"}]}
+        turn = agent.astream(only_a_note, config=_config())
+        with pytest.raises(RobinError, match="no message to send"):
+            await anext(turn)
+
+    assert robin.started == []
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        (("updates", {"__interrupt__": [{"value": "Which branch?"}]}), "waiting for"),
+        (("error", {"error": "Boom", "message": "sandbox died"}), "sandbox died"),
+    ],
+)
+async def test_a_turn_robin_cannot_finish_here_says_why(
+    event: tuple[str, object], message: str
+) -> None:
+    robin = _Robin()
+    robin.reply = (event,)
+    async with _agent(robin) as agent:
+        with pytest.raises(RobinError, match=message):
+            await _turn(agent, "Hello")
+
+
+async def test_history_is_what_people_typed_and_what_robin_did() -> None:
+    robin = _Robin()
+    robin.saved = [
+        {"type": "human", "content": '<dynamic-context kind="run">x</dynamic-context>'},
+        {"type": "human", "content": _envelope("Is 1 &lt; 2?")},
+        {"type": "ai", "content": "Yes."},
+    ]
+    async with _agent(robin) as agent:
+        state = await agent.aget_state(_config())
+
+        assert await agent.aget_state(_config("not-in-robin-yet")) is None
+
+    assert [message["content"] for message in state.values["messages"]] == [
+        "Is 1 < 2?",
+        "Yes.",
+    ]
+
+
+async def test_interrupting_stops_every_run_in_progress() -> None:
+    robin = _Robin()
+    robin.runs = {
+        "done": robin.elsewhere("done", "Earlier", status="success"),
+        "queued": robin.elsewhere("queued", "Next", status="pending"),
+        "going": robin.elsewhere("going", "Now", status="running"),
+    }
+    async with _agent(robin) as agent:
+        await agent.acancel_active_runs(_config())
+
+    assert sorted(robin.cancelled) == ["going", "queued"]
+
+
+@pytest.mark.parametrize(
+    ("value", "mode", "refused"),
+    [
+        ("Fix the test", "normal", False),
+        ("/help", "command", False),
+        ("/THEME dark", "command", False),
+        ("/model", "command", True),
+        ("/threads", "command", True),
+        ("ls", "shell", True),
+        ("ls", "shell_incognito", True),
+        # Text that only looks like a command is a message for Robin.
+        ("/model", "normal", False),
+    ],
+)
+async def test_only_inputs_a_robin_thread_can_honor_are_let_through(
+    value: str, mode: str, *, refused: bool
+) -> None:
+    async with _agent(_Robin()) as agent:
+        assert (agent.unavailable_reason(value, mode) is not None) is refused
+
+
+async def test_a_run_started_elsewhere_arrives_as_a_prompt_and_is_replayed() -> None:
+    robin = _Robin()
+    robin.runs = {"old": robin.elsewhere("old", "Long ago", status="success")}
+    robin.starting = [robin.elsewhere("web", "Asked on the web", status="running")]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        shown = await _turn(agent, prompt.payload)
+
+    # What had finished is history; only the new run is a turn.
+    assert prompt == ExternalEvent(
+        kind="prompt", payload="Asked on the web", source="robin"
+    )
+    assert prompts.empty()
+    # The turn replays that run from its first event. Robin already has the
+    # message, so sending it again would ask twice.
+    assert robin.joined == [("web", "-1")]
+    assert robin.started == []
+    assert ((), "messages", "On it.") in shown
+
+
+@pytest.mark.parametrize("names_its_run", [True, False])
+async def test_a_run_typed_here_does_not_come_back_as_a_prompt(
+    *, names_its_run: bool
+) -> None:
+    robin = _Robin()
+    robin.names_its_run = names_its_run
+    async with _agent(robin) as agent:
+        await _turn(agent, "Typed here")
+        robin.starting = [robin.elsewhere("web", "Then the web", status="running")]
+        async with _prompts(agent) as prompts:
+            prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert prompt.payload == "Then the web"
+    assert prompts.empty()
+
+
+async def test_typing_what_was_asked_elsewhere_still_sends_it_once() -> None:
+    """Only one turn is the replay; the same words typed again are a new message."""
+    robin = _Robin()
+    robin.starting = [robin.elsewhere("web", "Again", status="running")]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        await asyncio.wait_for(prompts.get(), timeout=5)
+        await _turn(agent, "Again")
+        await _turn(agent, "Again")
+
+    assert robin.joined == [("web", "-1")]
+    assert [run["input"]["messages"][0]["content"] for run in robin.started] == [
+        "Again"
+    ]
+
+
+async def test_opening_a_thread_mid_run_shows_that_run_once_as_a_live_turn() -> None:
+    robin = _Robin()
+    robin.runs = {"going": robin.elsewhere("going", "Do the thing", status="running")}
+    robin.saved = [
+        {"type": "human", "content": _envelope("Earlier")},
+        {"type": "ai", "content": "Done."},
+        {"type": "human", "content": _envelope("Do the thing")},
+        {"type": "ai", "content": "Working on it."},
+    ]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        state = await agent.aget_state(_config())
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    # History stops where the run in progress began; the prompt replays it.
+    assert [message["content"] for message in state.values["messages"]] == [
+        "Earlier",
+        "Done.",
+    ]
+    assert prompt.payload == "Do the thing"
+
+
+async def test_a_run_nobody_typed_is_still_shown() -> None:
+    """Robin starts runs itself, for a CI result or to resume after a question."""
+    robin = _Robin()
+    resumed = robin.elsewhere("resumed", "", status="running")
+    resumed["kwargs"] = {"input": None, "command": {"resume": "yes"}}
+    robin.starting = [resumed]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        await _turn(agent, prompt.payload)
+
+    assert "outside this terminal" in prompt.payload
+    assert robin.joined == [("resumed", "-1")]
+    assert robin.started == []

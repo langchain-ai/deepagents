@@ -5,13 +5,18 @@ from __future__ import annotations
 import json
 import stat
 import sys
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
 
+from deepagents_code import app as dcode_app
 from deepagents_code.client import robin, robin_session
 from deepagents_code.client.commands import robin as robin_command
-from deepagents_code.tui.screens.robin_chat import RobinChat
+
+if TYPE_CHECKING:
+    from deepagents_code.client.robin_agent import RobinAgent
 
 _ORIGIN = "https://robin.example.com"
 _API = f"{_ORIGIN}/dashboard/api"
@@ -99,14 +104,15 @@ class _Robin:
             self.sign_ins += 1
             return self.accepts, _WEEK
 
-        async def run_async(chat: RobinChat) -> None:  # noqa: RUF029 - replaces an async method
-            self.chatted_with.append(chat._client._http.cookies.get("osw_session"))
+        async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:  # noqa: RUF029 - replaces an async function
+            self.chatted_with.append(agent._client._http.cookies.get("osw_session"))
+            return SimpleNamespace(thread_id=None)
 
         def offline_client(**kwargs: object) -> httpx.Client:
             return client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(robin_command, "sign_in", sign_in)
-        monkeypatch.setattr(RobinChat, "run_async", run_async)
+        monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
         monkeypatch.setattr(robin_command.httpx, "Client", offline_client)
 
     def _answer(self, request: httpx.Request) -> httpx.Response:

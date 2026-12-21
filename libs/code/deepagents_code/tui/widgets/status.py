@@ -620,6 +620,11 @@ class StatusBar(Vertical):
         color: $background;
     }
 
+    StatusBar .status-auto-approve.hosted {
+        background: $primary;
+        color: $background;
+    }
+
     StatusBar .status-connection {
         width: auto;
         padding: 0 1 0 0;
@@ -703,18 +708,29 @@ class StatusBar(Vertical):
     cost_usd: reactive[float] = reactive(0.0, init=False)
     rubric_label: reactive[str] = reactive("", init=False)
 
-    def __init__(self, cwd: str | Path | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        cwd: str | Path | None = None,
+        *,
+        hosted: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the status bar.
 
         Args:
             cwd: Current working directory to display
+            hosted: Name of the service hosting the agent, when dcode's own
+                server does not run it. The agent then works somewhere else and
+                asks for approvals its own way, so the name is shown in place
+                of this machine's directory, branch and approval mode.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
-        self._hide_cwd = is_env_truthy(HIDE_CWD)
-        self._hide_git_branch = is_env_truthy(HIDE_GIT_BRANCH)
+        self._hosted = hosted
+        self._hide_cwd = bool(hosted) or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = bool(hosted) or is_env_truthy(HIDE_GIT_BRANCH)
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
@@ -785,6 +801,8 @@ class StatusBar(Vertical):
         from deepagents_code.config import runtime_state
 
         self.cwd = self._initial_cwd
+        if self._hosted:
+            self.watch_approval_mode(self.approval_mode)
         if self._hide_cwd:
             self._set_cwd_visible(False)
         if self._hide_git_branch:
@@ -831,6 +849,10 @@ class StatusBar(Vertical):
         except NoMatches:
             return
         indicator.remove_class("manual", "auto", "yolo")
+        if self._hosted:
+            indicator.update(self._hosted)
+            indicator.add_class("hosted")
+            return
         mode = new_value if new_value in {"manual", "auto", "yolo"} else "manual"
         indicator.update("YOLO" if mode == "yolo" else mode)
         indicator.add_class(mode)

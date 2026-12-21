@@ -1,20 +1,23 @@
-"""Exercise the Robin thin client's HTTP contract without a live deployment."""
+"""Exercise Robin sign-in and the dashboard API client without a live deployment."""
+
+from __future__ import annotations
 
 import base64
 import hashlib
 import json
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 import httpx
 import pytest
 
+from deepagents_code import app as dcode_app
 from deepagents_code.client import robin
 from deepagents_code.client.commands import robin as robin_command
-from deepagents_code.tui.screens.robin_chat import RobinChat
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from deepagents_code.client.robin_agent import RobinAgent
 
 _TEST_THREAD = str(UUID(int=1))
 _API = "https://robin.example.com/dashboard/api"
@@ -64,127 +67,22 @@ def test_requires_a_trusted_https_origin(url: str) -> None:
         robin.dashboard_api(url)
 
 
-def _exchange_chat(request: httpx.Request) -> httpx.Response:
-    assert request.headers["cookie"] == "osw_session=robin-test-session"
-    match request.method, request.url.path:
-        case "POST", "/dashboard/api/threads":
-            assert json.loads(request.content) == {
-                "prompt": "Hello",
-                "repo": "org/repo",
-                "start": False,
-                "visibility": "private",
-            }
-            return httpx.Response(201, json={"thread_id": _TEST_THREAD})
-        case "POST", path if (
-            path == f"/dashboard/api/threads/{_TEST_THREAD}/runs/stream"
-        ):
-            body = json.loads(request.content)
-            assert set(body["stream_mode"]) == {"messages-tuple", "updates"}
-            assert "context" not in body
-            assert body["input"] == {
-                "messages": [{"type": "human", "content": "Hello"}]
-            }
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text=(
-                    'event: messages\ndata: [{"type":"ai","content":"Hi "},{}]\n\n'
-                    "event: messages\n"
-                    'data: [{"type":"tool","content":"not visible"},{}]\n\n'
-                    "event: messages\n"
-                    'data: [{"type":"AIMessageChunk","content":'
-                    '[{"type":"text","text":"there!"}]},{}]\n\n'
-                ),
-            )
-        case "GET", "/dashboard/api/desktop/environments":
-            return httpx.Response(200, json={"dashboard_link_base_url": _PAGES})
-        case _:
-            pytest.fail(f"Unexpected request: {request.method} {request.url.path}")
+async def test_a_new_thread_is_private_and_does_not_start_running() -> None:
+    def create(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("POST", "/dashboard/api/threads")
+        assert json.loads(request.content) == {
+            "prompt": "Hello",
+            "repo": "org/repo",
+            "start": False,
+            "visibility": "private",
+        }
+        return httpx.Response(201, json={"thread_id": _TEST_THREAD})
 
-
-async def test_creates_and_streams_a_turn_without_binding_a_local_workspace() -> None:
     async with httpx.AsyncClient(
-        base_url=_API,
-        cookies={"osw_session": "robin-test-session"},
-        transport=httpx.MockTransport(_exchange_chat),
+        base_url=_API, transport=httpx.MockTransport(create)
     ) as http:
         client = robin.RobinClient(http)
-        thread = await client.create_thread("Hello", "org/repo")
-        async with client.reply(thread, "Hello") as stream:
-            assert [activity async for activity in stream] == [
-                robin.Said(None, "Hi "),
-                robin.Said(None, "there!"),
-            ]
-
-
-async def test_resume_reads_robin_state_and_only_shows_chat_messages() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET"
-        assert request.url.path == f"/dashboard/api/threads/{_TEST_THREAD}/state"
-        return httpx.Response(
-            200,
-            json={
-                "values": {
-                    "messages": [
-                        {"type": "human", "content": "Hello"},
-                        {"type": "system", "content": "internal note"},
-                        {"type": "ai", "content": [{"type": "text", "text": "Hi"}]},
-                    ]
-                }
-            },
-        )
-
-    async with httpx.AsyncClient(
-        base_url=_API, transport=httpx.MockTransport(handler)
-    ) as http:
-        assert await robin.RobinClient(http).history(_TEST_THREAD) == [
-            robin.Asked("Hello"),
-            robin.Said(None, "Hi"),
-        ]
-
-
-async def test_interrupt_directs_user_to_robin() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            text=(
-                "event: updates\n"
-                'data: {"__interrupt__":[{"value":"Choose a branch"}]}\n\n'
-            ),
-        )
-
-    async with (
-        httpx.AsyncClient(
-            base_url=_API, transport=httpx.MockTransport(handler)
-        ) as http,
-        robin.RobinClient(http).reply(_TEST_THREAD, "Hello") as stream,
-    ):
-        with pytest.raises(robin.RobinError, match="waiting for input"):
-            await anext(stream)
-
-
-async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
-    async with httpx.AsyncClient(
-        base_url=_API,
-        cookies={"osw_session": "robin-test-session"},
-        transport=httpx.MockTransport(_exchange_chat),
-    ) as http:
-        from textual.widgets import Input, Static
-
-        from deepagents_code.tui.widgets.messages import AssistantMessage
-
-        app = RobinChat(
-            robin.RobinClient(http), "https://robin.example.com", None, "org/repo"
-        )
-        async with app.run_test() as pilot:
-            await pilot.press("H", "e", "l", "l", "o", "enter")
-            await app.workers.wait_for_complete()
-            assert not app.query_one(Input).disabled
-            assert app.query_one(AssistantMessage)._content == "Hi there!"
-            # The thread link opens the deployment's pages, not its API origin.
-            status = str(app.query_one("#status", Static).render())
-            assert status == f"{_PAGES}/agents/{_TEST_THREAD}"
+        assert await client.create_thread("Hello", "org/repo") == _TEST_THREAD
 
 
 def test_command_sends_robins_own_origin_on_sign_in_and_chat(
@@ -197,13 +95,14 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
         origins.append(http.headers.get("origin"))
         return "session", None
 
-    async def run_async(chat: RobinChat) -> None:  # noqa: RUF029 - replaces an async method
-        http = chat._client._http
+    async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:  # noqa: RUF029 - replaces an async function
+        http = agent._client._http
         origins.append(http.headers.get("origin"))
         assert http.cookies.get("osw_session") == "session"
+        return SimpleNamespace(thread_id=None)
 
     monkeypatch.setattr(robin_command, "sign_in", sign_in)
-    monkeypatch.setattr(RobinChat, "run_async", run_async)
+    monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
 
     status = robin_command.run_robin_command(
         "https://robin.example.com/", thread=None, repo=None
@@ -211,39 +110,6 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
 
     assert status == 0
     assert origins == ["https://robin.example.com", "https://robin.example.com"]
-
-
-async def test_reply_tells_the_messages_of_a_turn_that_calls_tools_apart() -> None:
-    """Text before a tool call must not run into the text after it."""
-
-    def stream(request: httpx.Request) -> httpx.Response:
-        del request
-        frames = (
-            {"type": "AIMessageChunk", "id": "m1", "content": "I'll check."},
-            {"type": "tool", "id": "t1", "content": "not visible"},
-            {"type": "AIMessageChunk", "id": "m2", "content": "Found "},
-            {"type": "AIMessageChunk", "id": "m2", "content": "it."},
-        )
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            text="".join(
-                f"event: messages\ndata: {json.dumps([frame, {}])}\n\n"
-                for frame in frames
-            ),
-        )
-
-    async with (
-        httpx.AsyncClient(base_url=_API, transport=httpx.MockTransport(stream)) as http,
-        robin.RobinClient(http).reply(_TEST_THREAD, "Hello") as reply,
-    ):
-        said = [activity async for activity in reply]
-
-    assert said == [
-        robin.Said("m1", "I'll check."),
-        robin.Said("m2", "Found "),
-        robin.Said("m2", "it."),
-    ]
 
 
 _HUMAN = (

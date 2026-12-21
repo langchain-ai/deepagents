@@ -1251,6 +1251,7 @@ if TYPE_CHECKING:
     from deepagents_code._ask_user_types import AskUserWidgetResult, Question
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
+    from deepagents_code.client.hosted_agent import HostedAgent
     from deepagents_code.client.launch.server import ServerProcess
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
@@ -5177,6 +5178,9 @@ class DeepAgentsApp(App):
         self._external_event_source_task: asyncio.Task[None] | None = None
         """Lifecycle task for `_external_event_source`; cleared together."""
 
+        self._agent_event_source_task: asyncio.Task[None] | None = None
+        """Lifecycle task for the event source the agent itself brings, if any."""
+
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
 
@@ -5376,6 +5380,17 @@ class DeepAgentsApp(App):
 
         return self._agent if isinstance(self._agent, RemoteAgent) else None
 
+    def _hosted_agent(self) -> HostedAgent | None:
+        """Return the agent narrowed to `HostedAgent`, or `None`.
+
+        Returns:
+            The agent when a service other than dcode's own server hosts it
+                (a Robin thread), or `None` for every other agent.
+        """
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        return self._agent if isinstance(self._agent, HostedAgent) else None
+
     def get_theme_variable_defaults(self) -> dict[str, str]:
         """Return custom CSS variable defaults for the current theme.
 
@@ -5492,7 +5507,12 @@ class DeepAgentsApp(App):
             )
 
         # Status bar at bottom
-        yield StatusBar(cwd=self._cwd, id="status-bar")
+        hosted = self._hosted_agent()
+        yield StatusBar(
+            cwd=self._cwd,
+            hosted=hosted.label if hosted is not None else None,
+            id="status-bar",
+        )
 
     async def on_mount(self) -> None:
         """Initialize components after mount.
@@ -5726,6 +5746,15 @@ class DeepAgentsApp(App):
 
     def _maybe_start_external_event_source(self) -> None:
         """Start the external event listener when explicitly enabled."""
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # A hosted agent (a Robin thread) can be driven from other clients
+            # too. It reports the turns they start, which then arrive like any
+            # other external prompt.
+            self._agent_event_source_task = asyncio.create_task(
+                self._run_external_event_source(hosted.external_events()),
+            )
+
         from deepagents_code._env_vars import (
             EXTERNAL_EVENT_SOCKET,
             EXTERNAL_EVENT_SOCKET_PATH,
@@ -5766,7 +5795,8 @@ class DeepAgentsApp(App):
             raise
         except (OSError, RuntimeError, ValueError) as exc:
             logger.exception("External event source failed to start")
-            self._external_event_source = None
+            if self._external_event_source is source:
+                self._external_event_source = None
             with suppress(Exception):
                 self.notify(
                     f"External event listener failed: {exc}",
@@ -13107,6 +13137,13 @@ class DeepAgentsApp(App):
             value: The message text to process.
             mode: The input mode that determines message routing.
         """
+        hosted = self._hosted_agent()
+        if hosted is not None and (reason := hosted.unavailable_reason(value, mode)):
+            # A hosted agent (a Robin thread) says which inputs it cannot
+            # honor, before any handler runs.
+            await self._mount_message(UserMessage(value))
+            await self._mount_message(AppMessage(reason))
+            return
         if mode == "shell_incognito":
             await self._handle_shell_command(
                 self._strip_mode_value(value, "!!", "!", mode),
@@ -25279,6 +25316,8 @@ class DeepAgentsApp(App):
         self._agent_status.close()
         if self._external_event_source_task is not None:
             self._external_event_source_task.cancel()
+        if self._agent_event_source_task is not None:
+            self._agent_event_source_task.cancel()
         # Cancellation alone is not enough: the task's `finally` block runs
         # asynchronously, and the event loop is about to be torn down by
         # `super().exit()`. Synchronously close the server and unlink the

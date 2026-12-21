@@ -93,7 +93,22 @@ def _sign_out(http: httpx.Client, api: str) -> str:
 async def _chat(
     api: str, backend: str, session: str, thread: str | None, repo: str | None
 ) -> None:
-    from deepagents_code.tui.screens.robin_chat import RobinChat
+    """Open dcode's app on a Robin thread, then say where the thread lives.
+
+    Args:
+        api: Robin's dashboard API base URL.
+        backend: The deployment origin the person passed.
+        session: A session Robin accepts.
+        thread: Existing thread ID, if resuming.
+        repo: GitHub repository for a new thread.
+
+    Raises:
+        RobinError: The app stopped with an error.
+    """
+    from deepagents_code._invocation import invoked_name
+    from deepagents_code.app import TextualAppError, run_textual_app
+    from deepagents_code.client.robin_agent import RobinAgent
+    from deepagents_code.sessions import generate_thread_id
 
     async with httpx.AsyncClient(
         base_url=api,
@@ -102,7 +117,24 @@ async def _chat(
         timeout=httpx.Timeout(15, read=300),
         follow_redirects=False,
     ) as http:
-        await RobinChat(RobinClient(http), backend, thread, repo).run_async()
+        client = RobinClient(http)
+        agent = RobinAgent(client, thread=thread, repo=repo)
+        try:
+            result = await run_textual_app(
+                agent=agent,
+                thread_id=thread or generate_thread_id(),
+                resume_thread=thread,
+                title="Robin",
+            )
+        except TextualAppError as exc:
+            raise RobinError(str(exc)) from exc
+        started = agent.robin_thread(result.thread_id)
+        if started is not None:
+            pages = await client.pages_url() or backend.rstrip("/")
+            sys.stdout.write(
+                f"Robin thread: {pages}/agents/{started}\n"
+                f"Resume with: {invoked_name()} robin {backend} --thread {started}\n"
+            )
 
 
 def run_robin_command(

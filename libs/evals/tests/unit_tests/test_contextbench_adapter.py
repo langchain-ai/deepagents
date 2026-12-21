@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
 
-from harbor_adapters.contextbench.adapter import generate_task
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from harbor_adapters.contextbench.adapter import generate_task, vendor_dir
 
 
 def test_generate_task_creates_self_contained_harbor_task(tmp_path: Path) -> None:
@@ -111,3 +108,30 @@ def test_generate_task_creates_self_contained_harbor_task(tmp_path: Path) -> Non
         '"api.fireworks.ai", "ollama.com", "api.groq.com", '
         '"integrate.api.nvidia.com", "api.x.ai"]\n'
     )
+
+
+def test_generate_task_corrects_known_wrong_upstream_answer(tmp_path: Path) -> None:
+    """`cb-cloud-78` uses the corrected answer, matching the committed task."""
+    vendor = vendor_dir()
+
+    task_dir = generate_task(
+        source_jsonl=vendor / "filesystem_cloud.jsonl",
+        source_files_dir=vendor / "files",
+        output_dir=tmp_path,
+        task_id="cb-cloud-78",
+        line_index=78,
+    )
+
+    generated = json.loads((task_dir / "tests" / "case.json").read_text())
+    committed = json.loads(
+        (
+            Path(__file__).parents[2]
+            / "datasets"
+            / "context-retrieval-evals"
+            / "cb-cloud-78"
+            / "tests"
+            / "case.json"
+        ).read_text()
+    )
+    assert generated["ground_truth"] == "David Walker"
+    assert generated == committed

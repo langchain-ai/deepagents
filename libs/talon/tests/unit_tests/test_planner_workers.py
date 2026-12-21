@@ -153,7 +153,8 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
             assert system.text.startswith(base)
             assert "Private context" not in system.text
-            suffixes.add(system.text.removeprefix(base).strip())
+            assert isinstance(system, SystemMessage)
+            suffixes.add(system.content_blocks[0]["text"].removeprefix(base).strip())
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
         assert len(suffixes) == 1

@@ -1335,7 +1335,8 @@ def _link(summary: dict[str, object], field: str) -> str:
             parts.scheme == "https"
             and parts.hostname
             # `https://github.com@other.example/` reads as GitHub and is not.
-            and parts.username is None
+            # Any `@` at all: an empty user name is not a missing one.
+            and "@" not in parts.netloc
             and link.isprintable()
             # A browser would tidy a space away; what shows the link would not.
             and not any(character.isspace() for character in link)

@@ -126,7 +126,7 @@ def setup_auth_parser(
 
     login_parser = auth_sub.add_parser(
         "login",
-        help="Sign in to LangSmith through the browser",
+        help="Sign in to LangSmith through the browser (turns on tracing)",
         add_help=False,
     )
     login_parser.add_argument(
@@ -395,7 +395,10 @@ def _signed_in_label(provider: str, status: ProviderAuthStatus) -> str | None:
     session = langsmith_sign_in.get_session()
     if session is None:
         return None
-    return f"signed in: {_host(session.api_url)}"
+    from deepagents_code import _sign_in_tracing
+
+    tracing = "on" if _sign_in_tracing.is_on() else "off"
+    return f"signed in: {_host(session.api_url)} (tracing {tracing})"
 
 
 def _host(url: str) -> str:
@@ -585,6 +588,7 @@ def _run_remove(provider: str) -> int:
     from deepagents_code import auth_store
 
     try:
+        was_sign_in = auth_store.uses_sign_in(provider)
         result = auth_store.delete_stored_key(provider)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
@@ -592,7 +596,15 @@ def _run_remove(provider: str) -> int:
     # Surface chmod warnings on the rewritten store, symmetric with `set`.
     for warning in result.warnings:
         print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
-    if result.removed:
+    if result.removed and was_sign_in:
+        from deepagents_code._invocation import invoked_name
+
+        # Nothing secret was stored, only the choice to trace with the sign-in.
+        print(  # noqa: T201
+            f"Tracing with your {provider} sign-in is off. You are still signed "
+            f"in; `{invoked_name()} auth logout` signs you out."
+        )
+    elif result.removed:
         print(f"Removed stored credential for {provider}.")  # noqa: T201
     else:
         print(f"No stored credential for {provider}.")  # noqa: T201
@@ -612,11 +624,11 @@ def _run_path() -> int:
 
 
 def _run_login(*, base_url: str | None, open_browser: bool) -> int:
-    """Sign in to LangSmith through the browser.
+    """Sign in to LangSmith through the browser and trace with the sign-in.
 
     Returns:
-        Process exit code (`0` on success, `1` when the sign-in did not finish,
-            `130` when interrupted).
+        Process exit code (`0` on success, `1` when the sign-in did not finish
+            or tracing was not set up, `130` when interrupted).
     """
     import asyncio
 
@@ -635,6 +647,42 @@ def _run_login(*, base_url: str | None, open_browser: bool) -> int:
         print("\nSign-in cancelled.", file=sys.stderr)  # noqa: T201
         return 130
     print(f"Signed in to LangSmith ({_host(session.api_url)}).")  # noqa: T201
+    return _trace_with_sign_in()
+
+
+def _trace_with_sign_in() -> int:
+    """Set dcode to trace with the sign-in just made, and say so.
+
+    Signing in here is the same opt-in to tracing as storing a key with
+    `auth set langsmith`. A stored API key is left in place, since the two are
+    alternatives and the key is the one the LangSmith SDK would use.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the choice was not saved).
+    """
+    from deepagents_code import _sign_in_tracing
+    from deepagents_code._invocation import invoked_name
+
+    name = invoked_name()
+    try:
+        warnings = _sign_in_tracing.turn_on()
+    except _sign_in_tracing.StoredApiKeyError:
+        print(  # noqa: T201
+            f"{name} still traces with the stored LangSmith API key. Run "
+            f"`{name} auth remove langsmith`, then `{name} auth login` "
+            "again, to trace with your sign-in instead."
+        )
+        return 0
+    except RuntimeError as exc:
+        print(f"Error: signed in, but tracing was not set up: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
+    print(  # noqa: T201
+        f"Tracing is on: {name} records its sessions to your LangSmith "
+        "workspace. Pause it with DEEPAGENTS_CODE_LANGSMITH_TRACING=false, or "
+        f"turn it off with `{name} auth remove langsmith`."
+    )
     return 0
 
 
@@ -655,4 +703,22 @@ def _run_logout() -> int:
         print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
         return 1
     print("Signed out of LangSmith." if ended else "Not signed in to LangSmith.")  # noqa: T201
+    return _stop_tracing_with_sign_in()
+
+
+def _stop_tracing_with_sign_in() -> int:
+    """Forget the choice to trace with a sign-in that has just ended.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the choice was not removed).
+    """
+    from deepagents_code import _sign_in_tracing
+
+    try:
+        warnings = _sign_in_tracing.turn_off()
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
     return 0

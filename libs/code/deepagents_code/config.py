@@ -2036,6 +2036,9 @@ def _apply_stored_langsmith_tracing(*, replace_project: bool = False) -> None:
     environment keeps the prior behavior (tracing stays off unless a flag is
     set).
 
+    A browser sign-in chosen for tracing in dcode is the other way in; see
+    `_apply_langsmith_sign_in_tracing`.
+
     A stored key is trusted by *presence*, not validity: this never pings
     LangSmith (a network round-trip at startup would fight the package's
     startup-perf budget). So a stored-but-invalid key (typo'd, revoked, or for
@@ -2051,7 +2054,6 @@ def _apply_stored_langsmith_tracing(*, replace_project: bool = False) -> None:
     must never crash the app) or partially applied.
     """
     from deepagents_code import auth_store
-    from deepagents_code._env_vars import classify_env_bool
     from deepagents_code.model_config import LANGSMITH_SERVICE
 
     try:
@@ -2063,6 +2065,9 @@ def _apply_stored_langsmith_tracing(*, replace_project: bool = False) -> None:
         )
         return
     entry = creds.get(LANGSMITH_SERVICE)
+    if entry is not None and entry["type"] == "sign_in":
+        _apply_langsmith_sign_in_tracing()
+        return
     # No-op unless a LangSmith API key was stored via `/auth`. A key supplied
     # only through the environment never lands here, keeping its prior behavior
     # (tracing stays off unless a flag is set).
@@ -2073,18 +2078,8 @@ def _apply_stored_langsmith_tracing(*, replace_project: bool = False) -> None:
 
     # The key was bridged onto LANGSMITH_API_KEY by
     # `apply_stored_service_credentials`. Decide whether to enable tracing.
-    flags = [
-        classify_env_bool(os.environ[var])
-        for var in _TRACING_ENABLE_ENV_VARS
-        if var in os.environ
-    ]
-    if any(flag is False for flag in flags):
-        # Explicit, deliberate opt-out — keep the key but make the opt-out
-        # authoritative over sibling SDK tracing flags.
-        _disable_set_tracing_flags()
+    if not _enable_tracing_unless_opted_out():
         return
-    if not any(flag is True for flag in flags):
-        os.environ["LANGSMITH_TRACING"] = "true"
 
     _apply_stored_langsmith_endpoint(
         entry.get("base_url") or None, replace=replace_project
@@ -2099,6 +2094,51 @@ def _apply_stored_langsmith_tracing(*, replace_project: bool = False) -> None:
         return
     if project and not os.environ.get("LANGSMITH_PROJECT"):
         os.environ["LANGSMITH_PROJECT"] = project
+
+
+def _enable_tracing_unless_opted_out() -> bool:
+    """Turn tracing on by default, honoring an explicit opt-out.
+
+    An explicit falsy tracing flag is a deliberate opt-out: tracing stays off
+    and the opt-out is made authoritative over sibling SDK tracing flags. With
+    no flag set either way, tracing is turned on.
+
+    Returns:
+        Whether tracing is on afterwards.
+    """
+    from deepagents_code._env_vars import classify_env_bool
+
+    flags = [
+        classify_env_bool(os.environ[var])
+        for var in _TRACING_ENABLE_ENV_VARS
+        if var in os.environ
+    ]
+    if any(flag is False for flag in flags):
+        _disable_set_tracing_flags()
+        return False
+    if not any(flag is True for flag in flags):
+        os.environ["LANGSMITH_TRACING"] = "true"
+    return True
+
+
+def _apply_langsmith_sign_in_tracing() -> None:
+    """Enable tracing for a LangSmith browser sign-in chosen in dcode.
+
+    Choosing the sign-in for tracing (in `/auth`, or with `dcode auth login`) is
+    the same deliberate opt-in as storing a key, with the same opt-out. Merely
+    being signed in is not: `langsmith auth login` leaves a session in the same
+    profile for reasons that have nothing to do with tracing dcode, so tracing
+    is never turned on for a session nobody chose here.
+
+    No-op when an API key is set (the LangSmith SDK prefers a key to a profile,
+    so the key's own rules apply) and when the sign-in has since ended.
+    """
+    has_key = any(
+        (os.environ.get(var) or "").strip() for var in _TRACING_API_KEY_ENV_VARS
+    )
+    if has_key or not _has_langsmith_profile_credentials():
+        return
+    _enable_tracing_unless_opted_out()
 
 
 def _stored_langsmith_key_is_suppressed(stored_key: str) -> bool:

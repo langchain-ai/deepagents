@@ -33,7 +33,15 @@ from langchain.agents.middleware.types import (
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.exceptions import ModelInvalidRequestError
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage, add_notification_metadata
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    ToolMessage,
+    add_notification_metadata,
+    get_notification_metadata,
+)
 from langchain_core.messages.content import ContentBlock
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.channels.delta import DeltaChannel
@@ -3569,7 +3577,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             model request (content in state is unchanged).
         2. If the most recent message is an untagged HumanMessage exceeding the
             eviction threshold, its content is written to the backend and the
-            message is tagged in state via `ExtendedModelResponse`.
+            message is tagged in state via `ExtendedModelResponse`. The same
+            applies to the HumanMessage before any trailing notifications.
 
         Args:
             request: The model request being processed.
@@ -3750,67 +3759,83 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
     def _check_eviction_needed(
         self,
         messages: list[AnyMessage],
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, list[int]]:
         """Check whether any message processing is needed.
+
+        A new eviction is considered for the last message and, when that is a
+        notification (see `add_notification_metadata`), for each human message
+        before it up to and including the first one that is not a notification.
+        Harnesses save notifications after the user's prompt (context refreshes,
+        reminders), and the prompt must still be evicted then.
 
         Args:
             messages: The message list to inspect.
 
         Returns:
-            Tuple of `(has_tagged, new_eviction_needed)`.
+            Tuple of `(has_tagged, evict_indices)`, where `evict_indices` are
+                the positions of oversized human messages that are not evicted
+                yet, in list order.
         """
         if not self._human_message_token_limit_before_evict:
-            return False, False
+            return False, []
 
         threshold = NUM_CHARS_PER_TOKEN * self._human_message_token_limit_before_evict
         has_tagged = any(isinstance(msg, HumanMessage) and msg.additional_kwargs.get("lc_evicted_to") for msg in messages)
-        new_eviction_needed = False
-        if messages and isinstance(messages[-1], HumanMessage):
-            last = messages[-1]
-            if not last.additional_kwargs.get("lc_evicted_to") and len(_extract_text_from_message(last)) > threshold:
-                new_eviction_needed = True
-        return has_tagged, new_eviction_needed
+        evict_indices: list[int] = []
+        for index in range(len(messages) - 1, -1, -1):
+            msg = messages[index]
+            if not isinstance(msg, HumanMessage):
+                break
+            if not msg.additional_kwargs.get("lc_evicted_to") and len(_extract_text_from_message(msg)) > threshold:
+                evict_indices.append(index)
+            if get_notification_metadata(msg) is None:
+                break
+        evict_indices.reverse()
+        return has_tagged, evict_indices
 
     @staticmethod
     def _apply_eviction_and_truncate(
         messages: list[AnyMessage],
-        write_result: WriteResult | None,
-        file_path: str | None,
+        evicted: dict[int, str],
     ) -> tuple[list[AnyMessage], Command | None]:
-        """Tag a newly evicted message and truncate all tagged messages.
+        """Tag newly evicted messages and truncate all tagged messages.
 
         When a new eviction fires, emits a `Command` whose messages update
-        contains only the tagged `HumanMessage`. Because `ensure_message_ids`
+        contains only the tagged `HumanMessage`s. Because `ensure_message_ids`
         stamps a stable UUID onto the original write before it is checkpointed,
-        the tagged copy (which reuses that ID) is deduped in-place by the
+        each tagged copy (which reuses that ID) is deduped in-place by the
         `DeltaChannel` reducer — no `REMOVE_ALL_MESSAGES` sentinel is needed.
         Using a sentinel would also clobber the `AIMessage` that the model node
         writes in the same super-step.
 
         Args:
-            messages: The message list (may be modified if write succeeded).
-            write_result: Result of the backend write, or `None` if no new
-                eviction was attempted.
-            file_path: Path the content was written to.
+            messages: The message list.
+            evicted: Path each newly evicted message was written to, keyed by
+                the message's position in `messages`. Empty if no new eviction
+                succeeded.
 
         Returns:
             Tuple of `(processed_messages, state_command)`.
         """
         state_command: Command | None = None
 
-        if write_result is not None and file_path is not None and not write_result.error:
-            last = messages[-1]
-            tagged = last.model_copy(
-                update={
-                    "id": last.id if last.id is not None else str(uuid.uuid4()),
-                    "additional_kwargs": {
-                        **last.additional_kwargs,
-                        "lc_evicted_to": file_path,
-                    },
-                }
-            )
-            state_command = Command(update={"messages": [tagged]})
-            messages = [*messages[:-1], tagged]
+        if evicted:
+            messages = list(messages)
+            tagged_messages: list[AnyMessage] = []
+            for index, file_path in evicted.items():
+                original = messages[index]
+                tagged = original.model_copy(
+                    update={
+                        "id": original.id if original.id is not None else str(uuid.uuid4()),
+                        "additional_kwargs": {
+                            **original.additional_kwargs,
+                            "lc_evicted_to": file_path,
+                        },
+                    }
+                )
+                messages[index] = tagged
+                tagged_messages.append(tagged)
+            state_command = Command(update={"messages": tagged_messages})
 
         processed: list[AnyMessage] = []
         for msg in messages:
@@ -3825,11 +3850,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         self,
         request: ModelRequest[ContextT],
     ) -> tuple[list[AnyMessage], Command | None] | None:
-        """Evict a new oversized `HumanMessage` and truncate all tagged messages.
+        """Evict new oversized `HumanMessage`s and truncate all tagged messages.
 
         Returns `None` if no messages needed processing (fast path). Otherwise
         returns `(processed_messages, command)` where `command` is a state
-        update tagging the newly evicted message, or `None` if only
+        update tagging the newly evicted messages, or `None` if only
         previously-tagged messages were truncated.
 
         Args:
@@ -3839,18 +3864,18 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tuple of `(messages, command)` if any processing occurred, else `None`.
         """
         messages = list(request.messages)
-        has_tagged, new_eviction_needed = self._check_eviction_needed(messages)
-        if not has_tagged and not new_eviction_needed:
+        has_tagged, evict_indices = self._check_eviction_needed(messages)
+        if not has_tagged and not evict_indices:
             return None
 
-        write_result: WriteResult | None = None
-        file_path: str | None = None
-        if new_eviction_needed:
-            backend = self.backend
+        evicted: dict[int, str] = {}
+        for index in evict_indices:
             file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = backend.write(file_path, _extract_text_from_message(messages[-1]))
+            write_result = self.backend.write(file_path, _extract_text_from_message(messages[index]))
+            if not write_result.error:
+                evicted[index] = file_path
 
-        return self._apply_eviction_and_truncate(messages, write_result, file_path)
+        return self._apply_eviction_and_truncate(messages, evicted)
 
     async def _aevict_and_truncate_messages(
         self,
@@ -3865,18 +3890,18 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tuple of `(messages, command)` if any processing occurred, else `None`.
         """
         messages = list(request.messages)
-        has_tagged, new_eviction_needed = self._check_eviction_needed(messages)
-        if not has_tagged and not new_eviction_needed:
+        has_tagged, evict_indices = self._check_eviction_needed(messages)
+        if not has_tagged and not evict_indices:
             return None
 
-        write_result: WriteResult | None = None
-        file_path: str | None = None
-        if new_eviction_needed:
-            backend = self.backend
+        evicted: dict[int, str] = {}
+        for index in evict_indices:
             file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = await backend.awrite(file_path, _extract_text_from_message(messages[-1]))
+            write_result = await self.backend.awrite(file_path, _extract_text_from_message(messages[index]))
+            if not write_result.error:
+                evicted[index] = file_path
 
-        return self._apply_eviction_and_truncate(messages, write_result, file_path)
+        return self._apply_eviction_and_truncate(messages, evicted)
 
     @staticmethod
     def _unwrap_command_messages(update: Mapping[str, Any]) -> tuple[Any, bool]:

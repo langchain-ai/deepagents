@@ -5187,6 +5187,10 @@ class DeepAgentsApp(App):
         self._hosted_thread: HostedThread | None = None
         """What the hosting service last said about the open thread."""
 
+        self._relaunch: tuple[str, ...] | None = None
+        """Arguments to start dcode with once this session ends, when the person
+        asked to move to another one (`/robin`, `/local`)."""
+
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
 
@@ -15530,6 +15534,108 @@ class DeepAgentsApp(App):
             output = await self._open_hosted_thread(hosted, desktop=place == "desktop")
         await self._show_command_output(command, output)
 
+    async def _handle_robin_command(self, command: str) -> None:
+        """Leave this session for a Robin thread.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        if self._hosted_agent() is not None:
+            output = "This is already a Robin thread. /local goes back to this machine."
+            await self._show_command_output(command, output)
+            return
+        # The sign-in is a modal, which cannot be awaited on the message pump.
+        self._schedule_off_message_pump(self._move_to_robin(command), context="robin")
+
+    async def _move_to_robin(self, command: str) -> None:
+        """Check that a Robin thread can open, then end this session for it.
+
+        The app does not change agents in place. It ends, and dcode starts
+        again on the Robin thread in the same terminal. Everything that could
+        stop that (no deployment known, no sign-in, an account Robin does not
+        allow) is settled here first, so a failure is reported in this session
+        instead of ending it.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        from deepagents_code.client import robin_switch
+        from deepagents_code.client.robin import RobinError
+
+        argument = command.strip().partition(" ")[2]
+        self._update_status("Reaching Robin")
+        try:
+            target = await asyncio.to_thread(robin_switch.target, argument, self._cwd)
+            ready = await self._signed_in_to_robin(target.origin)
+        except RobinError as exc:
+            await self._show_command_output(command, f"Robin: {exc}")
+            return
+        except Exception:
+            logger.warning("Could not move to a Robin thread", exc_info=True)
+            output = "Could not open Robin. See the debug console (ctrl+\\)."
+            await self._show_command_output(command, output)
+            return
+        finally:
+            self._update_status("")
+        if not ready:
+            return
+        back = await self._thread_to_return_to()
+        self._relaunch = robin_switch.arguments(target, return_to=back)
+        self.exit()
+
+    async def _signed_in_to_robin(self, origin: str) -> bool:
+        """Make sure a Robin deployment accepts the person, signing in if needed.
+
+        Args:
+            origin: Origin of the Robin deployment.
+
+        Returns:
+            Whether a chat can start. `False` when the person cancelled the
+                sign-in.
+
+        Raises:
+            RobinError: The deployment cannot be reached, or does not accept
+                the person's LangSmith sign-in.
+        """
+        from deepagents_code.client import robin_switch
+        from deepagents_code.client.robin import RobinError
+        from deepagents_code.tui.modals.langsmith_sign_in import LangSmithSignInScreen
+
+        issuer = await asyncio.to_thread(robin_switch.sign_in_needed, origin)
+        if issuer is None:
+            return True
+        if not await self._push_screen_wait(LangSmithSignInScreen(api_url=issuer)):
+            return False
+        if await asyncio.to_thread(robin_switch.sign_in_needed, origin) is not None:
+            msg = "the LangSmith sign-in did not take effect. Try again."
+            raise RobinError(msg)
+        return True
+
+    async def _thread_to_return_to(self) -> str | None:
+        """Return this session's thread when there is something in it to reopen."""
+        from deepagents_code.sessions import thread_exists
+
+        thread_id = self._lc_thread_id
+        try:
+            return thread_id if thread_id and await thread_exists(thread_id) else None
+        except Exception:
+            logger.warning("Could not look up the current thread", exc_info=True)
+            return None
+
+    async def _handle_local_command(self, command: str) -> None:
+        """Leave a hosted thread for a session on this machine.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        hosted = self._hosted_agent()
+        if hosted is None:
+            output = "This session is already on this machine."
+            await self._show_command_output(command, output)
+            return
+        self._relaunch = hosted.leave_arguments
+        self.exit()
+
     async def _open_hosted_thread(
         self, hosted: HostedAgent, *, desktop: bool
     ) -> str | Content:
@@ -19467,6 +19573,10 @@ class DeepAgentsApp(App):
             await self._handle_trace_command(command)
         elif cmd == "/open" or cmd.startswith("/open "):
             await self._handle_open_command(command)
+        elif cmd == "/robin" or cmd.startswith("/robin "):
+            await self._handle_robin_command(command)
+        elif cmd == "/local":
+            await self._handle_local_command(command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":
@@ -35103,6 +35213,10 @@ class AppResult:
     update_available: tuple[bool, str | None] = (False, None)
     """`(is_available, latest_version)` for post-exit update warning."""
 
+    relaunch: tuple[str, ...] | None = None
+    """Arguments to start dcode with next, in this terminal, when the person
+    asked to move to another session. `None` for an ordinary exit."""
+
 
 class TextualAppError(Exception):
     """`run_textual_app` failure that still carries the app's final state.
@@ -35356,4 +35470,5 @@ async def run_textual_app(
         thread_id=app._lc_thread_id,
         session_stats=app._session_stats,
         update_available=app._update_available,
+        relaunch=app._relaunch,
     )

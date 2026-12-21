@@ -5,6 +5,9 @@ its owner, apart from model-provider credentials. Each is filed under the
 dashboard API that issued it and is only ever read back for that same URL, so a
 session is never sent to another deployment.
 
+The file also names the deployment last chatted with, so a later launch does
+not have to be told again. That is an address, not a secret.
+
 A session value must never be logged or put in an error message.
 """
 
@@ -59,28 +62,68 @@ def _live() -> dict[str, dict[str, object]]:
     }
 
 
-def _write(sessions: dict[str, dict[str, object]]) -> None:
+def _recent() -> str | None:
+    """Read the deployment last chatted with; an unreadable file names none.
+
+    Returns:
+        The deployment's origin, or `None`.
+    """
+    try:
+        data = json.loads(path().read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    known = data.get("version") == _VERSION if isinstance(data, dict) else False
+    origin = data.get("recent") if known else None
+    return origin if isinstance(origin, str) and origin else None
+
+
+def _write(sessions: dict[str, dict[str, object]], recent: str | None) -> None:
     """Replace the file in one step, never leaving it readable by others.
 
     Args:
         sessions: Every session to keep.
+        recent: The deployment last chatted with, if any.
     """
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         target.parent.chmod(stat.S_IRWXU)
+    content: dict[str, object] = {"version": _VERSION, "sessions": sessions}
+    if recent:
+        content["recent"] = recent
     # `mkstemp` creates the file readable and writable by its owner only.
     descriptor, name = tempfile.mkstemp(
         dir=target.parent, prefix="robin.", suffix=".tmp"
     )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump({"version": _VERSION, "sessions": sessions}, file)
+            json.dump(content, file)
         Path(name).replace(target)
     except BaseException:
         with contextlib.suppress(OSError):
             Path(name).unlink()
         raise
+
+
+def recent() -> str | None:
+    """Look up the deployment last chatted with.
+
+    Returns:
+        Its origin, or `None` when no chat has started from this machine.
+    """
+    return _recent()
+
+
+def remember_recent(origin: str) -> None:
+    """Keep the deployment a chat just started with, for later launches.
+
+    An `OSError` from writing the file is left to the caller.
+
+    Args:
+        origin: The deployment's origin.
+    """
+    if _recent() != origin:
+        _write(_live(), origin)
 
 
 def remembered(api: str) -> str | None:
@@ -107,7 +150,7 @@ def remember(api: str, session: str, lifetime: float) -> None:
         lifetime: Seconds the deployment says the session lasts.
     """
     entry: dict[str, object] = {"session": session, "expires_at": time() + lifetime}
-    _write({**_live(), api: entry})
+    _write({**_live(), api: entry}, _recent())
 
 
 def forget(api: str) -> None:
@@ -122,4 +165,4 @@ def forget(api: str) -> None:
         return
     sessions = _live()
     sessions.pop(api, None)
-    _write(sessions)
+    _write(sessions, _recent())

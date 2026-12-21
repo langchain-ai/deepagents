@@ -40,11 +40,13 @@ _LOCAL_COMMANDS = frozenset(
         "/feedback",
         "/help",
         "/line-numbers",
+        "/local",
         "/notifications",
         "/open",
         "/prompts",
         "/q",
         "/quit",
+        "/robin",
         "/scrollbar",
         "/theme",
         "/timestamps",
@@ -111,7 +113,12 @@ class RobinAgent(HostedAgent):
     """
 
     def __init__(
-        self, client: RobinClient, *, thread: str | None = None, repo: str | None = None
+        self,
+        client: RobinClient,
+        *,
+        thread: str | None = None,
+        repo: str | None = None,
+        leave_arguments: tuple[str, ...] = (),
     ) -> None:
         """Pair dcode's app with a Robin deployment.
 
@@ -119,9 +126,12 @@ class RobinAgent(HostedAgent):
             client: Signed-in client for the deployment's dashboard API.
             thread: Existing Robin thread the app resumes under the same ID.
             repo: GitHub repository, in `owner/repo` form, for new threads.
+            leave_arguments: dcode arguments that reopen the session the person
+                came from, when they came from one on this machine.
         """
         self._client = client
         self._repo = repo
+        self._leave_arguments = leave_arguments
         self._threads: dict[str, str] = {thread: thread} if thread else {}
         self._followed = thread
         self._opened = asyncio.Event()
@@ -151,6 +161,12 @@ class RobinAgent(HostedAgent):
     def label(self) -> str:
         """Name shown in the status bar in place of this machine's details."""
         return "Robin"
+
+    @property
+    @override
+    def leave_arguments(self) -> tuple[str, ...]:
+        """Arguments for dcode that reopen the session the person came here from."""
+        return self._leave_arguments
 
     @property
     @override

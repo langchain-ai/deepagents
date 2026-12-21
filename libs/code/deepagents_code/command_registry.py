@@ -258,6 +258,19 @@ COMMANDS: tuple[SlashCommand, ...] = (
         aliases=("/resume",),
     ),
     SlashCommand(
+        name="/robin",
+        description="Move this session to a Robin thread in the cloud",
+        bypass_tier=BypassTier.QUEUED,
+        hidden_keywords="cloud remote hosted background agent langsmith",
+        argument_hint="[owner/repo | thread | deployment URL]",
+    ),
+    SlashCommand(
+        name="/local",
+        description="Leave a Robin thread for a session on this machine",
+        bypass_tier=BypassTier.ALWAYS,
+        hidden_keywords="back return robin leave",
+    ),
+    SlashCommand(
         name="/open",
         description="Open this Robin thread in the web or desktop app",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,

@@ -274,7 +274,9 @@ def build_version_text() -> str:
     return text
 
 
-def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
+def _restart_current_process(
+    *, restart_path: Path | None = None, arguments: Sequence[str] | None = None
+) -> NoReturn:
     """Replace the current process with a fresh `deepagents_code` invocation.
 
     Propagates `OSError` from `os.execv` when the process cannot be replaced
@@ -286,6 +288,8 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     Args:
         restart_path: The upgraded console-script shim to execute. When omitted,
             re-executes the current interpreter's `deepagents_code` module.
+        arguments: Command-line arguments for the new process. When omitted, it
+            gets the ones this process was started with.
 
     Raises:
         RuntimeError: If process replacement unexpectedly returns.
@@ -293,23 +297,24 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     from deepagents_code._env_vars import INVOKED_AS
     from deepagents_code._invocation import invoked_name
 
+    passed = sys.argv[1:] if arguments is None else list(arguments)
     if restart_path is None:
         executable = sys.executable
-        argv = [executable, "-m", "deepagents_code", *sys.argv[1:]]
+        argv = [executable, "-m", "deepagents_code", *passed]
     else:
         # The PATH winner can be a shim into another uv tool environment.
         # `perform_upgrade` updates uv's configured shim, not necessarily the
         # interpreter that launched this process, so restart through that shim.
         executable = str(restart_path)
-        argv = [executable, *sys.argv[1:]]
+        argv = [executable, *passed]
     # `-m` discards argv[0], so the launch name would be lost across the exec
     # and post-update resume hints would fall back to `dcode`. Hand it to the
     # next generation explicitly.
     os.environ[INVOKED_AS] = invoked_name()
     # Re-exec the trusted current interpreter or uv-managed shim with the
-    # user's own argv verbatim; the only "input" is the command the user
-    # already ran, so S606's concern (untrusted/unsanitized args to a spawned
-    # executable) does not apply.
+    # user's own argv verbatim, or with arguments dcode built itself to move
+    # between sessions. Nothing goes through a shell, so S606's concern
+    # (untrusted/unsanitized args to a spawned executable) does not apply.
     os.execv(executable, argv)  # noqa: S606
     msg = "os.execv returned unexpectedly"
     raise RuntimeError(msg)
@@ -2358,7 +2363,13 @@ def build_parser() -> argparse.ArgumentParser:
     robin_parser = subparsers.add_parser(
         "robin", help="Chat with Robin in the cloud (experimental)"
     )
-    robin_parser.add_argument("backend", help="Trusted HTTPS Robin deployment URL")
+    robin_parser.add_argument(
+        "backend",
+        nargs="?",
+        help="Trusted HTTPS Robin deployment URL (default: the one last used)",
+    )
+    # Set by `/robin` inside a session, so `/local` can lead back to it.
+    robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)
     robin_target = robin_parser.add_mutually_exclusive_group()
     robin_target.add_argument("--repo", help="GitHub owner/repo for a new thread")
     robin_target.add_argument(
@@ -5743,6 +5754,7 @@ def cli_main() -> None:
                     thread=args.thread,
                     repo=args.repo,
                     sign_out=args.sign_out,
+                    return_to=args.return_to,
                 )
             )
 
@@ -7145,6 +7157,18 @@ def cli_main() -> None:
                         mark_update_notified(latest)
             except Exception:
                 logger.warning("Failed to display exit update banner", exc_info=True)
+
+            if result.relaunch is not None and not return_code:
+                # The person asked to move to another session (`/robin`).
+                # Everything about this one is printed, so start the next in
+                # its place.
+                try:
+                    _restart_current_process(arguments=result.relaunch)
+                except (OSError, RuntimeError) as exc:
+                    console.print(
+                        Text(f"Could not start the next session: {exc}", style="red")
+                    )
+                    sys.exit(1)
 
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.

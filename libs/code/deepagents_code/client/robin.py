@@ -72,7 +72,7 @@ def _https_url(value: object) -> str | None:
     return value.rstrip("/")
 
 
-def langsmith_issuer(http: httpx.Client) -> str | None:
+def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | None:
     """Ask a deployment which LangSmith its people sign in with.
 
     The deployment answers this before any sign-in. One that names a LangSmith
@@ -80,15 +80,26 @@ def langsmith_issuer(http: httpx.Client) -> str | None:
 
     Args:
         http: Client pointed at the trusted Robin dashboard API.
+        reachable: Insist that the deployment answers at all. A sign-in in the
+            terminal finds out soon enough; a caller about to leave what it is
+            doing for this deployment wants to know first.
 
     Returns:
         That LangSmith's API URL, or `None` when the deployment names none and
             people sign in through the deployment itself.
+
+    Raises:
+        RobinError: `reachable` is set and nothing answered.
     """
     try:
         response = http.get("desktop/environments")
-        response.raise_for_status()
-        payload = response.json()
+    except httpx.HTTPError as exc:
+        if reachable:
+            msg = f"Could not reach Robin at {http.base_url.host}."
+            raise RobinError(msg) from exc
+        return None
+    try:
+        payload = response.raise_for_status().json()
     except httpx.HTTPError, ValueError:
         return None
     named = payload.get("langsmith_sign_in") if isinstance(payload, dict) else None

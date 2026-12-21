@@ -8,7 +8,7 @@ Regenerate this file with `make commands-catalog` after changing command names,
 aliases, descriptions, visibility, or hidden-command metadata.
 
 
-## Public (47)
+## Public (49)
 
 | Command | Aliases | Description |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/help` |  | Show help and available commands |
 | `/install` |  | Install an optional integration |
 | `/line-numbers` |  | Show or hide line numbers in file diffs |
+| `/local` |  | Leave a Robin thread for a session on this machine |
 | `/manual` |  | Switch to Manual approval mode |
 | `/mcp` |  | Manage MCP servers and authentication |
 | `/model` |  | Switch models or edit model settings |
@@ -46,6 +47,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/remember` |  | Save useful context to memory or skills |
 | `/rename` |  | Rename this thread with a supplied or generated name |
 | `/restart` |  | Restart the agent server |
+| `/robin` |  | Move this session to a Robin thread in the cloud |
 | `/rubric` | `/criteria` | Set explicit acceptance criteria for rubric grading |
 | `/scrollbar` |  | Show or hide the chat scrollbar |
 | `/skill-creator` |  | Create or refine agent skills |

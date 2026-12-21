@@ -64,6 +64,38 @@ def _host(url: str) -> str:
     return httpx.URL(url).host
 
 
+def find_langsmith_session(issuer: str) -> LangSmithSession | None:
+    """Find the LangSmith sign-in a deployment trusts.
+
+    Args:
+        issuer: API URL of the LangSmith the deployment names.
+
+    Returns:
+        A sign-in with that LangSmith, or `None` when the person has yet to
+            sign in anywhere.
+
+    Raises:
+        RobinError: The person is signed in to a different LangSmith, which a
+            new sign-in would replace.
+    """
+    from deepagents_code._invocation import invoked_name
+    from deepagents_code.integrations import langsmith_sign_in
+
+    session = langsmith_sign_in.find_session(issuer)
+    if session is not None:
+        return session
+    elsewhere = langsmith_sign_in.get_session()
+    if elsewhere is None:
+        return None
+    msg = (
+        f"this Robin signs in with LangSmith at {_host(issuer)}, but you are "
+        f"signed in to {_host(elsewhere.api_url)}. Sign in there under "
+        "another LangSmith profile, then try again: "
+        f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url {issuer}"
+    )
+    raise RobinError(msg)
+
+
 def _langsmith_session(issuer: str) -> LangSmithSession:
     """Find the LangSmith sign-in a deployment trusts, signing in when needed.
 
@@ -74,24 +106,13 @@ def _langsmith_session(issuer: str) -> LangSmithSession:
         A sign-in with that LangSmith.
 
     Raises:
-        RobinError: The person is signed in to a different LangSmith, which a
-            new sign-in would replace, or the sign-in did not finish.
+        RobinError: The sign-in did not finish.
     """
-    from deepagents_code._invocation import invoked_name
     from deepagents_code.integrations import langsmith_sign_in
 
-    session = langsmith_sign_in.find_session(issuer)
+    session = find_langsmith_session(issuer)
     if session is not None:
         return session
-    elsewhere = langsmith_sign_in.get_session()
-    if elsewhere is not None:
-        msg = (
-            f"this Robin signs in with LangSmith at {_host(issuer)}, but you are "
-            f"signed in to {_host(elsewhere.api_url)}. Sign in there under "
-            "another LangSmith profile, then try again: "
-            f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url {issuer}"
-        )
-        raise RobinError(msg)
     sys.stdout.write("Robin uses your LangSmith sign-in.\n")
     try:
         return asyncio.run(langsmith_sign_in.sign_in(api_url=issuer))
@@ -99,12 +120,12 @@ def _langsmith_session(issuer: str) -> LangSmithSession:
         raise RobinError(str(exc)) from exc
 
 
-def _langsmith_auth(http: httpx.Client, issuer: str) -> httpx.Auth:
+def check_langsmith_access(http: httpx.Client, session: LangSmithSession) -> httpx.Auth:
     """Sign in to a deployment with the person's LangSmith sign-in.
 
     Args:
         http: Client pointed at the trusted Robin dashboard API.
-        issuer: API URL of the LangSmith the deployment names.
+        session: The person's sign-in with the LangSmith the deployment names.
 
     Returns:
         What authorizes later requests.
@@ -116,7 +137,6 @@ def _langsmith_auth(http: httpx.Client, issuer: str) -> httpx.Auth:
     from deepagents_code.integrations import langsmith_bearer
     from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
 
-    session = _langsmith_session(issuer)
     auth = SignInAuth(partial(langsmith_bearer.authorization, session))
     try:
         response = http.get("me", auth=auth)
@@ -130,8 +150,8 @@ def _langsmith_auth(http: httpx.Client, issuer: str) -> httpx.Auth:
         raise RobinError(msg)
     if response.status_code == httpx.codes.FORBIDDEN:
         msg = (
-            f"your LangSmith account at {_host(issuer)} is not allowed to use "
-            f"this Robin deployment.{_reason(response)}"
+            f"your LangSmith account at {_host(session.api_url)} is not allowed "
+            f"to use this Robin deployment.{_reason(response)}"
         )
         raise RobinError(msg)
     response.raise_for_status()
@@ -181,7 +201,7 @@ def _credentials(http: httpx.Client, api: str) -> _Credentials:
     issuer = langsmith_issuer(http)
     if issuer is None:
         return _Credentials(session=_session(http, api))
-    auth = _langsmith_auth(http, issuer)
+    auth = check_langsmith_access(http, _langsmith_session(issuer))
     # The LangSmith sign-in replaces a session remembered before it existed.
     with contextlib.suppress(OSError):
         robin_session.forget(api)
@@ -268,21 +288,33 @@ def _nothing_to_sign_out_of(http: httpx.Client) -> str:
     )
 
 
-async def _chat(
-    api: str,
-    backend: str,
-    credentials: _Credentials,
-    thread: str | None,
-    repo: str | None,
-) -> None:
+@dataclass(frozen=True)
+class _Chat:
+    """What a chat opens, and where it leads back to."""
+
+    backend: str
+    """The deployment origin."""
+
+    thread: str | None
+    """Existing thread ID, if resuming."""
+
+    repo: str | None
+    """GitHub repository for a new thread."""
+
+    return_to: str | None
+    """Thread on this machine the person came from, if they came from one."""
+
+
+async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | None:
     """Open dcode's app on a Robin thread, then say where the thread lives.
 
     Args:
-        api: Robin's dashboard API base URL.
-        backend: The deployment origin the person passed.
+        chat: What to open.
         credentials: What authorizes requests to Robin.
-        thread: Existing thread ID, if resuming.
-        repo: GitHub repository for a new thread.
+
+    Returns:
+        Arguments to start dcode with next when the person asked to move to
+            another session, else `None`.
 
     Raises:
         RobinError: The app stopped with an error.
@@ -290,8 +322,10 @@ async def _chat(
     from deepagents_code._invocation import invoked_name
     from deepagents_code.app import TextualAppError, run_textual_app
     from deepagents_code.client.robin_agent import RobinAgent
+    from deepagents_code.client.robin_switch import leave_arguments
     from deepagents_code.sessions import generate_thread_id
 
+    api = dashboard_api(chat.backend)
     async with httpx.AsyncClient(
         base_url=api,
         auth=credentials.auth,
@@ -301,12 +335,17 @@ async def _chat(
         follow_redirects=False,
     ) as http:
         client = RobinClient(http)
-        agent = RobinAgent(client, thread=thread, repo=repo)
+        agent = RobinAgent(
+            client,
+            thread=chat.thread,
+            repo=chat.repo,
+            leave_arguments=leave_arguments(chat.return_to),
+        )
         try:
             result = await run_textual_app(
                 agent=agent,
-                thread_id=thread or generate_thread_id(),
-                resume_thread=thread,
+                thread_id=chat.thread or generate_thread_id(),
+                resume_thread=chat.thread,
                 title="Robin",
             )
         except TextualAppError as exc:
@@ -315,12 +354,74 @@ async def _chat(
         if started is not None:
             sys.stdout.write(
                 f"Robin thread: {await client.thread_url(started)}\n"
-                f"Resume with: {invoked_name()} robin {backend} --thread {started}\n"
+                f"Resume with: {invoked_name()} robin {chat.backend} "
+                f"--thread {started}\n"
             )
+        return result.relaunch
+
+
+def _known_backend(backend: str | None) -> str:
+    """Return the deployment to chat with: the one named, else the last used.
+
+    Raises:
+        RobinError: None was named and none is remembered.
+    """
+    from deepagents_code._invocation import invoked_name
+
+    origin = backend or robin_session.recent()
+    if origin is None:
+        msg = (
+            "pass your Robin deployment's URL once, and it is remembered: "
+            f"{invoked_name()} robin https://<your Robin deployment>"
+        )
+        raise RobinError(msg)
+    return origin.rstrip("/")
+
+
+def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
+    """Sign in to a deployment and run the chat, or sign out of it.
+
+    Returns:
+        Arguments to start dcode with next, when the person asked to move on.
+    """
+    api = dashboard_api(chat.backend)
+    with httpx.Client(
+        base_url=api,
+        headers=_same_origin(api),
+        follow_redirects=False,
+        timeout=15,
+    ) as http:
+        if sign_out:
+            sys.stdout.write(_sign_out(http, api) + "\n")
+            return None
+        credentials = _credentials(http, api)
+    with contextlib.suppress(OSError):
+        robin_session.remember_recent(chat.backend)
+    return asyncio.run(_chat(chat, credentials))
+
+
+def _relaunch(arguments: tuple[str, ...]) -> int:
+    """Start dcode again in this terminal, in place of this process.
+
+    Returns:
+        An exit status, only when the process could not be replaced.
+    """
+    from deepagents_code.main import _restart_current_process
+
+    try:
+        _restart_current_process(arguments=arguments)
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write(f"Could not start the next session: {exc}\n")
+        return 1
 
 
 def run_robin_command(
-    backend: str, *, thread: str | None, repo: str | None, sign_out: bool = False
+    backend: str | None,
+    *,
+    thread: str | None,
+    repo: str | None,
+    sign_out: bool = False,
+    return_to: str | None = None,
 ) -> int:
     """Sign in using LangSmith and launch a Robin chat.
 
@@ -329,28 +430,21 @@ def run_robin_command(
     session of its own, remembered until it expires.
 
     Args:
-        backend: Trusted Robin deployment origin.
+        backend: Trusted Robin deployment origin. `None` uses the one last
+            chatted with.
         thread: Existing thread ID, if resuming.
         repo: GitHub repository, if starting a new thread with a checkout.
         sign_out: End the remembered sign-in instead of starting a chat.
+        return_to: Thread on this machine to reopen when the person asks to go
+            back, when the chat was started from one.
 
     Returns:
         The command exit status.
     """
     try:
-        api = dashboard_api(backend)
         thread = str(UUID(thread)) if thread is not None else None
-        with httpx.Client(
-            base_url=api,
-            headers=_same_origin(api),
-            follow_redirects=False,
-            timeout=15,
-        ) as http:
-            if sign_out:
-                sys.stdout.write(_sign_out(http, api) + "\n")
-                return 0
-            credentials = _credentials(http, api)
-        asyncio.run(_chat(api, backend, credentials, thread, repo))
+        chat = _Chat(_known_backend(backend), thread, repo, return_to)
+        relaunch = _start(chat, sign_out=sign_out)
     except RobinError as exc:
         message = f"Robin: {exc}"
     except httpx.HTTPStatusError as exc:
@@ -363,6 +457,6 @@ def run_robin_command(
     except ValueError, httpx.InvalidURL:
         message = "Invalid Robin deployment URL, thread ID, or sign-in response."
     else:
-        return 0
+        return 0 if relaunch is None else _relaunch(relaunch)
     sys.stderr.write(message + "\n")
     return 1

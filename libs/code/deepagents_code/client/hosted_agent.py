@@ -56,6 +56,15 @@ class HostedAgent(ABC):
         """Bundle identifier of the service's macOS desktop app, if it has one."""
         return None
 
+    @property
+    def leave_arguments(self) -> tuple[str, ...]:
+        """Arguments for dcode that reopen the session the person came here from.
+
+        Used when they ask to go back to this machine. Empty starts a new
+        session, which is right for someone who started in the service.
+        """
+        return ()
+
     @abstractmethod
     async def thread_url(self, thread_id: str) -> str | None:
         """Find the page that shows a thread in the service's own app.

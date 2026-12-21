@@ -20970,7 +20970,7 @@ class DeepAgentsApp(App):
         Prefers a per-session `/model` override; otherwise falls back to the
         startup-resolved model from `runtime_state`. Returns `None` when neither
         yields a usable spec (e.g. credentials not yet configured), so
-        `ResumeStateMiddleware` records nothing rather than a malformed spec.
+        `ConfigurableModelMiddleware` records nothing rather than a malformed spec.
         """
         if self._model_override:
             return self._model_override

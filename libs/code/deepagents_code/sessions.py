@@ -567,6 +567,9 @@ async def list_threads(
 
         # Aggregate every column except `thread_id`. A bare column makes SQLite
         # read one table row per group, which drops the covering-index plan.
+        # Order branch names by checkpoint ID, not alphabetically. The NUL
+        # separator preserves ID ordering even for variable-length IDs. NULL
+        # branches (e.g. tool checkpoints) are ignored by MAX.
         query = f"""
             SELECT thread_id,
                    MAX(json_extract(metadata, '$.agent_name')) as agent_name,
@@ -574,7 +577,8 @@ async def list_threads(
                    MAX(checkpoint_id) as latest_checkpoint_id,
                    MIN(COALESCE(json_extract(metadata, '$.created_at'),
                                 json_extract(metadata, '$.updated_at'))) as created_at,
-                   MAX(json_extract(metadata, '$.git_branch')) as git_branch,
+                   MAX(checkpoint_id || char(0) ||
+                       json_extract(metadata, '$.git_branch')) as branch_record,
                    MAX(json_extract(metadata, '$.cwd')) as cwd
             FROM checkpoints
             {where_sql}
@@ -593,7 +597,7 @@ async def list_threads(
                     updated_at=r[2],
                     latest_checkpoint_id=r[3],
                     created_at=r[4],
-                    git_branch=r[5],
+                    git_branch=r[5].partition("\0")[2] if r[5] is not None else None,
                     cwd=r[6],
                 )
                 for r in rows

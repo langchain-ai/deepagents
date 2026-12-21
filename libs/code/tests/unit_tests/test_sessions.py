@@ -1693,6 +1693,36 @@ class TestListThreadsSortAndBranch:
         conn.close()
         return db_path
 
+    async def test_branch_follows_latest_checkpoint(
+        self, db_with_branches: Path
+    ) -> None:
+        """Switching to a lexically earlier branch updates the displayed branch."""
+        with closing(sqlite3.connect(db_with_branches)) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints (thread_id, checkpoint_id, metadata) "
+                "VALUES (?, ?, ?)",
+                (
+                    "thread_a",
+                    "cp3a",
+                    json.dumps(
+                        {
+                            "agent_name": "bot",
+                            "git_branch": "fix/api",
+                            "updated_at": "2025-07-01T12:00:00+00:00",
+                        }
+                    ),
+                ),
+            )
+            conn.commit()
+
+        with patch.object(sessions, "get_db_path", return_value=db_with_branches):
+            threads = await sessions.list_threads()
+            previous = await sessions.list_threads(branch="main")
+
+        assert threads[0]["thread_id"] == "thread_a"
+        assert threads[0]["git_branch"] == "fix/api"
+        assert previous[0]["git_branch"] == "main"
+
 
 class TestListThreadsCwdFilter:
     """Tests for the `cwd` filter on `list_threads`."""

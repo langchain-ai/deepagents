@@ -918,7 +918,9 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
 
     first, followup, fresh, main, planner = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
-    assert first["system"] == followup["system"] == fresh["system"]
+    assert first["system"] == followup["system"]
+    assert first["system"][:-1] == fresh["system"][:-1]
+    assert first["system"][-2]["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
     assert first["messages"] == followup["messages"][:1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}

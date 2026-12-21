@@ -1289,8 +1289,8 @@ helpers)."""
 def _effective_source_label(config_path: Path) -> str:
     """Return log context for a value that may have come from either layer.
 
-    `_load_effective_config_data` returns the *user* path alongside *merged*
-    data, so "Ignoring X in ~/.deepagents/config.toml" can name a file that does
+    The config loaders return the *user* path alongside *merged* data, so
+    "Ignoring X in ~/.deepagents/config.toml" can name a file that does
     not contain the offending value and send the reader to edit the wrong one.
 
     Returns:
@@ -1352,23 +1352,115 @@ def _load_effective_config_data(
     return dict(data), resolved_path
 
 
+def _load_config_data(config_path: Path | None) -> tuple[dict[str, Any], Path]:
+    """Return the config table a preference loader reads.
+
+    With no `config_path`, the table is managed policy merged over
+    `config.toml` as the shared process generation holds them. That is an
+    in-memory read, and it is the same generation every manifest reader
+    resolves against, so these loaders cannot disagree with them about the
+    file. A hand edit therefore needs `/reload`; the writers in this module
+    refresh the generation themselves.
+
+    An explicit `config_path` is read from disk on each call and excludes
+    managed policy, which is what tests and single-file tooling rely on.
+
+    Args:
+        config_path: File to read from disk instead of the shared generation.
+
+    Returns:
+        Effective data and the user path it belongs to.
+
+    Raises:
+        OSError: If an explicitly requested user TOML is present but unusable.
+    """  # noqa: DOC502 - raised by `_load_effective_config_data`
+    if config_path is not None:
+        return _load_effective_config_data(config_path)
+    return _shared_config_data(), DEFAULT_CONFIG_PATH
+
+
+def _shared_config_data() -> dict[str, Any]:
+    """Return managed policy merged over `config.toml` from the shared generation.
+
+    Serves the tables that have no manifest option to resolve, such as
+    `[effort.by_model]`, and the loaders that apply their own validation to a
+    raw section. Each tier keeps its last usable snapshot, so a file that fails
+    to parse on a reload leaves the values already in force.
+
+    Returns:
+        The merged table. Managed leaves outrank user leaves.
+
+    Raises:
+        RuntimeError: If the shared resolver has no managed or user TOML tier.
+    """
+    from deepagents_code.configuration.resolver import (
+        MANAGED_RANK,
+        USER_RANK,
+        get_config_resolver,
+    )
+    from deepagents_code.configuration.service import ConfigSources
+
+    resolver = get_config_resolver()
+    managed = resolver.toml_snapshot(MANAGED_RANK)
+    user = resolver.toml_snapshot(USER_RANK)
+    if managed is None or user is None:
+        msg = "shared config resolver has no managed or user TOML provider"
+        raise RuntimeError(msg)
+    statuses = resolver.provider_statuses()
+    _warn_unusable_shared_source(statuses[USER_RANK], policy=False)
+    _warn_unusable_shared_source(statuses[MANAGED_RANK], policy=True)
+    return ConfigSources(managed=managed, user=user).merged()[0]
+
+
+def _warn_unusable_shared_source(status: ProviderStatus, *, policy: bool) -> None:
+    """Report a config file the shared generation could not take as written.
+
+    The generation keeps serving the last usable snapshot of that file, or
+    nothing when it never had one, so the values a loader returns can differ
+    from what is on disk without anything else saying so.
+
+    Args:
+        status: Health of the file on disk at the last generation advance.
+        policy: Whether the file is managed policy rather than `config.toml`.
+    """
+    if status.usable:
+        return
+    detail = status.detail or status.health.value
+    if policy:
+        logger.error(
+            "Managed policy from %s is not being applied as written: %s",
+            status.path,
+            detail,
+        )
+        return
+    logger.warning(
+        "Ignoring unusable config file %s (%s); managed policy still applies",
+        status.path,
+        detail,
+    )
+
+
 def _user_config_layer_usable(config_path: Path | None = None) -> bool:
     """Return whether the user TOML layer parsed cleanly.
 
-    `_load_effective_config_data` degrades a default-path read to managed-only
-    data instead of raising, so a caller that caches its result cannot tell a
-    complete read from a degraded one. Callers that cache for the process
-    lifetime have to ask.
+    A default-path read degrades to the last usable snapshot, or to
+    managed-only data, instead of raising. A caller that caches its result
+    cannot tell a complete read from a degraded one, so callers that cache for
+    the process lifetime have to ask.
+
+    Args:
+        config_path: File to check on disk instead of the shared generation.
 
     Returns:
         Whether the user layer is usable.
     """
-    from deepagents_code.configuration.service import get_config_sources
+    if config_path is not None:
+        from deepagents_code.configuration.service import get_config_sources
 
-    is_default = config_path is None
-    resolved_path = DEFAULT_CONFIG_PATH if is_default else config_path
-    sources = get_config_sources(user_path=None if is_default else resolved_path)
-    return sources.user.status.usable
+        return get_config_sources(user_path=config_path).user.status.usable
+    from deepagents_code.configuration.resolver import USER_RANK, get_config_resolver
+
+    return get_config_resolver().provider_statuses()[USER_RANK].usable
 
 
 _ollama_installed_models_cache: dict[str, list[str]] = {}
@@ -4635,7 +4727,9 @@ def load_effort_for_model(
     """Load the selected reasoning effort for a model.
 
     Reads managed config merged over `config.toml`, so a managed `[effort]`
-    still applies when the user file is unusable.
+    still applies when the user file is unusable. With no `config_path` both
+    come from the shared config generation: a hand edit needs `/reload`, while
+    `save_effort_for_model` and `clear_effort_for_model` refresh it themselves.
 
     Args:
         model_spec: Model in `provider:model` format.
@@ -4653,7 +4747,7 @@ def load_effort_for_model(
         logged rather than swallowed silently.
     """
     try:
-        data, config_path = _load_effective_config_data(config_path)
+        data, config_path = _load_config_data(config_path)
         effort_section = data.get("effort")
         if effort_section is None:
             return None  # No preference stored; not a failure.
@@ -6467,14 +6561,15 @@ _thread_config_cache: ThreadConfig | None = None
 
 
 def load_thread_config(config_path: Path | None = None) -> ThreadConfig:
-    """Load all thread-selector settings from one config file read.
+    """Load all thread-selector settings from one config read.
 
-    Returns a cached result when reading the default config path. The
-    prewarm worker calls this at startup so subsequent opens of the
-    `/threads` modal avoid disk I/O entirely.
+    Returns a cached result when reading the default config path. That path
+    reads the shared config generation, so a hand edit to `[threads]` needs
+    `/reload`; the thread preference writers refresh it themselves.
 
     Args:
-        config_path: Path to config file.
+        config_path: Path to config file. Passing a path reads that file from
+            disk and excludes managed policy.
 
     Returns:
         Coalesced thread configuration.
@@ -6493,7 +6588,7 @@ def load_thread_config(config_path: Path | None = None) -> ThreadConfig:
     rename_model = ""
 
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
         threads_section = data.get("threads", {})
         if not isinstance(threads_section, dict):
             threads_section = {}
@@ -6534,12 +6629,12 @@ def load_thread_config(config_path: Path | None = None) -> ThreadConfig:
     result = ThreadConfig(
         columns, relative_time, sort_order, scope, auto_rename, rename_model
     )
-    # The `except` above no longer fires for a bad user file on the default
-    # path: `_load_effective_config_data` logs it and returns managed-only data
-    # instead of raising, so that guard stopped protecting the cache. Without
-    # this check the degraded result was cached for the process lifetime and
-    # survived the user repairing `config.toml`, because nothing on the read
-    # path calls `invalidate_thread_config_cache`.
+    # The `except` above does not fire for a bad user file on the default
+    # path: the shared generation logs it and serves what it still has instead
+    # of raising. Without this check the degraded result would be cached past
+    # the generation advance that picks up the repaired `config.toml`, because
+    # not every writer that advances the generation calls
+    # `invalidate_thread_config_cache`.
     if use_default and _user_config_layer_usable():
         _thread_config_cache = result
     return result
@@ -6561,7 +6656,7 @@ def load_terminal_tab_title(config_path: Path | None = None) -> str:
     from deepagents_code.terminal_title import DEFAULT_TERMINAL_TAB_TITLE
 
     try:
-        data, config_path = _load_effective_config_data(config_path)
+        data, config_path = _load_config_data(config_path)
         terminal = data.get("terminal", {})
         if not isinstance(terminal, dict):
             logger.warning(
@@ -6586,7 +6681,7 @@ def load_terminal_tab_title(config_path: Path | None = None) -> str:
 
 
 def invalidate_thread_config_cache() -> None:
-    """Clear the cached `ThreadConfig` so the next load re-reads disk."""
+    """Clear the cached `ThreadConfig` so the next load rebuilds it."""
     global _thread_config_cache  # noqa: PLW0603  # Module-level cache requires global statement
     _thread_config_cache = None
 
@@ -6606,7 +6701,7 @@ def load_thread_columns(config_path: Path | None = None) -> dict[str, bool]:
     """
     result = dict(THREAD_COLUMN_DEFAULTS)
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
         threads = data.get("threads", {})
         columns = threads.get("columns", {}) if isinstance(threads, dict) else {}
         if isinstance(columns, dict):
@@ -6678,7 +6773,7 @@ def load_thread_relative_time(config_path: Path | None = None) -> bool:
         True if timestamps should display as relative time.
     """
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
         threads = data.get("threads", {})
         value = threads.get("relative_time") if isinstance(threads, dict) else None
         if isinstance(value, bool):
@@ -6742,7 +6837,7 @@ def load_thread_sort_order(config_path: Path | None = None) -> str:
         `"updated_at"` or `"created_at"`.
     """
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
         threads = data.get("threads", {})
         value = threads.get("sort_order") if isinstance(threads, dict) else None
         if value in {"updated_at", "created_at"}:
@@ -6842,7 +6937,7 @@ def load_startup_mode(config_path: Path | None = None) -> str:
         unset, unreadable, or invalid.
     """
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
         startup = data.get("startup")
         if not isinstance(startup, dict):
             return DEFAULT_STARTUP_MODE
@@ -7273,7 +7368,7 @@ def _load_agents_field(field: str, config_path: Path | None = None) -> str | Non
         is missing or the file is unreadable.
     """
     try:
-        data, _ = _load_effective_config_data(config_path)
+        data, _ = _load_config_data(config_path)
     except OSError, tomllib.TOMLDecodeError:
         logger.warning("Could not read agents.%s from config", field, exc_info=True)
         return None

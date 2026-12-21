@@ -343,6 +343,25 @@ async def test_planner_wake_tools_manage_wakes_and_enforce_spacing(tmp_path: Pat
     }
 
 
+def test_one_shot_reuses_only_matching_recurring_coverage(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    tools = PlannerWakeTools(store=store)
+    recurring = tools.schedule_wake(reason="Check CI", schedule="every 1h", goal="pr", name="ci")
+    duplicate = tools.schedule_wake(reason="Recheck", schedule="in 1h", goal=" pr ", name="ci")
+    assert duplicate["id"] == recurring["id"]
+    assert "edit_wake" in duplicate["note"]
+    assert len(store.list_planner_wakes()) == 1
+    with pytest.raises(CronJobError, match="5 minutes"):
+        tools.schedule_wake(reason="Too soon", schedule="in 1m", goal="pr", name="ci")
+
+    for goal, name in [("pr", "review"), ("other", "ci")]:
+        separate = tools.schedule_wake(reason="Check", schedule="in 1h", goal=goal, name=name)
+        assert separate["id"] != recurring["id"]
+    tools.edit_wake(recurring["id"], enabled=False)
+    replacement = tools.schedule_wake(reason="Check", schedule="in 1h", goal="pr", name="ci")
+    assert replacement["id"] != recurring["id"]
+
+
 async def test_empty_wakes_are_visible_in_tool_message(tmp_path: Path) -> None:
     tools = PlannerWakeTools(store=_store(tmp_path)).as_langchain_tools()
     graph = StateGraph(MessagesState).add_node("tools", ToolNode(tools))
@@ -568,6 +587,15 @@ async def test_planner_runner_cancel_during_debounce_discards_without_running() 
         await runner.stop()
 
 
+def _assert_recurring_coverage(text: str, stored: CronJob | None, expected: datetime) -> None:
+    assert "one-shot wake provides no future follow-up" in text
+    assert "recurring wake" in text
+    assert "already covers the Goal" in text
+    assert stored is not None
+    assert stored.next_run_at == expected
+    assert expected.isoformat() in text
+
+
 async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_or_chat_post(
     tmp_path: Path,
 ) -> None:
@@ -610,9 +638,9 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
             name="cve-poll",
             now=now,
         )
-        store.create_planner_wake(
+        recurring = store.create_planner_wake(
             prompt="Check release blockers",
-            schedule=CronSchedule.parse("in 10m"),
+            schedule=CronSchedule.parse("every 10m"),
             goal="release-prep",
             name="release-poll",
             now=now,
@@ -620,9 +648,7 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
 
         # Advance clock past due time and tick once: both wakes fire and coalesce.
         clock[0] = now + timedelta(minutes=11)
-        await scheduler.tick_once()
-        await asyncio.wait_for(agent.planner_done.wait(), timeout=2.0)
-        await asyncio.sleep(0.08)
+        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
 
         # Zero intermediate cron LLM calls and zero direct chat messages.
         assert agent.main_requests == []
@@ -636,6 +662,8 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         assert "Check open CVEs" in text
         assert "[wake | goal: release-prep]" in text
         assert "Check release blockers" in text
+        _assert_recurring_coverage(text, store.get_job(recurring.id), now + timedelta(minutes=20))
+        store.remove_planner_wake(recurring.id)
 
         # Last wake timestamp is recorded and persisted.
         assert host.planner_state.last_wake_at is not None
@@ -649,10 +677,8 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
             until=clock[0] + timedelta(minutes=10),
             now=clock[0],
         )
-        agent.planner_done.clear()
         clock[0] += timedelta(hours=1)
-        await scheduler.tick_once()
-        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
         notice = f"Job {expired.id} missed its deadline. Scheduled work stopped."
         assert delivered_to_channel == [(expired.id, notice)]
         assert "[wake | goal: expired-goal]" in agent.planner_requests[-1].text
@@ -791,11 +817,44 @@ def test_queued_wake_respects_pause_reschedule_and_removal(tmp_path: Path) -> No
     assert not store.acknowledge_planner_wakes([replacement], now=later)
 
 
+@pytest.mark.parametrize("limit", ["repeat", "until"])
+def test_final_recurring_claim_allows_a_new_follow_up(tmp_path: Path, limit: str) -> None:
+    store = _store(tmp_path)
+    now = datetime.now(UTC).replace(microsecond=0)
+    due = now - timedelta(minutes=1)
+    wake = store.create_planner_wake(
+        prompt="Check",
+        schedule=CronSchedule.parse("every 1h"),
+        name="ci",
+        goal="pr",
+        repeat_times=1 if limit == "repeat" else None,
+        until=now + timedelta(minutes=5) if limit == "until" else None,
+        now=due - timedelta(hours=1),
+    )
+    claim = store.advance_next_run(wake.id, now=due)
+    assert claim is not None
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path),
+        agent=_PlannerCapableAgent(),
+        channels=[],
+    )
+    assert "final occurrence" in host._planner_wake_event(claim).text
+    follow_up = PlannerWakeTools(store=store).schedule_wake(
+        reason="Check", schedule="in 1h", goal="pr", name="ci"
+    )
+    assert follow_up["id"] != wake.id
+
+
 def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     store = _store(tmp_path)
     start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
     wake = store.create_planner_wake(
-        prompt="Check goal", schedule=CronSchedule.parse("every 5m"), repeat_times=2, now=start
+        prompt="Check goal",
+        schedule=CronSchedule.parse("every 5m"),
+        repeat_times=2,
+        goal="release",
+        name="checks",
+        now=start,
     )
     due = start + timedelta(minutes=5)
     claim = store.advance_next_run(wake.id, now=due)
@@ -805,6 +864,14 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert retry == claim
     assert claim.repeat == wake.repeat
     completed = due + timedelta(minutes=16)
+    duplicate = reloaded.create_planner_wake(
+        prompt="Recheck",
+        schedule=CronSchedule.parse("in 5m"),
+        goal="release",
+        name="checks",
+        now=completed,
+    )
+    assert duplicate == claim
     assert reloaded.acknowledge_planner_wakes([claim], now=completed)
     assert not reloaded.acknowledge_planner_wakes([claim], now=completed)
     updated = reloaded.get_job(wake.id)

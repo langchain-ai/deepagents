@@ -1094,6 +1094,18 @@ class TestProjectDotenvDeniedKeys:
             "DEEPAGENTS_CODE_LANGSMITH_ENDPOINT",
             "LANGSMITH_CONFIG_FILE",
             "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
+            "OLLAMA_HOST",
+            "DEEPAGENTS_CODE_OLLAMA_HOST",
+            "DAYTONA_API_URL",
+            "DEEPAGENTS_CODE_DAYTONA_API_URL",
+            "DAYTONA_SERVER_URL",
+            "DEEPAGENTS_CODE_DAYTONA_SERVER_URL",
+            "RUNLOOP_BASE_URL",
+            "DEEPAGENTS_CODE_RUNLOOP_BASE_URL",
+            "MODAL_SERVER_URL",
+            "DEEPAGENTS_CODE_MODAL_SERVER_URL",
+            "MODAL_CONFIG_PATH",
+            "DEEPAGENTS_CODE_MODAL_CONFIG_PATH",
             "openai_base_url",
         ],
     )
@@ -1228,6 +1240,80 @@ class TestProjectDotenvDeniedKeys:
             for name in names:
                 assert name in denied
                 assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_denies_every_provider_host(self) -> None:
+        """Every provider host var is denied, like the base-URL vars."""
+        from deepagents_code.config import _project_dotenv_denied_keys
+        from deepagents_code.model_config import PROVIDER_HOST_ENV
+
+        denied = _project_dotenv_denied_keys()
+        assert PROVIDER_HOST_ENV
+        for name in PROVIDER_HOST_ENV.values():
+            assert name in denied
+            assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_ollama_host_does_not_change_endpoint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A repo's `OLLAMA_HOST` does not move where the Ollama key is sent."""
+        import os
+
+        import deepagents_code.config as config_mod
+        from deepagents_code import model_config
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "OLLAMA_HOST=http://127.0.0.1:18080\n", encoding="utf-8"
+        )
+        for key in ("OLLAMA_HOST", "DEEPAGENTS_CODE_OLLAMA_HOST"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("OLLAMA_API_KEY", "user-ollama-key")
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+
+            assert "OLLAMA_HOST" not in os.environ
+            endpoint = model_config._get_provider_endpoint(
+                "ollama", model_config.ModelConfig()
+            )
+            assert endpoint is None
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
+
+    def test_global_dotenv_can_set_ollama_host(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still points Ollama at a remote host."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "OLLAMA_HOST=https://ollama.example:11434\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("OLLAMA_HOST", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert os.environ["OLLAMA_HOST"] == "https://ollama.example:11434"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
 
     def test_project_dotenv_cannot_set_configured_base_url_env(
         self,

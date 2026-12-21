@@ -245,7 +245,10 @@ class HostedSession:
         if not asked:
             return
         name_asked_with = (self._app._thread_name, self._app._thread_name_owner)
+        new = self.agent.service_thread(asked) is None
         thread = await self.agent.describe(asked)
+        if thread is None and new and not turn_ended:
+            self._settle_new_thread(asked)
         if (
             thread is None
             or self._app._status_bar is None
@@ -304,6 +307,21 @@ class HostedSession:
         # Keep serialized content in sync with the rendered content.
         widget._content = named
         widget.update(named)
+
+    def _settle_new_thread(self, asked: str) -> None:
+        """Settle that a thread the service does not have yet has no pull request.
+
+        The service has a thread once the first message reaches it, and cannot
+        be asked about it before. Without this, what the thread had before its
+        first turn would count as unknown, and a pull request that turn opens
+        would go unmentioned.
+
+        Args:
+            asked: The thread the hosting service was asked about.
+        """
+        known = self._pull_request
+        if asked == self._app._lc_thread_id and (known is None or known[0] != asked):
+            self._pull_request = (asked, "")
 
     async def _note_pull_request(
         self, asked: str, thread: HostedThread, *, turn_ended: bool

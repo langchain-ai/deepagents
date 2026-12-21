@@ -40,6 +40,12 @@ _UNKNOWN = (
     "/robin https://<your Robin deployment>, and it is remembered."
 )
 
+_UNKNOWN_FOR_LINK = (
+    "a thread's page does not say which Robin deployment runs it, and dcode "
+    "does not know yours yet. Tell it once with "
+    "/robin https://<your Robin deployment>, then open the link again."
+)
+
 _REPOSITORY = re.compile(r"\w[\w.-]*/\w[\w.-]*")
 """A GitHub repository in `owner/repo` form."""
 
@@ -84,11 +90,14 @@ def target(argument: str, cwd: str | Path) -> Target:
         dashboard_api(word)
         return Target(word.rstrip("/"), repo=_repository(cwd))
     origin = robin_session.recent()
+    thread = _thread(word)
     if origin is None:
-        raise RobinError(_UNKNOWN)
+        # A thread's page is served by the deployment's web app, often on
+        # another host, so a link cannot stand in for the deployment's URL.
+        raise RobinError(_UNKNOWN_FOR_LINK if thread and "/" in word else _UNKNOWN)
     if not word:
         return Target(origin, repo=_repository(cwd))
-    if thread := _thread(word):
+    if thread:
         return Target(origin, thread=thread)
     if _REPOSITORY.fullmatch(word):
         return Target(origin, repo=word)
@@ -207,19 +216,23 @@ def agree(origin: str, issuer: str) -> None:
         raise RobinError(msg) from exc
 
 
-def check_access(origin: str) -> None:
-    """Check that a deployment accepts the person's LangSmith sign-in.
+def check_access(origin: str, thread: str | None = None) -> None:
+    """Check that a deployment accepts the person, and has the thread they want.
 
-    This sends the sign-in, so it refuses a deployment the person has not
-    agreed to share it with. Makes network requests; call it off the event
+    This sends the LangSmith sign-in, so it refuses a deployment the person has
+    not agreed to share it with. Makes network requests; call it off the event
     loop.
 
     Args:
         origin: Origin of the Robin deployment.
+        thread: Existing thread the person asked to open, if any. A thread ID
+            or page link can come from another deployment, and that has to be
+            found out before this session ends.
 
     Raises:
         RobinError: The deployment cannot be reached, has not been agreed to,
-            or does not accept the person's LangSmith sign-in.
+            does not accept the person's LangSmith sign-in, or has no such
+            thread.
     """
     from deepagents_code.client.commands import robin as command
 
@@ -234,7 +247,31 @@ def check_access(origin: str) -> None:
         if session is None:
             msg = "the LangSmith sign-in did not take effect. Try again."
             raise RobinError(msg)
-        command.check_langsmith_access(http, session)
+        auth = command.check_langsmith_access(http, session)
+        if thread is not None:
+            _check_thread(http.get(f"threads/{thread}", auth=auth), origin, thread)
+
+
+def _check_thread(response: httpx.Response, origin: str, thread: str) -> None:
+    """Turn a deployment's answer about a thread into something to tell the person.
+
+    Raises:
+        RobinError: The deployment does not have the thread, or will not show it.
+    """
+    if response.is_success:
+        return
+    host = shown_host(origin)
+    if response.status_code == httpx.codes.NOT_FOUND:
+        msg = (
+            f"Robin at {host} has no thread {thread}. If it belongs to another "
+            "deployment, name that one first: /robin https://<that deployment>"
+        )
+    elif response.status_code == httpx.codes.FORBIDDEN:
+        msg = f"Robin at {host} does not let you open thread {thread}."
+    else:
+        status = response.status_code
+        msg = f"Robin at {host} could not look up the thread (HTTP {status})."
+    raise RobinError(msg)
 
 
 def arguments(target: Target, *, return_to: str | None) -> tuple[str, ...]:

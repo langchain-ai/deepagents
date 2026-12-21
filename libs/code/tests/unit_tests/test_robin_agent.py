@@ -707,6 +707,27 @@ async def test_esc_before_robin_answers_still_stops_what_the_message_started(
     assert robin.cancelled == ["typed-1"]
 
 
+@pytest.mark.parametrize("answered_with", ["a page", "another shape"])
+async def test_a_stop_whose_answer_cannot_be_read_is_said(answered_with: str) -> None:
+    """The turn already shows as interrupted, so silence would say Robin stopped."""
+
+    class _AnswersOddly(_Robin):
+        def _listed(self, request: httpx.Request) -> httpx.Response:  # noqa: ARG002 - answers the same whatever is asked
+            if answered_with == "a page":
+                return httpx.Response(200, text="<html>Sign in to continue</html>")
+            return httpx.Response(200, json={"detail": "not a list of runs"})
+
+    robin = _AnswersOddly()
+    async with _agent(robin) as agent:
+        turn = await _started(agent)
+        agent.stop_asked()
+        await turn.aclose()
+        with pytest.raises(RobinError, match="Robin's answer could not be read"):
+            await agent.acancel_active_runs(_config())
+
+    assert robin.cancelled == []
+
+
 async def test_esc_pressed_again_while_the_first_is_seen_to_still_stops_robin() -> None:
     """The turn has ended by the second press, and the app is still clearing up."""
     robin = _Robin()

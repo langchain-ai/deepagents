@@ -128,6 +128,12 @@ _SIGNED_OUT = 401
 _REFUSED = 403
 """The status Robin answers with when it knows who is asking and says no."""
 
+_UNREADABLE = (ValueError, TypeError, KeyError)
+"""What reading an answer fails with when it is not what Robin was asked for.
+
+A proxy's sign-in page in place of JSON, say, or JSON in another shape.
+"""
+
 _GONE = 404
 """The status Robin answers with for a thread it does not have."""
 
@@ -752,7 +758,7 @@ class RobinAgent(HostedAgent):
                         metadata.get(_STARTED_BY) == self._session
                     ):
                         await runs.cancel(thread, found["run_id"])
-        except (httpx.HTTPError, TimeoutError) as exc:
+        except (httpx.HTTPError, TimeoutError, *_UNREADABLE) as exc:
             # Robin never answered, or the run ended before it could be stopped.
             logger.warning(
                 "Could not stop what a message taken back started in %s: %s: %s",
@@ -1148,7 +1154,7 @@ class RobinAgent(HostedAgent):
             self._late_stops.add(late)
             late.add_done_callback(self._late_stops.discard)
         runs = self._client.sdk.runs
-        failed: httpx.HTTPError | None = None
+        failed: Exception | None = None
         try:
             for status in _ACTIVE:
                 for run in await runs.list(thread, status=status, limit=10):
@@ -1159,7 +1165,9 @@ class RobinAgent(HostedAgent):
                         # and the others are still to be stopped.
                         if exc.response.status_code not in _ALREADY_ENDED:
                             failed = failed or exc
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, *_UNREADABLE) as exc:
+            # The turn has ended on screen either way, so a list of runs that
+            # cannot be read has to be said as loudly as one never received.
             failed = failed or exc
         if failed is not None:
             raise RobinError(_not_stopped(failed)) from failed
@@ -1616,7 +1624,7 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None, new: bool = False) -> s
     )
 
 
-def _not_stopped(exc: httpx.HTTPError) -> str:
+def _not_stopped(exc: Exception) -> str:
     """Say that a request to stop Robin did not get through.
 
     Args:
@@ -1629,6 +1637,11 @@ def _not_stopped(exc: httpx.HTTPError) -> str:
         "Robin may still be working in this thread: /open web shows it, and "
         "it can be stopped there."
     )
+    if not isinstance(exc, httpx.HTTPError):
+        return (
+            "Robin's answer could not be read, so it may not have been told "
+            f"to stop. {still}"
+        )
     cause: BaseException | None = exc
     while cause is not None:
         if isinstance(cause, SignInLostError):

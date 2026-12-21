@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -109,7 +109,7 @@ def _list_directory(directory: str) -> list[os.DirEntry[str]]:
         with os.scandir(directory) as entries:
             return list(entries)
     except OSError as exc:
-        logger.debug("Skipping unreadable directory during glob: %s (%s)", directory, type(exc).__name__)
+        logger.debug("Skipping unreadable directory during walk: %s (%s)", directory, type(exc).__name__)
         return []
 
 
@@ -1258,7 +1258,9 @@ class FilesystemBackend(BackendProtocol):
         """Fallback search using Python when ripgrep is unavailable.
 
         Recursively searches files, respecting `max_file_size_bytes` limit
-        and a wall-clock timeout.
+        and a wall-clock timeout. The tree is walked the same way `glob` walks
+        it: symlinked directories are not followed, and a directory that cannot
+        be listed is skipped.
 
         Args:
             pattern: Literal string to search for (substring match, not regex).
@@ -1278,7 +1280,7 @@ class FilesystemBackend(BackendProtocol):
                 reached, leaving `results` valid but incomplete. `error` is
                 `None` on a clean walk, otherwise a human-readable message when
                 at least one file could not be opened or fully read, or the walk
-                aborted early (e.g., a directory entry was removed mid-walk).
+                aborted early.
         """
         deadline = time.monotonic() + timeout
         glob_matcher = compile_grep_include_glob(include_glob) if include_glob else None
@@ -1306,8 +1308,7 @@ class FilesystemBackend(BackendProtocol):
             # real filename/path, so for those surface only `strerror` (the
             # path-free reason). `UnicodeDecodeError` exposes `.reason`. In
             # virtual mode, generic exception text can still contain the real
-            # root path (for example from `Path.rglob`), so keep it out of
-            # agent-visible errors.
+            # root path, so keep it out of agent-visible errors.
             if isinstance(exc, OSError):
                 detail = exc.strerror
             else:
@@ -1318,20 +1319,27 @@ class FilesystemBackend(BackendProtocol):
 
         try:
             needle = pattern.casefold() if ignore_case else pattern
-            files = root.rglob("*") if base_full == root else (base_full,)
-            for fp in files:
+            entries: Iterable[tuple[str, str, bool]]
+            if base_full == root:
+                # Same walk as `glob`. Dot-directories are skipped only when the
+                # include glob provably cannot match inside one, so the set of
+                # files searched does not change.
+                skip_hidden_dirs = bool(include_glob and not _glob_can_match_in_hidden_dir(include_glob))
+                entries = _walk_tree(root, skip_hidden_dirs=skip_hidden_dirs)
+            else:
+                entries = [(base_full.name, str(base_full), False)]
+            for rel_path, entry_path, is_dir in entries:
                 if time.monotonic() > deadline:
                     _log_timeout()
                     return results, True, None
+                if is_dir or (glob_matcher is not None and not glob_matcher(rel_path)):
+                    continue
+                fp = Path(entry_path)
                 try:
                     if not fp.is_file():
                         continue
                 except (PermissionError, OSError, RuntimeError):
                     continue
-                if glob_matcher is not None:
-                    rel_path = fp.relative_to(root).as_posix()
-                    if not glob_matcher(rel_path):
-                        continue
                 try:
                     if fp.stat().st_size > self.max_file_size_bytes:
                         continue
@@ -1390,14 +1398,13 @@ class FilesystemBackend(BackendProtocol):
                     logger.debug("Could not fully read %s in grep fallback", fp, exc_info=True)
                     continue
         except (OSError, RuntimeError) as e:
-            # `rglob` raised mid-iteration. `OSError` covers the common case
-            # where a directory entry is unlinked or renamed during the walk
-            # (the original `FileNotFoundError` report). `RuntimeError` covers
-            # symlink-loop detection on older Python versions. Return the
-            # matches already accumulated and surface the abort so callers
-            # don't treat the result as complete.
+            # The walk raised mid-iteration. `_walk_tree` skips a directory it
+            # cannot list (unreadable, or removed during the walk), so this is
+            # a safety net for anything else. Return the matches already
+            # accumulated and surface the abort so callers don't treat the
+            # result as complete.
             # `_display_path`/`_safe_detail` keep the real `root_dir` out of the
-            # agent-visible error (the raw `rglob` exception can embed it too).
+            # agent-visible error (the raw exception can embed it too).
             msg = f"Grep of '{self._display_path(base_full)}' aborted after {len(results)} matching file(s): {_safe_detail(e)}"
             logger.warning("%s", msg, exc_info=True)
             return results, False, msg

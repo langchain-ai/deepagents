@@ -23136,6 +23136,48 @@ class TestHostedAgent:
             assert agent.renamed == [("t1", "Flaky test, fixed")]
             assert app._thread_name == "Flaky test, fixed"
 
+    @pytest.mark.parametrize("edited", [False, True])
+    async def test_a_title_longer_than_a_name_may_be_can_still_be_edited(
+        self, monkeypatch: pytest.MonkeyPatch, *, edited: bool
+    ) -> None:
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        title = "A title the service gave that is longer than a name may be here"
+        fits = title[:MAX_THREAD_NAME_LENGTH].rstrip()
+        assert fits != title
+        agent = _HostedTakesNames()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(title=title))
+        )
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            app.action_edit_thread_name()
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, ThreadNameScreen)
+            field = editor.query_one("#thread-name", Input)
+            # The editor refuses every keystroke on a value longer than it
+            # holds, so it starts from the part that fits.
+            assert field.value == fits
+            if edited:
+                await pilot.press("backspace", "backspace", "!")
+            await pilot.press("enter")
+            for _ in range(10):
+                await pilot.pause()
+
+            if edited:
+                assert agent.renamed == [("t1", f"{fits[:-2]}!")]
+                assert app._thread_name == f"{fits[:-2]}!"
+            else:
+                # Saving the part that fits untouched is not a rename.
+                assert agent.renamed == []
+                assert app._thread_name == title
+
     async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import re
 import secrets
 import sys
 import webbrowser
@@ -154,6 +156,38 @@ def message_text(content: object) -> str:
     )
 
 
+_INPUT_MESSAGE = re.compile(r"<input-message\b(?P<attributes>[^>]*)>(?P<body>[^<]*)<")
+"""A saved message's envelope: its attributes, then the text before any child element.
+
+Robin escapes `<`, `>` and `&` in both, so neither can hold a raw `<` or `>`.
+"""
+
+
+def person_text(text: str) -> str | None:
+    """Recover what a person typed from a human message saved in a Robin thread.
+
+    Robin saves a person's message inside an `<input-message kind="human">`
+    envelope, and saves what it tells the model about the run (who is asking,
+    the sandbox, the task) as human messages too, in `<dynamic-context>`.
+    Only the first is something the person said.
+
+    Args:
+        text: The text of a saved human message.
+
+    Returns:
+        The person's words, or `None` for a message Robin wrote for the model.
+    """
+    stripped = text.strip()
+    if stripped.startswith("<dynamic-context"):
+        return None
+    envelope = _INPUT_MESSAGE.match(stripped)
+    if envelope is None:
+        return text
+    if 'kind="human"' not in envelope["attributes"]:
+        return None
+    return html.unescape(envelope["body"]).strip() or None
+
+
 class RobinClient:
     """Create, read, and stream Robin threads without dcode workspace binding."""
 
@@ -210,12 +244,17 @@ class RobinClient:
         messages = values.get("messages") if isinstance(values, dict) else None
         if not isinstance(messages, list):
             return []
-        return [
-            (message["type"], text)
-            for message in messages
-            if isinstance(message, dict) and message.get("type") in {"human", "ai"}
-            if (text := message_text(message.get("content")))
-        ]
+        transcript: list[tuple[str, str]] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            kind = message.get("type")
+            text: str | None = message_text(message.get("content"))
+            if kind == "human" and text:
+                text = person_text(text)
+            if kind in {"human", "ai"} and text:
+                transcript.append((kind, text))
+        return transcript
 
     @asynccontextmanager
     async def reply(
@@ -247,6 +286,9 @@ class RobinClient:
 
 
 async def _reply_text(events: AsyncIterator[StreamPart]) -> AsyncGenerator[str]:
+    # A turn that calls tools speaks in several messages; without a break between
+    # them the text before a tool call runs straight into the text after it.
+    last_message: object = None
     async for part in events:
         data = part.data
         if part.event == "error" or (
@@ -278,4 +320,8 @@ async def _reply_text(events: AsyncIterator[StreamPart]) -> AsyncGenerator[str]:
                 }
                 and (text := message_text(chunk.get("content")))
             ):
+                message = chunk.get("id")
+                if last_message is not None and message != last_message:
+                    yield "\n\n"
+                last_message = message
                 yield text

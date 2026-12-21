@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from deepagents_code.client import robin
+from deepagents_code.client.commands import robin as robin_command
 from deepagents_code.tui.screens.robin_chat import RobinChat
 
 if TYPE_CHECKING:
@@ -174,3 +175,95 @@ async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
             assert not app.query_one(Input).disabled
             transcript = "\n".join(line.text for line in app.query_one(RichLog).lines)
             assert "Robin: Hi there!" in transcript
+
+
+def test_command_sends_robins_own_origin_on_sign_in_and_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Robin's CSRF check refuses a write whose `Origin` it does not serve."""
+    origins: list[str | None] = []
+
+    def sign_in(http: httpx.Client) -> str:
+        origins.append(http.headers.get("origin"))
+        return "session"
+
+    async def run_async(chat: RobinChat) -> None:  # noqa: RUF029 - replaces an async method
+        http = chat._client._http
+        origins.append(http.headers.get("origin"))
+        assert http.cookies.get("osw_session") == "session"
+
+    monkeypatch.setattr(robin_command, "sign_in", sign_in)
+    monkeypatch.setattr(RobinChat, "run_async", run_async)
+
+    status = robin_command.run_robin_command(
+        "https://robin.example.com/", thread=None, repo=None
+    )
+
+    assert status == 0
+    assert origins == ["https://robin.example.com", "https://robin.example.com"]
+
+
+async def test_reply_separates_the_messages_of_a_turn_that_calls_tools() -> None:
+    """Text before a tool call must not run into the text after it."""
+
+    def stream(request: httpx.Request) -> httpx.Response:
+        del request
+        frames = (
+            {"type": "AIMessageChunk", "id": "m1", "content": "I'll check."},
+            {"type": "tool", "id": "t1", "content": "not visible"},
+            {"type": "AIMessageChunk", "id": "m2", "content": "Found "},
+            {"type": "AIMessageChunk", "id": "m2", "content": "it."},
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text="".join(
+                f"event: messages\ndata: {json.dumps([frame, {}])}\n\n"
+                for frame in frames
+            ),
+        )
+
+    async with (
+        httpx.AsyncClient(base_url=_API, transport=httpx.MockTransport(stream)) as http,
+        robin.RobinClient(http).reply(_TEST_THREAD, "Hello") as reply,
+    ):
+        text = "".join([chunk async for chunk in reply])
+
+    assert text == "I'll check.\n\nFound it."
+
+
+_HUMAN = (
+    '<input-message sender="user:1" surface="web" kind="human">\n'
+    "Is 1 &lt; 2 &amp; true?\n"
+    '<attachment name="a.txt"/>\n'
+    "</input-message>"
+)
+_PERSON_CONTEXT = (
+    '<dynamic-context kind="person" id="user:1">\ndisplay_name: Ada\n</dynamic-context>'
+)
+_RUN_CONTEXT = (
+    '<dynamic-context kind="run" id="environment"><![CDATA[\n'
+    "### Working Environment\n"
+    "]]></dynamic-context>"
+)
+_SYSTEM_EVENT = (
+    '<input-message sender="system:ci" surface="github" kind="system">\n'
+    "CI failed\n"
+    "</input-message>"
+)
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown"),
+    [
+        ("Hello", "Hello"),
+        (_HUMAN, "Is 1 < 2 & true?"),
+        (_PERSON_CONTEXT, None),
+        (_RUN_CONTEXT, None),
+        (_SYSTEM_EVENT, None),
+        ("<input-message is not closed", "<input-message is not closed"),
+    ],
+)
+def test_resume_shows_only_what_the_person_typed(saved: str, shown: str | None) -> None:
+    """Robin saves its own notes to the model as human messages beside the person's."""
+    assert robin.person_text(saved) == shown

@@ -11,6 +11,22 @@ import httpx
 from deepagents_code.client.robin import RobinClient, RobinError, dashboard_api, sign_in
 
 
+def _same_origin(api: str) -> dict[str, str]:
+    """Name Robin's own origin, which its CSRF check requires on every write.
+
+    Robin refuses a write that carries no credential header (the sign-in
+    exchange) or only the session cookie unless its `Origin` is one Robin
+    serves; the `robin` CLI and desktop app send the deployment's own.
+
+    Args:
+        api: Robin's dashboard API base URL.
+
+    Returns:
+        The headers to send with every request.
+    """
+    return {"Origin": api.removesuffix("/dashboard/api")}
+
+
 async def _chat(
     api: str, backend: str, session: str, thread: str | None, repo: str | None
 ) -> None:
@@ -19,6 +35,7 @@ async def _chat(
     async with httpx.AsyncClient(
         base_url=api,
         cookies={"osw_session": session},
+        headers=_same_origin(api),
         timeout=httpx.Timeout(15, read=300),
         follow_redirects=False,
     ) as http:
@@ -39,7 +56,12 @@ def run_robin_command(backend: str, *, thread: str | None, repo: str | None) -> 
     try:
         api = dashboard_api(backend)
         thread = str(UUID(thread)) if thread is not None else None
-        with httpx.Client(base_url=api, follow_redirects=False, timeout=15) as http:
+        with httpx.Client(
+            base_url=api,
+            headers=_same_origin(api),
+            follow_redirects=False,
+            timeout=15,
+        ) as http:
             session = sign_in(http)
         asyncio.run(_chat(api, backend, session, thread, repo))
     except RobinError as exc:

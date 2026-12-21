@@ -255,8 +255,10 @@ class LangSmithAccountScreen(ModalScreen["LangSmithAccountResult | None"]):
         for warning in warnings:
             self.app.notify(warning, severity="warning", markup=False)
         self._changed = True
-        if on:
-            apply_stored_langsmith_auth(replace_project=True)
+        # Applied either way: turning tracing on sets it up for this session,
+        # and after a sign-out this is what stops the session from tracing with
+        # no credentials left to send.
+        apply_stored_langsmith_auth(replace_project=on)
         clear_caches()
         if announce:
             self._announce_tracing(on=on)
@@ -291,7 +293,7 @@ class LangSmithAccountScreen(ModalScreen["LangSmithAccountResult | None"]):
         else:
             self._set_tracing(on=False, announce=False)
             self._changed = True
-            self.app.notify("Signed out of LangSmith.", markup=False)
+            self.app.notify("Signed out of LangSmith.")
         finally:
             self._busy = False
             self._refresh()

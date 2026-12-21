@@ -166,10 +166,23 @@ def _normalize_classes(pat):
     return out
 
 
+def _dot_segment(name, seg):
+    # No DOTMATCH: a wildcard never consumes a leading dot. A leading '*' may
+    # still match nothing, which leaves the rest of the segment free to match
+    # the dot, so '*.env' matches '.env' and '*?d' matches '.d' -- as in wcmatch.
+    # Returns the pattern to test, or None when the segment cannot match.
+    if not name.startswith('.') or seg.startswith('.'):
+        return seg
+    rest = seg.lstrip('*')
+    if rest == seg or not rest:
+        return None
+    return rest
+
+
 def _basename_match(name, candidates):
     for candidate in candidates:
-        # No DOTMATCH: leading-dot basenames need an explicit leading '.' pattern.
-        if name.startswith('.') and not candidate.startswith('.'):
+        candidate = _dot_segment(name, candidate)
+        if candidate is None:
             continue
         # fnmatchcase, not fnmatch: fnmatch applies os.path.normcase, which would
         # make matching case-insensitive on a non-POSIX host. wcmatch is always
@@ -214,10 +227,8 @@ def _parts_match(rel_parts, pat_parts):
             if ri >= len(rel_parts):
                 return False
             name = rel_parts[ri]
-            seg = pat_parts[pi]
-            if name.startswith('.') and not seg.startswith('.'):
-                return False
-            if not fnmatch.fnmatchcase(name, seg):
+            seg = _dot_segment(name, pat_parts[pi])
+            if seg is None or not fnmatch.fnmatchcase(name, seg):
                 return False
             ri += 1
             pi += 1
@@ -319,8 +330,8 @@ if ready:
     deadline = time.monotonic() + TIME_BUDGET
     at_root = real_root == os.sep
     try:
-        # os.walk includes hidden directories; matching rules still exclude
-        # leading-dot basenames unless the pattern is explicit (no DOTMATCH).
+        # os.walk includes hidden directories; matching rules still keep
+        # wildcards from matching a leading dot (no DOTMATCH).
         # onerror is required: os.walk otherwise discards unreadable subtrees
         # silently, shrinking the result set with no signal to the caller.
         for dirpath, dirnames, filenames in os.walk('.', onerror=_on_walk_error):
@@ -363,7 +374,7 @@ if ready:
 Uses base64-encoded parameters to avoid shell escaping issues. Walks the search
 tree with `os.walk` (including hidden directories) and applies the shared
 basename/path glob contract so bare `*.py` matches nested files under hidden
-dirs while still excluding leading-dot basenames unless the pattern is explicit.
+dirs while wildcards still never match a leading dot (`*.py` skips `.hidden.py`).
 
 Emits one JSON object per matching regular file (directories are omitted, as in
 `FilesystemBackend.glob`), then an out-of-band `warning` record when the walk

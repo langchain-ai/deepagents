@@ -4205,6 +4205,117 @@ class TestDisableOrphanedTracing:
             assert os.environ["LANGSMITH_TRACING"] == "false"
 
 
+class TestLangSmithSignInTracing:
+    """A browser sign-in traces only when the user chose that in dcode."""
+
+    @pytest.fixture(autouse=True)
+    def _own_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Use a temp credential store and LangSmith profile, tracing unset."""
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_STATE_DIR", tmp_path / ".state"
+        )
+        monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(tmp_path / "langsmith.json"))
+        monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
+        for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
+            monkeypatch.delenv(var, raising=False)
+
+    @staticmethod
+    def _sign_in(tmp_path: Path) -> None:
+        """Leave a browser sign-in in the profile file."""
+        import json
+
+        (tmp_path / "langsmith.json").write_text(
+            json.dumps(
+                {"profiles": {"default": {"oauth": {"refresh_token": "refresh"}}}}
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_sign_in_chosen_for_tracing_turns_tracing_on(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+
+    def test_being_signed_in_alone_does_not_trace(self, tmp_path: Path) -> None:
+        """`langsmith auth login` for another reason must not start tracing."""
+        import os
+
+        self._sign_in(tmp_path)
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_a_choice_whose_sign_in_ended_does_not_trace(self) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_an_explicit_opt_out_wins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "false"
+        assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+
+    def test_an_api_key_in_the_environment_keeps_its_own_rules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK would use the key, so the sign-in choice stays out of it."""
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_env")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_tracing_with_a_sign_in_is_not_treated_as_orphaned(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+        _disable_orphaned_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+        assert consume_orphaned_tracing_disabled_notice() is None
+
+
 class TestApplyStoredLangSmithTracing:
     """Tests for _apply_stored_langsmith_tracing()."""
 

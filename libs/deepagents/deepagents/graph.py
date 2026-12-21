@@ -216,7 +216,7 @@ def _passed_skills_sources(middleware: Sequence[AgentMiddleware[Any, Any, Any]])
 def _reject_fork_async_middleware(spec: SubAgent, parent_middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> None:
     """Reject an `AsyncSubAgentMiddleware` that only a fork's own spec lists.
 
-    A fork can't start async tasks, so that middleware could never launch one,
+    A declarative fork can't start async tasks, so that middleware could never launch one,
     and its tools would stop the fork from reusing the parent's cached prompt.
     Listing an instance the parent also passes is allowed: the fork inherits it
     anyway.
@@ -225,7 +225,7 @@ def _reject_fork_async_middleware(spec: SubAgent, parent_middleware: Sequence[Ag
     if any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in spec.get("middleware", [])):
         msg = (
             f"SubAgent '{spec['name']}' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'; "
-            "a fork cannot start async tasks. Remove it from the subagent's `middleware`."
+            "a declarative fork cannot start async tasks. Remove it from the subagent's `middleware`."
         )
         raise ValueError(msg)
 

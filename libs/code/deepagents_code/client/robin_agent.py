@@ -893,11 +893,12 @@ class RobinAgent(HostedAgent):
         wait = _RETRY_FIRST
         while True:
             began = monotonic()
+            quiet = False
             try:
                 await self._watch(thread, announce)
             except httpx.ReadTimeout:
                 # Nothing ran for a while; the stream is simply opened again.
-                wait = _RETRY_FIRST
+                quiet = True
             except Exception as exc:  # noqa: BLE001 - whatever went wrong, the thread is still followed
                 # Not only a lost connection: an answer in a shape nobody
                 # expected must not end the following for the whole session.
@@ -907,10 +908,11 @@ class RobinAgent(HostedAgent):
                     type(exc).__name__,
                     exc,
                 )
-                wait = min(wait * 2, _RETRY_LONGEST)
-            else:
-                settled = monotonic() - began >= _SETTLED
-                wait = _RETRY_FIRST if settled else min(wait * 2, _RETRY_LONGEST)
+            # A watch that lasted was working, however it ended. Slowing down
+            # after each of those would leave a long session, with a dropped
+            # connection now and then, taking half a minute to notice a run.
+            settled = quiet or monotonic() - began >= _SETTLED
+            wait = _RETRY_FIRST if settled else min(wait * 2, _RETRY_LONGEST)
             await asyncio.sleep(wait)
 
     async def _watch(

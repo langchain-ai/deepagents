@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import re
 from datetime import UTC, datetime
@@ -1270,6 +1271,31 @@ async def test_a_stream_that_keeps_closing_is_opened_again_more_and_more_slowly(
         await asyncio.wait_for(enough.wait(), timeout=5)
 
     assert waits[:7] == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
+
+
+async def test_a_stream_lost_after_working_a_while_is_opened_again_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long session's dropped connections must not add up to a slow one."""
+    waits: list[float] = []
+    enough = asyncio.Event()
+    sleep = asyncio.sleep
+    clock = itertools.count(step=60)
+
+    async def note(wait: float) -> None:
+        waits.append(wait)
+        if len(waits) == 4:
+            enough.set()
+        await sleep(0)
+
+    monkeypatch.setattr(robin_agent.asyncio, "sleep", note)
+    monkeypatch.setattr(robin_agent, "monotonic", lambda: float(next(clock)))
+    robin = _Robin()
+    robin.garbled = 4
+    async with _agent(robin) as agent, _prompts(agent):
+        await asyncio.wait_for(enough.wait(), timeout=5)
+
+    assert waits[:4] == [1.0, 1.0, 1.0, 1.0]
 
 
 async def test_a_thread_is_given_another_title_in_robin() -> None:

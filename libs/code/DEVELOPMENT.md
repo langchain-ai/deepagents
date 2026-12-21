@@ -175,7 +175,7 @@ Then pick the log you need by symptom:
 
 The TUI only surfaces a one-line banner; the actual exception lives in the subprocess's combined stdout/stderr. To get it:
 
-1. **Re-run with debugging on** (see above). After the app exits and the terminal is restored, the log is preserved and its path is printed to stderr as `Server log preserved at: ...`.
+1. **Re-run with debugging on** (see above). After the app exits and restores the terminal, it prints the preserved log path to stderr as `Server log preserved at: ...`. If it launched the server more than once, it lists the paths under `Server debug logs`, oldest first.
 2. **Open the newest log.** On macOS, `tempfile` resolves to `$TMPDIR` (a path under `/var/folders/.../T/`):
 
    ```bash

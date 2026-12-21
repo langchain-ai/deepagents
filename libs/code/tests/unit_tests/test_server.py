@@ -1330,13 +1330,35 @@ class TestPreservedLogNotice:
 
         emit_preserved_log_notices()
 
-        first = capsys.readouterr().err
-        assert f"Server log preserved at: {log_path}" in first
+        assert capsys.readouterr().err == f"Server log preserved at: {log_path}\n"
         assert server_module._PENDING_PRESERVED_LOGS == []
 
-        # A second call is a no-op: nothing is printed and no error is raised.
         emit_preserved_log_notices()
-        assert "Server log preserved at:" not in capsys.readouterr().err
+        assert not capsys.readouterr().err
+
+    def test_emit_groups_multiple_logs_in_order(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Both server log paths are announced together, earlier server first."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG", "1")
+        first = tmp_path / "server-z.log"
+        second = tmp_path / "server-a.log"
+        self._make_stopped_server(first).stop()
+        self._make_stopped_server(second).stop()
+        assert not capsys.readouterr().err
+
+        emit_preserved_log_notices()
+
+        assert capsys.readouterr().err == (
+            "Server debug logs (2 server launches, oldest first):\n"
+            f"  1. {first}\n"
+            f"  2. {second}\n"
+        )
+        emit_preserved_log_notices()
+        assert not capsys.readouterr().err
 
     def test_no_notice_when_debug_off(
         self,

@@ -23063,8 +23063,9 @@ class TestHostedAgent:
         [
             ("action_interrupt", 1),
             ("action_quit_or_interrupt", 1),
-            ("_force_interrupt_active_work", 1),
-            # Closing cancels the turn too, and is not a request to stop.
+            # The app clearing its own stuck work, and closing, cancel the
+            # turn too. Neither is a request to stop the service.
+            ("_force_interrupt_active_work", 0),
             ("exit", 0),
         ],
     )

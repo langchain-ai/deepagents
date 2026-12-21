@@ -25486,7 +25486,6 @@ class DeepAgentsApp(App):
             self._shell_worker.cancel()
         if self._agent_running and self._agent_worker:
             agent_worker = self._agent_worker
-            self._tell_hosted_to_stop()
             agent_worker.cancel()
             self._recover_unstarted_agent_worker(agent_worker)
         self._warn_dropped_mcp_reconnect()

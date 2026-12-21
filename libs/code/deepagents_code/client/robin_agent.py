@@ -214,6 +214,7 @@ class RobinAgent(HostedAgent):
         self._chosen: tuple[str, str] | None = None
         self._follows = False
         self._stop_asked = False
+        self._in_turn = False
         self._detached = False
 
     def robin_thread(self, thread_id: str | None) -> str | None:
@@ -254,7 +255,9 @@ class RobinAgent(HostedAgent):
     @override
     def stop_asked(self) -> None:
         """Stop Robin's run when the turn in progress is cancelled."""
-        self._stop_asked = True
+        # Asked with no turn under way, there is nothing of this terminal's to
+        # stop, and the request must not wait for a turn nobody asked to stop.
+        self._stop_asked = self._in_turn
 
     @override
     def detach(self) -> None:
@@ -498,6 +501,7 @@ class RobinAgent(HostedAgent):
         local = _require_thread_id(config)
         # Nobody has asked for this turn to stop yet.
         self._stop_asked = False
+        self._in_turn = True
         elsewhere = self._claim(input)
         in_history: frozenset[str] = frozenset()
         chosen = None
@@ -534,6 +538,8 @@ class RobinAgent(HostedAgent):
                     yield event
         except httpx.HTTPError as exc:
             raise RobinError(_trouble(exc, sent=sent)) from exc
+        finally:
+            self._in_turn = False
 
     async def _send(
         self,

@@ -800,8 +800,14 @@ def emit_preserved_log_notices() -> None:
     with _PENDING_PRESERVED_LOGS_LOCK:
         paths = list(_PENDING_PRESERVED_LOGS)
         _PENDING_PRESERVED_LOGS.clear()
-    for path in paths:
-        print(f"Server log preserved at: {path}", file=sys.stderr)  # noqa: T201
+    if not paths:
+        return
+    if len(paths) == 1:
+        print(f"Server log preserved at: {paths[0]}", file=sys.stderr)  # noqa: T201
+        return
+    heading = f"Server debug logs ({len(paths)} server launches, oldest first):"
+    entries = (f"  {index}. {path}" for index, path in enumerate(paths, start=1))
+    print("\n".join((heading, *entries)), file=sys.stderr)  # noqa: T201
 
 
 # ---------------------------------------------------------------------------

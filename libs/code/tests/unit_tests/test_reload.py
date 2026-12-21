@@ -1848,6 +1848,43 @@ class TestReloadThemeReapply:
         assert active == "langchain"
         assert "Switched theme to" not in text
 
+    async def test_broken_config_keeps_the_saved_theme(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A `config.toml` that stops parsing must not reset the theme.
+
+        Other settings keep their last usable value when a reload finds a
+        broken file. The theme used to read the file on its own, got nothing
+        back, and switched the app to the default.
+        """
+        from deepagents_code._env_vars import THEME
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.tui.widgets.messages import AppMessage
+
+        monkeypatch.delenv(THEME, raising=False)
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[ui]\ntheme = "langchain-light"\n', encoding="utf-8")
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.theme == "langchain-light"
+
+            async def _fake_discover() -> bool:  # noqa: RUF029  # awaited by handler
+                return True
+
+            monkeypatch.setattr(app, "_discover_skills", _fake_discover)
+            config_path.write_text("this is not valid toml [[[", encoding="utf-8")
+
+            await app._handle_command("/reload")
+            if app._reload_task is not None:
+                await app._reload_task
+            await pilot.pause()
+
+            text = "\n".join(str(w._content) for w in app.query(AppMessage))
+            assert app.theme == "langchain-light"
+            assert "Switched theme to" not in text
+
 
 class TestReloadPluginsViaReload:
     """Plugins should reload through `/reload`."""

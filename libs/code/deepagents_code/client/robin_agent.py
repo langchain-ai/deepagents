@@ -257,6 +257,7 @@ class RobinAgent(HostedAgent):
         if not summary:
             return None
         return HostedThread(
+            title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
             model=_named(summary, "model"),

@@ -22940,6 +22940,7 @@ class _Hosted(HostedAgent):
     async def describe(self, thread_id: str) -> HostedThread | None:
         del thread_id
         return HostedThread(
+            title="Fix the flaky test",
             repository="org/repo",
             branch="fix-flaky-test",
             model="openai:gpt-5",
@@ -23015,6 +23016,64 @@ class TestHostedAgent:
             assert app.query_one("#branch-display", BranchLabel).branch == (
                 "fix-flaky-test"
             )
+
+    async def test_a_hosted_thread_goes_by_the_name_its_service_gave_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        saved = AsyncMock(return_value="A name saved on this machine")
+        monkeypatch.setattr("deepagents_code.sessions.get_thread_name", saved)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            assert app._thread_name == "Fix the flaky test"
+
+            # Nothing saved on this machine replaces the service's name.
+            await app._load_thread_name()
+
+            assert app._thread_name == "Fix the flaky test"
+            saved.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("app", "named"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    def test_only_a_thread_on_this_machine_is_named_by_a_model_here(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        named: bool,
+    ) -> None:
+        session = app()
+        generation = MagicMock()
+        monkeypatch.setattr(session, "_start_thread_name_generation", generation)
+        # Someone who configured a model for naming threads.
+        configured = SimpleNamespace(auto_rename=True, rename_model="openai:gpt-5")
+        monkeypatch.setattr(
+            "deepagents_code.model_config.load_thread_config", lambda: configured
+        )
+
+        session._maybe_auto_name_thread("t1", None)
+
+        assert generation.called is named
+
+    async def test_the_rename_shortcut_says_the_service_names_its_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        app._lc_thread_id = "t1"
+
+        app.action_edit_thread_name()
+
+        said.assert_called_once_with("Elsewhere names its own threads.", markup=False)
+        opened.assert_not_called()
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()

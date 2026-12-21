@@ -28,6 +28,9 @@ class HostedThread:
     does not name is empty.
     """
 
+    title: str = ""
+    """What the service calls the thread."""
+
     repository: str = ""
     """Repository the thread works in, as the service names it."""
 

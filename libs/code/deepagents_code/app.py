@@ -21217,6 +21217,10 @@ class DeepAgentsApp(App):
         """Restore a name without letting an old read replace the active name."""
         from deepagents_code.sessions import get_thread_name
 
+        if self._hosted_agent() is not None:
+            # A hosting service names its own threads; `_show_hosted_thread`
+            # shows that name, and nothing saved on this machine replaces it.
+            return
         thread_id = self._lc_thread_id
         self._thread_name_revision += 1
         revision = self._thread_name_revision
@@ -21315,6 +21319,10 @@ class DeepAgentsApp(App):
         """Schedule one naming attempt after the first completed response."""
         from deepagents_code.model_config import load_thread_config
 
+        if self._hosted_agent() is not None:
+            # A hosted thread already has the name its service gave it. Naming
+            # it here would also hand its messages to a model on this machine.
+            return
         config = load_thread_config()
         spec = config.rename_model or model_spec
         if (
@@ -21489,6 +21497,10 @@ class DeepAgentsApp(App):
         """Open the thread name editor on demand."""
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            self.notify(f"{hosted.label} names its own threads.", markup=False)
+            return
         thread_id = self._lc_thread_id
         if not thread_id:
             self.notify("Send a message before naming this thread.")
@@ -21627,6 +21639,10 @@ class DeepAgentsApp(App):
         if thread is None or self._status_bar is None or asked != self._lc_thread_id:
             return
         self._hosted_thread = thread
+        # The service names its threads, so its title is the thread's name.
+        self._thread_name = thread.title
+        self._thread_name_owner = asked
+        self._update_terminal_title()
         self._refresh_session_cost_display()
         provider, named, model = thread.model.partition(":")
         if not named:

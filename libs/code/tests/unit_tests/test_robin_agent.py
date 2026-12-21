@@ -496,6 +496,7 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
         await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
         assert await agent.describe("dcode-thread") == HostedThread(
+            title="Fix the flaky test",
             repository="org/repo",
             branch="fix-flaky-test",
             model="openai:gpt-5",

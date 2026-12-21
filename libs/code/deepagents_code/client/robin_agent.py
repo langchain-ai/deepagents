@@ -645,7 +645,7 @@ class RobinAgent(HostedAgent):
                 thread = await self._client.create_thread(_title(input), self._repo)
             except httpx.HTTPError as exc:
                 # No thread, so nowhere the message could have gone.
-                raise RobinError(_trouble(exc, sent=False)) from exc
+                raise RobinError(_trouble(exc, sent=False, new=True)) from exc
             except RobinError as exc:
                 msg = f"{exc} Your message was not sent."
                 raise RobinError(msg) from exc
@@ -1551,7 +1551,7 @@ def _failure(data: object) -> str:
     return f"Robin's run failed: {said}" if said else "Robin's run failed."
 
 
-def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
+def _trouble(exc: httpx.HTTPError, *, sent: bool | None, new: bool = False) -> str:
     """Say what went wrong between here and Robin during a turn.
 
     Args:
@@ -1561,6 +1561,8 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
             request was made and its answer is what failed: Robin may have
             taken the message, and sending it again would have Robin do the
             work twice.
+        new: Whether the request was for a thread Robin does not have yet,
+            which it therefore cannot have lost.
 
     Returns:
         A sentence to show the person, saying what became of their message.
@@ -1597,6 +1599,8 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
             f"Robin refused the request (HTTP {status}).{became} You may not "
             "have access to this thread or repository."
         )
+    if status == _GONE and new:
+        return f"Robin could not start a thread (HTTP {status}).{became}"
     if status == _GONE:
         return f"Robin no longer has this thread.{became}"
     if status is not None:

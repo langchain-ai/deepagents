@@ -496,16 +496,26 @@ async def test_a_message_robin_may_have_taken_is_not_called_unsent(
     assert str(trouble.value) == said
 
 
-async def test_a_thread_robin_cannot_create_says_the_message_was_not_sent() -> None:
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (503, r"could not take the request \(HTTP 503\)\. Your message was not sent"),
+        # No thread yet, so not one Robin "no longer has".
+        (404, r"could not start a thread \(HTTP 404\)\. Your message was not sent"),
+    ],
+)
+async def test_a_thread_robin_cannot_create_says_the_message_was_not_sent(
+    answer: int, said: str
+) -> None:
     class _TakesNoThreads(_Robin):
         def __call__(self, request: httpx.Request) -> httpx.Response:
             if request.method == "POST" and request.url.path.endswith("/threads"):
-                return httpx.Response(503)
+                return httpx.Response(answer)
             return super().__call__(request)
 
     robin = _TakesNoThreads()
     async with _agent(robin, thread=None) as agent:
-        with pytest.raises(RobinError, match="Your message was not sent"):
+        with pytest.raises(RobinError, match=said):
             await _turn(agent, "Hello", thread="new")
 
     assert robin.started == []

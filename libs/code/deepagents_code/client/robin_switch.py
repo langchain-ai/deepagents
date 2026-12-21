@@ -5,11 +5,15 @@ started with. Instead one session ends and the next starts in the same
 terminal, by starting dcode again with other arguments. This module works out
 those arguments, and checks before leaving that the next session can start, so
 nobody is dropped out of dcode by a sign-in that fails.
+
+A deployment only ever receives the person's LangSmith sign-in after they
+agreed to that, here as in `dcode robin`.
 """
 
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -18,9 +22,15 @@ from uuid import UUID
 import httpx
 
 from deepagents_code.client import robin_session
-from deepagents_code.client.robin import RobinError, dashboard_api, langsmith_issuer
+from deepagents_code.client.robin import (
+    RobinError,
+    dashboard_api,
+    langsmith_issuer,
+    shown_host,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 _USAGE = "usage: /robin [owner/repo | thread | deployment URL]"
@@ -110,45 +120,124 @@ def _repository(cwd: str | Path) -> str | None:
     return metadata.name
 
 
-def sign_in_needed(origin: str) -> str | None:
-    """Check that a chat with a deployment can start, before leaving for it.
+@dataclass(frozen=True)
+class Needs:
+    """What a deployment needs from the person before a chat with it can start."""
 
-    Makes network requests; call it off the event loop.
+    issuer: str | None = None
+    """API URL of the LangSmith the deployment signs people in with.
+
+    `None` for a deployment with a sign-in of its own, which it asks for in the
+    browser as the chat starts. Nothing else is needed then.
+    """
+
+    agreement: bool = False
+    """The person has yet to agree to give the deployment their LangSmith sign-in."""
+
+    sign_in: bool = False
+    """The person has yet to sign in to that LangSmith."""
+
+
+@contextmanager
+def _reaching(origin: str) -> Iterator[httpx.Client]:
+    """Open a client on a deployment, reporting a failure to reach it.
+
+    Args:
+        origin: Origin of the Robin deployment.
+
+    Yields:
+        A client pointed at the deployment's dashboard API.
+
+    Raises:
+        RobinError: The deployment cannot be reached.
+    """
+    try:
+        with httpx.Client(
+            base_url=dashboard_api(origin),
+            headers={"Origin": origin},
+            follow_redirects=False,
+            timeout=15,
+        ) as http:
+            yield http
+    except httpx.HTTPError as exc:
+        msg = f"Could not reach Robin at {shown_host(origin)}."
+        raise RobinError(msg) from exc
+
+
+def needs(origin: str) -> Needs:
+    """Find out what stands between the person and a chat with a deployment.
+
+    Sends the deployment no credential. Makes a network request; call it off
+    the event loop.
 
     Args:
         origin: Origin of the Robin deployment.
 
     Returns:
-        The API URL of the LangSmith to sign in to first, or `None` when
-            nothing stands in the way. That includes a deployment with a
-            sign-in of its own, which it asks for in the browser as the chat
-            starts.
+        What has to happen first.
 
     Raises:
-        RobinError: The deployment cannot be reached, or does not accept the
-            person's LangSmith sign-in.
+        RobinError: The deployment cannot be reached, or the person is signed
+            in to a different LangSmith.
     """
     from deepagents_code.client.commands import robin as command
 
-    api = dashboard_api(origin)
+    with _reaching(origin) as http:
+        issuer = langsmith_issuer(http, reachable=True)
+    if issuer is None:
+        return Needs()
+    return Needs(
+        issuer=issuer,
+        agreement=not robin_session.shares_langsmith(dashboard_api(origin), issuer),
+        sign_in=command.find_langsmith_session(issuer) is None,
+    )
+
+
+def agree(origin: str, issuer: str) -> None:
+    """Record that the person agreed to give a deployment their LangSmith sign-in.
+
+    Args:
+        origin: Origin of the Robin deployment.
+        issuer: API URL of the LangSmith whose sign-in they agreed to share.
+
+    Raises:
+        RobinError: The answer could not be saved.
+    """
     try:
-        with httpx.Client(
-            base_url=api,
-            headers={"Origin": origin},
-            follow_redirects=False,
-            timeout=15,
-        ) as http:
-            issuer = langsmith_issuer(http, reachable=True)
-            if issuer is None:
-                return None
-            session = command.find_langsmith_session(issuer)
-            if session is None:
-                return issuer
-            command.check_langsmith_access(http, session)
-    except httpx.HTTPError as exc:
-        msg = f"Could not reach Robin at {urlsplit(origin).hostname}."
+        robin_session.share_langsmith(dashboard_api(origin), issuer)
+    except OSError as exc:
+        msg = f"could not remember that answer ({exc})."
         raise RobinError(msg) from exc
-    return None
+
+
+def check_access(origin: str) -> None:
+    """Check that a deployment accepts the person's LangSmith sign-in.
+
+    This sends the sign-in, so it refuses a deployment the person has not
+    agreed to share it with. Makes network requests; call it off the event
+    loop.
+
+    Args:
+        origin: Origin of the Robin deployment.
+
+    Raises:
+        RobinError: The deployment cannot be reached, has not been agreed to,
+            or does not accept the person's LangSmith sign-in.
+    """
+    from deepagents_code.client.commands import robin as command
+
+    with _reaching(origin) as http:
+        issuer = langsmith_issuer(http, reachable=True)
+        if issuer is None:
+            return
+        if not robin_session.shares_langsmith(dashboard_api(origin), issuer):
+            msg = f"your LangSmith sign-in is not shared with {shown_host(origin)}."
+            raise RobinError(msg)
+        session = command.find_langsmith_session(issuer)
+        if session is None:
+            msg = "the LangSmith sign-in did not take effect. Try again."
+            raise RobinError(msg)
+        command.check_langsmith_access(http, session)
 
 
 def arguments(target: Target, *, return_to: str | None) -> tuple[str, ...]:

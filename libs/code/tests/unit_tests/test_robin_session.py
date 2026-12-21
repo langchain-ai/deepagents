@@ -77,6 +77,32 @@ def test_forget_drops_the_session_and_tolerates_having_none() -> None:
     assert robin_session.remembered(_API) is None
 
 
+def test_an_agreement_to_share_outlives_the_sessions_around_it() -> None:
+    langsmith = "https://api.smith.example.com"
+    robin_session.share_langsmith(_API, langsmith)
+    robin_session.remember(_API, "comes-and-goes", _WEEK)
+    robin_session.forget(_API)
+
+    assert robin_session.shares_langsmith(_API, langsmith)
+    assert not robin_session.shares_langsmith(_API, "https://other.example.com")
+    assert stat.S_IMODE(robin_session.path().stat().st_mode) == 0o600
+
+    assert robin_session.stop_sharing_langsmith(_API) is True
+    assert robin_session.stop_sharing_langsmith(_API) is False
+    assert not robin_session.shares_langsmith(_API, langsmith)
+
+
+def test_a_damaged_agreement_shares_nothing() -> None:
+    robin_session.path().parent.mkdir(parents=True)
+    robin_session.path().write_text(
+        json.dumps({"version": 1, "sessions": {}, "langsmith": {_API: 7, "x": []}}),
+        encoding="utf-8",
+    )
+
+    assert not robin_session.shares_langsmith(_API, "7")
+    assert robin_session.stop_sharing_langsmith(_API) is False
+
+
 def test_sign_in_reports_how_long_the_session_lasts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,7 +132,7 @@ class _Robin:
 
         async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:  # noqa: RUF029 - replaces an async function
             self.chatted_with.append(agent._client._http.cookies.get("osw_session"))
-            return SimpleNamespace(thread_id=None)
+            return SimpleNamespace(thread_id=None, relaunch=None)
 
         def offline_client(**kwargs: object) -> httpx.Client:
             return client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
@@ -131,8 +157,10 @@ class _Robin:
                 pytest.fail(f"Unexpected request: {request.method} {request.url.path}")
 
 
-def _run(**options: bool) -> int:
-    return robin_command.run_robin_command(_ORIGIN, thread=None, repo=None, **options)
+def _run(*, sign_out: bool = False) -> int:
+    return robin_command.run_robin_command(
+        _ORIGIN, thread=None, repo=None, sign_out=sign_out
+    )
 
 
 def test_a_second_launch_reuses_the_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:

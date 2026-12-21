@@ -19,6 +19,8 @@ from uuid import UUID
 import httpx
 from langgraph_sdk.client import LangGraphClient
 
+from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Generator
 
@@ -32,6 +34,14 @@ for less than that is never sent expired.
 
 class RobinError(RuntimeError):
     """A user-facing error from the Robin client."""
+
+
+class SignInLostError(httpx.RequestError):
+    """The person's sign-in could not be renewed, so a request was not sent.
+
+    A request error, so whatever already copes with a dropped connection copes
+    with this too.
+    """
 
 
 def dashboard_api(backend: str) -> str:
@@ -60,6 +70,18 @@ def dashboard_api(backend: str) -> str:
         msg = "Pass the trusted Robin deployment's HTTPS origin, without a path."
         raise RobinError(msg)
     return f"{backend.rstrip('/')}/dashboard/api"
+
+
+def shown_host(url: str) -> str:
+    """Return a URL's host as it is looked up, so look-alike letters show.
+
+    Args:
+        url: The URL.
+
+    Returns:
+        The host, in ASCII.
+    """
+    return httpx.URL(url).raw_host.decode("ascii")
 
 
 def _https_url(value: object) -> str | None:
@@ -118,16 +140,20 @@ class SignInAuth(httpx.Auth):
         """Take the source of the credential.
 
         Args:
-            authorization: Returns the `Authorization` header value to send.
-                May block, so it runs off the event loop.
+            authorization: Returns the `Authorization` header value to send, or
+                raises `LangSmithSignInError` when the sign-in cannot be
+                renewed. May block, so it runs off the event loop.
         """
         self._authorization = authorization
         self._value = ""
         self._asked = 0.0
 
-    def _current(self, *, again: bool = False) -> str:
+    def _current(self, request: httpx.Request, *, again: bool = False) -> str:
         if again or not self._value or monotonic() - self._asked > _HELD:
-            self._value = self._authorization()
+            try:
+                self._value = self._authorization()
+            except LangSmithSignInError as exc:
+                raise SignInLostError(str(exc), request=request) from exc
             self._asked = monotonic()
         return self._value
 
@@ -139,10 +165,10 @@ class SignInAuth(httpx.Auth):
         Yields:
             The request to send.
         """
-        request.headers["Authorization"] = self._current()
+        request.headers["Authorization"] = self._current(request)
         response = yield request
         if response.status_code == httpx.codes.UNAUTHORIZED:
-            request.headers["Authorization"] = self._current(again=True)
+            request.headers["Authorization"] = self._current(request, again=True)
             yield request
 
     async def async_auth_flow(
@@ -153,11 +179,13 @@ class SignInAuth(httpx.Auth):
         Yields:
             The request to send.
         """
-        request.headers["Authorization"] = await asyncio.to_thread(self._current)
+        request.headers["Authorization"] = await asyncio.to_thread(
+            self._current, request
+        )
         response = yield request
         if response.status_code == httpx.codes.UNAUTHORIZED:
             request.headers["Authorization"] = await asyncio.to_thread(
-                self._current, again=True
+                self._current, request, again=True
             )
             yield request
 

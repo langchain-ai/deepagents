@@ -15566,7 +15566,7 @@ class DeepAgentsApp(App):
         self._update_status("Reaching Robin")
         try:
             target = await asyncio.to_thread(robin_switch.target, argument, self._cwd)
-            ready = await self._signed_in_to_robin(target.origin)
+            ready = await self._ready_for_robin(target.origin)
         except RobinError as exc:
             await self._show_command_output(command, f"Robin: {exc}")
             return
@@ -15583,8 +15583,11 @@ class DeepAgentsApp(App):
         self._relaunch = robin_switch.arguments(target, return_to=back)
         self.exit()
 
-    async def _signed_in_to_robin(self, origin: str) -> bool:
-        """Make sure a Robin deployment accepts the person, signing in if needed.
+    async def _ready_for_robin(self, origin: str) -> bool:
+        """Settle what a Robin deployment needs before a chat with it can start.
+
+        A deployment that signs people in with LangSmith gets that sign-in only
+        once the person has agreed, here or in an earlier session.
 
         Args:
             origin: Origin of the Robin deployment.
@@ -15594,22 +15597,47 @@ class DeepAgentsApp(App):
                 sign-in.
 
         Raises:
-            RobinError: The deployment cannot be reached, or does not accept
-                the person's LangSmith sign-in.
+            RobinError: The deployment cannot be reached, the person did not
+                agree to share their LangSmith sign-in with it, or it does not
+                accept that sign-in.
+        """
+        from deepagents_code.client import robin_switch
+        from deepagents_code.tui.modals.langsmith_sign_in import LangSmithSignInScreen
+
+        needs = await asyncio.to_thread(robin_switch.needs, origin)
+        if needs.issuer is None:
+            return True
+        if needs.agreement:
+            await self._agree_to_share_with_robin(origin, needs.issuer)
+        if needs.sign_in and not await self._push_screen_wait(
+            LangSmithSignInScreen(api_url=needs.issuer)
+        ):
+            return False
+        await asyncio.to_thread(robin_switch.check_access, origin)
+        return True
+
+    async def _agree_to_share_with_robin(self, origin: str, issuer: str) -> None:
+        """Ask whether a Robin deployment may have the LangSmith sign-in.
+
+        Args:
+            origin: Origin of the Robin deployment.
+            issuer: API URL of the LangSmith the deployment names.
+
+        Raises:
+            RobinError: The person did not agree, or the answer was not saved.
         """
         from deepagents_code.client import robin_switch
         from deepagents_code.client.robin import RobinError
-        from deepagents_code.tui.modals.langsmith_sign_in import LangSmithSignInScreen
+        from deepagents_code.tui.modals.robin_share import RobinShareScreen
 
-        issuer = await asyncio.to_thread(robin_switch.sign_in_needed, origin)
-        if issuer is None:
-            return True
-        if not await self._push_screen_wait(LangSmithSignInScreen(api_url=issuer)):
-            return False
-        if await asyncio.to_thread(robin_switch.sign_in_needed, origin) is not None:
-            msg = "the LangSmith sign-in did not take effect. Try again."
+        host = robin_switch.shown_host(origin)
+        question = RobinShareScreen(
+            robin_host=host, langsmith_host=robin_switch.shown_host(issuer)
+        )
+        if not await self._push_screen_wait(question):
+            msg = f"your LangSmith sign-in was not shared with {host}."
             raise RobinError(msg)
-        return True
+        await asyncio.to_thread(robin_switch.agree, origin, issuer)
 
     async def _thread_to_return_to(self) -> str | None:
         """Return this session's thread when there is something in it to reopen."""

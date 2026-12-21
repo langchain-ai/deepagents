@@ -18,8 +18,10 @@ from deepagents_code.client.robin import (
     RobinClient,
     RobinError,
     SignInAuth,
+    SignInLostError,
     dashboard_api,
     langsmith_issuer,
+    shown_host,
     sign_in,
 )
 
@@ -60,8 +62,66 @@ class _Credentials:
     """The person's LangSmith sign-in, sent with each request."""
 
 
-def _host(url: str) -> str:
-    return httpx.URL(url).host
+def _at_a_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _agrees_to_share(api: str, issuer: str) -> bool:
+    """Ask the person whether a deployment may have their LangSmith sign-in.
+
+    Args:
+        api: The deployment's dashboard API URL.
+        issuer: API URL of the LangSmith the deployment names.
+
+    Returns:
+        Whether they said yes.
+
+    Raises:
+        RobinError: Nobody is at a terminal to ask.
+    """
+    host = shown_host(api)
+    if not _at_a_terminal():
+        msg = (
+            f"{host} asks for your LangSmith sign-in, and nobody is here to "
+            "agree to that. Run this once in a terminal."
+        )
+        raise RobinError(msg)
+    sys.stdout.write(
+        f"Robin at {host} asks for your LangSmith sign-in ({shown_host(issuer)}).\n"
+        "With it, that deployment can act as you across LangSmith, not only in "
+        "Robin.\nOnly share it with a deployment you trust.\n"
+    )
+    try:
+        answer = input(f"Share your LangSmith sign-in with {host}? [y/N] ")
+    except EOFError, KeyboardInterrupt:
+        sys.stdout.write("\n")
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _check_may_share(api: str, issuer: str) -> None:
+    """Make sure the person agreed to give a deployment their LangSmith sign-in.
+
+    A deployment names its LangSmith before anyone signs in, so its answer alone
+    must not be what sends it a credential that works across LangSmith. The
+    person is asked the first time, and the answer is remembered.
+
+    Args:
+        api: The deployment's dashboard API URL.
+        issuer: API URL of the LangSmith the deployment names.
+
+    Raises:
+        RobinError: The person did not agree.
+    """
+    if robin_session.shares_langsmith(api, issuer):
+        return
+    if not _agrees_to_share(api, issuer):
+        msg = f"your LangSmith sign-in was not shared with {shown_host(api)}."
+        raise RobinError(msg)
+    try:
+        robin_session.share_langsmith(api, issuer)
+    except OSError as exc:
+        sys.stderr.write(f"Robin: could not remember that answer ({exc}).\n")
 
 
 def find_langsmith_session(issuer: str) -> LangSmithSession | None:
@@ -88,8 +148,8 @@ def find_langsmith_session(issuer: str) -> LangSmithSession | None:
     if elsewhere is None:
         return None
     msg = (
-        f"this Robin signs in with LangSmith at {_host(issuer)}, but you are "
-        f"signed in to {_host(elsewhere.api_url)}. Sign in there under "
+        f"this Robin signs in with LangSmith at {shown_host(issuer)}, but you are "
+        f"signed in to {shown_host(elsewhere.api_url)}. Sign in there under "
         "another LangSmith profile, then try again: "
         f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url {issuer}"
     )
@@ -123,6 +183,9 @@ def _langsmith_session(issuer: str) -> LangSmithSession:
 def check_langsmith_access(http: httpx.Client, session: LangSmithSession) -> httpx.Auth:
     """Sign in to a deployment with the person's LangSmith sign-in.
 
+    Only call this for a deployment the person agreed to share that sign-in
+    with: the first request here sends it.
+
     Args:
         http: Client pointed at the trusted Robin dashboard API.
         session: The person's sign-in with the LangSmith the deployment names.
@@ -135,12 +198,11 @@ def check_langsmith_access(http: httpx.Client, session: LangSmithSession) -> htt
             this LangSmith account.
     """
     from deepagents_code.integrations import langsmith_bearer
-    from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
 
     auth = SignInAuth(partial(langsmith_bearer.authorization, session))
     try:
         response = http.get("me", auth=auth)
-    except LangSmithSignInError as exc:
+    except SignInLostError as exc:
         msg = f"{exc} {_sign_in_again(session)}"
         raise RobinError(msg) from exc
     if response.status_code == httpx.codes.UNAUTHORIZED:
@@ -150,7 +212,7 @@ def check_langsmith_access(http: httpx.Client, session: LangSmithSession) -> htt
         raise RobinError(msg)
     if response.status_code == httpx.codes.FORBIDDEN:
         msg = (
-            f"your LangSmith account at {_host(session.api_url)} is not allowed "
+            f"your LangSmith account at {shown_host(session.api_url)} is not allowed "
             f"to use this Robin deployment.{_reason(response)}"
         )
         raise RobinError(msg)
@@ -188,8 +250,9 @@ def _credentials(http: httpx.Client, api: str) -> _Credentials:
     """Work out how to sign in to a deployment, and do it.
 
     A deployment that names its LangSmith takes the person's LangSmith sign-in,
-    the one `dcode auth login` and `/auth` make. Any other issues its own
-    session through the browser.
+    the one `dcode auth login` and `/auth` make, once the person has agreed to
+    share it with that deployment. Any other issues its own session through the
+    browser.
 
     Args:
         http: Client pointed at the trusted Robin dashboard API.
@@ -201,6 +264,7 @@ def _credentials(http: httpx.Client, api: str) -> _Credentials:
     issuer = langsmith_issuer(http)
     if issuer is None:
         return _Credentials(session=_session(http, api))
+    _check_may_share(api, issuer)
     auth = check_langsmith_access(http, _langsmith_session(issuer))
     # The LangSmith sign-in replaces a session remembered before it existed.
     with contextlib.suppress(OSError):
@@ -252,11 +316,12 @@ def _sign_out(http: httpx.Client, api: str) -> str:
     session = robin_session.remembered(api)
     try:
         robin_session.forget(api)
+        shared = robin_session.stop_sharing_langsmith(api)
     except OSError as exc:
         msg = f"could not remove the remembered sign-in ({exc})."
         raise RobinError(msg) from exc
     if session is None:
-        return _nothing_to_sign_out_of(http)
+        return _nothing_to_sign_out_of(http, shared=shared)
     try:
         http.post("auth/logout", headers=_as_cookie(session)).raise_for_status()
     except httpx.HTTPError:
@@ -276,12 +341,22 @@ def _cookies(credentials: _Credentials) -> dict[str, str] | CookieJar:
     return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
 
-def _nothing_to_sign_out_of(http: httpx.Client) -> str:
-    """Return where the sign-in lives when the deployment remembers none."""
-    if langsmith_issuer(http) is None:
+def _nothing_to_sign_out_of(http: httpx.Client, *, shared: bool) -> str:
+    """Return where the sign-in lives when the deployment remembers none.
+
+    Args:
+        http: Client pointed at the trusted Robin dashboard API.
+        shared: Whether this deployment had the LangSmith sign-in until now.
+    """
+    if not shared and langsmith_issuer(http) is None:
         return "No Robin sign-in is remembered for this deployment."
     from deepagents_code._invocation import invoked_name
 
+    if shared:
+        return (
+            "Stopped sharing your LangSmith sign-in with this deployment. Sign "
+            f"out of LangSmith itself with `{invoked_name()} auth logout`."
+        )
     return (
         "This Robin uses your LangSmith sign-in. Sign out of LangSmith with "
         f"`{invoked_name()} auth logout`."

@@ -2346,9 +2346,7 @@ class TalonHost:
         label = f" ({job.name})" if job.name else ""
         text = (
             f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
-            "This wake may be a retry. Verify effects before repeating any action. "
-            "Reconcile this reminder with the latest Owner instructions and correct stale "
-            "wakes. Act on ready work within scope. Keep monitoring-only requests read-only."
+            "This wake may be a retry. Verify effects before repeating any action."
         )
         if job.schedule.kind == "one_shot":
             text += " This one-shot wake provides no future follow-up."

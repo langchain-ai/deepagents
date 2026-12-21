@@ -529,11 +529,11 @@ async def test_runtime_delivery_keeps_planner_receipts_quiet(
 
 
 async def test_planner_receipt_preserves_unrelated_background_reply(tmp_path: Path) -> None:
-    model = _ScriptedChatModel(responses=[_RECEIPT_CALL, AIMessage(content="Export ready")])
+    model = _ScriptedChatModel(responses=[_RECEIPT_CALL, AIMessage(content="Sent")])
     runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
     await runtime.start()
     try:
-        assert runtime.background.deliver("home:0", "export", "Export ready")
+        assert runtime.background.deliver("home:0", "delivery", "Requested file was sent")
 
         async def to_planner(text: str) -> str:
             assert text == "receipt"
@@ -548,7 +548,7 @@ async def test_planner_receipt_preserves_unrelated_background_reply(tmp_path: Pa
                 planner_message_handler=to_planner,
             )
         )
-        assert result.text == "Export ready"
+        assert result.text == "Sent"
         assert result.background_results
     finally:
         await runtime.stop()

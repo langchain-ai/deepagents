@@ -864,7 +864,7 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert retry == claim
     assert claim.repeat == wake.repeat
     tools = PlannerWakeTools(store=reloaded)
-    assert tools.list_wakes()[0]["claimed_at"] == claim.to_wire()["claimed_at"]
+    assert tools.list_wakes()[0]["claimed_at"] == due.isoformat()
     completed = due + timedelta(minutes=16)
     duplicate = reloaded.create_planner_wake(
         prompt="Recheck",
@@ -881,7 +881,7 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert updated.repeat == wake.repeat.claim()
     assert updated.next_run_at is not None
     assert updated.next_run_at > completed
-    assert tools.list_wakes()[0]["claimed_at"] is None
+    assert "claimed_at" not in tools.list_wakes()[0]
 
 
 async def test_failed_wake_waits_before_retrying(tmp_path: Path) -> None:

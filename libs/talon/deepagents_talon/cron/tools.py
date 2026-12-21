@@ -447,7 +447,6 @@ def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
         "goal": job.goal,
         "name": data["name"],
         "reason": data["prompt"],
-        "claimed_at": data["claimed_at"],
         "schedule": data["schedule"],
         "repeat": data["repeat"],
         "enabled": data["enabled"],
@@ -457,6 +456,8 @@ def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
         "last_error": data["last_error"],
         "until": data["until"],
     }
+    if job.claimed_at is not None:
+        payload["claimed_at"] = data["claimed_at"]
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
     return payload

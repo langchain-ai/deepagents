@@ -325,6 +325,20 @@ async def test_only_inputs_a_robin_thread_can_honor_are_let_through(
         assert (agent.unavailable_reason(value, mode) is not None) is refused
 
 
+async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
+    from deepagents_code.command_registry import get_slash_commands
+
+    async with _agent(_Robin()) as agent:
+        offered = {
+            entry.name
+            for entry in get_slash_commands(hosted=True)
+            if agent.unavailable_reason(entry.name, "command") is None
+        }
+
+    assert {"/open", "/local", "/trace", "/help", "/quit", "/theme"} <= offered
+    assert not {"/model", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
+
+
 async def test_a_thread_is_described_as_robin_lists_it() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None) as agent:

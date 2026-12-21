@@ -23359,6 +23359,61 @@ class TestMoveBetweenThisMachineAndRobin:
         left.assert_not_called()
 
 
+class TestCommandsOfferedInAHostedThread:
+    """The command menu and `/help` only list what the session can do."""
+
+    def test_a_hosted_thread_leaves_out_what_its_service_cannot_do(self) -> None:
+        names = {entry.name for entry in _hosted_app(_Hosted())._command_menu()}
+
+        assert {"/open", "/local", "/help"} <= names
+        assert not {"/model", "/robin"} & names
+
+    def test_a_session_on_this_machine_keeps_its_commands(self) -> None:
+        names = {entry.name for entry in DeepAgentsApp()._command_menu()}
+
+        assert {"/model", "/robin", "/help"} <= names
+        assert not {"/open", "/local"} & names
+
+    async def test_the_menu_is_narrowed_as_soon_as_a_hosted_thread_opens(
+        self,
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app._chat_input is not None
+            controller = app._chat_input._slash_controller
+            assert controller is not None
+            names = {entry.name for entry in controller._commands}
+
+        assert "/open" in names
+        assert "/model" not in names
+
+    @pytest.mark.parametrize(
+        ("app", "listed", "left_out"),
+        [
+            (
+                lambda: _hosted_app(_Hosted()),
+                ("/open", "/local"),
+                ("/model", "/skill:<name>", "/robin"),
+            ),
+            (DeepAgentsApp, ("/model", "/skill:<name>", "/robin"), ("/open", "/local")),
+        ],
+    )
+    async def test_help_lists_the_same_commands_as_the_menu(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        listed: tuple[str, ...],
+        left_out: tuple[str, ...],
+    ) -> None:
+        said = await _open(app(), "/help", monkeypatch)
+        line = said.partition("Commands: ")[2].partition("\n")[0]
+        commands = {command.split(" ")[0] for command in line.split(", ")}
+
+        assert set(listed) <= commands
+        assert not set(left_out) & commands
+
+
 class TestForceInterruptActiveWork:
     """Verify `_force_interrupt_active_work` cancels in-flight work."""
 

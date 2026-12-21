@@ -1262,6 +1262,7 @@ if TYPE_CHECKING:
         ColdCacheWarning,
         PromptCachePolicy,
     )
+    from deepagents_code.command_registry import CommandEntry
     from deepagents_code.config_manifest import CursorStyle
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.cost_tracking import CostState
@@ -5401,6 +5402,36 @@ class DeepAgentsApp(App):
 
         return self._agent if isinstance(self._agent, HostedAgent) else None
 
+    def _command_menu(self, *, skills: bool = True) -> list[CommandEntry]:
+        """List the slash commands this session offers.
+
+        A session on this machine leaves out the commands that only make sense
+        in a hosted thread, and a hosted thread leaves out whatever its service
+        says it cannot do. Either still answers a command typed anyway.
+
+        Args:
+            skills: Whether to include the `/skill:` commands discovered so far.
+
+        Returns:
+            The entries for autocomplete and `/help`.
+        """
+        from deepagents_code.command_registry import (
+            build_skill_commands,
+            get_slash_commands,
+        )
+
+        hosted = self._hosted_agent()
+        entries = get_slash_commands(hosted=hosted is not None)
+        if skills and self._discovered_skills:
+            entries += build_skill_commands(self._discovered_skills)
+        if hosted is None:
+            return entries
+        return [
+            entry
+            for entry in entries
+            if hosted.unavailable_reason(entry.name, "command") is None
+        ]
+
     def get_theme_variable_defaults(self) -> dict[str, str]:
         """Return custom CSS variable defaults for the current theme.
 
@@ -5573,16 +5604,10 @@ class DeepAgentsApp(App):
         self._chat_input.set_cursor_style(style=self._cursor_style)
         self._chat_input.set_cursor_blink(blink=self._cursor_blink_enabled)
 
-        # Apply any skill commands discovered before the widget was mounted
-        if self._discovered_skills:
-            from deepagents_code.command_registry import (
-                build_skill_commands,
-                get_slash_commands,
-            )
-
-            cmds = build_skill_commands(self._discovered_skills)
-            merged = list(get_slash_commands()) + cmds
-            self._chat_input.update_slash_commands(merged)
+        # Apply any skill commands discovered before the widget was mounted,
+        # and leave out what a hosted thread cannot do.
+        if self._discovered_skills or self._hosted_agent() is not None:
+            self._chat_input.update_slash_commands(self._command_menu())
 
         self._status_bar.set_approval_mode(self._approval_mode.value)
         if self._approval_mode.value == "auto":
@@ -6611,11 +6636,6 @@ class DeepAgentsApp(App):
             don't care (fire-and-forget startup/agent-switch workers)
             simply ignore the result.
         """
-        from deepagents_code.command_registry import (
-            build_skill_commands,
-            get_slash_commands,
-        )
-
         try:
             # Discovery and prewarm import overlapping parts of the Deep Agents
             # graph in separate workers. Let prewarm finish first so CPython's
@@ -6651,10 +6671,8 @@ class DeepAgentsApp(App):
 
         self._discovered_skills = skills
         if skills:
-            skill_commands = build_skill_commands(skills)
             if self._chat_input:
-                merged = list(get_slash_commands()) + skill_commands
-                self._chat_input.update_slash_commands(merged)
+                self._chat_input.update_slash_commands(self._command_menu())
             else:
                 logger.debug(
                     "Skill discovery completed (%d skills) but chat input "
@@ -19316,13 +19334,16 @@ class DeepAgentsApp(App):
             self.exit()
         elif cmd == "/help":
             await self._mount_message(UserMessage(command))
-            from deepagents_code.command_registry import get_slash_commands
             from deepagents_code.editor import editor_display_name
 
+            # The same commands the menu offers, so help in a hosted thread
+            # does not list what that thread cannot do.
             command_names = ", ".join(
                 f"{entry.name} {entry.argument_hint}".rstrip()
-                for entry in get_slash_commands()
+                for entry in self._command_menu(skills=False)
             )
+            if self._hosted_agent() is None:
+                command_names += ", /skill:<name>"
             editor = editor_display_name()
             editor_help = (
                 f"Open prompt in {editor}"
@@ -19330,7 +19351,7 @@ class DeepAgentsApp(App):
                 else "Open prompt in external editor"
             )
             help_body = (
-                f"Commands: {command_names}, /skill:<name>\n\n"
+                f"Commands: {command_names}\n\n"
                 "Interactive Features:\n"
                 "  Enter           Submit your message\n"
                 f"  {newline_shortcut():<15} Insert newline\n"

@@ -616,6 +616,76 @@ async def test_a_stop_that_cannot_reach_robin_is_said() -> None:
     assert robin.cancelled == []
 
 
+@contextlib.asynccontextmanager
+async def _slow_to_answer(
+    robin: _Robin,
+) -> AsyncIterator[tuple[RobinAgent, asyncio.Event, asyncio.Event]]:
+    """Open a thread on a Robin that takes a message but holds its answer back.
+
+    Yields the agent, an event set once Robin has the message, and one that
+    lets Robin answer.
+    """
+    taken = asyncio.Event()
+    answer = asyncio.Event()
+
+    async def held(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/runs/stream"):
+            taken.set()
+            await answer.wait()
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(held)
+    ) as http:
+        yield RobinAgent(RobinClient(http), thread=_THREAD, repo=None), taken, answer
+
+
+async def _taken_back(agent: RobinAgent, taken: asyncio.Event, *, asked: bool) -> None:
+    """Send a message and end its turn before Robin answers, as Esc does."""
+    turn = asyncio.create_task(_turn(agent, "Hello"))
+    await asyncio.wait_for(taken.wait(), timeout=5)
+    if asked:
+        agent.stop_asked()
+    turn.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await turn
+    await agent.acancel_active_runs(_config())
+
+
+@pytest.mark.parametrize("names_its_run", [True, False])
+async def test_esc_before_robin_answers_still_stops_what_the_message_started(
+    *, names_its_run: bool
+) -> None:
+    """Robin registers the run after the turn here has already ended."""
+    robin = _Robin()
+    robin.names_its_run = names_its_run
+    async with _slow_to_answer(robin) as (agent, taken, answer):
+        await _taken_back(agent, taken, asked=True)
+        # Robin has no run to list yet, so there was nothing to stop.
+        assert robin.cancelled == []
+
+        answer.set()
+        await asyncio.wait_for(asyncio.gather(*agent._late_stops), timeout=5)
+
+    assert robin.cancelled == ["typed-1"]
+
+
+async def test_a_message_robin_has_not_answered_stands_when_nobody_asked_to_stop() -> (
+    None
+):
+    """The app closing, or its turn failing, ends the turn the same way."""
+    robin = _Robin()
+    async with _slow_to_answer(robin) as (agent, taken, answer):
+        await _taken_back(agent, taken, asked=False)
+        answer.set()
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+
+        assert agent._late_stops == set()
+
+    assert robin.cancelled == []
+
+
 async def test_a_turn_cancelled_without_anyone_asking_leaves_robin_working() -> None:
     """The app cancels its turn when it fails too, which reaches here like Esc."""
     robin = _Robin()

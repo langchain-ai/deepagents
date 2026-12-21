@@ -108,6 +108,13 @@ _RECENT = 10
 _RETRY_FIRST = 1.0
 _RETRY_LONGEST = 30.0
 
+_ANSWER_WAIT = 30.0
+"""Seconds to keep waiting for Robin to answer a message the person took back.
+
+Esc can come before Robin has said which run the message started. The request
+is then left to finish, so that run can be named and stopped.
+"""
+
 _SETTLED = 5.0
 """Seconds a watch of a thread has to last to count as having worked.
 
@@ -156,6 +163,18 @@ class _Elsewhere:
     The thread's saved state can then hold part of what the run said, which
     the app shows as history before the run is replayed.
     """
+
+
+@dataclass(frozen=True)
+class _Unanswered:
+    """A message sent to Robin whose turn ended before Robin answered."""
+
+    thread: str
+    reading: asyncio.Task[None]
+    """The request, still going."""
+
+    parts: asyncio.Queue[StreamPart | Exception | None]
+    """What the request has answered so far: nothing yet, when this is made."""
 
 
 class RobinAgent(HostedAgent):
@@ -223,6 +242,9 @@ class RobinAgent(HostedAgent):
         self._in_turn = False
         self._detached = False
         self._replays: str | None = None
+        self._unanswered: _Unanswered | None = None
+        self._reading: asyncio.Task[None] | None = None
+        self._late_stops: set[asyncio.Task[None]] = set()
 
     def robin_thread(self, thread_id: str | None) -> str | None:
         """Look up the Robin thread behind one of the app's thread IDs.
@@ -521,6 +543,8 @@ class RobinAgent(HostedAgent):
         # Nobody has asked for this turn to stop yet.
         self._stop_asked = False
         self._in_turn = True
+        if (stale := self._let_go()) is not None:
+            stale.reading.cancel()
         elsewhere = self._claim(input)
         in_history: frozenset[str] = frozenset()
         chosen = None
@@ -530,8 +554,9 @@ class RobinAgent(HostedAgent):
         try:
             if elsewhere is None:
                 chosen = self._chosen
-                events = await self._send(
-                    local, input, subgraphs=subgraphs, chosen=chosen
+                events = self._answered(
+                    local,
+                    await self._send(local, input, subgraphs=subgraphs, chosen=chosen),
                 )
             else:
                 in_history = self._in_history.pop(elsewhere.run, in_history)
@@ -559,6 +584,12 @@ class RobinAgent(HostedAgent):
             raise RobinError(_trouble(exc, sent=sent)) from exc
         finally:
             self._in_turn = False
+            # A turn closed part-way leaves the stream's reader suspended, not
+            # ended. Only a request Robin has not answered is kept going.
+            reading, self._reading = self._reading, None
+            kept = self._unanswered is not None and self._unanswered.reading is reading
+            if reading is not None and not kept:
+                reading.cancel()
 
     async def _send(
         self,
@@ -608,6 +639,102 @@ class RobinAgent(HostedAgent):
             # `acancel_active_runs`.
             on_disconnect="continue",
         )
+
+    async def _answered(
+        self, local: str, events: AsyncIterator[StreamPart]
+    ) -> AsyncIterator[StreamPart]:
+        """Yield a run's events, keeping hold of a request the turn gives up on.
+
+        The request that starts a run is only answered once Robin has the run
+        going. A turn cancelled before that would drop the request and, with
+        it, the only way to learn which run it started: Robin can register the
+        run a moment later and work on with nobody watching. So the request is
+        read by a task of its own, which outlives a turn cancelled that early,
+        and `acancel_active_runs` decides what to do with it.
+
+        Args:
+            local: The app's thread ID.
+            events: The run's event stream, not yet started.
+
+        Yields:
+            The run's events.
+
+        Raises:
+            asyncio.CancelledError: The turn was cancelled. A request Robin
+                has not answered yet is kept going first.
+        """
+        parts: asyncio.Queue[StreamPart | Exception | None] = asyncio.Queue()
+        reading = asyncio.create_task(_read(events, parts))
+        self._reading = reading
+        answered = False
+        kept = False
+        try:
+            while True:
+                part = await parts.get()
+                answered = True
+                if part is None:
+                    return
+                if isinstance(part, Exception):
+                    raise part
+                yield part
+        except asyncio.CancelledError:
+            thread = self._threads.get(local)
+            if not answered and thread is not None:
+                self._unanswered = _Unanswered(thread, reading, parts)
+                kept = True
+            raise
+        finally:
+            if not kept:
+                reading.cancel()
+
+    def _let_go(self) -> _Unanswered | None:
+        """Stop holding a request for a turn that ended before Robin answered.
+
+        Returns:
+            The request, still going, for a caller that wants its answer. A
+                caller that does not must cancel it.
+        """
+        unanswered, self._unanswered = self._unanswered, None
+        return unanswered
+
+    async def _stop_once_answered(self, unanswered: _Unanswered) -> None:
+        """Stop the run a taken-back message started, once Robin names it.
+
+        Args:
+            unanswered: The request, still going.
+        """
+        runs = self._client.sdk.runs
+        thread = unanswered.thread
+        try:
+            part = await asyncio.wait_for(unanswered.parts.get(), timeout=_ANSWER_WAIT)
+            if part is None or isinstance(part, Exception):
+                # The message never reached Robin, or its run is already over.
+                return
+            data: Any = part.data
+            named = part.event == "metadata" and isinstance(data, dict)
+            run = data.get("run_id") if named else None
+            if isinstance(run, str):
+                await runs.cancel(thread, run)
+                return
+            # Robin answered without naming the run, so it is found among the
+            # ones this session started. A newer turn here would be one too.
+            for status in _ACTIVE if not self._in_turn else ():
+                for found in await runs.list(thread, status=status, limit=10):
+                    metadata = found.get("metadata")
+                    if isinstance(metadata, dict) and (
+                        metadata.get(_STARTED_BY) == self._session
+                    ):
+                        await runs.cancel(thread, found["run_id"])
+        except (httpx.HTTPError, TimeoutError) as exc:
+            # Robin never answered, or the run ended before it could be stopped.
+            logger.warning(
+                "Could not stop what a message taken back started in %s: %s: %s",
+                thread,
+                type(exc).__name__,
+                exc,
+            )
+        finally:
+            unanswered.reading.cancel()
 
     def _event(
         self, part: StreamPart, *, subgraphs: bool
@@ -951,8 +1078,19 @@ class RobinAgent(HostedAgent):
         """
         thread = self._threads.get(_require_thread_id(config))
         asked, self._stop_asked = self._stop_asked, False
+        unanswered = self._let_go()
         if thread is None or self._detached or not asked:
+            if unanswered is not None:
+                # Nobody asked Robin to stop, so the message stands. Robin
+                # works on whether or not anyone here is listening.
+                unanswered.reading.cancel()
             return
+        if unanswered is not None:
+            # Esc came before Robin said which run the message started, and
+            # the list below may not hold that run yet.
+            late = asyncio.create_task(self._stop_once_answered(unanswered))
+            self._late_stops.add(late)
+            late.add_done_callback(self._late_stops.discard)
         runs = self._client.sdk.runs
         failed: httpx.HTTPError | None = None
         try:
@@ -1248,6 +1386,26 @@ def _said_by_person(input: object) -> list[Any]:  # noqa: A002 - mirrors `astrea
         if kind in {"human", "user"} and content:
             said.append(content)
     return said
+
+
+async def _read(
+    events: AsyncIterator[StreamPart],
+    parts: asyncio.Queue[StreamPart | Exception | None],
+) -> None:
+    """Read a run's stream into a queue, ending it with `None` or the failure.
+
+    Args:
+        events: The run's event stream.
+        parts: Receives each event, then `None` once the stream ends, or what
+            reading it failed with.
+    """
+    try:
+        async for part in events:
+            parts.put_nowait(part)
+    except Exception as exc:  # noqa: BLE001 - handed to the turn, which raises it
+        parts.put_nowait(exc)
+    else:
+        parts.put_nowait(None)
 
 
 def _typed(input: object) -> str:  # noqa: A002 - mirrors `astream`

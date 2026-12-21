@@ -22990,8 +22990,8 @@ class _HostedTakesNames(_Hosted):
 
     renames_threads = True
 
-    def __init__(self, *, refuses: Exception | None = None) -> None:
-        super().__init__()
+    def __init__(self, *, refuses: Exception | None = None, sent: bool = True) -> None:
+        super().__init__(sent=sent)
         self.refuses = refuses
         self.renamed: list[tuple[str, str]] = []
 
@@ -23290,7 +23290,7 @@ class TestHostedAgent:
     async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        agent = _HostedTakesNames()
+        agent = _HostedTakesNames(sent=False)
         app = _hosted_app(agent)
         said = MagicMock()
         opened = MagicMock()
@@ -23308,6 +23308,28 @@ class TestHostedAgent:
 
         said.assert_called_once_with("Send a message before naming this thread.")
         opened.assert_not_called()
+
+    async def test_a_hosted_thread_can_be_named_while_its_first_turn_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The service is only asked what it calls the thread as a turn ends."""
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        app._lc_thread_id = "t1"
+
+        app.action_edit_thread_name()
+
+        said.assert_not_called()
+        # Nothing to start from yet, so the editor opens empty.
+        editor = opened.call_args.args[0]
+        assert isinstance(editor, ThreadNameScreen)
+        assert editor._name == ""
 
     async def test_a_name_given_here_outlives_an_older_answer_from_the_service(
         self, monkeypatch: pytest.MonkeyPatch

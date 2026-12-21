@@ -21853,8 +21853,12 @@ class DeepAgentsApp(App):
             return
         thread_id = self._lc_thread_id
         named = self._thread_name_owner == thread_id
-        # A hosted thread has a name from the moment its service has the thread.
-        if not thread_id or (hosted is not None and not named):
+        # A hosted thread can be named from the moment its service has it,
+        # which is before the service has said what it calls the thread: that
+        # is only asked as a turn ends, and a first turn can run for a while.
+        if not thread_id or (
+            hosted is not None and hosted.service_thread(thread_id) is None
+        ):
             self.notify("Send a message before naming this thread.")
             return
         name = self._thread_name if named else ""

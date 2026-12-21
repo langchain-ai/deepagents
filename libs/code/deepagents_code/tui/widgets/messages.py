@@ -60,6 +60,7 @@ from deepagents_code.tui.widgets._js_eval_display import (
     JsEvalStdout,
     parse_js_eval_blocks,
 )
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import (
     event_targets_link,
     open_style_link,
@@ -1445,6 +1446,7 @@ class _StreamedTextParts:
             self._flush_timer = None
 
 
+@lays_out_once()
 class AssistantMessage(_StreamedTextParts, Vertical):
     """Widget displaying an assistant message with markdown support.
 
@@ -1688,6 +1690,12 @@ class _ReasoningToggle(Static):
     """Clickable header for a reasoning message."""
 
 
+@lays_out_once()
+class _ReasoningBody(Static):
+    """Plain text of a reasoning message, which grows while it streams."""
+
+
+@lays_out_once()
 class ReasoningMessage(_StreamedTextParts, Vertical):
     """Collapsible plain-text provider-visible reasoning."""
 
@@ -1738,7 +1746,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
             Header, plain-text body, and toggle hint widgets.
         """
         yield _ReasoningToggle(Content.styled("Reasoning", "bold"))
-        yield Static(Content(self._content), id="reasoning-body")
+        yield _ReasoningBody(Content(self._content), id="reasoning-body")
         # A toggle, not a plain Static: the hint says "click", so clicking the
         # hint itself has to work as well as clicking the header.
         yield _ReasoningToggle(id="reasoning-hint")

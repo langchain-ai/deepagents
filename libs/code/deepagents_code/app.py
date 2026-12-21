@@ -153,11 +153,13 @@ from deepagents_code.notifications import (
     UpdateAvailablePayload,
 )
 from deepagents_code.tool_display import is_skill_read
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import open_url_async
 from deepagents_code.tui.widgets.chat_input import ChatInput
 from deepagents_code.tui.widgets.context_usage import ContextUsageScreen
 from deepagents_code.tui.widgets.goal_status import GoalStatusPanel
 from deepagents_code.tui.widgets.loading import LoadingWidget
+from deepagents_code.tui.widgets.message_list import MessageList
 from deepagents_code.tui.widgets.message_store import (
     MessageData,
     MessageStore,
@@ -3374,6 +3376,7 @@ class _TranscriptSpacer(Static):
         return self._rows
 
 
+@lays_out_once(unless_resized=True)
 class _ChatScroll(VerticalScroll):
     """Chat scroll container that doesn't steal focus when clicked.
 
@@ -3483,11 +3486,39 @@ class _ChatScroll(VerticalScroll):
             old_value: Previous vertical scroll offset.
             new_value: New vertical scroll offset.
         """
+        self._sync_hidden_scrollbar(new_value)
         super().watch_scroll_y(old_value, new_value)
         # Guard on `is_attached` (mirrors `ThreadControlsScroll.watch_scroll_y`)
         # so mount/teardown offset changes don't post to a detached widget.
         if old_value != new_value and self.is_attached:
             self.post_message(self.Scrolled())
+
+    def _sync_hidden_scrollbar(self, offset: float) -> None:
+        """Record the scroll offset on a zero-width scrollbar without a repaint.
+
+        The base `watch_scroll_y` assigns the offset to the scrollbar's
+        `position`, which refreshes the scrollbar. The chat scrollbar is zero
+        columns wide unless the user turns it on, so the compositor never
+        places it. A refresh of a widget the compositor has not placed makes
+        it lay out every mounted widget again to look for it, once per scroll
+        step. Storing the same value first makes the base assignment a no-op.
+
+        A scrollbar with a width keeps the stock path. Textual refreshes it
+        when the width changes, so it shows the stored offset once it is
+        turned on. Validated against Textual 8.2.8.
+
+        Args:
+            offset: New vertical scroll offset.
+        """
+        if not self.show_vertical_scrollbar or self.styles.scrollbar_size_vertical:
+            return
+        from textual.scrollbar import ScrollBar
+
+        scrollbar = self.vertical_scrollbar
+        # `set_reactive` skips `validate_position`, and the base assignment
+        # compares against the validated value.
+        position = scrollbar.validate_position(offset)
+        scrollbar.set_reactive(ScrollBar.position, position)
 
     def _is_scrollable(self) -> bool:
         """Return whether current chat content overflows the viewport."""
@@ -5441,7 +5472,7 @@ class DeepAgentsApp(App):
                 mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
-            yield Container(id="messages")
+            yield MessageList(id="messages")
         with _BottomChrome(id="bottom-app-container"):
             # Live fan-out panel for subagents spawned from js_eval. Hidden
             # until the first spawn event; sits at the top of the bottom
@@ -20970,7 +21001,7 @@ class DeepAgentsApp(App):
         Prefers a per-session `/model` override; otherwise falls back to the
         startup-resolved model from `runtime_state`. Returns `None` when neither
         yields a usable spec (e.g. credentials not yet configured), so
-        `ResumeStateMiddleware` records nothing rather than a malformed spec.
+        `ConfigurableModelMiddleware` records nothing rather than a malformed spec.
         """
         if self._model_override:
             return self._model_override

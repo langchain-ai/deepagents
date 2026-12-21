@@ -2642,10 +2642,7 @@ def create_cli_agent(
     mcp_tools = tuple(mcp_tools or ())
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
-    from deepagents_code.provider_tool_search import (
-        MCPProviderToolSearchMiddleware,
-        mcp_dispatch_middleware,
-    )
+    from deepagents_code.provider_tool_search import mcp_dispatch_middleware
 
     if mcp_tools:
         from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
@@ -2664,6 +2661,27 @@ def create_cli_agent(
         .resolve_options((dispatch_option,))[dispatch_option.key]
         .value
     )
+
+    def _mcp_tool_search_middleware() -> list[AgentMiddleware[Any, Any]]:
+        """Build MCP tool search for one agent; the main agent and subagents match.
+
+        By default each request picks: Anthropic's native search where the model
+        supports it, client-side dispatch everywhere else. The dispatch option
+        forces dispatch on every model. Subagents inherit the main agent's tools,
+        so they search the same MCP tools.
+
+        Returns:
+            The middleware to add, or none when tool search is off or no MCP tool
+            is registered.
+        """
+        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
+            return []
+        registered = {id(tool) for tool in tools}
+        searchable = [tool for tool in mcp_tools if id(tool) in registered]
+        if not searchable:
+            return []
+        return mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
+
     skill_tools = tuple(
         item
         for item in mcp_tools
@@ -2858,8 +2876,7 @@ def create_cli_agent(
                     can_execute_scripts=can_execute_skill_scripts,
                 ),
             )
-        if provider_tool_search and mcp_tools:
-            middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        middleware.extend(_mcp_tool_search_middleware())
         if mcp_tools:
             middleware.append(MCPToolChangesMiddleware())
         return middleware
@@ -3119,16 +3136,7 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
-    if mcp_tool_search_dispatch or (provider_tool_search and mcp_tools):
-        registered = {id(tool) for tool in tools}
-        searchable = [tool for tool in mcp_tools if id(tool) in registered]
-        # By default each request picks: Anthropic's native search where the
-        # model supports it, client-side dispatch everywhere else. The dispatch
-        # option forces dispatch on every model.
-        if searchable:
-            agent_middleware.extend(
-                mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
-            )
+    agent_middleware.extend(_mcp_tool_search_middleware())
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
 

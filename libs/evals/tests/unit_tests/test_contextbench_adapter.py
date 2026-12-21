@@ -122,16 +122,11 @@ def test_generate_task_corrects_known_wrong_upstream_answer(tmp_path: Path) -> N
         line_index=78,
     )
 
-    generated = json.loads((task_dir / "tests" / "case.json").read_text())
-    committed = json.loads(
-        (
-            Path(__file__).parents[2]
-            / "datasets"
-            / "context-retrieval-evals"
-            / "cb-cloud-78"
-            / "tests"
-            / "case.json"
-        ).read_text()
+    committed_dir = (
+        Path(__file__).parents[2] / "datasets" / "context-retrieval-evals" / "cb-cloud-78"
     )
-    assert generated["ground_truth"] == "David Walker"
-    assert generated == committed
+    case = json.loads((task_dir / "tests" / "case.json").read_text())
+    assert case["ground_truth"] == "David Walker"
+    # Both files are written from the answer, so the committed copies must match.
+    for answer_file in ("tests/case.json", "solution/solve.sh"):
+        assert (task_dir / answer_file).read_text() == (committed_dir / answer_file).read_text()

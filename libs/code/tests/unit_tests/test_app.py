@@ -23428,6 +23428,56 @@ class TestHostedAgent:
         # What this machine tallied is not the thread's cost.
         breakdown.assert_not_called()
 
+    async def test_the_debug_console_describes_the_hosted_thread(self) -> None:
+        from deepagents_code.tui.widgets.debug_console import DebugConsoleScreen
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            fields = {field.label: field for field in app._build_debug_snapshot()}
+            said = {label: field.value for label, field in fields.items()}
+            assert said["Agent"] == "Elsewhere"
+            assert said["Model"] == "openai:gpt-5 medium"
+            assert said["Repository"] == "org/repo"
+            assert said["Branch"] == "fix-flaky-test"
+            assert said["Trace"] == "https://elsewhere.test/trace/t1"
+            assert said["Cost"] == "$0.42"
+            # No link into this machine's LangSmith project, which has no
+            # thread by the service's ID.
+            assert (said["Thread"], fields["Thread"].thread_id) == ("t1", None)
+            # Nothing about an agent on this machine, which is not running.
+            local_only = {"CWD", "Approval mode", "Sandbox", "MCP servers", "Tokens"}
+            assert not local_only & said.keys()
+
+            await pilot.press("ctrl+backslash")
+            await pilot.pause()
+            assert isinstance(app.screen, DebugConsoleScreen)
+            # Nor this machine's token breakdown or MCP servers to open.
+            assert not app.screen.query(".debug-console-details")
+
+    async def test_the_debug_console_of_a_new_hosted_thread_says_what_is_known(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=HostedThread()))
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            said = {field.label: field.value for field in app._build_debug_snapshot()}
+
+        # The service picks a model when none was chosen, and has said nothing
+        # yet about a repository, a pull request or a cost.
+        assert said["Model"] == "(chosen by Elsewhere)"
+        assert not {"Repository", "Branch", "Pull request", "Trace", "Cost"} & (
+            said.keys()
+        )
+
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)

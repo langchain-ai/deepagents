@@ -29976,6 +29976,9 @@ class DeepAgentsApp(App):
         def persist_clear(cursor: int) -> None:
             self._debug_console_cleared_upto = cursor
 
+        # A hosting service counts its own tokens and connects its own tools,
+        # so this machine has no breakdown or MCP servers to show for it.
+        local = self._hosted_agent() is None
         self.push_screen(
             DebugConsoleScreen(
                 self._build_debug_snapshot(),
@@ -29983,8 +29986,10 @@ class DeepAgentsApp(App):
                 # counts, tokens, and other in-memory fields stay current while
                 # the modal is open. The builder is intentionally I/O-free.
                 snapshot_provider=self._build_debug_snapshot,
-                cost_breakdown_provider=self._format_cost_modal,
-                mcp_servers_provider=lambda: self._mcp_server_info or [],
+                cost_breakdown_provider=self._format_cost_modal if local else None,
+                mcp_servers_provider=(
+                    (lambda: self._mcp_server_info or []) if local else None
+                ),
                 cleared_upto=self._debug_console_cleared_upto,
                 on_clear=persist_clear,
                 click_to_copy=self._debug_console_click_to_copy,
@@ -30164,15 +30169,33 @@ class DeepAgentsApp(App):
         install_path = _safe(
             "Install path", lambda: _get_editable_install_path() or "", copyable=True
         )
-        return [
-            _safe(
-                "Version",
-                lambda: (
-                    f"{__version__} "
-                    f"({'editable' if _is_editable_install() else 'non-editable'})"
-                ),
-                copyable=True,
+        version = _safe(
+            "Version",
+            lambda: (
+                f"{__version__} "
+                f"({'editable' if _is_editable_install() else 'non-editable'})"
             ),
+            copyable=True,
+        )
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # The model, directory, approvals, sandbox, MCP servers and token
+            # counts below describe an agent on this machine. A hosted thread
+            # is described by what its service said about it instead.
+            return [
+                version,
+                *([install_path] if install_path.value else []),
+                *self._hosted_debug_fields(hosted),
+                _safe("Messages", _messages),
+                _safe("Session length", _session_length),
+                _safe(
+                    "Experimental",
+                    lambda: "on" if is_env_truthy(EXPERIMENTAL) else "off",
+                ),
+                _log_field(),
+            ]
+        return [
+            version,
             *([install_path] if install_path.value else []),
             _model_field(),
             _thread_field(),
@@ -30189,6 +30212,60 @@ class DeepAgentsApp(App):
             _safe("Tokens", _tokens),
             _log_field(),
         ]
+
+    def _hosted_debug_fields(self, hosted: HostedAgent) -> list[SnapshotField]:
+        """Describe a hosted thread for the debug console header.
+
+        Reads only what the hosting service already said, so the header can be
+        rebuilt on every refresh tick without asking it again.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+
+        Returns:
+            Rows naming the service, the thread, and what the service said the
+                thread runs with. A row the service said nothing for is left
+                out.
+        """
+        from deepagents_code.tui.widgets.debug_console import SnapshotField
+
+        try:
+            place = hosted.place
+            agent = f"{hosted.label} at {place}" if place else hosted.label
+            thread = self._hosted_thread
+            thread_id = self._lc_thread_id
+        except Exception as exc:  # a diagnostic must still open on a bad field
+            logger.warning("Debug snapshot field 'Agent' failed", exc_info=True)
+            return [
+                SnapshotField(
+                    label="Agent", value=f"(unavailable: {type(exc).__name__})"
+                )
+            ]
+        # No `thread_id` on the row: that links into this machine's LangSmith
+        # project, which has no thread by the service's ID.
+        fields = [
+            SnapshotField(label="Agent", value=agent, copyable=True),
+            SnapshotField(
+                label="Thread", value=thread_id or "(none)", copyable=bool(thread_id)
+            ),
+        ]
+        if thread is None:
+            return fields
+        model = " ".join(part for part in (thread.model, thread.effort) if part)
+        said = {
+            "Model": model or f"(chosen by {hosted.label})",
+            "Repository": thread.repository,
+            "Branch": thread.branch,
+            "Pull request": thread.pull_request_url,
+            "Trace": thread.trace_url,
+            "Cost": "" if thread.cost_usd is None else format_cost(thread.cost_usd),
+        }
+        fields.extend(
+            SnapshotField(label=label, value=value, copyable=label != "Cost")
+            for label, value in said.items()
+            if value
+        )
+        return fields
 
     def _open_notification_center(self) -> None:
         """Push the shared notification center and settings hub."""

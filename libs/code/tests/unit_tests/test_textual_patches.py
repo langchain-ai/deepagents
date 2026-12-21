@@ -28,7 +28,7 @@ from textual._xterm_parser import XTermParser
 from textual.app import App, ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
-from textual.geometry import Offset
+from textual.geometry import Offset, Size
 from textual.timer import Timer
 from textual.widgets import Markdown, Static
 
@@ -997,6 +997,140 @@ def test_unexpected_input_loop_keeps_stock_driver_names() -> None:
     )
     result = subprocess.run(
         [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+class StreamRowsApp(App[None]):
+    """Rows in a `layout: stream` container, as in the transcript."""
+
+    CSS = """
+    #rows {
+        layout: stream;
+        height: auto;
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(), Vertical(id="rows"):
+            yield Static("a tall row\nof three\nlines", id="tall")
+            yield Static("a short row", id="short")
+            yield Static("the row after", id="after")
+            yield Static("the last row", id="last")
+
+
+class TestStreamLayoutReuse:
+    """A stream layout must reuse the placement of an unchanged row only.
+
+    The patch applies only to the `Screen._on_layout` and
+    `StreamLayout.arrange` sources that it was written against. If these tests
+    fail after a Textual upgrade, first compare the new functions with the
+    patch in `_textual_patches`. `test_transcript_layout_reuse` covers the
+    transcript itself.
+    """
+
+    async def test_row_after_a_swapped_row_gets_a_new_offset(self) -> None:
+        """Hide one row and show a shorter one in its place, in one refresh.
+
+        The rows after the pair keep their index in the child list. Stock
+        Textual pairs them with their cached placements and keeps the offsets
+        that those had below the taller row.
+        """
+        app = StreamRowsApp()
+        async with app.run_test() as pilot:
+            rows = app.query_one("#rows", Vertical)
+            tall = app.query_one("#tall", Static)
+            short = app.query_one("#short", Static)
+            short.display = False
+            await pilot.pause()
+
+            tall.display = False
+            short.display = True
+            children = [child for child in rows.children if child.display]
+            # Both requests have reached the screen.
+            app.screen._layout_widgets[rows] = {tall, short}
+
+            assert rows.layout is not None
+            placements = rows.layout.arrange(rows, children, Size(rows.size.width, 0))
+
+            assert [placement.widget.id for placement in placements] == [
+                "short",
+                "after",
+                "last",
+            ]
+            assert [placement.region.y for placement in placements] == [0, 1, 2]
+
+    async def test_row_that_asked_for_layout_is_measured_at_once(self) -> None:
+        """Arrange while the request of a changed row is still on its way.
+
+        A row asks for layout with a message, which the screen receives later.
+        A refresh that another row started can come first. The changed row must
+        not keep the height that it had before.
+        """
+        app = StreamRowsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            rows = app.query_one("#rows", Vertical)
+            children = list(rows.displayed_children)
+            lines = 5
+            app.query_one("#tall", Static).update("\n".join(["line"] * lines))
+            # Only the request of the last row has reached the screen.
+            app.screen._layout_widgets[rows] = {children[-1]}
+
+            assert rows.layout is not None
+            placements = rows.layout.arrange(rows, children, Size(rows.size.width, 0))
+
+            assert placements[0].region.height == lines
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param("Screen._on_layout = other.Edited._on_layout", id="on-layout"),
+        pytest.param("StreamLayout.arrange = other.Edited.arrange", id="arrange"),
+        pytest.param("Widget.refresh = other.refresh", id="no-request-count"),
+    ],
+)
+def test_stream_layout_patch_leaves_unverified_internals_in_place(
+    replacement: str, tmp_path: Path
+) -> None:
+    """The stream layout patch must replace only the code that it was written for.
+
+    The edited functions stand for a Textual release that changes
+    `Screen._on_layout` or `StreamLayout.arrange`: each is the stock source
+    plus one line. The other `refresh` stands for a release in which a widget
+    no longer counts its layout requests.
+    """
+    on_layout_source = inspect.getsource(_textual_patches._original_on_layout)
+    arrange_source = inspect.getsource(_textual_patches._original_stream_arrange)
+    module = tmp_path / "other.py"
+    module.write_text(
+        "from __future__ import annotations\n"
+        f"class Edited:\n{on_layout_source}        return\n"
+        f"{arrange_source}        return\n"
+        "def refresh(self, *regions, **kwargs):\n"
+        "    return self\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import sys\n"
+        "from textual.layouts.stream import StreamLayout\n"
+        "from textual.screen import Screen\n"
+        "from textual.widget import Widget\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import other\n"
+        f"{replacement}\n"
+        "expected = (Screen._on_layout, StreamLayout.arrange)\n"
+        "import deepagents_code._textual_patches\n"
+        "assert (Screen._on_layout, StreamLayout.arrange) == expected\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
         capture_output=True,
         text=True,
         timeout=30,

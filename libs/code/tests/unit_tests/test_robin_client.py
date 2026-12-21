@@ -99,7 +99,7 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
         http = agent._client._http
         origins.append(http.headers.get("origin"))
         assert http.cookies.get("osw_session") == "session"
-        return SimpleNamespace(thread_id=None)
+        return SimpleNamespace(thread_id=None, relaunch=None)
 
     client = httpx.Client
 

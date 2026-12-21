@@ -81,6 +81,6 @@ class RobinShareScreen(ModalScreen[bool]):
             colors = theme.get_theme_colors(self)
             self.query_one(Vertical).styles.border = ("ascii", colors.warning)
 
-    def action_answer(self, share: bool) -> None:  # noqa: FBT001 - Textual action argument
+    def action_answer(self, share: bool) -> None:
         """Close with the person's answer."""
         self.dismiss(share)

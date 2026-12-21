@@ -40,7 +40,7 @@ _UNKNOWN = (
     "/robin https://<your Robin deployment>, and it is remembered."
 )
 
-_REPOSITORY = re.compile(r"[\w.-]+/[\w.-]+")
+_REPOSITORY = re.compile(r"\w[\w.-]*/\w[\w.-]*")
 """A GitHub repository in `owner/repo` form."""
 
 
@@ -168,17 +168,14 @@ def needs(origin: str) -> Needs:
     """Find out what stands between the person and a chat with a deployment.
 
     Sends the deployment no credential. Makes a network request; call it off
-    the event loop.
+    the event loop. A `RobinError` says the deployment cannot be reached, or
+    that the person is signed in to a different LangSmith.
 
     Args:
         origin: Origin of the Robin deployment.
 
     Returns:
         What has to happen first.
-
-    Raises:
-        RobinError: The deployment cannot be reached, or the person is signed
-            in to a different LangSmith.
     """
     from deepagents_code.client.commands import robin as command
 

@@ -15587,7 +15587,9 @@ class DeepAgentsApp(App):
         """Settle what a Robin deployment needs before a chat with it can start.
 
         A deployment that signs people in with LangSmith gets that sign-in only
-        once the person has agreed, here or in an earlier session.
+        once the person has agreed, here or in an earlier session. A
+        `RobinError` says the deployment cannot be reached, the person did not
+        agree, or the deployment does not accept their sign-in.
 
         Args:
             origin: Origin of the Robin deployment.
@@ -15595,11 +15597,6 @@ class DeepAgentsApp(App):
         Returns:
             Whether a chat can start. `False` when the person cancelled the
                 sign-in.
-
-        Raises:
-            RobinError: The deployment cannot be reached, the person did not
-                agree to share their LangSmith sign-in with it, or it does not
-                accept that sign-in.
         """
         from deepagents_code.client import robin_switch
         from deepagents_code.tui.modals.langsmith_sign_in import LangSmithSignInScreen

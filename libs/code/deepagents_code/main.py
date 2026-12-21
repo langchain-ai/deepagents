@@ -7158,12 +7158,15 @@ def cli_main() -> None:
             except Exception:
                 logger.warning("Failed to display exit update banner", exc_info=True)
 
-            if result.relaunch is not None and not return_code:
+            relaunch = result.relaunch
+            # Replacing the process is not something to do on a loose value:
+            # only arguments the app built itself, as a tuple, count.
+            if isinstance(relaunch, tuple) and not return_code:
                 # The person asked to move to another session (`/robin`).
                 # Everything about this one is printed, so start the next in
                 # its place.
                 try:
-                    _restart_current_process(arguments=result.relaunch)
+                    _restart_current_process(arguments=relaunch)
                 except (OSError, RuntimeError) as exc:
                     console.print(
                         Text(f"Could not start the next session: {exc}", style="red")

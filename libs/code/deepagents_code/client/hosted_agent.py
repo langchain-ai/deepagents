@@ -1,0 +1,187 @@
+"""What the app asks of an agent that dcode's own server does not run."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from deepagents_code.event_bus import EventSource
+
+
+class HostedError(RuntimeError):
+    """A hosting service could not do what was asked.
+
+    The text is shown to the person after the service's name, so it says what
+    went wrong in words they can act on.
+    """
+
+
+@dataclass(frozen=True)
+class HostedThread:
+    """Where a hosting service runs a thread, and with which model.
+
+    The service decides these, and can change them between turns. A value it
+    does not name is empty.
+    """
+
+    title: str = ""
+    """What the service calls the thread."""
+
+    started: bool = True
+    """Whether the service has the thread yet. One nothing was sent in has no
+    name, and cannot be given one."""
+
+    repository: str = ""
+    """Repository the thread works in, as the service names it."""
+
+    branch: str = ""
+    """Branch of that repository the thread works on."""
+
+    model: str = ""
+    """Model running the thread, as `provider:model` when the provider is known."""
+
+    effort: str = ""
+    """Reasoning effort the model runs at."""
+
+    cost_usd: float | None = None
+    """What the thread has cost so far, when the service keeps count."""
+
+
+class HostedAgent(ABC):
+    """An agent hosted by a service other than dcode's own server, such as Robin.
+
+    Much of the app assumes dcode's own server: local shell commands, model
+    switching, thread management. A hosted agent has none of that, and the
+    service hosting it has other clients. So it tells the app which inputs it
+    cannot honor, and reports the turns those other clients start.
+    """
+
+    @property
+    @abstractmethod
+    def label(self) -> str:
+        """Name of the service hosting the agent, shown in the status bar."""
+
+    @property
+    def place(self) -> str:
+        """Which of the service's deployments hosts the agent, such as its host.
+
+        Shown at the top of the session, for a person who uses more than one.
+        Empty when the service has only the one.
+        """
+        return ""
+
+    @property
+    def renames_threads(self) -> bool:
+        """Whether a person can give the service's threads another name from here."""
+        return False
+
+    async def rename(self, thread_id: str, title: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Give a thread another name in the service.
+
+        Only called when `renames_threads` says the service takes one. A
+        `HostedError` says why the thread could not be renamed.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+            title: The thread's new name.
+        """
+
+    def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice
+        """Take note of what the turn about to start is for.
+
+        The app calls this before every turn. A prompt the agent handed the
+        app through `external_events` comes back with the `correlation_id` it
+        was announced with: the service already has that message, so the turn
+        shows it and sends nothing. Anything else was typed here and is sent,
+        whatever its words.
+
+        Args:
+            event: The `correlation_id` of the external event the turn is for,
+                or `None` for a message a person typed here.
+
+        Returns:
+            Where the turn's prompt was sent from, in the agent's own words
+                and not the service's, for the app to say above a prompt
+                nobody typed here. `None` to say nothing.
+        """
+        return None
+
+    def stop_asked(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Take note that the person asked for the turn in progress to stop.
+
+        The app calls this for Esc and Ctrl+C, before it cancels the turn. A
+        turn also ends cancelled when the app closes, fails, or clears its own
+        work, and that is not a request to stop work the service is doing: the
+        thread's other clients still show it.
+        """
+
+    def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Stop treating the end of a turn as a request to stop the service.
+
+        The app calls this when it is closing. Closing cancels the turn in
+        progress the same way Esc does, but work the service is doing belongs
+        to the thread, which its other clients still show. Only a person asking
+        for it to stop should stop it.
+        """
+
+    def service_thread(self, thread_id: str | None) -> str | None:  # noqa: PLR6301 - subclasses answer from the threads they created
+        """Look up the service's own ID for one of the app's threads.
+
+        A service that issues the ID when the first message arrives knows a
+        thread the app started by a different ID than the app does.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The thread's ID as the service knows it, or `None` while the service
+                has no such thread yet.
+        """
+        return thread_id
+
+    @abstractmethod
+    async def thread_url(self, thread_id: str) -> str | None:
+        """Find the page that shows a thread in the service's own app.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The page's URL, or `None` while the thread exists only in the app,
+                before its first message reaches the service.
+        """
+
+    @abstractmethod
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        """Ask the service where a thread runs and with which model.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            What the service says, or `None` when it has no answer: the thread
+                is not there yet, or the service could not be reached.
+        """
+
+    @abstractmethod
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        """Explain why an input cannot be honored.
+
+        Args:
+            value: What was typed.
+            mode: The chat input's mode for it.
+
+        Returns:
+            A sentence to show the person, or `None` when the input is fine.
+        """
+
+    @abstractmethod
+    def external_events(self) -> EventSource:
+        """Offer the turns other clients start to the app.
+
+        Returns:
+            An event source the app drives for as long as it is open. Each turn
+                started elsewhere arrives as a prompt holding what was asked.
+        """

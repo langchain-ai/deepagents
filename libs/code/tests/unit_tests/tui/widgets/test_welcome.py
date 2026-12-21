@@ -91,6 +91,7 @@ def _make_banner(
     show_model: bool = True,
     show_cwd: bool = False,
     env: dict[str, str] | None = None,
+    hosted: tuple[str, str] | None = None,
 ) -> WelcomeBanner:
     """Create a `WelcomeBanner` with a controlled environment.
 
@@ -110,6 +111,7 @@ def _make_banner(
             `True` so model tests exercise the row; the real default is off.
         show_cwd: Set `SPLASH_SHOW_CWD` so the directory row renders.
         env: Additional environment variables to set while constructing.
+        hosted: Service hosting the session's agent and which deployment of it.
 
     Returns:
         A `WelcomeBanner` instance ready for testing.
@@ -135,6 +137,7 @@ def _make_banner(
             mcp_unauthenticated=mcp_unauthenticated,
             mcp_errored=mcp_errored,
             mcp_awaiting_reconnect=mcp_awaiting_reconnect,
+            hosted=hosted,
         )
         if project_urls:
             widget._project_urls = project_urls
@@ -279,6 +282,43 @@ class TestThreadLine:
             _make_banner(thread_id="abc-123", env={DEBUG: "1"})._build_banner().plain
         )
         assert "(open in langsmith)" not in plain
+
+
+class TestHostedSession:
+    """A session whose agent a service hosts says so, not what runs here."""
+
+    def test_the_service_and_its_deployment_are_named(self) -> None:
+        plain = (
+            _make_banner(hosted=("Robin", "robin.example.com"))._build_banner().plain
+        )
+
+        assert "agent:     Robin at robin.example.com" in plain
+
+    def test_a_service_with_one_deployment_is_only_named(self) -> None:
+        plain = _make_banner(hosted=("Robin", ""))._build_banner().plain
+
+        assert plain.endswith("agent:     Robin")
+
+    def test_what_describes_an_agent_on_this_machine_is_left_out(self) -> None:
+        # Someone who traces dcode's own agent and asked for its rows.
+        plain = (
+            _make_banner(
+                hosted=("Robin", "robin.example.com"),
+                project_name="my-project",
+                replica_project="my-replica",
+                project_urls={"my-project": "https://smith.langchain.com/p"},
+                thread_id="abc-123",
+                show_cwd=True,
+                env={DEBUG: "1"},
+            )
+            ._build_banner()
+            .plain
+        )
+
+        for local in ("model:", "directory:", "tracing:", "replica:", "langsmith"):
+            assert local not in plain
+        # The thread can still be copied while debugging.
+        assert "abc-123" in plain
 
 
 class _BannerApp(App[None]):

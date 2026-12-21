@@ -48,16 +48,29 @@ The Shift+Tab tip is varied at pick time via `_active_tips` so disabled-YOLO
 installs do not advertise a switcher path that policy has removed.
 """
 
-# Fail fast at import if the registry is ever emptied or given a non-positive
+_HOSTED_TIPS: dict[str, int] = {
+    "Messages sent to this thread from elsewhere show up here too": 2,
+    "Press Ctrl+R to search and reuse previously submitted prompts": 1,
+    "Use /theme to customize the TUI's colors": 1,
+    "Drag the chat input's top border to resize it": 1,
+}
+"""Tips for a thread a hosting service runs (a Robin thread).
+
+Most of `_TIPS` names a command or mode that only exists in a session on this
+machine, so a hosted thread draws from its own list.
+"""
+
+# Fail fast at import if a registry is ever emptied or given a non-positive
 # weight: `random.choices` would otherwise raise a cryptic error at widget
-# construction. `_TIPS` is a hardcoded constant, so this never fires in
+# construction. Both are hardcoded constants, so this never fires in
 # practice — it just guards future edits.
-if not _TIPS:
-    msg = "_TIPS must not be empty"
-    raise ValueError(msg)
-if any(weight <= 0 for weight in _TIPS.values()):
-    msg = "_TIPS weights must be positive"
-    raise ValueError(msg)
+for _name, _registry in (("_TIPS", _TIPS), ("_HOSTED_TIPS", _HOSTED_TIPS)):
+    if not _registry:
+        msg = f"{_name} must not be empty"
+        raise ValueError(msg)
+    if any(weight <= 0 for weight in _registry.values()):
+        msg = f"{_name} weights must be positive"
+        raise ValueError(msg)
 
 
 def _active_tips(*, yolo_switcher_enabled: bool | None = None) -> dict[str, int]:
@@ -91,16 +104,24 @@ def _active_tips(*, yolo_switcher_enabled: bool | None = None) -> dict[str, int]
     return tips
 
 
-def _pick_tip(*, yolo_switcher_enabled: bool | None = None) -> str:
+def _pick_tip(
+    *, yolo_switcher_enabled: bool | None = None, hosted: bool = False
+) -> str:
     """Pick one startup tip using the configured relative weights.
 
     Args:
         yolo_switcher_enabled: Optional override forwarded to `_active_tips`.
+        hosted: Whether the session is a thread a hosting service runs, which
+            has tips of its own.
 
     Returns:
         Tip text selected from the active tip registry.
     """
-    tips = _active_tips(yolo_switcher_enabled=yolo_switcher_enabled)
+    tips = (
+        _HOSTED_TIPS
+        if hosted
+        else _active_tips(yolo_switcher_enabled=yolo_switcher_enabled)
+    )
     return random.choices(list(tips.keys()), weights=list(tips.values()), k=1)[0]  # noqa: S311
 
 
@@ -125,14 +146,17 @@ class StartupTip(Static):
     }
     """
 
-    def __init__(self, tip: str | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, tip: str | None = None, *, hosted: bool = False, **kwargs: Any
+    ) -> None:
         """Initialize the startup tip widget.
 
         Args:
             tip: Tip text to display. When omitted, one weighted tip is selected.
+            hosted: Whether the session is a thread a hosting service runs.
             **kwargs: Additional arguments passed to `Static`.
         """
-        self.tip: str = tip if tip is not None else _pick_tip()
+        self.tip: str = tip if tip is not None else _pick_tip(hosted=hosted)
         # Styling (dim italic, muted color) is owned by DEFAULT_CSS, which
         # applies to the whole widget — no need to restyle the spans here.
         super().__init__(Content.assemble("Tip: ", self.tip), **kwargs)

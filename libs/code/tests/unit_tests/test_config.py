@@ -3994,34 +3994,17 @@ class TestDisableOrphanedTracing:
             # One-shot: the notice clears on read, so a second read is empty.
             assert consume_orphaned_tracing_disabled_notice() is None
 
-    def test_notice_mentions_langsmith_auth_login_when_cli_available(self) -> None:
-        """The startup notice gives the CLI login command only when available."""
+    def test_notice_says_how_to_sign_in(self) -> None:
+        """The startup notice names both ways to give LangSmith credentials."""
         env = self._clean_env()
         env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value="/bin/langsmith"),
-        ):
+        with patch.dict("os.environ", env, clear=False):
             _disable_orphaned_tracing()
 
         notice = consume_orphaned_tracing_disabled_notice()
         assert notice is not None
-        assert "langsmith auth login" in notice
-
-    def test_notice_omits_langsmith_auth_login_when_cli_unavailable(self) -> None:
-        """The startup notice avoids unavailable CLI commands."""
-        env = self._clean_env()
-        env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value=None),
-        ):
-            _disable_orphaned_tracing()
-
-        notice = consume_orphaned_tracing_disabled_notice()
-        assert notice is not None
-        assert "langsmith auth login" not in notice
         assert "LANGSMITH_API_KEY" in notice
+        assert "auth login" in notice
 
     def test_preserves_tracing_when_custom_endpoint_set(self) -> None:
         """A custom endpoint (self-hosted/proxied) is trusted even without a key.

@@ -8,16 +8,23 @@ filesystem permissions into an `interrupt_on` mapping for
 whether the access intersects an interrupt-mode rule.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
-from langchain.agents.middleware import InterruptOnConfig
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain.agents.middleware.types import AgentMiddleware
 from langchain.tools.tool_node import ToolCallRequest
 
 from deepagents.backends.protocol import BackendProtocol
 from deepagents.backends.utils import _glob_anchor, _paths_overlap, to_posix_path, validate_path
-from deepagents.middleware.filesystem import FilesystemOperation, FilesystemPermission, _check_fs_permission, _resolve_real_path
+from deepagents.middleware.filesystem import (
+    FilesystemMiddleware,
+    FilesystemOperation,
+    FilesystemPermission,
+    _check_fs_permission,
+    _resolve_real_path,
+)
 
 # Scope of a filesystem tool's path argument:
 #   - "exact": the call operates on exactly the named path (read_file,
@@ -201,3 +208,15 @@ def _build_interrupt_on_from_permissions(
             when=_make_fs_when_predicate(rules, op, arg, scope, pattern_arg, backend),
         )
     return result
+
+
+def _configure_same_file_edit_batching(middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> None:
+    """Disable same-file edit batching when per-call HITL gates `edit_file`."""
+    has_per_call_edit_interrupt = any(
+        isinstance(mw, HumanInTheLoopMiddleware) and mw.interrupt_mode == "per_call" and "edit_file" in mw.interrupt_on for mw in middleware
+    )
+    if not has_per_call_edit_interrupt:
+        return
+    for mw in middleware:
+        if isinstance(mw, FilesystemMiddleware):
+            mw._batch_same_file_edits = False

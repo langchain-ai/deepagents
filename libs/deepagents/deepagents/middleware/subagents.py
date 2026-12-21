@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from typing_extensions import TypeIs
 
 from deepagents.backends.protocol import BackendProtocol
+from deepagents.middleware._fs_interrupt import _configure_same_file_edit_batching
 from deepagents.middleware._skill_tools import _SKILL_TOOLS_DISCLOSED_KEY
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
@@ -663,6 +664,8 @@ def create_sub_agent(
 
     if not any(m.name == UnsupportedContentMiddleware.__name__ for m in middleware):
         middleware.append(UnsupportedContentMiddleware())
+
+    _configure_same_file_edit_batching(middleware)
 
     selected_response_format = response_format if response_format is not None else spec.get("response_format")
     create_agent_kwargs: dict[str, Any] = {

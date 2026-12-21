@@ -4,11 +4,19 @@ At the moment these tests are written against the state backend, but we will nee
 to extend them to other backends as well.
 """
 
+from pathlib import Path
+
+import pytest
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
+from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.state import StateBackend
 from deepagents.graph import create_deep_agent
+from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from tests.unit_tests.chat_model import GenericFakeChatModel
 
 
@@ -352,7 +360,7 @@ def test_grep_finds_written_file() -> None:
 
 
 def test_parallel_edit_file_calls() -> None:
-    """Reject the second parallel edit to the same file."""
+    """Apply parallel edits to the same file in order instead of dropping any."""
     fake_model = GenericFakeChatModel(
         messages=iter(
             [
@@ -411,8 +419,8 @@ def test_parallel_edit_file_calls() -> None:
     )
 
     edits = [message for message in result["messages"] if isinstance(message, ToolMessage) and message.name == "edit_file"]
-    assert [message.status for message in edits] == ["success", "error"]
-    assert result["files"]["/multi.txt"]["content"] == "line 1\nline two\nline three"
+    assert [message.status for message in edits] == ["success", "success"]
+    assert result["files"]["/multi.txt"]["content"] == "line 1\nline 2\nline three"
 
 
 def test_path_traversal_returns_error_message() -> None:
@@ -583,3 +591,329 @@ def test_ls_with_invalid_path_returns_error_message() -> None:
 
     error_message = tool_messages[0].content
     assert error_message == "Error: Path traversal not allowed: ../../../etc"
+
+
+def test_parallel_write_and_edit_same_file_rejects_later_call() -> None:
+    """A `write_file` and an `edit_file` on one file in the same response keep the first and reject the rest."""
+    fake_model = GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "write_file", "args": {"file_path": "/f.txt", "content": "one"}, "id": "call_write", "type": "tool_call"},
+                        {
+                            "name": "edit_file",
+                            "args": {"file_path": "/f.txt", "old_string": "one", "new_string": "1"},
+                            "id": "call_edit",
+                            "type": "tool_call",
+                        },
+                    ],
+                ),
+                AIMessage(content="Done."),
+            ]
+        )
+    )
+    agent = create_deep_agent(model=fake_model, checkpointer=InMemorySaver())
+
+    result = agent.invoke({"messages": [HumanMessage(content="Write then edit")]}, config={"configurable": {"thread_id": "test_thread_write_edit"}})
+
+    statuses = {message.tool_call_id: message.status for message in result["messages"] if isinstance(message, ToolMessage)}
+    assert statuses == {"call_write": "success", "call_edit": "error"}
+    assert result["files"]["/f.txt"]["content"] == "one"
+
+
+@pytest.mark.parametrize(
+    ("decisions", "expected"),
+    [
+        (["approve", "reject"], "a = 10\nb = 2\n"),
+        (["reject", "approve"], "a = 1\nb = 20\n"),
+    ],
+)
+def test_parallel_edits_skip_calls_rejected_by_human(decisions: list[str], expected: str) -> None:
+    """Only the edits a human approved are applied when same-file edits are interrupted."""
+    edits = [
+        {"name": "edit_file", "args": {"file_path": "/f.py", "old_string": old, "new_string": new}, "id": f"e{i}", "type": "tool_call"}
+        for i, (old, new) in enumerate([("a = 1", "a = 10"), ("b = 2", "b = 20")])
+    ]
+    write = {"name": "write_file", "args": {"file_path": "/f.py", "content": "a = 1\nb = 2\n"}, "id": "w", "type": "tool_call"}
+    fake_model = GenericFakeChatModel(
+        messages=iter([AIMessage(content="", tool_calls=[write]), AIMessage(content="", tool_calls=edits), AIMessage(content="Done.")])
+    )
+    agent = create_deep_agent(model=fake_model, checkpointer=InMemorySaver(), interrupt_on={"edit_file": True})
+    config = {"configurable": {"thread_id": "test_thread_hitl_parallel_edits"}}
+    agent.invoke({"messages": [HumanMessage(content="Edit")]}, config)
+
+    result = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"} if d == "approve" else {"type": "reject", "message": "no"} for d in decisions]}),
+        config,
+    )
+
+    assert result["files"]["/f.py"]["content"] == expected
+
+
+def test_parallel_edits_continue_after_an_individual_failure() -> None:
+    """Later edits see earlier writes and still run after an individual edit fails."""
+    path, alias = "/pkg/sub/mod.py", "pkg/./sub//mod.py"
+    write = {"name": "write_file", "args": {"file_path": path, "content": "x = 1\ny = 2\n"}, "id": "w", "type": "tool_call"}
+    edits = [
+        {"name": "edit_file", "args": {"file_path": path, "old_string": "x = 1", "new_string": "x = 10"}, "id": "e1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": alias, "old_string": "x = 10", "new_string": "x = 99"}, "id": "e2", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": path, "old_string": "missing", "new_string": "nope"}, "id": "e3", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": alias, "old_string": "y = 2", "new_string": "y = 20"}, "id": "e4", "type": "tool_call"},
+    ]
+    fake_model = GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(content="", tool_calls=[write]),
+                AIMessage(content="", tool_calls=edits),
+                AIMessage(content="Done."),
+            ]
+        )
+    )
+    agent = create_deep_agent(model=fake_model)
+    result = agent.invoke({"messages": [HumanMessage(content="Edit")]})
+
+    tool_msgs = {m.tool_call_id: m for m in result["messages"] if isinstance(m, ToolMessage)}
+    assert tool_msgs["e1"].status == "error"
+    assert "one or more failed" in str(tool_msgs["e1"].content)
+    assert result["files"][path]["content"] == "x = 99\ny = 20\n"
+
+
+async def test_parallel_edits_async_nested_file(tmp_path: Path) -> None:
+    """Async parallel edits on a nested file apply dependent changes in order."""
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    path = "/src/nested/app.py"
+    write = {"name": "write_file", "args": {"file_path": path, "content": "a = 1\nb = 2\n"}, "id": "w", "type": "tool_call"}
+    edits = [
+        {"name": "edit_file", "args": {"file_path": path, "old_string": "a = 1", "new_string": "a = 10"}, "id": "e1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": path, "old_string": "a = 10", "new_string": "a = 42"}, "id": "e2", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": path, "old_string": "b = 2", "new_string": "b = 20"}, "id": "e3", "type": "tool_call"},
+    ]
+    fake_model = GenericFakeChatModel(
+        messages=iter([AIMessage(content="", tool_calls=[write]), AIMessage(content="", tool_calls=edits), AIMessage(content="Done.")])
+    )
+    agent = create_deep_agent(model=fake_model, backend=backend, checkpointer=InMemorySaver())
+    result = await agent.ainvoke({"messages": [HumanMessage(content="Edit async")]}, {"configurable": {"thread_id": "t_async"}})
+
+    tool_msgs = {m.tool_call_id: m for m in result["messages"] if isinstance(m, ToolMessage)}
+    assert tool_msgs["e1"].status == "success"
+    assert (tmp_path / "src" / "nested" / "app.py").read_text() == "a = 42\nb = 20\n"
+
+
+def test_parallel_edits_symlink_alias_serialized_and_mixed_rejected(tmp_path: Path) -> None:
+    """Symlink aliases to the same target serialize `edit_file` and reject mixed mutations."""
+    nested = tmp_path / "nested" / "dir"
+    nested.mkdir(parents=True)
+    target = nested / "target.py"
+    target.write_text("a = 1\nb = 2\n")
+    try:
+        (tmp_path / "link.py").symlink_to(target)
+    except (NotImplementedError, OSError):
+        pytest.skip("platform does not support symlinks")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+
+    edits = [
+        {"name": "edit_file", "args": {"file_path": "/link.py", "old_string": "a = 1", "new_string": "a = 10"}, "id": "e1", "type": "tool_call"},
+        {
+            "name": "edit_file",
+            "args": {"file_path": "/nested/dir/target.py", "old_string": "a = 10", "new_string": "a = 99"},
+            "id": "e2",
+            "type": "tool_call",
+        },
+    ]
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=edits), AIMessage(content="Done.")]))
+    agent = create_deep_agent(model=model, backend=backend, checkpointer=InMemorySaver())
+    agent.invoke({"messages": [HumanMessage(content="Edit symlink")]}, {"configurable": {"thread_id": "t_symlink_edit"}})
+    assert target.read_text() == "a = 99\nb = 2\n"
+
+    mixed = [
+        {"name": "write_file", "args": {"file_path": "/link.py", "content": "fresh\n"}, "id": "w1", "type": "tool_call"},
+        {
+            "name": "edit_file",
+            "args": {"file_path": "/nested/dir/target.py", "old_string": "a = 99", "new_string": "a = 0"},
+            "id": "e3",
+            "type": "tool_call",
+        },
+    ]
+    model2 = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=mixed), AIMessage(content="Done.")]))
+    agent2 = create_deep_agent(model=model2, backend=backend, checkpointer=InMemorySaver())
+    res2 = agent2.invoke({"messages": [HumanMessage(content="Mixed symlink")]}, {"configurable": {"thread_id": "t_symlink_mixed"}})
+    msgs2 = {m.tool_call_id: m for m in res2["messages"] if isinstance(m, ToolMessage)}
+    assert msgs2["w1"].status == "success"
+    assert msgs2["e3"].status == "error"
+    assert "parallel file mutations" in str(msgs2["e3"].content)
+    assert target.read_text() == "fresh\n"
+
+
+def test_parallel_edits_in_subagent_and_unowned_nested_call(tmp_path: Path) -> None:
+    """Subagent parallel edits apply in order and unowned synthetic calls run solo."""
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    nested = tmp_path / "pkg" / "mod.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("v = 1\nw = 2\n")
+
+    sub_edits = [
+        {"name": "edit_file", "args": {"file_path": "/pkg/mod.py", "old_string": "v = 1", "new_string": "v = 10"}, "id": "se1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": "/pkg/mod.py", "old_string": "v = 10", "new_string": "v = 77"}, "id": "se2", "type": "tool_call"},
+    ]
+    sub_model = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=sub_edits), AIMessage(content="Sub done.")]))
+    parent_model = GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "task", "args": {"description": "edit mod", "subagent_type": "editor"}, "id": "t1", "type": "tool_call"}],
+                ),
+                AIMessage(content="Parent done."),
+            ]
+        )
+    )
+    agent = create_deep_agent(
+        model=parent_model,
+        backend=backend,
+        subagents=[{"name": "editor", "description": "Edits files", "system_prompt": "Edit.", "model": sub_model, "tools": []}],
+        checkpointer=InMemorySaver(),
+    )
+    agent.invoke({"messages": [HumanMessage(content="Run subagent")]}, {"configurable": {"thread_id": "t_subagent"}})
+    assert nested.read_text() == "v = 77\nw = 2\n"
+
+    mw = FilesystemMiddleware(backend=backend)
+    outer_ai = AIMessage(content="", tool_calls=sub_edits)
+    synthetic_call = {
+        "name": "edit_file",
+        "args": {"file_path": "/pkg/mod.py", "old_string": "w = 2", "new_string": "w = 20"},
+        "id": "synthetic_nested",
+        "type": "tool_call",
+    }
+    req = ToolCallRequest(tool_call=synthetic_call, tool=None, state={"messages": [outer_ai]}, runtime=None)  # type: ignore[arg-type]
+    ran: list[str] = []
+
+    def fake_handler(r: ToolCallRequest) -> ToolMessage:
+        ran.append(str(r.tool_call["id"]))
+        return ToolMessage(content="ok", name="edit_file", tool_call_id=r.tool_call["id"], status="success")
+
+    out = mw.wrap_tool_call(req, fake_handler)
+    assert isinstance(out, ToolMessage)
+    assert ran == ["synthetic_nested"]
+
+
+@pytest.mark.parametrize(
+    ("original_path", "edited_path", "edited_name", "expected_a", "expected_b"),
+    [
+        ("/b.txt", "/a.txt", "edit_file", "a=10\nb=99\n", "a=1\nb=2\n"),
+        ("/a.txt", "/b.txt", "edit_file", "a=10\nb=2\n", "a=1\nb=99\n"),
+        ("/a.txt", "/a.txt", "write_file", "a=10\nb=2\n", "a=1\nb=2\n"),
+    ],
+)
+def test_parallel_edits_hitl_edit_decisions(original_path: str, edited_path: str, edited_name: str, expected_a: str, expected_b: str) -> None:
+    """Approval edits may move a call into or out of a batch, or change the tool."""
+    writes = [
+        {"name": "write_file", "args": {"file_path": f"/{letter}.txt", "content": "a=1\nb=2\n"}, "id": f"w{letter}", "type": "tool_call"}
+        for letter in "ab"
+    ]
+    calls = [
+        {"name": "edit_file", "args": {"file_path": "/a.txt", "old_string": "a=1", "new_string": "a=10"}, "id": "e1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": original_path, "old_string": "b=2", "new_string": "b=20"}, "id": "e2", "type": "tool_call"},
+    ]
+    model = GenericFakeChatModel(
+        messages=iter([AIMessage(content="", tool_calls=writes), AIMessage(content="", tool_calls=calls), AIMessage(content="Done.")])
+    )
+    agent = create_deep_agent(model=model, checkpointer=InMemorySaver(), interrupt_on={"edit_file": True})
+    config = {"configurable": {"thread_id": "t_hitl_edit"}}
+    agent.invoke({"messages": [HumanMessage(content="Edit")]}, config)
+    args = (
+        {"file_path": edited_path, "old_string": "b=2", "new_string": "b=99"}
+        if edited_name == "edit_file"
+        else {"file_path": edited_path, "content": "wiped"}
+    )
+    result = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"}, {"type": "edit", "edited_action": {"name": edited_name, "args": args}}]}),
+        config,
+    )
+    assert result["files"]["/a.txt"]["content"] == expected_a
+    assert result["files"]["/b.txt"]["content"] == expected_b
+    messages = {m.tool_call_id: m for m in result["messages"] if isinstance(m, ToolMessage)}
+    if edited_path == "/b.txt":
+        assert "Executed instead" in str(messages["e2"].content)
+        assert "Applied 2" not in str(messages["e1"].content)
+    elif edited_name == "write_file":
+        assert messages["e1"].status == "success"
+        assert messages["e2"].status == "error"
+
+
+def test_parallel_edits_permissions_deny_and_interrupt(tmp_path: Path) -> None:
+    """`FilesystemPermission` deny blocks both edits and interrupt honors respond/approve/reject."""
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    secret = tmp_path / "secret" / "cfg.py"
+    guarded = tmp_path / "guarded" / "cfg.py"
+    secret.parent.mkdir(parents=True)
+    guarded.parent.mkdir(parents=True)
+    secret.write_text("k = 1\nv = 2\n")
+    guarded.write_text("k = 1\nv = 2\n")
+    perms = [
+        FilesystemPermission(operations=["write"], paths=["/secret/**"], mode="deny"),
+        FilesystemPermission(operations=["write"], paths=["/guarded/**"], mode="interrupt"),
+    ]
+
+    deny_edits = [
+        {"name": "edit_file", "args": {"file_path": "/secret/cfg.py", "old_string": "k = 1", "new_string": "k = 9"}, "id": "d1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": "/secret/cfg.py", "old_string": "v = 2", "new_string": "v = 9"}, "id": "d2", "type": "tool_call"},
+    ]
+    model_deny = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=deny_edits), AIMessage(content="Done.")]))
+    agent_deny = create_deep_agent(model=model_deny, backend=backend, permissions=perms, checkpointer=InMemorySaver())
+    res_deny = agent_deny.invoke({"messages": [HumanMessage(content="Deny")]}, {"configurable": {"thread_id": "t_perm_deny"}})
+    msgs_deny = {m.tool_call_id: m for m in res_deny["messages"] if isinstance(m, ToolMessage)}
+    assert msgs_deny["d1"].status == "error"
+    assert secret.read_text() == "k = 1\nv = 2\n"
+
+    guard_edits = [
+        {
+            "name": "edit_file",
+            "args": {"file_path": "/guarded/cfg.py", "old_string": "k = 1", "new_string": "k = 9"},
+            "id": "g1",
+            "type": "tool_call",
+        },
+        {
+            "name": "edit_file",
+            "args": {"file_path": "/guarded/cfg.py", "old_string": "v = 2", "new_string": "v = 9"},
+            "id": "g2",
+            "type": "tool_call",
+        },
+    ]
+    model_int = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=guard_edits), AIMessage(content="Done.")]))
+    agent_int = create_deep_agent(model=model_int, backend=backend, permissions=perms, checkpointer=InMemorySaver())
+    cfg_int = {"configurable": {"thread_id": "t_perm_int"}}
+    agent_int.invoke({"messages": [HumanMessage(content="Guard")]}, cfg_int)
+    agent_int.invoke(
+        Command(resume={"decisions": [{"type": "respond", "message": "skip k"}, {"type": "approve"}]}),
+        cfg_int,
+    )
+    assert guarded.read_text() == "k = 1\nv = 9\n"
+
+
+def test_parallel_edits_per_call_hitl_prevents_replay_corruption(tmp_path: Path) -> None:
+    """Per-call HITL on `edit_file` falls back to rejecting later same-file calls instead of replaying."""
+    target = tmp_path / "a.txt"
+    target.write_text("a=1\nb=2\n")
+    edits = [
+        {"name": "edit_file", "args": {"file_path": "/a.txt", "old_string": "a=1", "new_string": "a=10"}, "id": "e1", "type": "tool_call"},
+        {"name": "edit_file", "args": {"file_path": "/a.txt", "old_string": "b=2", "new_string": "b=20"}, "id": "e2", "type": "tool_call"},
+    ]
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="", tool_calls=edits), AIMessage(content="Done.")]))
+    agent = create_deep_agent(
+        model=model,
+        backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
+        checkpointer=InMemorySaver(),
+        middleware=[HumanInTheLoopMiddleware(interrupt_on={"edit_file": True}, interrupt_mode="per_call")],
+    )
+    cfg = {"configurable": {"thread_id": "t_per_call"}}
+    paused = agent.invoke({"messages": [HumanMessage(content="Edit")]}, cfg, version="v2")
+    assert len(paused.interrupts) == 1
+    assert paused.interrupts[0].value["tool_call_id"] == "e1"
+
+    done = agent.invoke(Command(resume={paused.interrupts[0].id: {"type": "approve"}}), cfg, version="v2")
+    assert not done.interrupts
+    assert target.read_text() == "a=10\nb=2\n"
+    statuses = {m.tool_call_id: m.status for m in done.value["messages"] if isinstance(m, ToolMessage)}
+    assert statuses == {"e1": "success", "e2": "error"}

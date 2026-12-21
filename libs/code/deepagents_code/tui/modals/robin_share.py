@@ -7,6 +7,7 @@ person decides which deployments get it. Nothing here sends anything.
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import TYPE_CHECKING, ClassVar
 
 from textual.binding import Binding, BindingType
@@ -22,12 +23,20 @@ from deepagents_code.config import is_ascii_mode
 if TYPE_CHECKING:
     from textual.app import ComposeResult
 
+_SETTLE = 0.5
+"""Seconds after the question appears during which a yes is not taken.
+
+The question comes up after dcode has reached the deployment, which takes a
+moment. A `y` typed in that moment was meant for the chat, not as an answer.
+"""
+
 
 class RobinShareScreen(ModalScreen[bool]):
     """Ask whether a Robin deployment may have the LangSmith sign-in.
 
     Dismissal value: `True` only when the person said yes. Enter does not
-    answer, so a stray keypress cannot agree.
+    answer, and neither does a `y` typed before the question could be read, so
+    a stray keypress cannot agree.
     """
 
     CSS_PATH = "robin_share.tcss"
@@ -48,6 +57,7 @@ class RobinShareScreen(ModalScreen[bool]):
         super().__init__()
         self._robin_host = robin_host
         self._langsmith_host = langsmith_host
+        self._asked = monotonic()
 
     def compose(self) -> ComposeResult:
         """Compose the modal.
@@ -76,11 +86,18 @@ class RobinShareScreen(ModalScreen[bool]):
             yield Static("Y share · N or Esc don't share", classes="robin-share-help")
 
     def on_mount(self) -> None:
-        """Apply the ASCII border when needed."""
+        """Note when the question appeared, and apply the ASCII border if needed."""
+        self._asked = monotonic()
         if is_ascii_mode():
             colors = theme.get_theme_colors(self)
             self.query_one(Vertical).styles.border = ("ascii", colors.warning)
 
     def action_answer(self, share: bool) -> None:
-        """Close with the person's answer."""
+        """Close with the person's answer.
+
+        Args:
+            share: Whether the deployment may have the sign-in.
+        """
+        if share and monotonic() - self._asked < _SETTLE:
+            return
         self.dismiss(share)

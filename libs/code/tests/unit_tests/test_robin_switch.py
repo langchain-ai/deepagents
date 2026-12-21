@@ -234,6 +234,108 @@ def test_going_back_reopens_the_session_left_behind() -> None:
     assert robin_switch.leave_arguments(None) == ()
 
 
+@pytest.mark.parametrize("not_a_thread", ["--yolo", "-m", "", "t1 --yolo"])
+def test_going_back_never_takes_an_option_for_the_thread_to_reopen(
+    not_a_thread: str,
+) -> None:
+    assert robin_switch.leave_arguments(not_a_thread) == ()
+
+
+_STARTED_WITH = (
+    "--sandbox",
+    "modal",
+    "--sandbox-setup",
+    "setup.sh",
+    "-S",
+    "ls,cat",
+    "--mcp-config",
+    "mcp.json",
+    "--no-mcp",
+    "--no-tracing",
+    "--trust-project-hooks",
+    "--no-interpreter",
+    "-e",
+    "one.py",
+    "-e",
+    "two.py",
+)
+"""Options that say where a session's work runs and what it may use."""
+
+_ASKED_ONCE = ("-r", "t0", "-m", "do it", "-M", "some-model", "-a", "coder", "--yolo")
+"""Options that ask for something once, or that a session can change itself."""
+
+_SETUP = (
+    "--sandbox=modal",
+    "--sandbox-setup=setup.sh",
+    "--shell-allow-list=ls,cat",
+    "--mcp-config=mcp.json",
+    "--no-tracing",
+    "--no-mcp",
+    "--trust-project-hooks",
+    "--no-interpreter",
+    "--extension=one.py",
+    "--extension=two.py",
+)
+
+
+def test_a_session_comes_back_from_robin_set_up_as_it_was() -> None:
+    parser = dcode_main.build_parser()
+    started = parser.parse_args([*_STARTED_WITH, *_ASKED_ONCE])
+
+    setup = robin_switch.setup_of(started)
+    assert setup == _SETUP
+
+    leaving = robin_switch.carrying(("robin", _ORIGIN, "--return-to", "t1"), setup)
+    in_robin = parser.parse_args(list(leaving))
+    assert in_robin.return_to == "t1"
+    back = robin_switch.leave_arguments(
+        in_robin.return_to, robin_switch.carried(in_robin.return_with)
+    )
+    assert back == ("-r", "t1", *_SETUP)
+
+    reopened = parser.parse_args(list(back))
+    for held in ("sandbox", "sandbox_setup", "shell_allow_list", "mcp_config"):
+        assert getattr(reopened, held) == getattr(started, held)
+    for held in ("no_mcp", "no_tracing", "trust_project_hooks", "interpreter"):
+        assert getattr(reopened, held) == getattr(started, held)
+    assert reopened.extension == ["one.py", "two.py"]
+    # What was asked for once is not asked for again, and the reopened thread
+    # keeps the model, agent and approvals it was left with.
+    assert reopened.resume_thread == "t1"
+    assert reopened.initial_prompt is None
+    assert (reopened.model, reopened.agent) == (None, None)
+    assert not reopened.yolo
+
+
+def test_a_session_started_plainly_takes_nothing_along() -> None:
+    started = dcode_main.build_parser().parse_args([])
+    leaving = ("robin", _ORIGIN)
+
+    assert robin_switch.setup_of(started) == ()
+    assert robin_switch.carrying(leaving, ()) == leaving
+    assert robin_switch.leave_arguments(None, ("--no-mcp",)) == ("--no-mcp",)
+
+
+def test_only_a_move_to_robin_takes_the_setup_along() -> None:
+    assert robin_switch.carrying(("-r", "t1"), ("--no-mcp",)) == ("-r", "t1")
+
+
+@pytest.mark.parametrize(
+    "slipped_in",
+    [
+        '["--yolo"]',
+        '["--no-mcp", "-m=rm -rf"]',
+        '["--no-mcp", 3]',
+        '{"--no-mcp": 1}',
+        "--no-mcp",
+        "",
+    ],
+)
+def test_nothing_but_a_setup_comes_back_from_robin(slipped_in: str) -> None:
+    assert robin_switch.carried(slipped_in) == ()
+    assert robin_switch.carried(None) == ()
+
+
 def test_a_deployment_with_its_own_sign_in_needs_nothing_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -375,6 +477,27 @@ def test_leaving_a_robin_chat_starts_the_session_it_came_from(
 
     assert chat.agents[0].leave_arguments == ("-r", "t1")
     assert chat.restarted_with == [("-r", "t1")]
+
+
+def test_a_robin_chat_keeps_the_setup_to_go_back_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = _Chat(monkeypatch, leaves_for=None)
+    setup = ("--sandbox=modal", "--no-mcp")
+
+    robin_command.run_robin_command(
+        _ORIGIN,
+        thread=None,
+        repo="org/repo",
+        return_to="t1",
+        return_with=json.dumps(setup),
+    )
+    agent = chat.agents[0]
+
+    assert agent.leave_arguments == ("-r", "t1", *setup)
+    # Another thread of the deployment still knows the way back, and how.
+    another = agent.thread_arguments(_THREAD) or ()
+    assert another[-2:] == ("--return-with", json.dumps(setup))
 
 
 def test_a_robin_chat_can_move_to_another_thread_of_its_deployment(

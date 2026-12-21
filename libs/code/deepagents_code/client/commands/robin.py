@@ -381,6 +381,9 @@ class _Chat:
     return_to: str | None
     """Thread on this machine the person came from, if they came from one."""
 
+    setup: tuple[str, ...] = ()
+    """Setup of the session on this machine the person came from."""
+
 
 async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | None:
     """Open dcode's app on a Robin thread, then say where the thread lives.
@@ -403,7 +406,13 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
     from deepagents_code.sessions import generate_thread_id
 
     def another(thread: str | None) -> tuple[str, ...]:
-        return reopened(chat.backend, thread, repo=chat.repo, return_to=chat.return_to)
+        return reopened(
+            chat.backend,
+            thread,
+            repo=chat.repo,
+            return_to=chat.return_to,
+            setup=chat.setup,
+        )
 
     api = dashboard_api(chat.backend)
     async with httpx.AsyncClient(
@@ -419,7 +428,7 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
             client,
             thread=chat.thread,
             repo=chat.repo,
-            leave_arguments=leave_arguments(chat.return_to),
+            leave_arguments=leave_arguments(chat.return_to, chat.setup),
             thread_arguments=another,
         )
         try:
@@ -505,6 +514,7 @@ def run_robin_command(
     repo: str | None,
     sign_out: bool = False,
     return_to: str | None = None,
+    return_with: str | None = None,
 ) -> int:
     """Sign in using LangSmith and launch a Robin chat.
 
@@ -520,13 +530,19 @@ def run_robin_command(
         sign_out: End the remembered sign-in instead of starting a chat.
         return_to: Thread on this machine to reopen when the person asks to go
             back, when the chat was started from one.
+        return_with: Setup of the session on this machine the chat was started
+            from, as `/robin` passed it along.
 
     Returns:
         The command exit status.
     """
+    from deepagents_code.client.robin_switch import carried
+
     try:
         thread = str(UUID(thread)) if thread is not None else None
-        chat = _Chat(_known_backend(backend), thread, repo, return_to)
+        chat = _Chat(
+            _known_backend(backend), thread, repo, return_to, carried(return_with)
+        )
         relaunch = _start(chat, sign_out=sign_out)
     except RobinError as exc:
         message = f"Robin: {exc}"

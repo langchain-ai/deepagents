@@ -2370,6 +2370,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # Set by `/robin` inside a session, so `/local` can lead back to it.
     robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)
+    robin_parser.add_argument("--return-with", help=argparse.SUPPRESS)
     robin_target = robin_parser.add_mutually_exclusive_group()
     robin_target.add_argument("--repo", help="GitHub owner/repo for a new thread")
     robin_target.add_argument(
@@ -5755,6 +5756,7 @@ def cli_main() -> None:
                     repo=args.repo,
                     sign_out=args.sign_out,
                     return_to=args.return_to,
+                    return_with=args.return_with,
                 )
             )
 
@@ -7164,7 +7166,12 @@ def cli_main() -> None:
             if isinstance(relaunch, tuple) and not return_code:
                 # The person asked to move to another session (`/robin`).
                 # Everything about this one is printed, so start the next in
-                # its place.
+                # its place. A move to Robin takes this session's setup
+                # along, so coming back does not quietly lose the sandbox it
+                # ran in or the tools it was kept from.
+                from deepagents_code.client.robin_switch import carrying, setup_of
+
+                relaunch = carrying(relaunch, setup_of(args))
                 try:
                     _restart_current_process(arguments=relaunch)
                 except (OSError, RuntimeError) as exc:

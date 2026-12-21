@@ -6,7 +6,14 @@ import pytest
 from textual.app import App
 from textual.widgets import Static
 
+from deepagents_code.tui.modals import robin_share
 from deepagents_code.tui.modals.robin_share import RobinShareScreen
+
+
+@pytest.fixture(autouse=True)
+def read_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take an answer as soon as the question is up, as if it had been read."""
+    monkeypatch.setattr(robin_share, "_SETTLE", 0)
 
 
 async def _answer(*keys: str) -> tuple[list[bool | None], str]:
@@ -47,6 +54,25 @@ async def test_the_question_says_who_is_asking_and_what_sharing_means() -> None:
 async def test_only_a_deliberate_yes_shares(
     keys: tuple[str, ...], answers: list[bool]
 ) -> None:
+    given, _shown = await _answer(*keys)
+
+    assert given == answers
+
+
+@pytest.mark.parametrize(
+    ("keys", "answers"),
+    [
+        (("y",), []),
+        (("y", "y"), []),
+        (("y", "n"), [False]),
+        (("escape",), [False]),
+    ],
+)
+async def test_a_yes_typed_before_the_question_could_be_read_does_not_share(
+    monkeypatch: pytest.MonkeyPatch, keys: tuple[str, ...], answers: list[bool]
+) -> None:
+    monkeypatch.setattr(robin_share, "_SETTLE", 60)
+
     given, _shown = await _answer(*keys)
 
     assert given == answers

@@ -63,6 +63,7 @@ from deepagents_code import (
     _textual_patches,  # noqa: F401
     theme,
 )
+from deepagents_code._app_focus_styles import restyle_for_app_focus
 from deepagents_code._cli_context import (
     INHERIT_CLASSIFIER_MODEL,
     INHERIT_SUMMARIZATION_MODEL,
@@ -1227,6 +1228,7 @@ if TYPE_CHECKING:
     from langgraph.pregel import Pregel
     from rich.console import RenderableType
     from textual.app import ComposeResult
+    from textual.dom import DOMNode
     from textual.events import Event, MouseUp, Paste, Resize
     from textual.geometry import Size
     from textual.layout import DockArrangeResult
@@ -26931,6 +26933,56 @@ class DeepAgentsApp(App):
             return
         self._chat_input._notify_app_blur()
         self._chat_input.set_cursor_blink(blink=False)
+
+    _app_focus_restyle_pending: bool = False
+    """Set while Textual's focus watcher has yet to request its restyle."""
+
+    def _watch_app_focus(self, focus: bool) -> None:
+        """Respond to a change of terminal focus without restyling every node.
+
+        Textual's watcher first re-applies the stylesheet to the whole active
+        screen, so with a long transcript the first key after switching back to
+        the terminal waits for it. The flag set here lets `update_styles`
+        narrow that one restyle. Everything else the watcher does, such as
+        saving and restoring the focused widget, runs unchanged.
+
+        Shadows Textual's private `App._watch_app_focus`. Validated against
+        Textual 8.2.8. If the watcher is renamed, Textual runs its own and this
+        one does nothing. If it stops asking for the restyle first, the flag
+        narrows nothing.
+
+        Args:
+            focus: Whether the terminal now has focus.
+        """
+        stock = getattr(super(), "_watch_app_focus", None)
+        if stock is None:
+            return
+        self._app_focus_restyle_pending = True
+        try:
+            stock(focus)
+        finally:
+            self._app_focus_restyle_pending = False
+
+    def update_styles(self, node: DOMNode, animate: bool = True) -> None:
+        """Update the styles of `node` and its descendants.
+
+        The first request from Textual's focus watcher, when it is for a
+        screen, restyles only the nodes whose styles can depend on terminal
+        focus. Every other request is Textual's own, and so is that one
+        whenever the stylesheet has a rule that `restyle_for_app_focus` cannot
+        analyze.
+
+        Args:
+            node: Node to update.
+            animate: Whether to animate the changed styles.
+        """
+        if self._app_focus_restyle_pending:
+            self._app_focus_restyle_pending = False
+            if isinstance(node, Screen) and restyle_for_app_focus(
+                self, node, animate=animate
+            ):
+                return
+        super().update_styles(node, animate)
 
     def on_click(self, event: Click) -> None:
         """Handle clicks anywhere in the terminal.

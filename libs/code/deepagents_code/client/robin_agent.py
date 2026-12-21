@@ -122,6 +122,12 @@ One that ends sooner, even without an error, is retried more and more slowly,
 so a deployment that keeps closing the stream is not asked again every second.
 """
 
+_SIGNED_OUT = 401
+"""The status Robin answers with when it does not know who is asking."""
+
+_REFUSED = 403
+"""The status Robin answers with when it knows who is asking and says no."""
+
 _GONE = 404
 """The status Robin answers with for a thread it does not have."""
 
@@ -1531,10 +1537,17 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
             "/open web before sending it again."
         ),
     }[sent]
-    if status in {401, 403}:
+    if status == _SIGNED_OUT:
         return (
             f"Robin did not accept your sign-in (HTTP {status}).{became} "
             "Quit and open Robin again to sign in."
+        )
+    if status == _REFUSED:
+        # Signed in, and turned down: a thread that is someone else's, say.
+        # Signing in again would not change the answer.
+        return (
+            f"Robin refused the request (HTTP {status}).{became} You may not "
+            "have access to this thread."
         )
     if status == _GONE:
         return f"Robin no longer has this thread.{became}"
@@ -1571,7 +1584,7 @@ def _not_stopped(exc: httpx.HTTPError) -> str:
         cause = cause.__cause__ or cause.__context__
     response = getattr(exc, "response", None)
     status = response.status_code if isinstance(response, httpx.Response) else None
-    if status in {401, 403}:
+    if status == _SIGNED_OUT:
         return (
             f"Robin did not accept your sign-in (HTTP {status}), so it was not "
             f"told to stop. {still}"

@@ -419,6 +419,13 @@ async def test_a_name_from_robin_reaches_the_terminal_as_plain_text() -> None:
             ),
         ),
         (
+            httpx.Response(403, json={"detail": "Not your thread"}),
+            (
+                "Robin refused the request (HTTP 403). Your message was not "
+                "sent. You may not have access to this thread."
+            ),
+        ),
+        (
             httpx.Response(404),
             "Robin no longer has this thread. Your message was not sent.",
         ),
@@ -584,7 +591,8 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
     ("answer", "said"),
     [
         (500, "Robin could not be told to stop (HTTP 500)."),
-        (403, "Robin did not accept your sign-in (HTTP 403), so it was not told"),
+        (401, "Robin did not accept your sign-in (HTTP 401), so it was not told"),
+        (403, "Robin could not be told to stop (HTTP 403)."),
     ],
 )
 async def test_a_stop_robin_did_not_take_is_said_and_the_other_runs_are_stopped(

@@ -3612,6 +3612,10 @@ def create_cli_agent(
                 ],
             )
     _ensure_glm_5p2_profile_registered()
+    from deepagents_code.model_retry import disable_profile_model_retries
+
+    # dcode owns the model retry budget; see `disable_profile_model_retries`.
+    disable_profile_model_retries()
     from deepagents_code.config_manifest import resolve_recursion_limit
 
     effective_recursion_limit = (

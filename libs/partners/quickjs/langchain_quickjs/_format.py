@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 from pydantic import BaseModel
-from quickjs_rs import UNDEFINED
+from quickjs_rs import Undefined
 
 if TYPE_CHECKING:
     from langchain_quickjs._repl import EvalOutcome
@@ -40,7 +40,7 @@ def stringify(value: Any) -> str:
 def _format_jsvalue(value: Any) -> str:
     if value is None:
         return "null"
-    if value is UNDEFINED:
+    if isinstance(value, Undefined):
         return "undefined"
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -57,6 +57,37 @@ def _format_jsvalue(value: Any) -> str:
             "{" + ", ".join(f"{k}: {_format_nested(v)}" for k, v in value.items()) + "}"
         )
     return repr(value)
+
+
+def render_result(value: Any) -> tuple[str, list[dict[str, Any]] | None]:
+    """Render an eval's final value as summary text plus optional image blocks.
+
+    A final value that is an image (`{type: "image", base64, mime_type}`), or
+    an array of images and strings with at least one image, becomes content
+    blocks and a summary such as `[image/png]`. Any other value is stringified.
+    """
+    items = value if isinstance(value, list) else [value]
+    if not any(map(_is_image, items)) or not all(
+        isinstance(item, str) or _is_image(item) for item in items
+    ):
+        return stringify(value), None
+    blocks = [
+        {"type": "text", "text": item}
+        if isinstance(item, str)
+        else {"type": "image", "base64": item["base64"], "mime_type": item["mime_type"]}
+        for item in items
+    ]
+    summary = " ".join(f"[{block.get('mime_type', 'text')}]" for block in blocks)
+    return summary, blocks
+
+
+def _is_image(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("type") == "image"
+        and isinstance(item.get("base64"), str)
+        and isinstance(item.get("mime_type"), str)
+    )
 
 
 def _format_nested(value: Any) -> str:

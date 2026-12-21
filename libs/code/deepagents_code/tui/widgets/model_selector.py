@@ -37,6 +37,7 @@ from deepagents_code.config import Glyphs, get_glyphs, is_ascii_mode
 from deepagents_code.model_config import (
     CODEX_PROVIDER,
     MANAGED_CONFIG_SOURCE,
+    RECOMMENDED_MODELS as _RECOMMENDED_MODELS,
     ModelConfig,
     ModelProfileEntry,
     ModelSpec,
@@ -75,82 +76,10 @@ from the per-provider sections below.
 """
 
 
-_RECOMMENDED_MODELS: dict[str, str] = {
-    "anthropic:claude-fable-5-1": "Claude Fable 5.1",
-    "anthropic:claude-opus-5-5": "Claude Opus 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "baseten:deepseek-ai/DeepSeek-V4-Flash-0731": "DeepSeek V4 Flash 0731",
-    "baseten:deepseek-ai/DeepSeek-V4.1-Flash": "DeepSeek V4.1 Flash",
-    "baseten:deepseek-ai/DeepSeek-V4-Pro": "DeepSeek V4 Pro",
-    "baseten:deepseek-ai/DeepSeek-V4-Pro-0813": "DeepSeek V4 Pro 0813",
-    "baseten:moonshotai/Kimi-K3": "Kimi K3",
-    "baseten:nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B": "Nemotron 3 Ultra 550B A55B",
-    "baseten:zai-org/GLM-5.3": "GLM 5.3",
-    "baseten:zai-org/GLM-5.3-Flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/deepseek-v4-flash-0731": (
-        "DeepSeek V4 Flash 0731"
-    ),
-    "fireworks:accounts/fireworks/models/deepseek-v4p1-flash": "DeepSeek V4.1 Flash",
-    "fireworks:accounts/fireworks/models/deepseek-v4-pro": "DeepSeek V4 Pro",
-    "fireworks:accounts/fireworks/models/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
-    "fireworks:accounts/fireworks/models/glm-5p3": "GLM 5.3",
-    "fireworks:accounts/fireworks/models/glm-5p3-flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/kimi-k3": "Kimi K3",
-    "fireworks:accounts/fireworks/models/minimax-m3": "MiniMax-M3",
-    "fireworks:accounts/fireworks/models/qwen3p7-plus": "Qwen 3.7 Plus",
-    "google_genai:gemini-3.8-flash": "Gemini 3.8 Flash",
-    "google_genai:gemini-4-argon": "Gemini 4 Argon",
-    "meta:muse-spark-1.2": "Muse Spark 1.2",
-    "ollama:deepseek-v4-flash:cloud": "DeepSeek V4 Flash",
-    "ollama:deepseek-v4.1-flash:cloud": "DeepSeek V4.1 Flash",
-    "ollama:deepseek-v4-pro:cloud": "DeepSeek V4 Pro",
-    "ollama:glm-5.3:cloud": "GLM 5.3",
-    "ollama:glm-5.3-flash:cloud": "GLM 5.3 Flash",
-    "ollama:minimax-m3:cloud": "MiniMax-M3",
-    "openai:gpt-6-astra": "GPT-6 Astra",
-    "openai:gpt-6-luna": "GPT-6 Luna",
-    "openai:gpt-6.1-sol": "GPT-6.1 Sol",
-    "openai:gpt-6.1-terra": "GPT-6.1 Terra",
-    "openai_codex:gpt-5.6-luna": "GPT-5.6 Luna",
-    "openai_codex:gpt-5.6-sol": "GPT-5.6 Sol",
-    "openai_codex:gpt-5.6-terra": "GPT-5.6 Terra",
-    "openrouter:anthropic/claude-opus-5.5": "Claude Opus 5.5",
-    "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
-    "openrouter:deepseek/deepseek-v4-flash-0731": "DeepSeek V4 Flash 0731",
-    "openrouter:deepseek/deepseek-v4-flash:free": "DeepSeek V4 Flash (free)",
-    "openrouter:deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
-    "openrouter:deepseek/deepseek-v4-pro": "DeepSeek V4 Pro",
-    "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
-    "openrouter:google/gemini-4-argon": "Gemini 4 Argon",
-    "openrouter:moonshotai/kimi-k3": "Kimi K3",
-    "openrouter:nvidia/nemotron-3-ultra-550b-a55b": "Nemotron 3 Ultra 550B A55B",
-    "openrouter:openrouter/fusion": "OpenRouter Fusion",
-    "openrouter:qwen/qwen3.7-plus": "Qwen 3.7 Plus",
-    "openrouter:z-ai/glm-5.3": "GLM 5.3",
-    "openrouter:z-ai/glm-5.3-flash": "GLM 5.3 Flash",
-    "xai:grok-4.5": "Grok 4.5",
-}
-"""Hand-curated frontier-tier models promoted across the UI, mapped to a
-human-readable display name.
-
-Used by the onboarding picker (`curated=True`) and by the in-`/model`
-"Recommended only" toggle (Ctrl+R). Membership tests and iteration operate on
-the spec keys; the names are a display fallback for `_get_model_display_name`
-when a provider package (and thus its profile `name`) is not installed — the
-common case for uninstalled recommendations and onboarding, where the raw
-model id (e.g. `accounts/fireworks/models/kimi-k3`) would otherwise
-show. When a profile is available its upstream `name` wins, so these stay a
-safety net rather than a second source of truth.
-
-Same model IDs may appear under multiple providers (e.g. GLM 5.2 via
-`baseten`, `fireworks`, `ollama`, and `openrouter`) and are listed under each
-provider intentionally so the user can pick whichever provider they have
-credentials for.
-"""
-
-
 AUXILIARY_RECOMMENDED_MODELS: dict[str, str] = {
     "anthropic:claude-haiku-5-5": "Claude Haiku 5.5",
+    "meta:muse-ember-1.0": "Muse Ember 1.0",
+    "openrouter:anthropic/claude-haiku-5.5": "Claude Haiku 5.5",
     **_RECOMMENDED_MODELS,
 }
 """Sidecar recommendations without changing the main-agent recommendations."""

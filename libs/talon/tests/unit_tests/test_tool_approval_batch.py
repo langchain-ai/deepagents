@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
-from langgraph.types import Interrupt, interrupt
+from langgraph.types import Command, Interrupt, interrupt
 
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalDecision, ToolApprovalRequest
 from deepagents_talon.runtime import DeepAgentRuntime
@@ -35,7 +35,7 @@ async def test_mixed_batch_cancels_elicitation(decision: ToolApprovalDecision) -
     expected = {"type": decision}
     if decision == "reject":
         expected["message"] = "Denied by operator."
-    assert resume.resume == {
+    assert resume == {
         "input": {"responses": {"question": {"action": "cancel"}}},
         "first": {"decisions": [expected]},
         "second": {"decisions": [expected]},
@@ -87,7 +87,7 @@ async def test_parallel_interrupts_share_one_decision(decision):
     )
     assert len(approvals) == 1
     assert [action["args"]["item"] for action in approvals[0].action_requests] == [1, 2, 3]
-    await graph.ainvoke(resume, config)
+    await graph.ainvoke(Command(resume=resume), config)
     assert sorted(effects) == (["first", "second"] if decision == "approve" else [])
 
 
@@ -104,8 +104,8 @@ async def test_unattended_batch_is_denied(metadata):
         for name in ("first", "second")
     ]
     resume = await DeepAgentRuntime(model="test:batch")._build_approval_resume(request, interrupts)
-    assert set(resume.resume) == {"first", "second"}
-    assert all(value["decisions"][0]["type"] == "reject" for value in resume.resume.values())
+    assert set(resume) == {"first", "second"}
+    assert all(value["decisions"][0]["type"] == "reject" for value in resume.values())
 
 
 @pytest.mark.parametrize(

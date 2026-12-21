@@ -57,7 +57,7 @@ from pydantic import BaseModel, Field
 from deepagents.middleware._blob_offload import _BLOB_PAYLOADS_KEY, _ahydrate_tool_messages, _hydrate_tool_messages
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN
-from deepagents.middleware.subagents import _fork_messages
+from deepagents.middleware.subagents import _FORK_RECURSION_REFUSAL, _FORKED_CONTEXT_KEY, _fork_messages, _refusal_in, _refusal_notice
 from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
 
 logger = logging.getLogger(__name__)
@@ -411,12 +411,28 @@ def _thread_metadata(spec: AsyncSubAgent, runtime: ToolRuntime) -> dict[str, str
     return metadata
 
 
+_STREAM_OPTIONS: dict[str, Any] = {
+    "stream_mode": ["values", "updates", "messages-tuple", "custom"],
+    "stream_subgraphs": True,
+    "stream_resumable": True,
+}
+"""Streaming for the runs this middleware starts on this deployment.
+
+An app that shows a subagent's thread, or the parent's thread after a
+notification, joins runs it didn't start, and a join gets only what the run
+streams. Like an app's own runs, these stream tokens and subgraphs, and keep
+their events for a late join.
+"""
+
+
 def _run_options(spec: AsyncSubAgent, runtime: ToolRuntime) -> dict[str, Any]:
     """Keyword arguments for `runs.create` that link a run to this agent and set the subagent's webhook.
 
-    A subagent on this deployment runs with this agent's context, like a sync subagent.
+    A subagent on this deployment runs with this agent's context, like a sync subagent, and streams with `_STREAM_OPTIONS`.
     """
     options: dict[str, Any] = {"headers": _trace_headers(spec)}
+    if not spec.get("url"):
+        options.update(_STREAM_OPTIONS)
     if webhook := spec.get("webhook"):
         options["webhook"] = webhook
     context = None if spec.get("url") else _forwarded_context(runtime.context)
@@ -644,10 +660,51 @@ def _final_content(values: Mapping[str, Any]) -> list[ContentBlock]:
     if not messages:
         return [{"type": "text", "text": "(completed with no output messages)"}]
     try:
-        return convert_to_messages(messages[-1:])[0].content_blocks
+        last_message = convert_to_messages(messages[-1:])[0]
     except ValueError:  # a message LangChain can't read, e.g. from a non-LangChain server
         last = messages[-1]
         return [{"type": "text", "text": str(last.get("content", "") if isinstance(last, Mapping) else last)}]
+    if refusal := _refusal_in(last_message):
+        return [{"type": "text", "text": _refusal_notice(refusal)}]
+    return last_message.content_blocks
+
+
+_LAST_MESSAGE = "last_message"
+"""The `extract` alias for a thread's last message."""
+
+_OBSERVED_THREAD = {"select": ["thread_id", "status", "interrupts"], "extract": {_LAST_MESSAGE: "values.messages[-1]"}}
+"""Read only what a task check needs, so the thread's state doesn't leave the server."""
+
+_THREAD_STATUS = {"select": ["thread_id", "status"]}
+"""Read only a thread's status."""
+
+
+def _slim_thread(found: Sequence[Thread], query: Mapping[str, Any]) -> Thread | None:
+    """The thread a `threads.search` by ID found; with `extract`, its last message is its only value.
+
+    `None` sends the caller back to `threads.get`: the search found nothing (so `get`
+    raises the real error), or an Agent Server older than `extract` ignored it.
+    """
+    thread = next(iter(found), None)
+    extracted = thread.get("extracted") if thread else None
+    if thread is None or ("extract" in query and not isinstance(extracted, Mapping)):
+        return None
+    if "extract" in query:
+        last = cast("Mapping[str, Any]", extracted).get(_LAST_MESSAGE)
+        thread = cast("Thread", {**thread, "values": {"messages": [] if last is None else [last]}})
+    return thread
+
+
+def _read_thread(client: SyncLangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Read a thread's `query` fields with a search by ID, which skips its full state; `threads.get` as the fallback."""
+    found = client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or client.threads.get(thread_id=thread_id)
+
+
+async def _aread_thread(client: LangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Async version of `_read_thread`."""
+    found = await client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or await client.threads.get(thread_id=thread_id)
 
 
 _DELIVERABLE_THREAD_STATUSES = frozenset({"idle", "error"})
@@ -662,13 +719,14 @@ async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUp
     """
     client = get_client()
     try:
-        if (await client.threads.get(thread_id=parent_thread_id)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
+        if (await _aread_thread(client, parent_thread_id, _THREAD_STATUS)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
             return
         await client.runs.create(
             thread_id=parent_thread_id,
             assistant_id=assistant_id,
             input={"messages": [_notification_message(event)]},
             multitask_strategy="reject",
+            **_STREAM_OPTIONS,
             **({"context": context} if context is not None else {}),
         )
     except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
@@ -800,6 +858,8 @@ def _build_start_tool(
         subagent_type: str,
         runtime: ToolRuntime,
     ) -> str | Command:
+        if runtime.state.get(_FORKED_CONTEXT_KEY):
+            return _FORK_RECURSION_REFUSAL
         error = _validate_agent_type(agent_map, subagent_type)
         if error:
             return error
@@ -842,6 +902,8 @@ def _build_start_tool(
         subagent_type: str,
         runtime: ToolRuntime,
     ) -> str | Command:
+        if runtime.state.get(_FORKED_CONTEXT_KEY):
+            return _FORK_RECURSION_REFUSAL
         error = _validate_agent_type(agent_map, subagent_type)
         if error:
             return error
@@ -921,7 +983,7 @@ def _observe(client: SyncLangGraphClient, task: AsyncTask) -> tuple[Run, Thread 
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = client.threads.get(thread_id=task["thread_id"])
+    thread = _read_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread
@@ -934,7 +996,7 @@ async def _aobserve(client: LangGraphClient, task: AsyncTask) -> tuple[Run, Thre
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = await client.threads.get(thread_id=task["thread_id"])
+    thread = await _aread_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread
@@ -1038,7 +1100,11 @@ def _resolve_tracked_task(
     tasks: dict[str, AsyncTask] = runtime.state.get("async_tasks") or {}
     tracked = tasks.get(task_id.strip())
     if not tracked:
-        return f"No tracked task found for task_id: {task_id!r}"
+        msg = f"No tracked task found for task_id: {task_id!r}"
+        if runtime.state.get(_FORKED_CONTEXT_KEY):
+            # A fork sees the parent's launches in its history but not the parent's tasks.
+            msg += ". Tasks started before this fork belong to the agent that started you; you can't check, update, or cancel them from here."
+        return msg
     return tracked
 
 

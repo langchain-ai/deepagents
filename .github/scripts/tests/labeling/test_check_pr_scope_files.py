@@ -50,6 +50,61 @@ def test_sdk_scope_with_code_files_blocks() -> None:
     ]
 
 
+def test_relocked_dependent_lockfiles_pass() -> None:
+    """Dependents' relocked `uv.lock` files don't need the title to cover them."""
+    changed = [
+        "libs/deepagents/pyproject.toml",
+        "libs/deepagents/uv.lock",
+        "libs/code/uv.lock",
+        "libs/evals/uv.lock",
+    ]
+    assert find_offenders("feat(sdk)!: require x", changed, CONFIG) == []
+
+
+def test_dependent_pyproject_change_still_blocks() -> None:
+    """A dependent's `pyproject.toml` is a real change to that package."""
+    changed = ["libs/deepagents/pyproject.toml", "libs/code/uv.lock", "libs/code/pyproject.toml"]
+    assert find_offenders("feat(sdk)!: require x", changed, CONFIG) == [
+        {"package": "dcode", "dirs": ["libs/code/"]}
+    ]
+
+
+def test_other_package_test_files_pass() -> None:
+    """Another package's `tests/` never release it, so the title needn't cover it."""
+    changed = [
+        "libs/deepagents/deepagents/middleware/skills.py",
+        "libs/code/tests/unit_tests/smoke_tests/snapshots/system_prompt_headless_local.md",
+    ]
+    assert find_offenders("fix(sdk): correct guidance", changed, CONFIG) == []
+
+
+def test_other_package_source_with_tests_still_blocks() -> None:
+    """Excluding `tests/` does not hide a source change in the same package."""
+    changed = [
+        "libs/code/tests/unit_tests/test_app.py",
+        "libs/code/deepagents_code/app.py",
+    ]
+    assert find_offenders("fix(sdk): correct guidance", changed, CONFIG) == [
+        {"package": "dcode", "dirs": ["libs/code/"]}
+    ]
+
+
+def test_excluded_paths_fail_closed_on_malformed_entry(tmp_path) -> None:
+    """A malformed `exclude-paths` entry raises rather than excluding nothing."""
+    bad = tmp_path / "release-please-config.json"
+    bad.write_text(
+        json.dumps({"packages": {"libs/code": {"exclude-paths": "libs/code/tests"}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="malformed 'exclude-paths'"):
+        find_offenders(
+            "fix(sdk): x",
+            ["libs/code/tests/test_app.py"],
+            CONFIG,
+            release_config_path=bad,
+        )
+
+
 def test_multi_scope_title_covers_multiple_package_dirs() -> None:
     """Comma-separated scopes cover every matching package label."""
     changed = [

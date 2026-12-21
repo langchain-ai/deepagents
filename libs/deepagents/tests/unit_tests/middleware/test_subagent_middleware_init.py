@@ -120,7 +120,7 @@ class TestSubagentMiddlewareInit:
         assert "state_schema" in create_hints
         assert "return" in create_hints
 
-    def test_create_sub_agent_defaults_to_empty_system_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_create_sub_agent_defaults_to_no_system_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, object] = {}
 
         def fake_create_agent(model: object, **kwargs: object) -> object:
@@ -140,7 +140,7 @@ class TestSubagentMiddlewareInit:
             }
         )
 
-        assert captured["system_prompt"] == ""
+        assert captured["system_prompt"] is None
 
     def test_rejects_invalid_subagent_mode(self) -> None:
         invalid_spec: Any = {
@@ -167,8 +167,11 @@ class TestSubagentMiddlewareInit:
         assert not _is_forked_subagent(spec)
         assert not _is_forked_compiled_subagent(spec)
 
-    def test_forked_subagent_appends_its_own_system_prompt(self) -> None:
-        """A fork's `system_prompt` is appended to the inherited one, not a replacement."""
+    def test_forked_subagent_sends_its_own_system_prompt_with_the_task(self) -> None:
+        """A fork passes its own instructions after the parent messages to the model.
+
+        Provider serialization and cache hits are not exercised by this fake model.
+        """
         parent_model = GenericFakeChatModel(
             messages=iter(
                 [
@@ -199,7 +202,11 @@ class TestSubagentMiddlewareInit:
 
         agent.invoke({"messages": [HumanMessage(content="start")]}, {"recursion_limit": 25})
 
-        assert worker_model.call_history[0]["messages"][0].text == "PARENT_PROMPT\n\nFORK_EXTRA"
+        parent_request = parent_model.call_history[0]["messages"]
+        *fork_prefix, fork_task = worker_model.call_history[0]["messages"]
+        assert fork_prefix == parent_request
+        assert "FORK_EXTRA" in fork_task.text
+        assert fork_task.text.endswith("continue")
 
     def test_rejects_skills_on_forked_subagent(self) -> None:
         invalid_spec: Any = {

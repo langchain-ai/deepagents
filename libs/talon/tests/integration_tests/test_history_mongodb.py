@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from deepagents_talon import history_adapters
+from deepagents_talon.history import embeddings
 from tests.store_archive_contract import StaticEmbeddings, assert_store_archive_contract
 
 pytestmark = [
@@ -18,12 +18,12 @@ pytestmark = [
 
 
 async def test_mongodb_history_contract(tmp_path, monkeypatch):
-    embeddings = StaticEmbeddings()
+    embed = StaticEmbeddings()
 
     async def adapter(*_args: object):
-        return embeddings
+        return embed
 
-    monkeypatch.setattr(history_adapters, "_adapter", adapter)
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
     mongodb = pytest.importorskip("langgraph.store.mongodb")
     pymongo = pytest.importorskip("pymongo")
     port = int(os.environ.get("TALON_TEST_MONGODB_PORT", "27028"))

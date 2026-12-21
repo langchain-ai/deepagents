@@ -41,6 +41,7 @@ from deepagents_code._cli_context import (
     CLIContextSchema,
 )
 from deepagents_code.cost_tracking import CostState
+from deepagents_code.goal_state_notice import anchor_summarization_event
 from deepagents_code.hooks.models.domain import (
     CompactTrigger,
     HookEvent,
@@ -59,7 +60,7 @@ from deepagents_code.hooks.server_middleware import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 
     from deepagents.backends.composite import CompositeBackend
     from deepagents.backends.protocol import (
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
         ModelResponse,
     )
     from langchain_core.messages import AnyMessage
+    from langchain_core.tools import BaseTool
     from langgraph.runtime import Runtime
 
     from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
@@ -556,6 +558,7 @@ class _PendingArchive(NamedTuple):
     session_id: str
     summary: str
     state_cutoff: int
+    cutoff_message_id: str | None = None
 
     def update(self, file_path: str | None) -> dict[str, Any]:
         """Build the summary update with the archive's settled path.
@@ -569,6 +572,7 @@ class _PendingArchive(NamedTuple):
             file_path,
             self.state_cutoff,
             self.session_id,
+            cutoff_message_id=self.cutoff_message_id,
         )
 
     async def _previous_content(self, path: str) -> tuple[bool, str]:
@@ -1030,6 +1034,7 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         cli_max_retries: int | None = None,
         summarization_model_spec: str | None = None,
         environ: Mapping[str, str] | None = None,
+        searched_tools: Collection[BaseTool] = (),
     ) -> None:
         """Initialize the CLI compaction middleware.
 
@@ -1040,8 +1045,12 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
                 rebuilding a runtime-selected model for `/offload`.
             summarization_model_spec: Startup model spec to use only for summaries.
             environ: Workspace environment retained for lazy model construction.
+            searched_tools: Tools that tool search keeps out of the prompt.
+                Budget checks and compaction thresholds leave them out, since
+                the model never receives their schemas.
         """
         super().__init__(summarization, system_prompt=system_prompt)
+        self._searched_tools = frozenset(id(tool) for tool in searched_tools)
         self._cli_max_retries = cli_max_retries
         self._summarization_model_spec = summarization_model_spec
         self._environ = environ
@@ -1161,8 +1170,21 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         Returns:
             The model response.
         """
-        call_model = partial(super().wrap_model_call, handler=handler)
+        original = request
+        call_model = partial(
+            super().wrap_model_call,
+            handler=lambda updated: handler(
+                updated.override(
+                    model=original.model,
+                    model_settings=original.model_settings,
+                    tools=original.tools,
+                )
+            ),
+        )
         summarization = self._summarization_for_runtime(request.runtime)
+        request = self._counted_request(
+            self._summarization_request(request, summarization)
+        )
         prepared = self._auto_compaction_request(request, summarization)
         if prepared is not None:
             if not self._pre_auto_compact(prepared):
@@ -1219,9 +1241,22 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         Returns:
             The model response.
         """
-        call_model = partial(super().awrap_model_call, handler=handler)
+        original = request
+        call_model = partial(
+            super().awrap_model_call,
+            handler=lambda updated: handler(
+                updated.override(
+                    model=original.model,
+                    model_settings=original.model_settings,
+                    tools=original.tools,
+                )
+            ),
+        )
         summarization = await asyncio.to_thread(
             self._summarization_for_runtime, request.runtime
+        )
+        request = self._counted_request(
+            self._summarization_request(request, summarization)
         )
         prepared = self._auto_compaction_request(request, summarization)
         if prepared is not None:
@@ -1325,6 +1360,42 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
             ),
             func=sync_compact,
             coroutine=async_compact,
+        )
+
+    @staticmethod
+    def _summarization_request(
+        request: ModelRequest, summarization: SummarizationMiddleware
+    ) -> ModelRequest:
+        """Prepare selected-model budget checks without changing downstream selection.
+
+        Returns:
+            A request using the cached summarizer's main model and runtime settings.
+        """
+        config = _runtime_model_config(request.runtime)
+        if not config.model_spec:
+            return request
+        return request.override(
+            model=summarization.model,
+            model_settings={**request.model_settings, **config.model_params},
+        )
+
+    def _counted_request(self, request: ModelRequest) -> ModelRequest:
+        """Leave out the tools that tool search keeps out of the prompt.
+
+        Compaction runs before tool search, so it would otherwise count every
+        searched tool's full schema. The model never receives those schemas,
+        and with many MCP servers they alone can exceed the input budget.
+
+        Returns:
+            The request without searched tools. The model call gets the
+                original tools back.
+        """
+        if not self._searched_tools:
+            return request
+        return request.override(
+            tools=[
+                tool for tool in request.tools if id(tool) not in self._searched_tools
+            ]
         )
 
     def _summarization_for_runtime(
@@ -1469,7 +1540,7 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
             self._summarization_for_runtime, runtime
         )
         messages = state.get("messages", [])
-        event = state.get("_summarization_event")
+        event = anchor_summarization_event(state.get("_summarization_event"), messages)
         if not messages:
             msg = "Offload compaction requires checkpointed conversation messages."
             raise ValueError(msg)
@@ -1511,6 +1582,7 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
             session_id,
             summary,
             state_cutoff,
+            messages[state_cutoff].id if state_cutoff < len(messages) else None,
         )
         return _ForcedCompactionPlan(summarization, summary, state_cutoff, archive)
 
@@ -1561,6 +1633,8 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         file_path: str | None,
         state_cutoff: int,
         session_id: str,
+        *,
+        cutoff_message_id: str | None = None,
     ) -> dict[str, Any]:
         """Build the state-only result used by the server `/offload` operation.
 
@@ -1582,6 +1656,8 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
                 `_summarization_session_id` (mirroring the SDK's compact and
                 auto-summarize paths) so a later offload appends to the same
                 archive instead of minting a fresh file.
+            cutoff_message_id: Id of the message at `state_cutoff`, so readers can
+                find the cutoff after earlier messages are removed.
 
         Returns:
             The summarization state update.
@@ -1611,6 +1687,7 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
                 # Absolute, not relative: a second `/offload` on the same thread
                 # reads this back as its base.
                 "cutoff_index": state_cutoff,
+                "cutoff_message_id": cutoff_message_id,
                 "summary_message": summary_message,
                 "file_path": file_path,
             },
@@ -1625,6 +1702,7 @@ def _create_cli_compaction_middleware(
     cli_max_retries: int | None = None,
     summarization_model_spec: str | None = None,
     environ: Mapping[str, str] | None = None,
+    searched_tools: Collection[BaseTool] = (),
 ) -> CLICompactionMiddleware:
     """Create the dcode compaction middleware from the SDK configuration.
 
@@ -1634,6 +1712,8 @@ def _create_cli_compaction_middleware(
         cli_max_retries: Explicit `--max-retries` value for runtime rebuilds.
         summarization_model_spec: Startup model spec to use only for summaries.
         environ: Workspace environment retained for lazy model construction.
+        searched_tools: Tools that tool search keeps out of the prompt; token
+            counts leave them out.
 
     Returns:
         CLI compaction middleware with the SDK's model-aware defaults.
@@ -1646,6 +1726,7 @@ def _create_cli_compaction_middleware(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model_spec,
         environ=environ,
+        searched_tools=searched_tools,
     )
 
 
@@ -1823,7 +1904,7 @@ class OffloadOperation:
         from langchain_core.messages.utils import count_tokens_approximately
 
         messages = list(state.get("messages", []))
-        event = state.get("_summarization_event")
+        event = anchor_summarization_event(state.get("_summarization_event"), messages)
         effective = self._compaction._summarization._apply_event_to_messages(
             messages, event
         )

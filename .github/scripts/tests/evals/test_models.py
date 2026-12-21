@@ -13,7 +13,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[4]
 MODELS_SCRIPT = REPO_ROOT / ".github" / "scripts" / "evals" / "models.py"
 EVALS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "evals.yml"
-HARBOR_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "harbor.yml"
 
 
 def _load_models_script() -> ModuleType:
@@ -232,7 +231,7 @@ def test_resolve_models_rejects_empty_preset(models: ModuleType) -> None:
 def test_resolve_models_dedupes_repeated_specs(models: ModuleType) -> None:
     """`_resolve_models` deduplicates so `artifact_key` cannot collide downstream.
 
-    Without this, a typo'd `models_override` like `openai:gpt-5.5,openai:gpt-5.5`
+    Without this, a typo'd `models` list like `openai:gpt-5.5,openai:gpt-5.5`
     would produce two matrix rows that race to upload artifacts under the same
     name and fail mid-run.
     """
@@ -263,7 +262,7 @@ def test_resolve_models_preserves_first_occurrence_order(
 
 
 def test_resolve_models_dedupes_preset_branch(models: ModuleType) -> None:
-    """Dedupe applies to preset resolution too, not just manual `models_override`.
+    """Dedupe applies to preset resolution too, not just a typed `models` list.
 
     The `_artifact_key` docstring promises uniqueness is enforced by
     `_resolve_models`; this test pins that promise across both code paths so
@@ -411,63 +410,3 @@ def test_provider_label_helper_returns_curated_label(models: ModuleType) -> None
 def test_provider_label_helper_falls_back_to_prefix(models: ModuleType) -> None:
     """`provider_label` falls back to the raw prefix for unknown specs."""
     assert models.provider_label("madeup_provider:foo") == "madeup_provider"
-
-
-def _expected_dropdown_options(models: ModuleType) -> set[str]:
-    """Return the full allowed `models:` dropdown set: REGISTRY & presets & providers.
-
-    Mirrors the workflow's logic — a dropdown choice resolves to either an
-    explicit spec, a preset name handled by `_resolve_models`, a provider
-    prefix (also a preset), or the empty/`all` sentinels.
-    """
-    registry = {m.spec for m in models.REGISTRY}
-    presets = {p for _, ps in models._PRESET_SECTIONS for p, _ in ps}  # noqa: SLF001
-    providers = {m.spec.split(":", 1)[0] for m in models.REGISTRY}
-    return registry | presets | providers | {"", "all"}
-
-
-@pytest.mark.parametrize(
-    "workflow_path",
-    [EVALS_WORKFLOW, HARBOR_WORKFLOW],
-    ids=lambda p: p.name,
-)
-def test_workflow_models_dropdown_matches_registry(
-    models: ModuleType, workflow_path: Path
-) -> None:
-    """`models:` dropdown options must match REGISTRY & presets & providers.
-
-    Catches two drift modes: (1) an orphan option that no longer resolves to a
-    real spec/preset (silent fallthrough to `_resolve_models`'s empty-result
-    error at workflow_dispatch time), and (2) a registered spec that wasn't
-    surfaced in the dropdown so users can't pick it without typing into
-    `models_override`.
-    """
-    workflow = yaml.safe_load(workflow_path.read_text())
-    # PyYAML 1.1 coerces the bare YAML key `on:` to the boolean `True`.
-    # Either form may appear depending on yaml lib version, so check both.
-    triggers = workflow.get(True, workflow.get("on"))
-    options = triggers["workflow_dispatch"]["inputs"]["models"]["options"]
-    declared = {str(o) for o in options}
-
-    if workflow_path == HARBOR_WORKFLOW:
-        # harbor.yml evaluates a SINGLE model, so its dropdown lists explicit
-        # specs only — no presets/providers/all/empty, which resolve to more than
-        # one model and are rejected at dispatch. It must still surface every
-        # registered spec so users can pick any one without typing an override.
-        expected = {m.spec for m in models.REGISTRY}
-        allow_empty: set[str] = set()
-        kind = "REGISTRY specs"
-    else:
-        expected = _expected_dropdown_options(models)
-        allow_empty = {""}  # empty sentinel handled by default
-        kind = "REGISTRY/presets/providers"
-
-    orphan = declared - expected
-    missing = expected - declared - allow_empty
-
-    assert not orphan, (
-        f"{workflow_path.name}: dropdown contains options not in {kind}: {sorted(orphan)}"
-    )
-    assert not missing, (
-        f"{workflow_path.name}: {kind} missing from dropdown: {sorted(missing)}"
-    )

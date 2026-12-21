@@ -7,23 +7,25 @@ import shutil
 import subprocess
 import sys
 import warnings
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from langchain.agents.middleware import ModelFallbackMiddleware, TodoListMiddleware
+from langchain.agents.middleware import HumanInTheLoopMiddleware, ModelFallbackMiddleware, TodoListMiddleware
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, PrivateStateAttr
 from langchain_anthropic import ChatAnthropic
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.tools import BaseTool, StructuredTool
+from langchain_openai import ChatOpenAI
 
 from deepagents._api.deprecation import LangChainDeprecationWarning
 from deepagents._tools import _apply_tool_description_overrides, _tool_name
 from deepagents._version import __version__, _lc_version, _with_editable_local_version
-from deepagents.backends import StateBackend
+from deepagents.backends import BackendConsumer, StateBackend
 from deepagents.graph import (
     _REQUIRED_MIDDLEWARE_CLASSES,
     _REQUIRED_MIDDLEWARE_NAMES,
@@ -35,14 +37,18 @@ from deepagents.graph import (
 from deepagents.middleware._prompt_caching import (
     _create_bedrock_prompt_caching_middleware,
     _create_fireworks_prompt_caching_middleware,
+    _create_openai_prompt_caching_middleware,
+    _prompt_caching_middleware_class,
     append_prompt_caching_middleware,
 )
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgentMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware, create_sub_agent
 from deepagents.middleware.summarization import SummarizationMiddleware, _DeepAgentsSummarizationMiddleware
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from deepagents.profiles import GeneralPurposeSubagentProfile, HarnessProfile, register_harness_profile
 from deepagents.profiles.harness.harness_profiles import (
     _HARNESS_PROFILES,
@@ -52,7 +58,10 @@ from deepagents.profiles.harness.harness_profiles import (
 from tests.unit_tests.chat_model import GenericFakeChatModel
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
+    from types import ModuleType
+
+    from deepagents.backends.protocol import BackendProtocol
 
 
 def _make_model(attrs: dict[str, Any]) -> MagicMock:
@@ -470,6 +479,43 @@ class TestGeneralPurposeSubagentProfileWiring:
 class TestPromptCachingWiring:
     """Tests for provider-specific prompt caching middleware wiring."""
 
+    @pytest.fixture(autouse=True)
+    def clear_provider_cache(self) -> Iterator[None]:
+        _prompt_caching_middleware_class.cache_clear()
+        yield
+        _prompt_caching_middleware_class.cache_clear()
+
+    @pytest.mark.parametrize(
+        ("factory", "missing_module"),
+        [
+            (_create_bedrock_prompt_caching_middleware, "langchain_aws"),
+            (_create_fireworks_prompt_caching_middleware, "langchain_fireworks"),
+            (_create_openai_prompt_caching_middleware, "langchain_openai"),
+            (_create_openai_prompt_caching_middleware, "langchain_openai.middleware.prompt_caching"),
+        ],
+    )
+    def test_unavailable_provider_is_cached(self, factory: Callable[[], AgentMiddleware | None], missing_module: str) -> None:
+        with patch("deepagents.middleware._prompt_caching.import_module", side_effect=ModuleNotFoundError(name=missing_module)) as load:
+            assert factory() is None
+            assert factory() is None
+        load.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("factory", "name"),
+        [
+            (_create_bedrock_prompt_caching_middleware, "BedrockPromptCachingMiddleware"),
+            (_create_fireworks_prompt_caching_middleware, "FireworksPromptCachingMiddleware"),
+        ],
+    )
+    def test_cached_provider_class_creates_fresh_instances(self, factory: Callable[[], AgentMiddleware | None], name: str) -> None:
+        middleware_cls = MagicMock(side_effect=[MagicMock(), MagicMock()])
+        module = MagicMock(**{name: middleware_cls})
+        with patch("deepagents.middleware._prompt_caching.import_module", return_value=module) as load:
+            first, second = factory(), factory()
+        assert first is not second
+        load.assert_called_once()
+        assert middleware_cls.call_count == 2
+
     def test_main_and_general_purpose_agents_get_bedrock_prompt_caching(self) -> None:
         model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
         gp_cache = MagicMock()
@@ -519,6 +565,15 @@ class TestPromptCachingWiring:
         bedrock_worker = next(spec for spec in subagents if spec["name"] == "bedrock-worker")
         assert subagent_cache in bedrock_worker["middleware"]
 
+    @staticmethod
+    def _import_without(module_name: str) -> Callable[[str], ModuleType]:
+        def load(name: str) -> ModuleType:
+            if name == module_name:
+                raise ModuleNotFoundError(name=name)
+            return import_module(name)
+
+        return load
+
     def test_bedrock_prompt_caching_is_optional_when_middleware_unavailable(self) -> None:
         bedrock_model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
         bedrock_model._get_ls_params = MagicMock(return_value={"ls_provider": "amazon_bedrock"})
@@ -529,7 +584,7 @@ class TestPromptCachingWiring:
             patch("deepagents.middleware._prompt_caching._create_fireworks_prompt_caching_middleware", return_value=None),
             patch(
                 "deepagents.middleware._prompt_caching.import_module",
-                side_effect=ModuleNotFoundError(name="langchain_aws.middleware.prompt_caching"),
+                side_effect=self._import_without("langchain_aws.middleware.prompt_caching"),
             ),
             patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware) as mock_subagents,
             patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
@@ -608,7 +663,7 @@ class TestPromptCachingWiring:
             patch("deepagents.middleware._prompt_caching._create_bedrock_prompt_caching_middleware", return_value=None),
             patch(
                 "deepagents.middleware._prompt_caching.import_module",
-                side_effect=ModuleNotFoundError(name="langchain_fireworks.middleware.prompt_caching"),
+                side_effect=self._import_without("langchain_fireworks.middleware.prompt_caching"),
             ),
             patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware) as mock_subagents,
             patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
@@ -658,7 +713,7 @@ class TestPromptCachingWiring:
             patch("deepagents.middleware._prompt_caching._create_fireworks_prompt_caching_middleware", return_value=None),
         ):
             append_prompt_caching_middleware(stack)
-        (caching,) = stack
+        caching = next(m for m in stack if m.name == "AnthropicPromptCachingMiddleware")
         seen: list[ModelRequest] = []
 
         def handler(request: ModelRequest) -> AIMessage:
@@ -672,6 +727,26 @@ class TestPromptCachingWiring:
 
         assert seen[0] is other
         assert seen[1].model_settings["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+
+    @pytest.mark.parametrize(
+        ("base_url", "model_name", "responses", "expected"),
+        [
+            ("https://gateway.smith.langchain.com/v1", "anthropic/test-model", True, "deepagents"),
+            ("https://gateway.smith.langchain.com/v1", "openai/test-model", True, None),
+            ("https://gateway.smith.langchain.com/v1", "anthropic/test-model", False, None),
+            ("https://api.openai.com/v1", "anthropic/test-model", True, None),
+            ("https://api.openai.com/v1", "test-model", True, None),
+        ],
+    )
+    def test_openai_prompt_caching_default_targets_gateway_anthropic(
+        self, base_url: str, model_name: str, expected: str | None, *, responses: bool
+    ) -> None:
+        module = MagicMock()
+        with patch("deepagents.middleware._prompt_caching.import_module", return_value=module):
+            _create_openai_prompt_caching_middleware()
+        callback = module.OpenAIPromptCachingMiddleware.call_args.kwargs["prompt_cache_key"]
+        model = ChatOpenAI(model=model_name, base_url=base_url, api_key="fake", use_responses_api=responses)
+        assert callback(ModelRequest(model=model, messages=[])) == expected
 
     def test_class_form_exclusion_drops_anthropic_prompt_caching(self) -> None:
         """Excluding `AnthropicPromptCachingMiddleware` by class drops the default caching middleware."""
@@ -807,12 +882,12 @@ class TestSystemPromptAssembly:
 
         assert result is msg
 
-    def test_empty_string_base_system_prompt_replaces_with_empty(self) -> None:
+    def test_empty_string_base_system_prompt_leaves_no_prompt(self) -> None:
         prompt = self._build_and_capture_system_prompt(
             "custprov",
             HarnessProfile(base_system_prompt=""),
         )
-        assert prompt == ""
+        assert prompt is None
 
     def test_empty_string_suffix_still_appended(self) -> None:
         prompt = self._build_and_capture_system_prompt(
@@ -824,10 +899,27 @@ class TestSystemPromptAssembly:
         )
         assert prompt == "Custom base.\n\n"
 
-    def test_default_base_is_empty(self) -> None:
-        """With no profile base and no caller base, the assembled base is empty."""
+    def test_default_base_leaves_no_prompt(self) -> None:
+        """With no profile base and no caller prompt, there is no system prompt."""
         prompt = self._build_and_capture_system_prompt("defprov", HarnessProfile())
-        assert prompt == ""
+        assert prompt is None
+
+    def test_model_receives_no_system_message_without_a_system_prompt(self) -> None:
+        """Some OpenAI-compatible hosts reject a system message with empty content."""
+        model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+
+        create_deep_agent(model=model).invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+        received = model.call_history[0]["messages"]
+        assert not any(isinstance(message, SystemMessage) for message in received)
+
+    def test_model_receives_the_system_prompt_as_a_system_message(self) -> None:
+        model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+
+        create_deep_agent(model=model, system_prompt="Be brief.").invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+        received = model.call_history[0]["messages"]
+        assert [message.text for message in received if isinstance(message, SystemMessage)] == ["Be brief."]
 
 
 class TestBaseAgentPromptDeprecation:
@@ -2024,6 +2116,122 @@ class TestStringFormExcludedMiddleware:
             merged = _get_harness_profile("strexcprov")
             assert merged is not None
             assert merged.excluded_middleware == frozenset({PublicStubMW, "OtherPublicStubMW"})
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+
+def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
+    """Build a fake model that resolves to `provider:identifier`."""
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    object.__setattr__(model, "model_name", identifier)
+
+    def _get_ls_params(**_kwargs: object) -> dict[str, str]:
+        return {"ls_provider": provider}
+
+    object.__setattr__(model, "_get_ls_params", _get_ls_params)
+    return model
+
+
+class TestInheritedSubagentExclusionCoverage:
+    """Validate shared and subagent-only middleware exclusions."""
+
+    _SUBAGENT: ClassVar[SubAgent] = {
+        "name": "researcher",
+        "description": "Looks up sources for a question",
+    }
+
+    def _parent_stack(self, **kwargs: Any) -> list[AgentMiddleware[Any, Any, Any]]:
+        """Build an agent whose resolved model reports `covprov:main-model`."""
+        fake_agent = MagicMock()
+        fake_agent.with_config.return_value = fake_agent
+        with (
+            patch("deepagents.graph.resolve_model", return_value=_model_for_profile("covprov", "main-model")),
+            patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware),
+            patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
+        ):
+            create_deep_agent(model="covprov:main-model", **kwargs)
+        return mock_create.call_args.kwargs["middleware"]
+
+    @pytest.mark.parametrize(
+        ("excluded", "create_kwargs", "absent_name"),
+        [
+            ("UnsupportedContentMiddleware", {}, "UnsupportedContentMiddleware"),
+            (UnsupportedContentMiddleware, {}, "UnsupportedContentMiddleware"),
+            (MemoryMiddleware, {"memory": ["/AGENTS.md"]}, "MemoryMiddleware"),
+            (HumanInTheLoopMiddleware, {"interrupt_on": {"write_file": True}}, "HumanInTheLoopMiddleware"),
+        ],
+    )
+    def test_main_stack_exclusion_with_inherited_subagent(
+        self,
+        excluded: type[AgentMiddleware[Any, Any, Any]] | str,
+        create_kwargs: dict[str, Any],
+        absent_name: str,
+    ) -> None:
+        """Excluding middleware that only the parent installs still builds the agent."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({excluded})),
+            )
+            parent_stack = self._parent_stack(subagents=[self._SUBAGENT], **create_kwargs)
+            assert all(middleware.name != absent_name for middleware in parent_stack)
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_merged_provider_profile_uses_value_equality(self) -> None:
+        """Shared exclusions work when each lookup creates a merged profile."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov",
+                HarnessProfile(system_prompt_suffix="Keep answers short."),
+            )
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
+            )
+            parent_stack = self._parent_stack(subagents=[self._SUBAGENT])
+            assert all(middleware.name != "UnsupportedContentMiddleware" for middleware in parent_stack)
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_exclusion_missing_from_main_and_gp_still_raises(self) -> None:
+        """An exclusion that no main or general-purpose stack carries still fails."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
+            )
+            with pytest.raises(ValueError, match="matched no middleware"):
+                self._parent_stack(subagents=[self._SUBAGENT])
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_different_subagent_profile_still_checks_its_own_stack(self) -> None:
+        """A subagent model with its own profile is not saved by the parent stack."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
+            )
+            register_harness_profile(
+                "otherprov:worker",
+                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
+            )
+            worker: SubAgent = {
+                "name": "researcher",
+                "description": "Looks up sources for a question",
+                "model": "otherprov:worker",
+            }
+            with pytest.raises(ValueError, match="DoesNotExistMiddleware"):
+                self._parent_stack(subagents=[worker])
         finally:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)
@@ -3285,3 +3493,53 @@ class TestSkillsMiddlewarePlacement:
             "ModelFallbackMiddleware",
             "AnthropicPromptCachingMiddleware",
         ]
+
+
+class _WantsBackend(AgentMiddleware[Any, Any, Any]):
+    def __init__(self, name: str = "WantsBackend") -> None:
+        super().__init__()
+        self._name = name
+        self.backends: list[BackendProtocol] = []
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def bind_backend(self, backend: BackendProtocol) -> None:
+        self.backends.append(backend)
+
+
+class TestBackendBinding:
+    """`create_deep_agent` hands its backend to middleware that ask for it."""
+
+    def _build(self, **kwargs: Any) -> tuple[list[AgentMiddleware], dict[str, list[AgentMiddleware]]]:
+        return TestSkillsMiddlewarePlacement()._build(skills=None, **kwargs)
+
+    @staticmethod
+    def _file_backend(stack: list[AgentMiddleware]) -> BackendProtocol:
+        return next(m.backend for m in stack if isinstance(m, FilesystemMiddleware))
+
+    @pytest.mark.parametrize("explicit", [False, True], ids=["default_backend", "explicit_backend"])
+    def test_user_middleware_gets_the_backend_the_file_tools_use(self, *, explicit: bool) -> None:
+        wants = _WantsBackend()
+        kwargs: dict[str, Any] = {"backend": StateBackend()} if explicit else {}
+
+        main, _ = self._build(middleware=[wants], **kwargs)
+
+        assert wants.backends == [self._file_backend(main)]
+
+    def test_declarative_subagent_middleware_gets_the_backend(self) -> None:
+        own = _WantsBackend("OwnBackendMW")
+        worker: SubAgent = {"name": "worker", "description": "d", "middleware": [own]}
+
+        _, subagents = self._build(subagents=[worker])
+
+        assert own.backends == [self._file_backend(subagents["worker"])]
+
+    def test_middleware_without_the_method_is_left_alone(self) -> None:
+        plain = _named_mw("PlainMW")
+
+        main, _ = self._build(middleware=[plain])
+
+        assert plain in main
+        assert not isinstance(plain, BackendConsumer)

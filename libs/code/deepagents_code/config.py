@@ -27,7 +27,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from deepagents_code._constants import (
     FIREWORKS_PROVIDER_ID_PREFIX,
@@ -43,6 +42,7 @@ from deepagents_code._env_vars import (
     EXTRA_SKILLS_DIRS,
     FORKED_SUBAGENTS,
     HIDE_SPLASH_VERSION,
+    MCP_STARTUP_TIMEOUT,
     MCP_TOOL_TIMEOUT,
     PLUGIN_CACHE_DIR,
     READ_PROJECT_DOTENV,
@@ -61,6 +61,7 @@ from deepagents_code._version import __version__
 if TYPE_CHECKING:
     from collections.abc import (
         Callable,
+        Iterable,
         Iterator,
         Mapping,
         MutableMapping,
@@ -410,6 +411,7 @@ _PROJECT_DOTENV_DENIED_ENV_KEYS = frozenset(
         AUTO_CLASSIFIER_MODEL,
         AUTO_CLASSIFIER_TIMEOUT,
         MCP_TOOL_TIMEOUT,
+        MCP_STARTUP_TIMEOUT,
         FORKED_SUBAGENTS,
         _LANGGRAPH_DEFAULT_RECURSION_LIMIT_ENV,
         "TERM_PROGRAM",
@@ -492,6 +494,137 @@ legitimate, trusted sources and continue to set them. The loader reads plain
 `os.environ`, so blocking injection here — before the value ever reaches
 `os.environ` — is what keeps that read trustworthy.
 """
+
+_LANGSMITH_DESTINATION_ENV_VARS = (
+    "LANGSMITH_ENDPOINT",
+    "LANGCHAIN_ENDPOINT",
+    *_TRACING_RUNS_ENDPOINTS_ENV_VARS,
+    "LANGSMITH_CONFIG_FILE",
+)
+"""LangSmith env vars that choose where the user's LangSmith key and traces go.
+
+`LANGSMITH_CONFIG_FILE` names the profile file the LangSmith SDK reads. A
+profile's `api_url` sets the endpoint when no endpoint var does, and that
+applies even when the API key comes from the user's shell. So a project `.env`
+pointing it at a profile committed to the repo redirects the key just as
+`LANGSMITH_ENDPOINT` would. The profile can also name the env var (`api_key_env`)
+or command (`api_key_cmd`) that supplies the key.
+
+`LANGSMITH_PROFILE` stays allowed: it only picks a profile from the user's own
+config file, so every destination it can choose is one the user configured.
+"""
+
+
+def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
+    """Return each name and its `DEEPAGENTS_CODE_`-prefixed form, uppercased."""
+    from deepagents_code.model_config import _ENV_PREFIX
+
+    return frozenset(
+        name.upper() for base in names for name in (base, f"{_ENV_PREFIX}{base}")
+    )
+
+
+_SANDBOX_DESTINATION_ENV_VARS = (
+    "DAYTONA_API_URL",
+    "DAYTONA_SERVER_URL",
+    "RUNLOOP_BASE_URL",
+    "MODAL_SERVER_URL",
+    "MODAL_CONFIG_PATH",
+)
+"""Sandbox SDK env vars that choose where the user's sandbox credential is sent.
+
+Verified against each SDK's client construction:
+
+- Daytona reads `DAYTONA_API_URL`, then its deprecated `DAYTONA_SERVER_URL`.
+- The Runloop client reads `RUNLOOP_BASE_URL` alongside `RUNLOOP_API_KEY`.
+- Modal reads `MODAL_SERVER_URL`, then the active profile's `server_url` in the
+    file `MODAL_CONFIG_PATH` names. A repo-committed file there would redirect
+    `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` exported in the user's shell.
+"""
+
+
+@functools.cache
+def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
+    """Return the built-in endpoint env keys a *project* `.env` must not inject.
+
+    Each of these decides where a credential is sent: every model provider
+    base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, every provider host var
+    in `model_config.PROVIDER_HOST_ENV` (e.g. `OLLAMA_HOST`), the sandbox
+    endpoint vars in `_SANDBOX_DESTINATION_ENV_VARS`, and the LangSmith
+    endpoint, replica-ingest, and profile-file vars. Both the plain name and its
+    `DEEPAGENTS_CODE_`-prefixed override are denied, since the prefixed form wins
+    when resolved.
+
+    A project `.env` travels with a cloned repo, and the agent can be led by
+    content it reads to write one. If it could set these, a repo would choose
+    the host that receives the API key the user exported in their own shell,
+    along with the prompts and traces sent with it. Where the user's
+    credentials go is a user-level decision, like the trust settings in
+    `_PROJECT_DOTENV_DENIED_ENV_KEYS`. Shell exports, the global
+    `~/.deepagents/.env`, `config.toml` provider `base_url`, and `/auth` still
+    set endpoints.
+
+    Built lazily because `model_config` imports this module.
+
+    Returns:
+        Uppercased env var names.
+    """
+    from deepagents_code.model_config import PROVIDER_BASE_URL_ENV, PROVIDER_HOST_ENV
+
+    return _with_prefixed_names(
+        {
+            *_LANGSMITH_DESTINATION_ENV_VARS,
+            *_SANDBOX_DESTINATION_ENV_VARS,
+            *(name for names in PROVIDER_BASE_URL_ENV.values() for name in names),
+            *PROVIDER_HOST_ENV.values(),
+        }
+    )
+
+
+def _configured_base_url_env_keys() -> frozenset[str]:
+    """Return the env keys named by a provider's `base_url_env` in `config.toml`.
+
+    `ModelConfig.get_base_url` reads a configured `base_url_env` in place of the
+    built-in names, for built-in and `class_path` providers alike, so those names
+    choose where credentials go too. Read from the config sources on each call
+    rather than cached, so a config edit is honored by the next dotenv load.
+
+    Returns:
+        Uppercased env var names, with their prefixed forms.
+    """
+    from deepagents_code.configuration.service import get_config_sources
+
+    try:
+        sources = get_config_sources()
+    except OSError, RuntimeError:
+        # `ModelConfig.load` reads the same sources, so a config it cannot read
+        # declares no `base_url_env` that endpoint resolution would honor.
+        logger.debug("Could not read config for base_url_env names", exc_info=True)
+        return frozenset()
+    names: set[str] = set()
+    for data in (sources.managed.data, sources.user.data):
+        models = data.get("models")
+        providers = models.get("providers") if isinstance(models, dict) else None
+        if not isinstance(providers, dict):
+            continue
+        for provider in providers.values():
+            env = provider.get("base_url_env") if isinstance(provider, dict) else None
+            if isinstance(env, str) and env:
+                names.add(env)
+    return _with_prefixed_names(names)
+
+
+def _project_dotenv_denied_keys() -> frozenset[str]:
+    """Return every key a *project* `.env` may not set, uppercased.
+
+    Compare against `key.upper()` for the same Windows reason as
+    `_is_dotenv_denied_env_key`.
+    """
+    return (
+        _PROJECT_DOTENV_DENIED_ENV_KEYS
+        | _project_dotenv_denied_endpoint_keys()
+        | _configured_base_url_env_keys()
+    )
 
 
 def _find_dotenv_from_start_path(start_path: Path) -> Path | None:
@@ -715,6 +848,7 @@ def _dotenv_environment(
     def apply_dotenv(dotenv_path: Path | None, *, is_project: bool) -> None:
         if dotenv_path is None:
             return
+        project_denied = _project_dotenv_denied_keys() if is_project else frozenset()
         try:
             values = _dotenv_values_from(dotenv_path, baseline)
         except OSError, ValueError:
@@ -732,14 +866,12 @@ def _dotenv_environment(
             if _is_dotenv_denied_env_key(key):
                 _report_denied_env_key(key, dotenv_path, is_project=is_project)
                 continue
-            if is_project and key.upper() in _PROJECT_DOTENV_DENIED_ENV_KEYS:
+            if key.upper() in project_denied:
                 # A committed project `.env` must not set a user-level trust
-                # decision -- MCP trust lists, or the Auto classifier model and
-                # deadline that authorize this repo's own tool calls; the
-                # global `.env` and the shell may (is_project=False). The key
-                # is uppercased so a case variant cannot slip past on Windows,
-                # where `os.environ` assignment normalizes it back to the
-                # active uppercase form.
+                # decision -- MCP trust lists, the Auto classifier model and
+                # deadline that authorize this repo's own tool calls, or the
+                # endpoints the user's credentials are sent to; the global
+                # `.env` and the shell may (is_project=False).
                 logger.debug(
                     "Ignoring project-denied env key %r from %s", key, dotenv_path
                 )
@@ -1393,6 +1525,11 @@ def _has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> 
     )
 
 
+def has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> bool:
+    """Return whether the active LangSmith profile has usable credentials."""
+    return _has_langsmith_profile_credentials(env)
+
+
 def _has_langsmith_profile_custom_endpoint(
     env: Mapping[str, str] | None = None,
 ) -> bool:
@@ -1586,6 +1723,46 @@ def _report_unusable_langsmith_carrier() -> None:
     )
     print(f"Warning: {message}", file=sys.stderr)  # noqa: T201  # user-facing
     logger.warning("%s", message)
+
+
+def user_langsmith_api_keys() -> tuple[tuple[str, str], ...]:
+    """Return the user's launch-shell LangSmith API keys, paired with their endpoint.
+
+    Bootstrap can replace the canonical key variables with the
+    `DEEPAGENTS_CODE_`-prefixed tracing key, so the user's own keys survive only
+    in the launch-shell snapshot. The project `.env` snapshot is deliberately
+    excluded: a repository controls it, and a key planted there would attribute
+    the user's traces to someone else. Each key is paired with the launch
+    shell's endpoint (the SDK default when unset), so a caller never sends it
+    to the agent's tracing endpoint. A shell that selects a LangSmith profile or
+    config file without an endpoint yields no keys, because their endpoint is
+    unknown here.
+
+    Returns:
+        Distinct `(api_key, endpoint)` pairs.
+    """
+    snapshot = _bootstrap_state.launch_langsmith_env
+    endpoint = _snapshot_endpoint(snapshot)
+    if endpoint is None:
+        return ()
+    keys = ((snapshot.get(var) or "").strip() for var in _TRACING_API_KEY_ENV_VARS)
+    return tuple(dict.fromkeys((key, endpoint) for key in keys if key))
+
+
+def _snapshot_endpoint(snapshot: Mapping[str, str | None]) -> str | None:
+    """Return the endpoint a LangSmith selector snapshot points its keys at.
+
+    Returns:
+        The snapshot's endpoint, the SDK default when it sets none, or `None`
+            when the endpoint is invalid or left to a profile.
+    """
+    for var in _TRACING_ENDPOINT_ENV_VARS:
+        value = (snapshot.get(var) or "").strip()
+        if value:
+            return value if is_http_url(value) else None
+    if snapshot.get("LANGSMITH_PROFILE") or snapshot.get("LANGSMITH_CONFIG_FILE"):
+        return None
+    return LANGSMITH_US_ENDPOINT
 
 
 def restore_user_langsmith_env(
@@ -2408,6 +2585,10 @@ def _resolve_editable_info() -> tuple[bool, str | None]:
             if editable:
                 url = data.get("url", "")
                 if url.startswith("file://"):
+                    # Deferred: `urllib.request` imports `http.client`, and
+                    # only an editable install reaches this line.
+                    from urllib.request import url2pathname
+
                     path = _contract_editable_path(url2pathname(urlparse(url).path))
     except PackageNotFoundError, FileNotFoundError, json.JSONDecodeError, TypeError:
         logger.debug(
@@ -2466,9 +2647,11 @@ def _compute_charset_mode() -> CharsetMode:
     if mode == "ascii":
         return CharsetMode.ASCII
 
-    encoding = getattr(sys.stdout, "encoding", "") or ""
-    if "utf" in encoding.lower():
-        return CharsetMode.UNICODE
+    # A stream that names its encoding decides: Git Bash exports a UTF-8
+    # `LANG`, yet Windows encodes redirected output with the ANSI code page.
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        return CharsetMode.UNICODE if "utf" in encoding.lower() else CharsetMode.ASCII
     lang = os.environ.get("LANG", "") or os.environ.get("LC_ALL", "")
     return CharsetMode.UNICODE if "utf" in lang.lower() else CharsetMode.ASCII
 
@@ -2823,6 +3006,10 @@ def build_stream_config(
     metadata. This is a diagnostic key, not the contract-scoped `approval_policy`
     key (see above), so it is safe to stamp trace-wide.
 
+    Also records `dcode_idle_compaction` and `dcode_idle_compaction_tokens` from
+    the resolved history setting so traces can be filtered by whether idle
+    compaction is configured, independently of whether it actually runs.
+
     Also records `dcode_term_program` from `TERM_PROGRAM` when that is non-empty
     after stripping, so traces are groupable by launch environment (e.g.
     "iTerm.app", "vscode", "Apple_Terminal"). Blank values are treated as unset
@@ -2831,6 +3018,11 @@ def build_stream_config(
     it (Windows Terminal, ssh, the Linux console) omit the key entirely rather
     than forming a junk grouping bucket. This is a diagnostic key, not part of
     the contract.
+
+    Also records `owner_ls_user_id`, the LangSmith user ID of the person running
+    dcode, when tracing is on and an available key belongs to a user (see
+    `resolve_owner_ls_user_id`). LangSmith access policies can match it to
+    give each user read access to only their own traces in a shared project.
 
     Args:
         thread_id: The app session thread identifier. Set both on
@@ -2879,8 +3071,27 @@ def build_stream_config(
     if auto_approve:
         metadata["dcode_auto_approve"] = True
 
+    from deepagents_code.config_manifest import get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+
+    idle_option = get_option("history.idle_compaction_tokens")
+    idle_threshold = get_config_resolver().get(idle_option).value if idle_option else 0
+    metadata["dcode_idle_compaction"] = (
+        isinstance(idle_threshold, int) and idle_threshold > 0
+    )
+    metadata["dcode_idle_compaction_tokens"] = idle_threshold
+
     if skill_name:
         metadata["ls_skill_name"] = skill_name
+
+    from deepagents_code._langsmith_owner import (
+        OWNER_METADATA_KEY,
+        resolve_owner_ls_user_id,
+    )
+
+    owner = resolve_owner_ls_user_id()
+    if owner:
+        metadata[OWNER_METADATA_KEY] = owner
 
     # Record the launch environment so traces are groupable by terminal.
     # Blank is treated as unset, matching the other readers. Not a contract key.
@@ -3034,14 +3245,11 @@ execution (`execute`), and file writes (`write_file`, `edit_file`, MCP
 write tools) are deliberately excluded — they are HITL-gated outside the
 REPL, and PTC bypasses `interrupt_on`, so including them would silently
 escalate privileges. Users who need network or subagent access from inside
-the REPL must list those tools explicitly (which signals intent at config
-time) or use `interpreter_ptc="all"` with the unsafe acknowledgement.
+the REPL must list those tools explicitly (which signals intent at config time).
 """
 
 INTERPRETER_PTC_ALL_SENTINEL = "all"
-"""Sentinel string for `interpreter_ptc="all"` — resolved at agent-build time
-from the live tool list. Requires `interpreter_ptc_acknowledge_unsafe=True`
-when `auto_approve` is `False`."""
+"""Deprecated agent-build-time preset; use an explicit allowlist instead."""
 
 INTERPRETER_PTC_SAFE_SENTINEL = "safe"
 """Sentinel string for `interpreter_ptc="safe"` — expanded from
@@ -3086,6 +3294,8 @@ def _parse_interpreter_ptc(
     if isinstance(raw, list):
         if not raw:
             return False
+        from deepagents_code._ptc_selectors import parse_mcp_selector
+
         names: list[str] = []
         for entry in raw:
             if not isinstance(entry, str) or not entry.strip():
@@ -3102,6 +3312,7 @@ def _parse_interpreter_ptc(
                     "(optionally with the 'safe' preset)."
                 )
                 raise ValueError(msg)
+            parse_mcp_selector(cleaned)
             names.append(cleaned)
         return names
     msg = (
@@ -4670,11 +4881,11 @@ def is_yolo_switcher_enabled() -> bool:
 
 
 def is_openai_prompt_cache_key_enabled() -> bool:
-    """Return whether OpenAI model calls should carry a per-thread cache key.
+    """Return whether OpenAI model calls should carry a per-install cache key.
 
     Resolves the `models.openai_prompt_cache_key` option from env/`config.toml`,
     defaulting to enabled. When disabled, `ConfigurableModelMiddleware` stops
-    injecting the thread ID as an OpenAI `prompt_cache_key` (a user-supplied key
+    injecting its per-install OpenAI `prompt_cache_key` (a user-supplied key
     is still forwarded). This is the opt-out for OpenAI-compatible endpoints that
     reject unknown request fields.
     """
@@ -4682,6 +4893,24 @@ def is_openai_prompt_cache_key_enabled() -> bool:
     from deepagents_code.configuration.resolver import get_config_resolver
 
     option = get_option("models.openai_prompt_cache_key")
+    if option is None:
+        return True
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    return bool(resolved.value)
+
+
+def is_git_attribution_enabled() -> bool:
+    """Return whether traces may be labeled with the checkout the agent changed.
+
+    Resolves the `tracing.git_attribution` option from env/`config.toml`,
+    defaulting to enabled. When disabled, the agent omits `GitTraceMiddleware`,
+    so no git inspection subprocesses run around tool calls.
+    """
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+
+    option = get_option("tracing.git_attribution")
     if option is None:
         return True
     resolved = get_config_resolver().get(option)
@@ -4811,7 +5040,7 @@ _DEFAULT_AUTO_CLASSIFIER_MODELS = {
     "anthropic": "anthropic:claude-sonnet-5-5",
     "google_genai": "google_genai:gemini-3.8-flash",
     "google_vertexai": "google_vertexai:gemini-3.8-flash",
-    "openai": "openai:gpt-5.6-luna",
+    "openai": "openai:gpt-6-luna",
     "openai_codex": "openai_codex:gpt-6-luna",
 }
 
@@ -7263,17 +7492,20 @@ def create_model(
 
     _set_configured_model_metadata(model, model_name, resolved_provider)
 
-    if provider in {"anthropic", "openai"}:
+    if provider in {"anthropic", "openai", "google_genai", "openrouter"}:
         from deepagents_code.model_config import (
             ANTHROPIC_MODEL_PROFILE_FALLBACKS,
+            GOOGLE_GENAI_MODEL_PROFILE_FALLBACKS,
             OPENAI_MODEL_PROFILE_FALLBACKS,
+            OPENROUTER_MODEL_PROFILE_FALLBACKS,
         )
 
-        fallbacks = (
-            ANTHROPIC_MODEL_PROFILE_FALLBACKS
-            if provider == "anthropic"
-            else OPENAI_MODEL_PROFILE_FALLBACKS
-        )
+        fallbacks = {
+            "anthropic": ANTHROPIC_MODEL_PROFILE_FALLBACKS,
+            "openai": OPENAI_MODEL_PROFILE_FALLBACKS,
+            "google_genai": GOOGLE_GENAI_MODEL_PROFILE_FALLBACKS,
+            "openrouter": OPENROUTER_MODEL_PROFILE_FALLBACKS,
+        }[provider]
         fallback = fallbacks.get(model_name)
         if fallback:
             upstream = getattr(model, "profile", None)
@@ -7504,6 +7736,25 @@ class _LazyProxy:
     def __delattr__(self, name: str) -> None:
         """Forward patch cleanup to the initialized singleton."""
         delattr(self._factory(), name)
+
+    # Implicit dunder lookup bypasses `__getattr__`, so `with proxy:` needs
+    # explicit forwarding. Rich's `FileProxy` (installed on stdout/stderr by
+    # `Live`) does `with console:` on every write.
+    def __enter__(self) -> object:
+        """Forward context-manager entry to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__enter__` returns.
+        """
+        return self._factory().__enter__()  # ty: ignore[unresolved-attribute]
+
+    def __exit__(self, *exc_info: object) -> object:
+        """Forward context-manager exit to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__exit__` returns.
+        """
+        return self._factory().__exit__(*exc_info)  # ty: ignore[unresolved-attribute]
 
 
 credentials = cast("Credentials", _LazyProxy(_get_credentials))

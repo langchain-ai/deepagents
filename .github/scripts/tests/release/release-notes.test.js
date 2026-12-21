@@ -650,6 +650,36 @@ test('prepares drafting input and state with sanitized maintainer instructions',
   assert.equal(JSON.parse(fs.readFileSync(raw.state, 'utf8')).instructions, 'keep it short');
 });
 
+test('drafting hides the generated Dependencies list from the model and appends it verbatim', async t => {
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notes-runner-'));
+  t.after(() => fs.rmSync(runnerTemp, { recursive: true, force: true }));
+  const dependencies = '### Dependencies\n\n- `langchain-core`: `>=1.8.0,<2.0.0` → `>=1.8.3,<2.0.0`';
+  const generated = `${GENERATED_SECTION}\n${dependencies}\n`;
+  const { github, calls } = makeGithub({ files: new Map([[HEAD, changelog(generated)]]) });
+  const prepared = await releaseNotes.prepareDraft({
+    github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD, runnerTemp,
+  });
+
+  const input = fs.readFileSync(prepared.input, 'utf8');
+  assert.match(input, /\* \*\*code:\*\* add useful feature/);
+  assert.ok(!input.includes('Dependencies'), input);
+  assert.ok(!input.includes('langchain-core'), input);
+  const state = JSON.parse(fs.readFileSync(prepared.state, 'utf8'));
+  assert.equal(state.dependencies, dependencies);
+  // The fingerprint still covers the full generated section, so a later change
+  // to the list goes stale exactly like a new generated entry.
+  assert.equal(state.fingerprint, releaseNotes.changelogFingerprint(generated));
+
+  // A model that invents its own list is overridden by the generated one.
+  fs.writeFileSync(prepared.output, '### Features\n\n* Add a useful feature.\n\n### Dependencies\n\n- made up\n');
+  await releaseNotes.postDraft({
+    github, owner: 'langchain-ai', repo: 'deepagents', stateFile: prepared.state, outputFile: prepared.output, core: makeCore(), ...BOT_AUTH,
+  });
+  const body = calls.createComment[0].body;
+  assert.ok(body.includes(`${HEADING}\n\n### Features\n\n* Add a useful feature.\n\n${dependencies}\n`), body);
+  assert.ok(!body.includes('made up'), body);
+});
+
 test('posts a bot-authored draft and refuses stale agent output', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notes-post-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -669,7 +699,7 @@ test('posts a bot-authored draft and refuses stale agent output', async t => {
   assert.match(calls.createComment[0].body, /```\n@release-bot draft\n```/);
   assert.match(calls.createComment[0].body, /only way to skip the curated-notes merge gate/);
   // The header advertises the steering form so maintainers learn it from the draft.
-  assert.match(calls.createComment[0].body, /Keep the version heading intact\. To regenerate with steering/);
+  assert.match(calls.createComment[0].body, /Keep the version heading intact\. The `### Dependencies` list is generated from `pyproject\.toml`; don't edit it, or apply will fail\. To regenerate with steering/);
   assert.match(calls.createComment[0].body, /@release-bot draft <instructions>/);
   // No instructions were recorded in state, so nothing is echoed.
   assert.ok(!calls.createComment[0].body.includes('<details>'));
@@ -741,6 +771,50 @@ test('prepare apply replaces only the changelog section and records immutable ha
   assert.equal(state.baseHead, MAIN_HEAD);
   assert.equal(state.originalBodyHash, releaseNotes.exactSha256(releasePr().body));
   assert.match(state.body, /\* Add a useful feature/);
+});
+
+const GENERATED_DEPS = '### Dependencies\n\n- `langsmith`: `>=0.15.1` → `>=0.16.0`';
+
+async function applyWithDependencies(t, { draftDeps, changelogDeps }) {
+  const workspace = tempWorkspace();
+  t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+  const generated = changelogDeps ? `${GENERATED_SECTION}\n${changelogDeps}\n` : GENERATED_SECTION;
+  const section = draftDeps ? `${CURATED_SECTION}\n${draftDeps}\n` : CURATED_SECTION;
+  const comments = [overrideComment({ section, fingerprint: releaseNotes.changelogFingerprint(generated) })];
+  const { github } = makeGithub({ comments, files: new Map([[HEAD, changelog(generated)]]) });
+  await releaseNotes.prepareApply({
+    github,
+    owner: 'langchain-ai',
+    repo: 'deepagents',
+    number: 123,
+    expectedHead: HEAD,
+    changelogFile: workspace.file,
+    stateFile: path.join(workspace.root, 'apply.json'),
+    ...BOT_AUTH,
+  });
+  return releaseNotes.extractVersionSection(fs.readFileSync(workspace.file, 'utf8'), VERSION);
+}
+
+test('apply writes an untouched generated Dependencies list', async t => {
+  const written = await applyWithDependencies(t, { draftDeps: GENERATED_DEPS, changelogDeps: GENERATED_DEPS });
+  assert.equal(written, releaseNotes.canonical(`${CURATED_SECTION}\n${GENERATED_DEPS}\n`));
+});
+
+test('apply refuses a draft whose Dependencies list was edited', async t => {
+  await assert.rejects(
+    applyWithDependencies(t, {
+      draftDeps: '### Dependencies\n\n- `langsmith`: `>=0.15.1` → `>=9.9.9`',
+      changelogDeps: GENERATED_DEPS,
+    }),
+    /`### Dependencies` list in the draft does not match the one generated from `pyproject\.toml`\. Restore the generated list in the draft comment, or run @release-bot draft/,
+  );
+});
+
+test('apply refuses a Dependencies list the changelog does not have', async t => {
+  await assert.rejects(
+    applyWithDependencies(t, { draftDeps: '### Dependencies\n\n- made up', changelogDeps: '' }),
+    /`### Dependencies` list in the draft does not match/,
+  );
 });
 
 test('apply rejects concurrent PR-body and override revisions', async t => {
@@ -960,7 +1034,7 @@ test('prepare apply requires a new scoped draft when main changed the package', 
       stateFile: path.join(workspace.root, 'state.json'),
       ...BOT_AUTH,
     }),
-    /main has new libs\/code changes since this draft; run @release-bot draft before apply/,
+    /libs\/code may have changed on main since this draft, or the changes could not be verified; run @release-bot draft before apply/,
   );
 });
 
@@ -1154,6 +1228,26 @@ test('required check rejects in-flight bypass and comment revisions', async () =
   const revisedCore = makeCore();
   await releaseNotes.checkCuratedState({ github: revised.github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core: revisedCore, number: 123, ...BOT_AUTH });
   assert.match(revisedCore.failed, /comments changed while/);
+});
+
+test('required check asks only for apply when the draft is revised after an apply', async () => {
+  const pr = releasePr({
+    head: { ...releasePr().head, sha: APPLIED_HEAD },
+    body: `Release notes preview\n\n${CURATED_SECTION}\n_End release notes preview._\n`,
+  });
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const run = makeGithub({
+    pr,
+    comments: [overrideComment({ section: edited, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment()],
+  });
+  const core = makeCore();
+  const result = await releaseNotes.checkCuratedState({ github: run.github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core, number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.match(core.failed, /override changed after apply/);
+  assert.match(core.failed, /Run @release-bot apply\.$/);
+  assert.doesNotMatch(core.failed, /draft/);
+  // No "new generated entries" warning: nothing new was generated.
+  assert.equal(run.calls.createComment.length, 0);
 });
 
 test('required check fails after override edit and after release-please overwrite', async () => {
@@ -1747,6 +1841,115 @@ test('required check fails when the applied commit is not an ancestor of the hea
   assert.match(core.failed, /not an ancestor of the current release PR head/);
 });
 
+// release-please force-pushes generated changelog and body text after an
+// unrelated merge to main. The scoped draft still covers the package, so the
+// check flags the PR for an automatic re-apply of the same reviewed notes.
+function rebuiltReleasePr() {
+  const headSha = 'e'.repeat(40);
+  const pr = releasePr({ head: { ...releasePr().head, sha: headSha } });
+  const files = new Map([[headSha, changelog(GENERATED_SECTION)]]);
+  return { pr, files };
+}
+
+test('required check flags a release-please rebuild for automatic re-apply', async () => {
+  const { pr, files } = rebuiltReleasePr();
+  const { github } = makeGithub({
+    pr,
+    files,
+    comments: [overrideComment({ mainHead: MAIN_HEAD }), appliedComment()],
+    comparison: 'diverged',
+  });
+  const core = makeCore();
+  const result = await releaseNotes.checkCuratedState({ github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core, number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reapply, true);
+  assert.deepEqual(result.failures.sort(), [
+    'the applied commit is not an ancestor of the current release PR head',
+    'the changelog does not contain the curated override',
+    'the release PR body does not mirror the curated changelog section',
+  ]);
+  assert.match(core.failed, /Run @release-bot apply\./);
+});
+
+test('a draft edited after apply is not re-applied automatically after a rebuild', async () => {
+  const { pr, files } = rebuiltReleasePr();
+  const { github } = makeGithub({
+    pr,
+    files,
+    comments: [
+      overrideComment({ mainHead: MAIN_HEAD, updatedAt: '2026-07-09T12:10:00Z' }),
+      appliedComment(),
+    ],
+    comparison: 'diverged',
+  });
+  const result = await releaseNotes.checkCuratedState({ github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core: makeCore(), number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reapply, false);
+});
+
+test('a rebuild that adds package entries needs a re-draft, not an automatic re-apply', async () => {
+  const headSha = 'e'.repeat(40);
+  const moreEntries = `${GENERATED_SECTION}* **code:** another change ([#2](https://github.com/langchain-ai/deepagents/issues/2))\n`;
+  const pr = releasePr({
+    head: { ...releasePr().head, sha: headSha },
+    base: { ...releasePr().base, sha: NEXT_MAIN_HEAD },
+    body: `Release notes preview\n\n${moreEntries}\n_End release notes preview._\n`,
+  });
+  const files = new Map([[headSha, changelog(moreEntries)]]);
+  const { github } = makeGithub({
+    pr,
+    files,
+    comments: [overrideComment({ mainHead: MAIN_HEAD }), appliedComment()],
+    comparison: params => params.basehead === `${MAIN_HEAD}...${NEXT_MAIN_HEAD}`
+      ? { status: 'ahead', files: [{ filename: 'libs/code/deepagents_code/app.py' }] }
+      : { status: 'diverged', files: [] },
+  });
+  const result = await releaseNotes.checkCuratedState({ github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core: makeCore(), number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reapply, false);
+});
+
+test('a reachable applied commit is never re-applied automatically', async () => {
+  // Body drift alone (no rebuild) stays a maintainer decision, and a successful
+  // re-apply can never re-trigger itself.
+  const pr = releasePr({ head: { ...releasePr().head, sha: APPLIED_HEAD } });
+  const files = new Map([[APPLIED_HEAD, changelog(CURATED_SECTION)]]);
+  const { github } = makeGithub({ pr, files, comments: [overrideComment({ mainHead: MAIN_HEAD }), appliedComment()] });
+  const result = await releaseNotes.checkCuratedState({ github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core: makeCore(), number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(result.failures, ['the release PR body does not mirror the curated changelog section']);
+  assert.equal(result.reapply, false);
+});
+
+test('validateTrigger turns a re-apply dispatch into an apply pinned to the checked head', async () => {
+  const dispatch = inputs => ({
+    eventName: 'workflow_dispatch',
+    repo: { owner: 'langchain-ai', repo: 'deepagents' },
+    payload: { inputs },
+  });
+
+  // No commenter to authorize: dispatching already needed write access, so even
+  // a read-only collaborator lookup must not block it.
+  const run = makeGithub({ permission: 'read' });
+  const result = await releaseNotes.validateTrigger({ github: run.github, context: dispatch({ pr_number: '123', head: HEAD }), core: makeCore() });
+  assert.equal(result.shouldRun, true);
+  assert.equal(result.command, 'apply');
+  assert.equal(result.head, HEAD);
+  assert.equal(run.calls.createComment.length, 0);
+
+  const moved = await releaseNotes.validateTrigger({ github: makeGithub().github, context: dispatch({ pr_number: '123', head: 'e'.repeat(40) }), core: makeCore() });
+  assert.equal(moved.shouldRun, false);
+
+  await assert.rejects(
+    releaseNotes.validateTrigger({ github: makeGithub().github, context: dispatch({ pr_number: '123', head: 'main' }), core: makeCore() }),
+    /full release PR head SHA/,
+  );
+  await assert.rejects(
+    releaseNotes.validateTrigger({ github: makeGithub().github, context: dispatch({ pr_number: 'x', head: HEAD }), core: makeCore() }),
+    /PR number/,
+  );
+});
+
 test('parseMetadata rejects malformed, unknown, duplicate, and missing-field comments', () => {
   const valid = overrideComment();
   assert.ok(releaseNotes.parseOverrideComment(valid));
@@ -1932,6 +2135,52 @@ test('an already-applied changelog does not create another commit', async t => {
   assert.equal(run.calls.updateRef.length, 0);
 });
 
+test('a draft revised after an earlier apply re-applies without re-drafting', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  for (const mainHead of [null, MAIN_HEAD]) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({
+      // HEAD is the bot's prior apply commit, so the changelog holds the
+      // previously applied curated prose rather than the generated entries.
+      comments: [overrideComment({ section: edited, mainHead, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment({ appliedHead: HEAD })],
+      files: new Map([[HEAD, changelog(CURATED_SECTION)]]),
+    });
+    const state = await releaseNotes.prepareApply({
+      github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+      changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+    });
+    assert.equal(state.alreadyApplied, false);
+    assert.equal(state.contentHash, releaseNotes.sha256(edited));
+    assert.match(fs.readFileSync(workspace.file, 'utf8'), /excellent feature/);
+  }
+});
+
+test('re-applying a revised draft still refuses changelogs the bot did not apply', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const handEdited = CURATED_SECTION.replace('useful', 'hand-edited');
+  const cases = [
+    ['no prior apply', [overrideComment({ section: edited })], CURATED_SECTION, 'ahead'],
+    ['changelog differs from the prior apply', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD })], handEdited, 'ahead'],
+    ['prior apply used another baseline', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, fingerprint: 'f'.repeat(64) })], CURATED_SECTION, 'ahead'],
+    ['prior apply was for another comment', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, overrideId: 11 })], CURATED_SECTION, 'ahead'],
+    ['prior apply commit left the branch', [overrideComment({ section: edited }), appliedComment()], CURATED_SECTION, 'diverged'],
+  ];
+  for (const [name, comments, current, comparison] of cases) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({ comments, comparison, files: new Map([[HEAD, changelog(current)]]) });
+    await assert.rejects(
+      releaseNotes.prepareApply({
+        github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+        changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+      }),
+      /New generated release entries appeared/,
+      name,
+    );
+  }
+});
+
 test('apply rejects a canonically-invisible PR-body edit via the exact hash', async t => {
   const workspace = tempWorkspace();
   t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
@@ -1961,6 +2210,7 @@ test('postApplyFailure posts once per head and requires the configured bot', asy
   assert.equal(run.calls.createComment.length, 1);
   assert.match(run.calls.createComment[0].body, /Applying curated release notes failed/);
   assert.match(run.calls.createComment[0].body, /boom/);
+  assert.match(run.calls.createComment[0].body, /Resolve the issue above, then run `@release-bot apply` again/);
   // Dedup: a second failure for the same head does not add another comment.
   await releaseNotes.postApplyFailure({ github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, head: HEAD, ...BOT_AUTH, message: 'boom again' });
   assert.equal(run.calls.createComment.length, 1);
@@ -1971,6 +2221,30 @@ test('postApplyFailure posts once per head and requires the configured bot', asy
     /GitHub App bot is someone-else \(7\)/,
   );
   assert.equal(wrong.calls.createComment.length, 0);
+});
+
+test('postApplyFailure explains how to refresh and apply a stale draft', async () => {
+  const run = makeGithub({ comments: [] });
+  await releaseNotes.postApplyFailure({
+    github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, head: HEAD, ...BOT_AUTH,
+    message: 'libs/code may have changed on main since this draft, or the changes could not be verified; run @release-bot draft before apply',
+  });
+  const body = run.calls.createComment[0].body;
+  assert.match(body, /release PR refresh and lockfile updates finish/);
+  assert.match(body, /run `@release-bot draft`\. Review the regenerated notes, then run `@release-bot apply`/);
+  assert.match(body, /Details: libs\/code may have changed on main since this draft, or the changes could not be verified/);
+  assert.doesNotMatch(body, /run @release-bot draft before apply/);
+});
+
+test('postApplyFailure gives re-draft guidance when package comparison fails', async () => {
+  const run = makeGithub({ comments: [] });
+  await releaseNotes.postApplyFailure({
+    github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, head: HEAD, ...BOT_AUTH,
+    message: 'Could not compare main revisions to scope libs/code changes; run @release-bot draft',
+  });
+  const body = run.calls.createComment[0].body;
+  assert.match(body, /Could not compare main revisions to scope libs\/code changes/);
+  assert.match(body, /run `@release-bot draft`\. Review the regenerated notes, then run `@release-bot apply`/);
 });
 
 test('postDraftFailure posts rerun guidance once per head', async () => {

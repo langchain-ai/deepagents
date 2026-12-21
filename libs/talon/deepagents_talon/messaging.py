@@ -8,14 +8,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware.types import AgentMiddleware, AgentState, TracePolicy, omit_payload
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
 from deepagents_talon.background import _IN_SUBAGENT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from langgraph.runtime import Runtime
 
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 class ProgressMessages(AgentMiddleware):
     """Deliver main-agent narration before its tools execute."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     async def aafter_model(self, state: AgentState, runtime: Runtime) -> None:
         """Forward visible tool-calling messages to the originating channel."""
@@ -59,7 +61,7 @@ _PROGRESS_BUDGET: ContextVar[_ProgressBudget | None] = ContextVar(
 
 
 @contextmanager
-def progress_messages(handler: ProgressMessageHandler | None, verbosity: int) -> Iterator[None]:
+def progress_messages(handler: ProgressMessageHandler | None, verbosity: int) -> Generator[None]:
     """Scope progress delivery and its shared budget to one runtime invocation."""
     limits = {1: 0, 2: 2}
     message_token = MESSAGE_HANDLER.set(handler)

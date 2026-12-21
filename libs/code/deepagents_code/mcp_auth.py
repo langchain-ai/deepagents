@@ -29,7 +29,6 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import parse_qs, urlparse
 
-import httpx
 import httpx2
 from anyio import CancelScope
 from filelock import FileLock, Timeout
@@ -127,22 +126,23 @@ _EXPECTED_REAUTH_REFRESH_STATUS_CODES = frozenset(
 
 
 class _ExpectedReauthLogFilter(logging.Filter):
-    """Drop SDK OAuth log records that are replaced by our reauth hint."""
+    """Drop SDK OAuth log records that our own login messages replace."""
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
         """Return whether the SDK OAuth log record should be emitted."""
-        if not _SUPPRESS_EXPECTED_REAUTH_LOGS.get():
-            return True
         message = record.getMessage()
-        if message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
-            status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
-            if status in _EXPECTED_REAUTH_REFRESH_STATUSES:
-                return False
+        suppress_reauth = _SUPPRESS_EXPECTED_REAUTH_LOGS.get()
         if message == "OAuth flow error" and record.exc_info is not None:
             exc = record.exc_info[1]
-            if exc is not None and find_reauth_required(exc) is not None:
-                return False
+            if exc is not None:
+                return not (
+                    _is_login_aborted(exc)
+                    or (suppress_reauth and find_reauth_required(exc) is not None)
+                )
+        if suppress_reauth and message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
+            status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
+            return status not in _EXPECTED_REAUTH_REFRESH_STATUSES
         return True
 
 
@@ -851,12 +851,14 @@ def _choose_loopback_port() -> int:
 
 
 class _LoopbackOAuthCallbackServer:
-    """Single-use loopback HTTP server for CLI OAuth callbacks.
+    """Reusable loopback HTTP server for CLI OAuth callbacks.
 
     Port selection and socket binding are intentionally separated: the
     redirect URI is fixed at construction time so it can be registered with
     the OAuth provider, while the socket is not opened until `start()` is
-    called from the redirect handler.
+    called from the redirect handler. Calling `reset()` between attempts
+    clears the prior socket and future so retries on the same provider wait
+    for a fresh callback instead of reusing a completed result.
     """
 
     def __init__(self, *, port: int) -> None:
@@ -882,17 +884,27 @@ class _LoopbackOAuthCallbackServer:
         """Loopback TCP port this server will bind on `start()`."""
         return self._port
 
+    def reset(self) -> None:
+        """Stop any previous listener and prepare a fresh future for a new attempt."""
+        self.close()
+        self._future = concurrent.futures.Future()
+        self._started = False
+        self._closed = False
+
     def start(self) -> None:
         """Bind and start serving callback requests in a background thread."""
-        if self._started:
+        if self._started and not self._closed:
             return
+        if self._closed:
+            self.reset()
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         parent = self
+        attempt_future = self._future
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                parent._handle_get(self)
+                parent._handle_get(self, attempt_future)
 
             def log_message(  # noqa: PLR6301  # stdlib override
                 self,
@@ -901,20 +913,23 @@ class _LoopbackOAuthCallbackServer:
             ) -> None:
                 del format, args
 
-        self._server = ThreadingHTTPServer((_LOOPBACK_BIND_HOST, self._port), Handler)
+        server = ThreadingHTTPServer((_LOOPBACK_BIND_HOST, self._port), Handler)
+        self._server = server
         self._started = True
         self._thread = threading.Thread(
             target=self._serve_forever,
+            args=(server,),
             name="deepagents-mcp-oauth-callback",
             daemon=True,
         )
         self._thread.start()
 
-    def _serve_forever(self) -> None:
+    @staticmethod
+    def _serve_forever(server: object) -> None:
         from http.server import ThreadingHTTPServer
 
-        if isinstance(self._server, ThreadingHTTPServer):
-            self._server.serve_forever()
+        if isinstance(server, ThreadingHTTPServer):
+            server.serve_forever()
 
     async def wait(self) -> AuthorizationCodeResult:
         """Wait for the authorization callback and return its parsed result.
@@ -959,21 +974,31 @@ class _LoopbackOAuthCallbackServer:
             if self._started:
                 self._server.shutdown()
             self._server.server_close()
+        if (
+            self._thread is not None
+            and self._thread is not threading.current_thread()
+            and self._thread.is_alive()
+        ):
+            self._thread.join(timeout=5.0)
 
-    def _handle_get(self, request: object) -> None:
+    def _handle_get(
+        self,
+        request: object,
+        future: concurrent.futures.Future[AuthorizationCodeResult],
+    ) -> None:
         from http.server import BaseHTTPRequestHandler
 
         handler = request
         if not isinstance(handler, BaseHTTPRequestHandler):
             return
 
-        if self._future.done():
+        if future.done():
             # Duplicate browser request (retry, prefetch, favicon) after the
             # flow already completed. Respond and return without touching the
             # future — avoids InvalidStateError from a concurrent set_result.
             # Branch on the future's terminal state: a previous error must
             # not be papered over with a success page.
-            if self._future.exception() is None:
+            if future.exception() is None:
                 self._send_html(
                     handler,
                     200,
@@ -1008,17 +1033,17 @@ class _LoopbackOAuthCallbackServer:
             err_desc = (params.get("error_description") or [""])[0]
             detail = f": {err_desc}" if err_desc else ""
             msg = f"Authorization denied by provider: {err_code}{detail}"
-            self._future.set_exception(RuntimeError(msg))
+            future.set_exception(RuntimeError(msg))
             self._send_html(handler, 400, _oauth_error_html(msg))
             return
 
         if "code" not in params or not params["code"]:
             msg = "Callback URL is missing the 'code' parameter."
-            self._future.set_exception(RuntimeError(msg))
+            future.set_exception(RuntimeError(msg))
             self._send_html(handler, 400, _oauth_error_html(msg))
             return
 
-        self._future.set_result(
+        future.set_result(
             AuthorizationCodeResult(
                 code=params["code"][0],
                 state=(params.get("state") or [None])[0],
@@ -1242,6 +1267,7 @@ def _make_loopback_handlers(
         import webbrowser
 
         nonlocal last_authorize_url, browser_opened
+        callback_server.reset()
         browser_opened = False
         final_url = _append_query_params(auth_url, extras) if extras else auth_url
         last_authorize_url = final_url
@@ -1256,11 +1282,7 @@ def _make_loopback_handlers(
         except webbrowser.Error:
             has_browser = False
 
-        if has_browser:
-            opened = await asyncio.to_thread(webbrowser.open, final_url)
-        else:
-            opened = False
-        if not opened:
+        if not has_browser:
             callback_server.fail(
                 _LoopbackCallbackUnavailableError(
                     "No browser is available to complete the OAuth flow.",
@@ -1280,6 +1302,16 @@ def _make_loopback_handlers(
             callback_server.fail(_LoopbackCallbackUnavailableError(msg))
             await interaction.show_notice(
                 "Could not start the local OAuth callback server.",
+            )
+            await interaction.show_authorize_url(final_url, opened_in_browser=False)
+            return
+        opened = await asyncio.to_thread(webbrowser.open, final_url)
+        if not opened:
+            callback_server.close()
+            callback_server.fail(
+                _LoopbackCallbackUnavailableError(
+                    "No browser is available to complete the OAuth flow.",
+                ),
             )
             await interaction.show_authorize_url(final_url, opened_in_browser=False)
             return
@@ -1806,7 +1838,7 @@ def build_oauth_provider(
         interactive: Whether the provider may prompt on stdin.
         ui: Interaction surface used for URL display and paste-back
             input in interactive mode.
-        oauth: Validated Slack app credentials from the server configuration.
+        oauth: Validated OAuth client settings from the server configuration.
 
     Returns:
         A configured `OAuthClientProvider`.
@@ -1906,15 +1938,13 @@ async def _run_device_flow(
     """
     import asyncio
 
-    import httpx
-
     interaction = ui if ui is not None else _default_ui()
 
     init_data = {"client_id": client_id}
     if scope is not None:
         init_data["scope"] = scope
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx2.AsyncClient(timeout=30.0) as client:
         response = await client.post(
             device_code_url,
             data=init_data,
@@ -1922,7 +1952,7 @@ async def _run_device_flow(
         )
         try:
             response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             msg = (
                 f"Device code request failed: HTTP {response.status_code} "
                 f"from {device_code_url}."
@@ -1983,7 +2013,7 @@ async def _run_device_flow(
                 raise RuntimeError(msg)
             try:
                 token_response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
+            except httpx2.HTTPStatusError as exc:
                 msg = (
                     f"Token request failed: HTTP {token_response.status_code} "
                     f"from {token_url}."
@@ -2063,9 +2093,10 @@ def format_login_failure(
     if slack_setup is not None:
         return slack_setup
 
-    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
     from deepagents_code.mcp_tools import MCPConfigError
 
+    if _is_login_aborted(exc):
+        return "MCP login aborted."
     if isinstance(exc, MCPConfigError):
         # Config-interpolation errors are our own and are raised before the
         # OAuth handshake, so they carry no token material and their
@@ -2084,12 +2115,8 @@ def format_login_failure(
     visited: set[int] = set()
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        if isinstance(current, MCPLoginAbortedError):
-            return "MCP login aborted."
         parts.append(type(current).__name__)
         if isinstance(current, BaseExceptionGroup):
-            if current.subgroup(MCPLoginAbortedError) is not None:
-                return "MCP login aborted."
             parts.append(
                 "[" + ", ".join(type(e).__name__ for e in current.exceptions[:5]) + "]"
             )
@@ -2108,7 +2135,7 @@ def _login_failure_hint(exc: BaseException) -> str:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        if isinstance(current, httpx2.HTTPStatusError):
             status = current.response.status_code
             if status in {401, 403}:
                 return (
@@ -2119,11 +2146,9 @@ def _login_failure_hint(exc: BaseException) -> str:
                 f"The MCP authorization service returned HTTP {status}. "
                 "Check the server configuration and retry login."
             )
-        if isinstance(
-            current, (httpx.TimeoutException, httpx2.TimeoutException, TimeoutError)
-        ):
+        if isinstance(current, (httpx2.TimeoutException, TimeoutError)):
             return "MCP login timed out. Check your connection and retry login."
-        if isinstance(current, (httpx.TransportError, httpx2.TransportError)):
+        if isinstance(current, httpx2.TransportError):
             return (
                 "Could not connect during MCP login. Check your connection "
                 "and MCP server URL, then retry login."
@@ -2151,6 +2176,22 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
     Returns:
         The nested `MCPReauthRequiredError`, or `None` if not present.
     """
+    return _find_nested(exc, MCPReauthRequiredError)
+
+
+def _is_login_aborted(exc: BaseException) -> bool:
+    """Return whether `exc`'s tree holds a user abort of browser login."""
+    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
+
+    return _find_nested(exc, MCPLoginAbortedError) is not None
+
+
+def _find_nested[E: BaseException](exc: BaseException, kind: type[E]) -> E | None:
+    """Search a group or chain without revisiting exceptions.
+
+    Returns:
+        The first matching exception, or `None`.
+    """
     visited: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -2158,7 +2199,7 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, MCPReauthRequiredError):
+        if isinstance(current, kind):
             return current
         if isinstance(current, BaseExceptionGroup):
             stack.extend(current.exceptions)
@@ -2182,7 +2223,7 @@ _RESOURCE_METADATA_RE = re.compile(
 """Capture the RFC 9728 `resource_metadata` URL from a Bearer challenge."""
 
 
-def _oauth_resource_challenge(headers: httpx.Headers | httpx2.Headers) -> str | None:
+def _oauth_resource_challenge(headers: httpx2.Headers) -> str | None:
     """Return the RFC 9728 `resource_metadata` URL from a Bearer challenge.
 
     A single `WWW-Authenticate` header line may carry several comma-separated
@@ -2213,8 +2254,7 @@ def find_oauth_challenge(exc: BaseException) -> str | None:
     answers an unauthenticated request with HTTP 401 plus a Bearer
     `WWW-Authenticate` challenge pointing at its protected-resource metadata.
     The MCP client surfaces that as an `httpx2.HTTPStatusError` (the MCP
-    SDK's HTTP client); dcode's own `httpx` calls raise the `httpx` one, so
-    both are matched. Walks
+    SDK's HTTP client, which dcode's own calls also use). Walks
     `exceptions` (for `ExceptionGroup`), then `__cause__`/`__context__`,
     tracking visited nodes to terminate on cyclic chains.
 
@@ -2232,7 +2272,7 @@ def find_oauth_challenge(exc: BaseException) -> str | None:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        if isinstance(current, httpx2.HTTPStatusError):
             response = current.response
             if (
                 response is not None and response.status_code == 401  # noqa: PLR2004  # HTTP Unauthorized

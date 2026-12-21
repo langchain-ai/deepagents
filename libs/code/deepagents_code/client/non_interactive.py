@@ -21,6 +21,7 @@ agent's response text.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import sys
 import threading
@@ -28,10 +29,6 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from langchain.agents.middleware.human_in_the_loop import ActionRequest, HITLRequest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.types import Command, Interrupt
-from pydantic import TypeAdapter, ValidationError
 from rich.console import Console
 from rich.live import Live
 from rich.markup import escape as escape_markup
@@ -40,7 +37,10 @@ from rich.style import Style
 from rich.text import Text
 
 from deepagents_code._cli_context import CLIContext
-from deepagents_code._constants import SESSION_END_DRAIN_TIMEOUT_SECONDS
+from deepagents_code._constants import (
+    DEFAULT_AGENT_NAME,
+    SESSION_END_DRAIN_TIMEOUT_SECONDS,
+)
 from deepagents_code._content_blocks import reasoning_text
 from deepagents_code._session_stats import (
     RecordedRequest,
@@ -48,6 +48,8 @@ from deepagents_code._session_stats import (
     UsageLedgerKey,
     classify_usage_kind,
     finalize_recorded_requests,
+    is_model_usage_event,
+    is_summarization_started_event,
     print_usage_table,
     record_message_usage,
     record_model_usage_event,
@@ -67,7 +69,6 @@ from deepagents_code._tool_stream import (
 )
 from deepagents_code._tracing import stream_trace_config
 from deepagents_code._version import __version__
-from deepagents_code.agent import DEFAULT_AGENT_NAME
 from deepagents_code.config import (
     SHELL_ALLOW_ALL,
     build_langsmith_thread_url,
@@ -82,16 +83,7 @@ from deepagents_code.hooks import (
     dispatch_hook_fire_and_forget,
     drain_pending_hooks,
 )
-from deepagents_code.hooks.transcript import SUBAGENT_TRANSCRIPT_ID_METADATA_KEY
 from deepagents_code.integrations.sandbox_factory import owned_sandbox
-from deepagents_code.model_retry import (
-    INTERRUPTED_TOOL_OUTPUT,
-    RETRY_BOUNDARY_LINE,
-    legacy_retry_index,
-    model_attempt_from_event,
-    model_retry_from_event,
-    retry_status_from_event,
-)
 from deepagents_code.sessions import generate_thread_id
 from deepagents_code.skills.load_errors import (
     format_skills_load_errors,
@@ -107,13 +99,26 @@ from deepagents_code.unicode_security import (
     summarize_issues,
 )
 
+# LangChain, LangGraph, and the modules that import them (`model_retry`,
+# `hooks.transcript`) stay out of the module-level imports. `main` imports this
+# module before the server spawn, so an import here delays the server start by
+# its full load time. `_load_agent_stack` imports them while the server boots,
+# and each function that uses one imports it locally.
+
 if TYPE_CHECKING:
     from asyncio.subprocess import Process
     from collections.abc import Hashable, Mapping
     from uuid import UUID
 
     from deepagents import FsToolName
+    from langchain.agents.middleware.human_in_the_loop import (
+        ActionRequest,
+        HITLRequest,
+    )
+    from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.runnables import RunnableConfig
+    from langgraph.types import Command, Interrupt
+    from pydantic import TypeAdapter
 
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.headless_resume import ResumeRequest
@@ -148,7 +153,34 @@ def _raise_client_hook_stop(message: str) -> NoReturn:
     raise ClientHookStopError(message)
 
 
-_HITL_REQUEST_ADAPTER = TypeAdapter(HITLRequest)
+class _LazyHITLRequestAdapter:
+    """Validate `HITLRequest` payloads with an adapter built on first use.
+
+    Building the adapter imports the LangChain agent stack, which must not load
+    with this module.
+    """
+
+    def __init__(self) -> None:
+        self._adapter: TypeAdapter[HITLRequest] | None = None
+
+    def validate_python(self, value: object) -> HITLRequest:
+        """Validate one interrupt payload.
+
+        Args:
+            value: Raw interrupt value from the stream.
+
+        Returns:
+            The validated request.
+        """
+        if self._adapter is None:
+            from langchain.agents.middleware.human_in_the_loop import HITLRequest
+            from pydantic import TypeAdapter
+
+            self._adapter = TypeAdapter(HITLRequest)
+        return self._adapter.validate_python(value)
+
+
+_HITL_REQUEST_ADAPTER = _LazyHITLRequestAdapter()
 
 _STREAM_CHUNK_LENGTH = 3
 """Expected element counts for the tuples emitted by agent.astream.
@@ -197,36 +229,6 @@ def _write_newline() -> None:
     """Write a newline to stdout (and flush)."""
     sys.stdout.write("\n")
     sys.stdout.flush()
-
-
-def _make_stdio_encoding_safe() -> None:
-    """Prevent `UnicodeEncodeError` from killing a non-interactive run.
-
-    Legacy Windows consoles default to a locale code page (e.g. cp1252) that
-    cannot encode decorative Unicode glyphs; the first `console.print()` containing one
-    then crashes the whole run. Reconfiguring the streams with
-    `errors="replace"` degrades unencodable characters to "?" instead. The
-    stream encoding itself is left untouched.
-    """
-    for stream in (sys.stdout, sys.stderr):
-        # Streams replaced by non-reconfigurable objects (e.g. a plain
-        # StringIO or a captured buffer) are left as-is.
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(errors="replace")
-        except ValueError, OSError, TypeError:
-            # Closed, detached, or otherwise non-reconfigurable stream (a
-            # duck-typed `reconfigure` with a different signature raises
-            # `TypeError`) — leave it as-is. This is a best-effort hardening
-            # step; it must never itself crash the run.
-            logger.debug(
-                "Could not reconfigure %s error handler",
-                getattr(stream, "name", stream),
-                exc_info=True,
-            )
-            continue
 
 
 class _ConsoleSpinner:
@@ -681,6 +683,8 @@ def _process_interrupts(
         state: Stream state to update with new pending interrupts.
         console: Rich console for user-visible warnings.
     """
+    from pydantic import ValidationError
+
     from deepagents_code.hooks.interrupt import is_hook_interrupt_payload
     from deepagents_code.hooks.models.domain import HookEvent
 
@@ -928,6 +932,8 @@ def _process_message_chunk(
         console: Rich console for formatted output.
         file_op_tracker: Tracker for file-operation diffs.
     """
+    from langchain_core.messages import AIMessage, ToolMessage
+
     if not isinstance(data, tuple) or len(data) != _MESSAGE_DATA_LENGTH:
         logger.debug(
             "Unexpected message-mode data (type=%s), skipping", type(data).__name__
@@ -1271,6 +1277,8 @@ def _reconcile_superseded_attempt(
         output_may_have_started: Whether the attempt may have put message
             output beyond server control.
     """
+    from deepagents_code.model_retry import RETRY_BOUNDARY_LINE
+
     if attempt_id in state.settled_attempts:
         return
     state.settled_attempts.add(attempt_id)
@@ -1465,6 +1473,8 @@ def _settle_interrupted_tool_hooks(state: StreamState) -> None:
     Args:
         state: Shared stream state.
     """
+    from deepagents_code.model_retry import INTERRUPTED_TOOL_OUTPUT
+
     settled_ids = list(state.in_flight_tool_calls)
     _dispatch_orphaned_tool_result_hooks(
         state,
@@ -1504,6 +1514,8 @@ def _process_retry_lifecycle(
         state: Shared stream state.
         console: Rich console for status output (stderr in `--quiet` mode).
     """
+    from deepagents_code.model_retry import retry_status_from_event
+
     call_id = correlation["call_id"]
     failed_attempt = correlation["failed_attempt"]
     output_may_have_started = cast("bool", correlation["output_may_have_started"])
@@ -1569,6 +1581,16 @@ def _process_stream_chunk(
         console: Rich console for formatted output.
         file_op_tracker: Tracker for file-operation diffs.
     """
+    from langchain_core.messages import AIMessage
+
+    from deepagents_code.hooks.transcript import SUBAGENT_TRANSCRIPT_ID_METADATA_KEY
+    from deepagents_code.model_retry import (
+        legacy_retry_index,
+        model_attempt_from_event,
+        model_retry_from_event,
+        retry_status_from_event,
+    )
+
     if not isinstance(chunk, tuple) or len(chunk) != _STREAM_CHUNK_LENGTH:
         logger.debug(
             "Unexpected stream chunk (type=%s), skipping", type(chunk).__name__
@@ -1669,7 +1691,16 @@ def _process_stream_chunk(
     if stream_mode == "updates" and isinstance(data, dict) and "__interrupt__" in data:
         _process_interrupts(cast("dict[str, list[Interrupt]]", data), state, console)
     elif stream_mode == "custom" and isinstance(data, dict):
-        if data.get("type") == "model_retry":
+        if is_model_usage_event(data):
+            record_model_usage_event(
+                state.stats,
+                data,
+                active_thread_id=state.thread_id,
+                fallback_model=runtime_state.model_name or "",
+                fallback_provider=runtime_state.model_provider or "",
+                recorded_requests=state.recorded_usage_requests,
+            )
+        elif data.get("type") == "model_retry":
             correlation = model_retry_from_event(data)
             if correlation is not None:
                 _process_retry_lifecycle(
@@ -1961,11 +1992,12 @@ async def _stream_agent(
             subgraphs=True,
             config=stream_trace_config(config, stream_input),
             context=context,
-            durability="exit",
         ):
             summarization = _summarization_stream_status(chunk)
             compaction_id = _compaction_result_id(chunk)
-            if summarization is False and state.summarization_observed:
+            if summarization:
+                state.summarization_observed = True
+            elif summarization is False and state.summarization_observed:
                 if compaction_id is not None:
                     state.completed_compaction_ids.add(compaction_id)
                 await _after_headless_compact(state)
@@ -1996,6 +2028,8 @@ def _summarization_stream_status(chunk: object) -> bool | None:
     namespace, stream_mode, data = chunk
     if namespace:
         return None
+    if stream_mode == "custom":
+        return True if is_summarization_started_event(data) else None
     if (
         stream_mode != "messages"
         or not isinstance(data, tuple)
@@ -2007,6 +2041,8 @@ def _summarization_stream_status(chunk: object) -> bool | None:
 
 
 def _compaction_result_id(chunk: object) -> str | None:
+    from langchain_core.messages import ToolMessage
+
     if not isinstance(chunk, tuple) or len(chunk) != _STREAM_CHUNK_LENGTH:
         return None
     namespace, stream_mode, data = chunk
@@ -2193,6 +2229,9 @@ async def _run_agent_loop(
     Raises:
         ClientHookStopError: If a client-owned hook stops processing.
     """
+    from langchain_core.messages import HumanMessage
+    from langgraph.types import Command
+
     spinner = None if quiet else _ConsoleSpinner(console)
     thread_id = config.get("configurable", {}).get("thread_id", "")
     state = StreamState(
@@ -2793,6 +2832,50 @@ async def _run_startup_command(
         )
 
 
+_AGENT_STACK_MODULES = (
+    "langchain_core.messages",
+    "langgraph.types",
+    "deepagents_code.cost_tracking",
+    "deepagents_code.hooks.transcript",
+    "deepagents_code.model_retry",
+)
+"""Heavy modules that every run needs for its first reply.
+
+Each one imports LangChain or LangGraph. Lighter modules stay out and load
+where they are used, in about a millisecond each.
+"""
+
+
+class _AgentStackImportError(Exception):
+    """An import in `_load_agent_stack` failed.
+
+    Carries the original error so that `run_non_interactive` can raise it again
+    instead of reporting it as an `Unexpected error`.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+async def _load_agent_stack() -> None:  # noqa: RUF029  # `after_spawn` awaits it
+    """Import the agent stack while the server boots.
+
+    The server takes longer to boot than these imports take to load, so running
+    them after the spawn costs no wall time. They run on the event loop on
+    purpose: it has no other work until the health check starts, so a worker
+    thread would add nothing.
+
+    Raises:
+        _AgentStackImportError: If an import fails.
+    """
+    try:
+        for name in _AGENT_STACK_MODULES:
+            importlib.import_module(name)
+    except Exception as exc:
+        raise _AgentStackImportError(exc) from exc
+
+
 async def run_non_interactive(
     message: str,
     assistant_id: str = DEFAULT_AGENT_NAME,
@@ -2819,6 +2902,7 @@ async def run_non_interactive(
     interpreter_ptc_acknowledge_unsafe: bool = False,
     allow_fs_tools: list[FsToolName] | None = None,
     max_turns: int | None = None,
+    timeout_seconds: int | None = None,
     rubric: str | None = None,
     rubric_model: str | None = None,
     rubric_max_iterations: int | None = None,
@@ -2900,6 +2984,7 @@ async def run_non_interactive(
             `None` leaves the SDK default (all tools).
         max_turns: Optional cap on total agentic turns. When `None`, the
             internal safety default applies.
+        timeout_seconds: Wall-clock limit enforced by the calling CLI, if set.
         rubric: Acceptance criteria for `RubricMiddleware`. When provided, the
             agent self-evaluates against it and loops until satisfied.
 
@@ -2927,8 +3012,12 @@ async def run_non_interactive(
         Exit code: 0 for success or an intentional hook stop, 1 for error, 124
             when the `--max-turns` budget was exceeded (matching GNU `timeout`),
             130 for keyboard interrupt.
-    """
-    _make_stdio_encoding_safe()
+
+    Raises:
+        Exception: The error from a failed import in `_load_agent_stack`,
+            raised again after the server is stopped.
+    """  # noqa: DOC502 - raised again from `_AgentStackImportError.error`
+    started_ns = time.monotonic_ns()
 
     # stderr=True routes all console.print() to stderr; agent response text
     # uses _write_text() -> sys.stdout directly.
@@ -2986,22 +3075,6 @@ async def run_non_interactive(
 
     from deepagents_code.client.launch.server_manager import server_session
     from deepagents_code.hooks.client_lifecycle import ClientHookStopError
-
-    # Launch MCP preload concurrently with server startup
-    mcp_task: asyncio.Task[Any] | None = None
-    if not no_mcp and not quiet:
-        try:
-            from deepagents_code.main import _preload_session_mcp_server_info
-
-            mcp_task = asyncio.create_task(
-                _preload_session_mcp_server_info(
-                    mcp_config_path=mcp_config_path,
-                    no_mcp=no_mcp,
-                    trust_project_mcp=trust_project_mcp,
-                )
-            )
-        except Exception:
-            logger.warning("MCP metadata preload task creation failed", exc_info=True)
 
     try:
         if resume is not None:
@@ -3109,6 +3182,7 @@ async def run_non_interactive(
                 extension_paths=extension_paths,
                 interactive=False,
                 cwd=str(Path.cwd()),
+                after_spawn=_load_agent_stack,
             ) as (agent, _server_proc),
         ):
             metadata = await agent.aget_model_metadata()
@@ -3124,6 +3198,12 @@ async def run_non_interactive(
                 if resume is not None
                 else None
             )
+            if timeout_seconds is not None:
+                context_overrides = CLIContext(
+                    **(context_overrides or {}),
+                    headless_timeout_seconds=timeout_seconds,
+                    headless_started_ns=started_ns,
+                )
             if not quiet:
                 header = _build_non_interactive_header(
                     assistant_id,
@@ -3132,20 +3212,21 @@ async def run_non_interactive(
                 )
                 console.print(header)
 
-            # Collect MCP preload result (ran concurrently with server startup)
-            if mcp_task is not None:
+            # Headless startup waits for the full graph, so the server's MCP
+            # discovery has already settled; read its result instead of
+            # discovering again here.
+            if not no_mcp and not quiet:
                 try:
-                    mcp_info = await mcp_task
-                    if mcp_info:
-                        tool_count = sum(len(s.tools) for s in mcp_info)
-                        if tool_count:
-                            label = "MCP tool" if tool_count == 1 else "MCP tools"
-                            console.print(
-                                f"[green]{get_glyphs().checkmark} "
-                                f"Loaded {tool_count} {label}[/green]"
-                            )
+                    status = await agent.aget_launch_status()
+                    tool_count = sum(len(s.tools) for s in status.servers or [])
+                    if tool_count:
+                        label = "MCP tool" if tool_count == 1 else "MCP tools"
+                        console.print(
+                            f"[green]{get_glyphs().checkmark} "
+                            f"Loaded {tool_count} {label}[/green]"
+                        )
                 except Exception:
-                    logger.warning("MCP metadata preload failed", exc_info=True)
+                    logger.warning("MCP status could not be read", exc_info=True)
 
             if not quiet:
                 console.print(f"[green]{get_glyphs().checkmark} Server ready[/green]")
@@ -3179,6 +3260,12 @@ async def run_non_interactive(
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted[/yellow]")
         return 130
+    except _AgentStackImportError as exc:
+        # A failed import means a broken install. Crash with the traceback, as
+        # a failed module-level import does: the one-line reports below would
+        # hide the import chain. `from` keeps the cause of the original error
+        # and leaves this wrapper out of the traceback.
+        raise exc.error from exc.error.__cause__
     except (ResumeError, ThreadOwnershipError) as exc:
         _print_resume_error(console, exc)
         return 1

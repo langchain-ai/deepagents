@@ -76,6 +76,31 @@ def _prepare(
     return discovery.sources, discovery.errors, Path.cwd() if cwd is None else cwd
 
 
+def has_extension_candidates(
+    *,
+    cwd: Path | None,
+    project_root: Path | None,
+    project_trust_granted: bool,
+    cli_paths: tuple[Path, ...],
+) -> bool:
+    """Return whether the preflight finds authorized extension candidates.
+
+    Runs the same discovery as `load_extensions` without importing or running
+    any extension code, so callers can decide whether to wait for them.
+    Discovery errors count as candidates, to stay conservative.
+
+    Args:
+        cwd: Working directory exposed to factories.
+        project_root: Project whose local extensions may be considered.
+        project_trust_granted: Explicit one-run project grant.
+        cli_paths: Explicit one-run extension files or directories.
+
+    Returns:
+        `True` when `load_extensions` would have sources or errors to report.
+    """
+    return _prepare(cwd, project_root, project_trust_granted, cli_paths) is not None
+
+
 async def load_extensions(
     *,
     cwd: Path | None = None,

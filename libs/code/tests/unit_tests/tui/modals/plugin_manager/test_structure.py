@@ -1379,7 +1379,7 @@ def test_installed_details_pending_reload_after_disable() -> None:
     assert row.load_state == "pending_reload"
     content = str(_installed_plugin_details_content(row))
 
-    assert "Status: Disabled · pending /reload" in content
+    assert f"Status: Disabled {get_glyphs().separator} pending /reload" in content
     assert "unload this plugin" in content
     assert "Status: Disabled\n" not in content
 

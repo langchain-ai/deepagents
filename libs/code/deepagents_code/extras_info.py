@@ -22,13 +22,14 @@ from importlib.metadata import (
     version as pkg_version,
 )
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
-from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+
+if TYPE_CHECKING:
+    from packaging.requirements import Requirement
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,10 @@ def _file_url_to_path(url: str) -> Path | None:
         return None
     if parsed.scheme != "file":
         return None
+    # Deferred: `urllib.request` imports `http.client`, and the interpreter
+    # pre-flight imports this module on every interactive launch.
+    from urllib.request import url2pathname
+
     path = url2pathname(parsed.path)
     if parsed.netloc and parsed.netloc != "localhost":
         # A UNC path such as `file://server/share/proj`.
@@ -176,7 +181,7 @@ def _is_under(root: Path, candidate: Path) -> bool:
 def _editable_sdk_source_root() -> Path | None:
     """Return the editable `deepagents` source root from package metadata.
 
-    Scans every installed distribution named `deepagents` for PEP 610
+    Scans the installed distributions named `deepagents` for PEP 610
     `direct_url.json` with `dir_info.editable: true`, and credits a record only
     when its source root actually contains the `deepagents` module imported into
     this process.
@@ -208,7 +213,13 @@ def _editable_sdk_source_root() -> Path | None:
         # be attributed to it, so report the plain metadata version.
         return None
     try:
-        for dist in distributions():
+        # `name=` matches on directory names, so only `deepagents` records have
+        # their metadata read; an unfiltered scan parses `METADATA` for every
+        # installed package. It still yields *every* matching record across
+        # `sys.path`, so the shadowing `*.egg-info` case above is handled.
+        for dist in distributions(name="deepagents"):
+            # Redundant with the filter for stdlib finders; kept for third-party
+            # finders that may ignore `name`.
             if _sdk_distribution_name(dist) != "deepagents":
                 continue
             source_root = _sdk_editable_record_root(dist)
@@ -581,6 +592,10 @@ def sdk_requirement_from_cli(
 
 def _sdk_requirement_from_entries(requirements: list[str]) -> Requirement | None:
     """Return the applicable base SDK requirement from dependency entries."""
+    # Deferred: the interpreter pre-flight imports this module on every
+    # interactive launch, and only requirement parsing needs this import.
+    from packaging.requirements import InvalidRequirement, Requirement
+
     target = canonicalize_name("deepagents")
     for raw in requirements:
         try:
@@ -1264,6 +1279,8 @@ def get_optional_dependency_status(
         )
         return ()
 
+    from packaging.requirements import InvalidRequirement, Requirement
+
     own_name = distribution_name.lower()
     installed: dict[str, list[tuple[str, str]]] = {}
     missing: dict[str, list[str]] = {}
@@ -1337,6 +1354,8 @@ def extra_for_package(
             package,
         )
         return None
+
+    from packaging.requirements import InvalidRequirement, Requirement
 
     own_name = canonicalize_name(distribution_name)
     target = canonicalize_name(package)

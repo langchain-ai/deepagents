@@ -5,6 +5,7 @@ Talon is an experimental runtime and is subject to change or removal at any time
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -19,13 +20,16 @@ from urllib.parse import urlsplit, urlunsplit
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
 
+from deepagents_talon._flags import parse_flag
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from uuid import UUID
 
     from langchain_core.outputs import LLMResult
+    from langchain_core.tracers.langchain import LangChainTracer
+    from langsmith.run_trees import RunTree
 
-TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 DEFAULT_LANGSMITH_PROJECT = "deepagents-talon"
 REDACTED_LOG_VALUE = "[redacted]"
 _SECRET_KEY_MARKERS = (
@@ -56,6 +60,54 @@ _ACTIVITY_PREVIEW_DEPTH = 5
 _ACTIVITY_PREVIEW_ITEMS = 20
 _ACTIVITY_PREVIEW_VALUES = 100
 _ACTIVITY_TRUNCATION_MARKER = "…[truncated]"
+
+
+USER_INTERRUPTED = "talon:user-interrupted"
+
+
+class UserInterruptionCallback(AsyncCallbackHandler):
+    """Record user cancellation feedback only for the interrupted root."""
+
+    async def on_chain_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        """Distinguish explicitly requested cancellation from other failures."""
+        if parent_run_id is not None or not isinstance(error, asyncio.CancelledError):
+            return
+        if error.args != (USER_INTERRUPTED,):
+            return
+        try:
+            from langsmith.run_trees import get_cached_client  # noqa: PLC0415
+
+            await asyncio.to_thread(
+                get_cached_client().create_feedback, run_id, "user_interrupted", score=1
+            )
+        except Exception:  # noqa: BLE001  # Observability must not prevent cancellation.
+            logging.getLogger(__name__).warning("Could not record user interruption feedback")
+
+
+def close_cancelled_model_runs(
+    tracer: LangChainTracer, turn: RunTree, error: asyncio.CancelledError
+) -> None:
+    """Finish model runs that missed their terminal callbacks during cancellation."""
+    prefix = f"{turn.dotted_order}."
+    for run in tracer.run_map.copy().values():
+        if (
+            run.run_type in {"llm", "chat_model"}
+            and run.end_time is None
+            and run.dotted_order.startswith(prefix)
+        ):
+            try:
+                tracer.on_llm_error(asyncio.CancelledError(*error.args), run_id=run.id)
+            except Exception:  # noqa: BLE001  # Tracing failures must not replace cancellation.
+                logging.getLogger(__name__).warning(
+                    "Could not close cancelled model run %s", run.id
+                )
 
 
 class AgentActivityCallback(AsyncCallbackHandler):
@@ -231,7 +283,7 @@ class AgentActivityCallback(AsyncCallbackHandler):
 
 def agent_activity_logging_enabled(env: Mapping[str, str]) -> bool:
     """Return whether local agent activity events are enabled."""
-    return env.get(AGENT_ACTIVITY_LOGGING_ENV_KEY, "").strip().lower() in TRUTHY_ENV_VALUES
+    return parse_flag(env.get(AGENT_ACTIVITY_LOGGING_ENV_KEY, "")) is True
 
 
 def _duration_ms(started_at: float | None) -> int:
@@ -352,7 +404,7 @@ def langsmith_tracing_enabled(env: Mapping[str, str]) -> bool:
         `True` when tracing is explicitly enabled and an API key is present.
     """
     tracing = env.get("LANGSMITH_TRACING", "")
-    return tracing.lower() in TRUTHY_ENV_VALUES and bool(env.get("LANGSMITH_API_KEY"))
+    return parse_flag(tracing, strip=False) is True and bool(env.get("LANGSMITH_API_KEY"))
 
 
 @contextmanager
@@ -362,7 +414,7 @@ def langsmith_trace_context(
     assistant_id: str,
     conversation_id: str,
     metadata: Mapping[str, object],
-) -> Iterator[None]:
+) -> Generator[None]:
     """Open a LangSmith tracing context for a single agent run when configured.
 
     Args:

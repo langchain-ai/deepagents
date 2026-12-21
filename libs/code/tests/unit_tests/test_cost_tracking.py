@@ -61,6 +61,7 @@ from deepagents_code.cost_tracking import (
     _RECORDER_VAR,
     MODEL_USAGE_EVENT_TYPE,
     SESSION_COST_EVENT_TYPE,
+    SUMMARIZATION_STARTED_EVENT_TYPE,
     CostState,
     CostTrackingMiddleware,
     _ModelCallRecord,
@@ -69,6 +70,7 @@ from deepagents_code.cost_tracking import (
     estimate_cost,
 )
 from deepagents_code.model_retry import CodeModelRetryMiddleware
+from unit_tests.conftest import save_warning_option
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -572,6 +574,7 @@ class TestPriceUpdater:
         monkeypatch.delenv(OFFLINE, raising=False)
         monkeypatch.setattr(cost_tracking, "_PRICE_UPDATER_ATTEMPTED", False)
         monkeypatch.setattr(cost_tracking, "_PRICE_UPDATER", None)
+        monkeypatch.setattr(cost_tracking, "_PRICING_WARMUP", None)
         monkeypatch.setattr(cost_tracking, "_TRUNCATED_CATALOG_REPORTED", False)
         # The opt-out gate reads the user's real `config.toml` unless the
         # read is stubbed, so a local `[update].prices_auto_update = false`
@@ -639,6 +642,24 @@ class TestPriceUpdater:
         assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
 
         factory.assert_called_once()
+
+    def test_turn_start_starts_updater_before_any_pricing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The refresh starts when a turn begins, not on its first priced reply."""
+        self._enable_auto_update(monkeypatch)
+        instance = self._autospec_updater()
+        factory = self._patch_updater(monkeypatch, instance)
+        middleware = CostTrackingMiddleware()
+
+        for _ in range(2):
+            assert middleware.before_agent(MagicMock(), MagicMock()) is None
+            warmup = cost_tracking._PRICING_WARMUP
+            assert warmup is not None
+            warmup.join(timeout=10)
+
+        factory.assert_called_once()
+        instance.start.assert_called_once_with(wait=False)
 
 
 class TestPriceCatalogGuard:
@@ -1010,6 +1031,9 @@ class TestCostTrackingMiddleware:
         assert result is not None
         assert result["_session_cost_breakdown"]["request_count"] == 2
         assert result["_session_cost_breakdown"]["priced_request_count"] == 2
+        assert result["_session_cost_breakdown"]["by_model_usd"] == pytest.approx(
+            {f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": result["_session_cost_usd"]}
+        )
 
     def test_zero_cost_breakdown_is_persisted_and_emitted(
         self,
@@ -1042,6 +1066,9 @@ class TestCostTrackingMiddleware:
         assert result["_session_cost_breakdown"]["request_count"] == 1
         assert events[0]["total"] == pytest.approx(0.0)
         assert events[0]["breakdown"]["request_count"] == 1
+        assert events[0]["breakdown"]["by_model_usd"] == {
+            f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": 0.0
+        }
 
     def test_nested_zero_cost_breakdown_transfers_to_parent(
         self,
@@ -1109,7 +1136,7 @@ class TestCostTrackingMiddleware:
 
         completed_state = cast(
             "CostState",
-            {**state, "_session_cost_usd": nested_cost},
+            {**state, **update},
         )
         transfer = middleware.after_agent(completed_state, runtime)
         assert transfer is not None
@@ -1131,6 +1158,9 @@ class TestCostTrackingMiddleware:
         )
         assert parent_update is not None
         assert parent_update["_session_cost_usd"] == pytest.approx(nested_cost)
+        assert parent_update["_session_cost_breakdown"][
+            "by_model_usd"
+        ] == pytest.approx({f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": nested_cost})
 
     def test_sibling_nested_agents_claim_only_their_own_records(
         self,
@@ -1531,6 +1561,43 @@ class TestSessionCostRecorder:
 
         assert events == []
         assert len(recorder.drain(THREAD_ID)) == 2
+
+    def test_root_summarization_emits_start_and_usage(
+        self, recorder: _SessionCostRecorder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events: list[dict[str, Any]] = []
+        monkeypatch.setattr("langgraph.config.get_stream_writer", lambda: events.append)
+        run_id = uuid4()
+
+        recorder.on_chat_model_start(
+            {},
+            [],
+            run_id=run_id,
+            metadata={"thread_id": THREAD_ID, "lc_source": "summarization"},
+        )
+        recorder.on_llm_end(
+            LLMResult(
+                generations=[
+                    [
+                        ChatGeneration(
+                            message=_message(
+                                _usage(),
+                                model=KNOWN_MODEL,
+                                provider=KNOWN_PROVIDER,
+                                message_id="summary-1",
+                            )
+                        )
+                    ]
+                ]
+            ),
+            run_id=run_id,
+        )
+
+        assert events[0] == {"type": SUMMARIZATION_STARTED_EVENT_TYPE}
+        assert events[1]["type"] == MODEL_USAGE_EVENT_TYPE
+        assert events[1]["lc_source"] == "summarization"
+        assert events[1]["scope"] == ""
+        assert events[1]["request_id"] == "summary-1"
 
     def test_usage_writer_failure_keeps_the_durable_record(
         self, recorder: _SessionCostRecorder, monkeypatch: pytest.MonkeyPatch
@@ -2512,7 +2579,7 @@ def side_cost_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-@pytest.mark.parametrize("outcome", ["automatic", "rejected", "invalid", "switched"])
+@pytest.mark.parametrize("outcome", ["automatic", "explicit", "invalid", "switched"])
 @pytest.mark.usefixtures("side_cost_db")
 async def test_thread_naming_cost_is_durable_and_updates_display(
     recorder: _SessionCostRecorder,
@@ -2557,7 +2624,7 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
     monkeypatch.setattr(app, "push_screen", show_warning)
     app._session_cost_usd = 1.0
     app._provisional_cost_usd = 0.5
-    app._session_cost_warning_threshold_usd = 1.0
+    save_warning_option("session_cost_threshold_usd", 1.0)
 
     # A main request awaiting settlement must not be drained with the title.
     await _fake_model(_message(_usage(), message_id="main")).ainvoke(
@@ -2595,6 +2662,8 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
         assert isinstance(show_warning.call_args.args[0], SessionCostWarningScreen)
     if outcome == "automatic":
         rename.assert_awaited_once_with(THREAD_ID, "Cache repair", only_if_unnamed=True)
+    elif outcome == "explicit":
+        rename.assert_awaited_once_with(THREAD_ID, "Cache repair")
     else:
         rename.assert_not_awaited()
 

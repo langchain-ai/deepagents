@@ -2270,7 +2270,6 @@ async def execute_task_textual(
                 subgraphs=True,
                 config=stream_trace_config(config, stream_input),
                 context=context,
-                durability="exit",
             )
             async for chunk in _finalize_usage_round(
                 stream,
@@ -2303,7 +2302,15 @@ async def execute_task_textual(
                     # than only once it returns. Consume the event whatever came
                     # of it: a duplicate of a request the message stream already
                     # recorded is still ours, not input for the handlers below.
-                    if not is_main_agent and _session_stats.is_model_usage_event(data):
+                    if is_main_agent and _session_stats.is_summarization_started_event(
+                        data
+                    ):
+                        if not summarization_in_progress:
+                            summarization_in_progress = True
+                            if adapter._set_spinner:
+                                await adapter._set_spinner("Offloading")
+                        continue
+                    if _session_stats.is_model_usage_event(data):
                         try:
                             from deepagents_code.config import runtime_state
 
@@ -3344,8 +3351,8 @@ async def execute_task_textual(
                                         await adapter._set_spinner("Thinking")
 
                                 # Append just the new text chunk for smoother
-                                # streaming (uses MarkdownStream internally for
-                                # better performance)
+                                # streaming (the widget re-parses only its last
+                                # block)
                                 await current_msg.append_content(text)
                                 _notify_user_visible_output_started()
 
@@ -4159,7 +4166,7 @@ async def execute_task_textual(
                     # *separate* `ask_user` call in the same batch was cancelled
                     # (one widget cancels its whole prompt, never one question of
                     # it, so this needs two parallel `ask_user` tool calls — which
-                    # `ASK_USER_SYSTEM_PROMPT` discourages but nothing forbids). This
+                    # `ASK_USER_TOOL_DESCRIPTION` discourages but nothing forbids). This
                     # `return` happens *before* `Command(resume=resume_payload)`
                     # below, so those answers are discarded: they never reach the
                     # graph, and the inline widget is already unmounted, making them
@@ -4221,8 +4228,8 @@ async def execute_task_textual(
                     await adapter._mount_message(AppMessage(message))
                     turn_stats.wall_time_seconds = time.monotonic() - start_time
                     # Model call already completed (HITL interrupt fires after
-                    # the model node); `ResumeStateMiddleware.after_model`
-                    # persisted the count, so only refresh UI here.
+                    # the model node); `ConfigurableModelMiddleware` persisted
+                    # the count with the response, so only refresh UI here.
                     _report_tokens(
                         adapter,
                         captured_input_tokens,
@@ -4470,7 +4477,7 @@ async def execute_task_textual(
             )
 
     # Update token count and return stats. Persistence is handled inside the
-    # graph by `ResumeStateMiddleware.after_model`, so this only refreshes UI.
+    # graph by `ConfigurableModelMiddleware`, so this only refreshes UI.
     turn_stats.wall_time_seconds = time.monotonic() - start_time
     _report_tokens(
         adapter,
@@ -4740,7 +4747,7 @@ def _report_tokens(
 ) -> None:
     """Refresh the token-count UI display.
 
-    Persistence into graph state is owned by `ResumeStateMiddleware.after_model`
+    Persistence into graph state is owned by `ConfigurableModelMiddleware`
     (normal turns), the server-side offload route (offload turns), and the
     interrupt-cleanup `aupdate_state` write (partial turns) — never this helper.
 
@@ -4807,7 +4814,7 @@ async def _flush_assistant_text_ns(
 ) -> None:
     """Flush accumulated assistant text for a specific namespace.
 
-    Finalizes the streaming by stopping the MarkdownStream.
+    Finalizes the streaming by stopping the message's stream.
     If no message exists yet, creates one with the full content.
     """
     if not text.strip():

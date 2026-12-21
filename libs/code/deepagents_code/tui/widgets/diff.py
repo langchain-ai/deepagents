@@ -8,13 +8,17 @@ changed between a paired removed/added line.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
 from itertools import accumulate, groupby, pairwise
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
+from pygments.lexers import get_all_lexers
+from pygments.plugin import find_plugin_lexers
 from rich.cells import get_character_cell_size
 from rich.segment import Segment
 from rich.style import Style as RichStyle
@@ -91,10 +95,11 @@ this constant the bound on two separate costs.
 
 Lexing runs synchronously in `compose`. Measured 2026-07 on an M-series Mac,
 CPython 3.12: roughly 0.72 ms per 1,000 characters, so ~70 ms per side at this
-limit, plus a one-off ~150 ms to build the lexer on the session's first diff.
-Both sides are lexed back to back, so the steady-state worst case is ~140 ms of
-blocked message pump and the session's first diff is ~290 ms. Re-measure before
-trusting these; they set the limit but nothing enforces them.
+limit, plus a one-off ~150 ms the first time Pygments has to guess the lexer
+from the content (see `_language_from_name`). Both sides are lexed back to back,
+so the steady-state worst case is ~140 ms of blocked message pump, and ~290 ms
+for the diff that pays for that guess. Re-measure before trusting these; they
+set the limit but nothing enforces them.
 
 The prefix is also retained per message by `MessageData` so a rehydrated diff can
 re-highlight, at up to this many characters per side. Raising it slows the diff
@@ -944,6 +949,76 @@ def _highlighted_rows(
     return highlighted
 
 
+_ALIAS_FILENAME_PATTERNS: tuple[str, ...] = (
+    "*.css",
+    "*.fhtml",
+    "*.htm",
+    "*.html",
+    "*.inc",
+    "*.incl",
+    "*.js",
+    "*.las",
+    "*.lasso",
+    "*.lasso[89]",
+    "*.php",
+    "*.php[345]",
+    "*.tpl",
+    "*.vm",
+    "*.xhtml",
+    "*.xml",
+)
+"""Every `alias_filenames` pattern of the Pygments lexers.
+
+Pygments offers a file to each lexer whose alias pattern matches the name, in
+addition to the lexers that claim the name, and then picks one from the content.
+Only the lexer classes hold these patterns, and reading them imports every lexer
+module. The set is therefore copied here, and `_language_from_name` leaves a
+matching name to the content guess.
+
+The set is the same in Pygments 2.19.2 through 2.21.0.
+`test_alias_patterns_match_the_installed_pygments` fails when the locked
+Pygments has a different set.
+"""
+
+
+@lru_cache(maxsize=256)
+def _language_from_name(path: str) -> str | None:
+    """Return the highlight language when the file name of `path` decides it.
+
+    Without a language, `highlight` asks Pygments to guess one from the name and
+    the content. The first guess of a process imports every lexer module, which
+    blocks the message pump (`MAX_HIGHLIGHT_CHARS` gives the cost). When exactly
+    one lexer claims the name, the guess returns that lexer and does not read the
+    content. Pygments' static lexer list gives the same language, so `highlight`
+    then imports only that lexer.
+
+    Cached per path because `_highlight_lines_cached` holds only two diffs, and
+    each miss would scan the lexer list again.
+
+    Args:
+        path: Path of the diffed file.
+
+    Returns:
+        The language, or `None` when the content must decide: several lexers
+        claim the name, none does, or a plugin lexer is installed.
+    """
+    # Pygments matches the base name, case-sensitively on every platform.
+    name = os.path.basename(path)  # noqa: PTH119  # the split that Pygments uses
+    if any(fnmatchcase(name, pattern) for pattern in _ALIAS_FILENAME_PATTERNS):
+        return None
+    # `guess_language` names a lexer by its first alias, else by its name.
+    languages = [
+        aliases[0] if aliases else lexer
+        for lexer, aliases, patterns, _mimetypes in get_all_lexers(plugins=False)
+        if any(fnmatchcase(name, pattern) for pattern in patterns)
+    ]
+    # A plugin lexer can claim any name, so the guess must consult it. This check
+    # is last because Pygments before 2.20 reads all package metadata each time.
+    if len(languages) != 1 or any(True for _ in find_plugin_lexers()):
+        return None
+    return languages[0]
+
+
 @lru_cache(maxsize=4)
 def _highlight_lines_cached(code: str, path: str) -> tuple[Content, ...] | None:
     """Return highlighted source lines, or `None` if lexing fails.
@@ -965,7 +1040,10 @@ def _highlight_lines_cached(code: str, path: str) -> tuple[Content, ...] | None:
     per `(code, path)` and then hide it for the rest of the process.
     """
     try:
-        return tuple(highlight(code, path=path, tab_size=0).split("\n"))
+        language = _language_from_name(path)
+        return tuple(
+            highlight(code, language=language, path=path, tab_size=0).split("\n")
+        )
     except (ValueError, LookupError) as e:
         # No usable lexer. Not reachable through an unknown extension —
         # `highlight` guesses a lexer rather than raising, so `m.unknownext`

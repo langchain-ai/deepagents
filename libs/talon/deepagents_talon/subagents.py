@@ -90,6 +90,14 @@ alongside what each tool could disclose or change. Workers start without
 parent history or skills. Supply only necessary context and constraints,
 and say what evidence to return.
 
+Before dispatch or retry, gather missing inputs from authorized sources.
+Pass full identifiers accepted by the attached tools (e.g. thread and run IDs),
+never display prefixes or guesses. Include the exact query, dates or finding
+text needed. Verify the Worker can read each artifact with its attached tools.
+Otherwise inline the smallest permitted excerpt. For comparisons provide both
+baseline and current data, or the exact changed identities. Counts alone
+cannot identify changes. If inputs are still missing, pause that task and flag the gap.
+
 If private context could leak into a public lookup, prefer a fresh Worker
 with only a non-sensitive question and the lookup tools it needs. If no
 useful question remains, pause just that step and ask the user

@@ -5099,8 +5099,12 @@ class DeepAgentsApp(App):
         bypasses it so the modal stays reachable while developing.
         """
 
-        self._session_cost_warning_shown = False
-        """Whether the active thread has already crossed its cost soft limit."""
+        self._session_cost_warned_threshold_usd = 0.0
+        """Highest cost soft limit the active thread was already warned about.
+
+        `0.0` means no warning yet. Keeping the limit, not a flag, lets a limit
+        raised after a warning warn again once the cost passes the new value.
+        """
 
         self._provisional_cost_usd: float = 0.0
         """Streamed spend the graph has not reported a total for yet.
@@ -10128,12 +10132,12 @@ class DeepAgentsApp(App):
         self._refresh_session_cost_display()
         threshold = self._session_cost_warning_threshold_usd
         if (
-            not self._session_cost_warning_shown
+            threshold > self._session_cost_warned_threshold_usd
             and 0 < threshold < self._session_cost_usd
         ):
             from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
-            self._session_cost_warning_shown = True
+            self._session_cost_warned_threshold_usd = threshold
             self.push_screen(
                 SessionCostWarningScreen(
                     cost_usd=self._session_cost_usd, threshold=threshold
@@ -10270,10 +10274,10 @@ class DeepAgentsApp(App):
         if self._status_bar is not None:
             self._status_bar.set_cache_timing(None)
         self._refresh_cache_display()
-        self._session_cost_warning_shown = (
-            0
-            < self._session_cost_warning_threshold_usd
-            < self._thread_restored_cost_usd
+        # A thread restored above its limit counts as already warned.
+        threshold = self._session_cost_warning_threshold_usd
+        self._session_cost_warned_threshold_usd = (
+            threshold if 0 < threshold < self._thread_restored_cost_usd else 0.0
         )
         self._settled_provisional_request_ids.clear()
         self._set_session_cost(self._thread_restored_cost_usd)

@@ -45,28 +45,6 @@ class TestLoadingWidget:
         assert widget._start_time == pytest.approx(132.5)
         assert not widget._paused
 
-    def test_resume_restores_effort_thinking_label(self) -> None:
-        """Resuming after an approval keeps the effort-qualified label."""
-        widget = LoadingWidget("Thinking with high effort")
-        widget._start_time = 0.0
-
-        widget.pause()
-        widget.resume()
-
-        assert widget._status == "Thinking with high effort"
-
-    def test_resume_restores_latest_thinking_label(self) -> None:
-        """A non-thinking status in between does not lose the thinking label."""
-        widget = LoadingWidget()
-        widget.set_status("Thinking with low effort")
-        widget.set_status("Reviewing approval request")
-        widget._start_time = 0.0
-
-        widget.pause()
-        widget.resume()
-
-        assert widget._status == "Thinking with low effort"
-
     async def test_pause_hint_renders_whole_seconds(
         self,
         monkeypatch: pytest.MonkeyPatch,

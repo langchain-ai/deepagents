@@ -23681,6 +23681,33 @@ class TestOpenHostedThread:
             "https://github.test/org/repo/pull/7"
         )
 
+    @pytest.mark.parametrize("answer", ["nothing", "never"])
+    async def test_a_pull_request_already_pointed_out_opens_when_the_service_is_away(
+        self, answer: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The service answers nothing when it cannot be reached, or not at all."""
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        monkeypatch.setattr("deepagents_code.app._HOSTED_THREAD_ASK_WAIT_SECONDS", 0.01)
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        app._lc_thread_id = "t1"
+        app._hosted_thread = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        async def away(thread_id: str) -> None:
+            del thread_id
+            if answer == "never":
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(agent, "describe", away)
+
+        said = await _open(app, "/open pr", monkeypatch)
+
+        browser.assert_called_once_with("https://github.test/org/repo/pull/7")
+        assert said.startswith("Pull request #7. Opened in the browser")
+
     async def test_a_pull_request_opened_during_a_turn_is_pointed_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

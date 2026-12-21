@@ -16024,6 +16024,34 @@ class DeepAgentsApp(App):
             outcome = await self._open_in_browser(url)
         return self._with_link(outcome, url)
 
+    async def _hosted_thread_now(self, hosted: HostedAgent) -> HostedThread | None:
+        """Ask the hosting service about the current thread, for a link to open.
+
+        The service is asked so a link it made a moment ago is found. When it
+        cannot be asked, or takes too long, what it last said still holds: a
+        pull request the transcript already pointed out has not gone away.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+
+        Returns:
+            What the service says about the thread, or said last. `None` when
+                it has said nothing about this thread.
+        """
+        thread_id = self._session_state.thread_id if self._session_state else None
+        if not thread_id:
+            return None
+        try:
+            thread = await asyncio.wait_for(
+                hosted.describe(thread_id), timeout=_HOSTED_THREAD_ASK_WAIT_SECONDS
+            )
+        except Exception:  # a link already known is still worth opening
+            logger.debug("Could not ask about a hosted thread", exc_info=True)
+            thread = None
+        if thread is not None or thread_id != self._lc_thread_id:
+            return thread
+        return self._hosted_thread
+
     async def _open_hosted_trace(self, hosted: HostedAgent) -> str | Content:
         """Open the hosting service's own trace of the current thread.
 
@@ -16033,8 +16061,7 @@ class DeepAgentsApp(App):
         Returns:
             What happened, with the trace's link when there is one.
         """
-        thread_id = self._session_state.thread_id if self._session_state else None
-        thread = await hosted.describe(thread_id) if thread_id else None
+        thread = await self._hosted_thread_now(hosted)
         if thread is None or not thread.trace_url:
             return f"{hosted.label} has no trace of this thread yet."
         outcome = await self._open_in_browser(thread.trace_url)
@@ -16049,8 +16076,7 @@ class DeepAgentsApp(App):
         Returns:
             What happened, with the pull request's link when there is one.
         """
-        thread_id = self._session_state.thread_id if self._session_state else None
-        thread = await hosted.describe(thread_id) if thread_id else None
+        thread = await self._hosted_thread_now(hosted)
         if thread is None or not thread.pull_request_url:
             return f"{hosted.label} has not opened a pull request in this thread."
         outcome = await self._open_in_browser(thread.pull_request_url)

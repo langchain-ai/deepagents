@@ -54,7 +54,7 @@ class TestSlashCommands:
     def test_a_hosted_thread_is_offered_its_own_commands_and_not_the_way_in(
         self,
     ) -> None:
-        names = {entry.name for entry in get_slash_commands(hosted=True)}
+        names = {entry.name for entry in get_slash_commands(hosted="Elsewhere")}
 
         assert {"/open", "/local", "/help"} <= names
         assert "/robin" not in names
@@ -62,12 +62,16 @@ class TestSlashCommands:
     def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
         """Commands that do the hosting service's version of the job say so."""
         local = {entry.name: entry for entry in get_slash_commands()}
-        hosted = {entry.name: entry for entry in get_slash_commands(hosted=True)}
+        hosted = {entry.name: entry for entry in get_slash_commands(hosted="Elsewhere")}
 
         assert local["/threads"].description == "Browse and resume past threads"
         assert local["/threads"].argument_hint == "[-r [ID]]"
+        # Named for the service that hosts the thread, whichever it is.
         assert hosted["/threads"].description == (
-            "Browse your Robin threads and open one"
+            "Browse your Elsewhere threads and open one"
+        )
+        assert hosted["/model"].description == (
+            "Choose the model Elsewhere runs this thread with"
         )
         # Nothing saved on this machine to resume by ID.
         assert hosted["/threads"].argument_hint == ""

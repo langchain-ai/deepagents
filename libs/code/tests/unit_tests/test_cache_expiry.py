@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from langchain.agents.middleware.types import AgentMiddleware
     from langchain_core.runnables import RunnableConfig
 
 
@@ -56,6 +57,18 @@ def _owned_config(config: RunnableConfig) -> RunnableConfig:
     configurable = config["configurable"]
     lease = ensure_owned(configurable["thread_id"])
     return {**config, "configurable": {**configurable, OWNER_KEY: lease.token}}
+
+
+def _resume_channels() -> AgentMiddleware:
+    """Declare the resume-state channels, as the main stack's `CostState` does."""
+    from langchain.agents.middleware.types import AgentMiddleware
+
+    from deepagents_code.resume_state import ResumeState
+
+    class ResumeChannels(AgentMiddleware):
+        state_schema = ResumeState
+
+    return ResumeChannels()
 
 
 def _prepare(app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -739,7 +752,6 @@ async def test_handoff_child_is_discoverable_and_resumable(
 
     from deepagents_code import sessions
     from deepagents_code.app import DEFAULT_ASSISTANT_ID
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
     app = DeepAgentsApp(assistant_id=assistant_id)
     owner = assistant_id or DEFAULT_ASSISTANT_ID
@@ -777,7 +789,7 @@ async def test_handoff_child_is_discoverable_and_resumable(
         model = FakeListChatModel(responses=["Next reply", "Unexpected extra reply"])
         graph = create_agent(
             model,
-            middleware=[ResumeStateMiddleware()],
+            middleware=[_resume_channels()],
             checkpointer=checkpointer,
         )
 
@@ -912,7 +924,6 @@ async def test_handoff_with_separate_server_checkpoints(
 
     from deepagents_code import sessions
     from deepagents_code.client.remote_client import RemoteAgent
-    from deepagents_code.resume_state import ResumeStateMiddleware
     from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
     if local_database_initialized:
@@ -924,7 +935,7 @@ async def test_handoff_with_separate_server_checkpoints(
     remote = RemoteAgent("http://server:8123", local_ownership=False)
     graph = create_agent(
         FakeListChatModel(responses=["Unused"]),
-        middleware=[ResumeStateMiddleware()],
+        middleware=[_resume_channels()],
         checkpointer=InMemorySaver(),
     )
 
@@ -1035,7 +1046,6 @@ async def test_handoff_preserves_shell_context(
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
     from deepagents_code import sessions
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
     app = DeepAgentsApp()
     app._lc_thread_id = "source"
@@ -1053,7 +1063,7 @@ async def test_handoff_preserves_shell_context(
     async with sessions.get_checkpointer() as checkpointer:
         graph = create_agent(
             FakeListChatModel(responses=["original reply"]),
-            middleware=[ResumeStateMiddleware()],
+            middleware=[_resume_channels()],
             checkpointer=checkpointer,
         )
         await graph.ainvoke(

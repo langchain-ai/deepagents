@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts ten independent best-effort patches over private Textual
+This module hosts eleven independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -114,7 +114,29 @@ upstream.
     flushes terminal input once more after the local server stops. That flush
     does not depend on this patch, so keep it when the patch goes.
 
-10. Full-map invalidation on repaint. The compositor keeps a map of where
+10. Stream layout placement reuse. `layout: stream`, which the transcript uses,
+    keeps the placements of the children that did not change. It reads the
+    changed children of a container from `Screen._layout_widgets`, which
+    `Screen._on_layout` fills while it walks the ancestors of the widget that
+    asked for layout. Stock Textual tests `widget not in self._layout_widgets`,
+    which looks at the keys of that dict, and the previous step of the walk has
+    just made `widget` a key. Only the first ancestor is therefore recorded.
+    For a reply that streams into `FinalMarkdown` inside `AssistantMessage`,
+    the set for the transcript stays empty, and the layout measures every row
+    again on each update.
+
+    The patch has two parts. The first is a copy of `Screen._on_layout` that
+    records the changed child at each level. The second wraps
+    `StreamLayout.arrange`, because a set that is rarely empty exposes two
+    cases in which the stock layout reuses a stale placement: a row that
+    comes after a row whose position in the child list changed, and a row
+    whose `Layout` message has not reached the screen yet. The wrapper drops
+    the cached placements from the first row that moved or asked for layout.
+    Both parts apply only while the source of both functions is the one they
+    were written against. Otherwise the stock code keeps running. Remove the
+    patch when Textual records the changed child at every level.
+
+11. Full-map invalidation on repaint. The compositor keeps a map of where
     every mounted widget is. `Compositor.update_widgets` marks that map stale
     whenever a widget that is not on screen asks for a repaint, and the next
     geometry lookup (`Widget.region`, `Widget.size`) then arranges every
@@ -165,6 +187,10 @@ if TYPE_CHECKING:
     from types import FunctionType, ModuleType
 
     from textual.events import Click, Event
+    from textual.geometry import Size
+    from textual.layout import ArrangeResult
+    from textual.layouts.stream import StreamLayout
+    from textual.messages import Layout
     from textual.screen import Screen
     from textual.selection import SelectState
     from textual.timer import Timer
@@ -191,6 +217,7 @@ _DOUBLE_CLICK_CHAIN = 2
 _TRIPLE_CLICK_CHAIN = 3
 _DEEPAGENTS_WORD_SELECT_ACTIVE = "_deepagents_word_select_active"
 _DEEPAGENTS_BLOCK_SELECT_ACTIVE = "_deepagents_block_select_active"
+_DEEPAGENTS_LAYOUT_COUNTS = "_deepagents_layout_counts"
 
 try:
     from textual import events
@@ -734,6 +761,31 @@ else:
         )
 
 
+def _has_source(function: FunctionType, digest: str) -> bool:
+    """Whether `function` is the exact source that a patch was written for.
+
+    Returns:
+        `True` when the SHA-256 of the source of `function` is `digest`.
+            `False` for any other source, for a wrapper, and for a function
+            whose source cannot be read.
+    """
+    if hasattr(function, "__wrapped__"):
+        # `getsource` follows `__wrapped__` to the function inside, and a
+        # wrapper around a function is not that function.
+        return False
+    try:
+        # Pass the function, not its code object. For a code object,
+        # `inspect` resolves the file of every loaded module to find the
+        # owner, which costs more than 10 ms at startup.
+        source = getsource(function)
+    except Exception:
+        # The guard must not stop the import, whatever `inspect` raises for
+        # a function without source or with source that it cannot parse.
+        logger.debug("Cannot read the source of %r", function, exc_info=True)
+        return False
+    return sha256(source.encode()).hexdigest() == digest
+
+
 try:
     from textual import timer as _timer
 
@@ -763,21 +815,7 @@ else:
         Returns:
             `True` when the source of `run` matches the copied loop.
         """
-        if hasattr(run, "__wrapped__"):
-            # `getsource` follows `__wrapped__` to the function inside, and a
-            # wrapper around the loop is not the loop.
-            return False
-        try:
-            # Pass the function, not its code object. For a code object,
-            # `inspect` resolves the file of every loaded module to find the
-            # owner, which costs more than 10 ms at startup.
-            source = getsource(run)
-        except Exception:
-            # The guard must not stop the import, whatever `inspect` raises for
-            # a loop without source or with source that it cannot parse.
-            logger.debug("Cannot read the source of `Timer._run`", exc_info=True)
-            return False
-        return sha256(source.encode()).hexdigest() == _TIMER_RUN_SHA256
+        return _has_source(run, _TIMER_RUN_SHA256)
 
     def _count_after_skip(count: int, elapsed: float, interval: float) -> int:
         """Return the tick count to resume from once late ticks are skipped.
@@ -1001,6 +1039,152 @@ if sys.platform != "win32":
                 _textual_version,
                 exc,
             )
+
+
+def _require_layout_request_count(widget: type[Widget]) -> None:
+    """Check that a widget counts the layout requests of its subtree.
+
+    The stream layout patch reads `Widget._layout_updates` to find the rows
+    that changed. That works only while `refresh` counts a request of the
+    widget itself and `_check_refresh` counts one for each ancestor.
+
+    Raises:
+        AttributeError: If either method no longer touches the counter.
+    """
+    for method in (widget.refresh, widget._check_refresh):
+        if "_layout_updates" not in method.__code__.co_names:
+            msg = f"`Widget.{method.__name__}` does not count layout requests"
+            raise AttributeError(msg)
+
+
+try:
+    from textual.layouts import stream as _stream
+    from textual.screen import Screen as _LayoutScreen
+    from textual.widget import Widget as _LayoutWidget
+
+    _original_on_layout = _LayoutScreen._on_layout
+    _original_stream_arrange = _stream.StreamLayout.arrange
+    _require_layout_request_count(_LayoutWidget)
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual stream layout patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+    # SHA-256 of `inspect.getsource` of the two functions in Textual 8.2.8.
+    # `_on_layout_recording_every_level` copies the first, and both parts rely
+    # on how the second reads `Screen._layout_widgets` and its cached
+    # placements. If Textual changes either function, compare the new source
+    # with the patch before you update a digest.
+    _ON_LAYOUT_SHA256 = (
+        "55209a37fad6f883be69ba32281e3fd7b36ba7f661c4bc619f6a7435ca2e6799"
+    )
+    _STREAM_ARRANGE_SHA256 = (
+        "1477848c41a02041e1c86e63dcce6c6459a7b15fee00ecedb9c644708a679622"
+    )
+
+    async def _on_layout_recording_every_level(  # noqa: RUF029  # stock handler is a coroutine
+        self: Screen, message: Layout
+    ) -> None:
+        """Record the child that changed for each ancestor of the requester.
+
+        Copy of `Screen._on_layout`. The only behavior change is the
+        membership test: the stock handler looks for `widget` in the keys of
+        `_layout_widgets`, and this one looks in the set of the ancestor.
+        """
+        message.stop()
+        message.prevent_default()
+
+        layout_required = False
+        widget = message.widget
+        for ancestor in message.widget.ancestors:
+            if not isinstance(ancestor, _LayoutWidget):
+                break
+            changed = self._layout_widgets.setdefault(ancestor, set())
+            if widget not in changed:
+                changed.add(widget)
+                layout_required = True
+            if not ancestor.styles.auto_dimensions:
+                break
+            widget = ancestor
+
+        if layout_required and not self._layout_required:
+            self._layout_required = True
+            self.check_idle()
+
+    def _drop_changed_placements(layout: StreamLayout, children: list[Widget]) -> None:
+        """Keep the cached placements only up to the first row that changed.
+
+        `StreamLayout.arrange` pairs each child with the cached placement at
+        the same index, and trusts `Screen._layout_widgets` to name the rows
+        that changed. That is not enough in two cases:
+
+        - A pair that does not match is measured again, but a later pair that
+            matches is reused with its old offset. That offset is wrong when
+            a row of another height took the place of a row before it.
+        - A row that has asked for layout is not in `_layout_widgets` until
+            the screen receives its `Layout` message. A refresh that another
+            row started can run first.
+
+        A widget counts its layout requests, and those of its descendants,
+        in `_layout_updates`, which Textual also uses as a cache key for the
+        box model. A row whose count differs from the count at the last
+        arrangement is a row that changed.
+        """
+        cached = layout._cached_placements
+        if cached is None:
+            return
+        counts: list[int] = getattr(layout, _DEEPAGENTS_LAYOUT_COUNTS, [])
+        unchanged = 0
+        for child, placement, count in zip(children, cached, counts, strict=False):
+            if child is not placement.widget or child._layout_updates != count:
+                break
+            unchanged += 1
+        if unchanged < len(cached):
+            layout._cached_placements = cached[:unchanged]
+
+    def _arrange_reusing_unchanged_rows(
+        self: StreamLayout,
+        parent: Widget,
+        children: list[Widget],
+        size: Size,
+        greedy: bool = True,  # Textual's signature
+    ) -> ArrangeResult:
+        """Arrange a stream layout, and reuse placements only for unchanged rows.
+
+        Returns:
+            The placements from the stock `StreamLayout.arrange`.
+        """
+        _drop_changed_placements(self, children)
+        # Read the counts first: a row that asks for layout while it is
+        # measured must count as changed the next time.
+        counts = [child._layout_updates for child in children]
+        placements = _original_stream_arrange(self, parent, children, size, greedy)
+        setattr(self, _DEEPAGENTS_LAYOUT_COUNTS, counts)
+        return placements
+
+    if _has_source(_original_on_layout, _ON_LAYOUT_SHA256) and _has_source(
+        _original_stream_arrange, _STREAM_ARRANGE_SHA256
+    ):
+        try:
+            # The wrapper first: alone it only measures more rows, while the
+            # handler alone would leave the two stale cases above.
+            _stream.StreamLayout.arrange = _arrange_reusing_unchanged_rows
+            _LayoutScreen._on_layout = _on_layout_recording_every_level
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual stream layout patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )
+    else:
+        logger.warning(
+            "Textual stream layout patch skipped (textual %s): `Screen._on_layout` "
+            "or `StreamLayout.arrange` does not match the source that the patch "
+            "was written for",
+            _textual_version,
+        )
 
 
 try:

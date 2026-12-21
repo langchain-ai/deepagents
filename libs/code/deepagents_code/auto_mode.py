@@ -33,6 +33,7 @@ from langchain.agents.middleware.human_in_the_loop import (
     ReviewConfig,
 )
 from langchain.agents.middleware.types import (
+    AgentMiddleware,
     AgentState,
     ExtendedModelResponse,
     ModelRequest,
@@ -4584,7 +4585,7 @@ class AutoModeHITLMiddleware(HumanInTheLoopMiddleware[AutoModeState, Any, Any]):
         }
 
 
-class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, Any]):
+class HeadlessMCPGuardMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Reject dynamically gated MCP calls when no approval UI exists.
 
     A call passes only when a `PreToolUse` hook explicitly allowed it. A hook
@@ -4600,7 +4601,7 @@ class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, 
         Args:
             tool_names: Mutating, contradictory, malformed, or unannotated MCP names.
         """
-        super().__init__({})
+        super().__init__()
         self._tool_names = frozenset(tool_names)
 
     def _rejection(self, request: ToolCallRequest) -> ToolMessage | None:

@@ -2994,10 +2994,10 @@ def create_cli_agent(
 
         agent_middleware.append(HeadlessMCPGuardMiddleware(headless_mcp_names))
 
-    # Resume state: declares private checkpoint channels used on resume.
-    # `ResumeStateMiddleware.after_model` writes `_context_tokens`; model metadata
-    # is written by `ConfigurableModelMiddleware` from the actual completed model
-    # request. `CostTrackingMiddleware` is the sole writer of the cumulative
+    # Resume state: `CostState` declares the private checkpoint channels used on
+    # resume. `ConfigurableModelMiddleware` writes `_context_tokens` and model
+    # metadata from the actual completed model request.
+    # `CostTrackingMiddleware` is the sole writer of the cumulative
     # thread cost, pricing every model request recorded for this thread —
     # including subagent, offload, and Auto classifier calls that never reach
     # `after_model` — so thread-keyed draining makes that
@@ -3011,11 +3011,8 @@ def create_cli_agent(
     # criteria while they are live, so the model needs no goal/rubric read tool.
     from deepagents_code.cost_tracking import CostTrackingMiddleware
     from deepagents_code.goal_tools import GoalToolsMiddleware
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
-    agent_middleware.extend(
-        [ResumeStateMiddleware(), CostTrackingMiddleware(), GoalToolsMiddleware()]
-    )
+    agent_middleware.extend([CostTrackingMiddleware(), GoalToolsMiddleware()])
 
     # Add ask_user middleware (must be early so its tool is available)
     trusted_ask_user_tool: BaseTool | None = None
@@ -3128,17 +3125,10 @@ def create_cli_agent(
         # By default each request picks: Anthropic's native search where the
         # model supports it, client-side dispatch everywhere else. The dispatch
         # option forces dispatch on every model.
-        try:
-            if searchable:
-                agent_middleware.extend(
-                    mcp_dispatch_middleware(
-                        searchable, auto=not mcp_tool_search_dispatch
-                    )
-                )
-        except ValueError:
-            logger.warning("Client-side MCP tool search is unavailable", exc_info=True)
-            if provider_tool_search:
-                agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        if searchable:
+            agent_middleware.extend(
+                mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
+            )
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
 

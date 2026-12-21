@@ -2100,27 +2100,54 @@ class TestWarningSettingsFollowEveryConfigRefresh:
 
         assert self._settings(app) == (2.0, 1.0, 5_000, False)
 
+    @pytest.mark.parametrize(
+        ("config", "setting", "named", "fallback"),
+        [
+            (
+                "[warnings]\ncold_cache_min_delta_usd = -7.25\n",
+                "_cold_cache_warning_threshold_usd",
+                "-7.25",
+                0.5,
+            ),
+            (
+                '[warnings]\ncold_cache_min_delta_usd = "abc"\n',
+                "_cold_cache_warning_threshold_usd",
+                "cold_cache_min_delta_usd",
+                0.5,
+            ),
+            (
+                '[ui]\nask_about_selection = "abc"\n',
+                "_ask_about_selection",
+                "ask_about_selection",
+                True,
+            ),
+        ],
+        ids=["out-of-range", "wrong-type", "wrong-type-bool"],
+    )
     def test_unusable_value_is_reported_once(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        config: str,
+        setting: str,
+        named: str,
+        fallback: object,
     ) -> None:
         """Reading at use must not repeat the warning on every message."""
         from deepagents_code.app import DeepAgentsApp, _warn_invalid_option
-        from deepagents_code.config_manifest import (
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
-        )
 
-        (tmp_path / "config.toml").write_text(
-            "[warnings]\ncold_cache_min_delta_usd = -7.25\n", encoding="utf-8"
-        )
+        monkeypatch.delenv(_env_vars.ASK_ABOUT_SELECTION, raising=False)
+        (tmp_path / "config.toml").write_text(config, encoding="utf-8")
         Credentials.from_environment()
         _warn_invalid_option.cache_clear()
         app = DeepAgentsApp()
 
-        with caplog.at_level(logging.WARNING, logger="deepagents_code.app"):
-            values = {app._cold_cache_warning_threshold_usd for _ in range(5)}
+        with caplog.at_level(logging.WARNING, logger="deepagents_code"):
+            values = [getattr(app, setting) for _ in range(5)]
 
-        assert values == {COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT}
-        reports = [r for r in caplog.records if "-7.25" in r.getMessage()]
+        assert values == [fallback] * 5
+        reports = [r for r in caplog.records if named in r.getMessage()]
         assert len(reports) == 1
 
 

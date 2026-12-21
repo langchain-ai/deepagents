@@ -531,10 +531,12 @@ def _read_text_file_expanding_user(path_arg: str) -> tuple[Path, str]:
 
 @functools.cache
 def _warn_invalid_option(label: str, value: str) -> None:
-    """Log an unusable option value once per value.
+    """Log an out-of-range option value once per value.
 
     The warning thresholds are resolved each time they are used, so an
-    unguarded warning would repeat on every message.
+    unguarded warning would repeat on every message. A value of the wrong type
+    is rejected earlier, by the resolver, and reported once per config
+    generation through `_emit_ranked_diagnostics`.
     """
     logger.warning("Invalid %s %s; using the default", label, value)
 
@@ -553,7 +555,7 @@ def _load_non_negative_int_option(key: str, default: int, *, label: str) -> int:
         logger.warning("Unknown config option %r; using the default", key)
         return default
     resolved = get_config_resolver().get(option)
-    _emit_ranked_diagnostics(option, resolved)
+    _emit_ranked_diagnostics(option, resolved, once_per_generation=True)
     value = resolved.value
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         _warn_invalid_option(label, repr(value))
@@ -612,7 +614,7 @@ def _load_float_option(
         logger.warning("Unknown config option %r; using the default", key)
         return default
     resolved = get_config_resolver().get(option)
-    _emit_ranked_diagnostics(option, resolved)
+    _emit_ranked_diagnostics(option, resolved, once_per_generation=True)
     value = resolved.value
     if (
         not isinstance(value, float)
@@ -19746,8 +19748,10 @@ class DeepAgentsApp(App):
         `[ui].ask_about_selection` in the current config generation. On by
         default.
         """
-        return _load_bool_display_preference(
-            "display.ask_about_selection", fallback=True
+        from deepagents_code.config_manifest import load_bool_display_preference
+
+        return load_bool_display_preference(
+            "display.ask_about_selection", fallback=True, once_per_generation=True
         )
 
     @staticmethod

@@ -237,6 +237,17 @@ def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend:
             m.bind_backend(backend)
 
 
+def _inherit_permissions(default: AgentMiddleware[Any, Any, Any], replacement: AgentMiddleware[Any, Any, Any]) -> AgentMiddleware[Any, Any, Any]:
+    """Give `replacement` the agent's permission rules from the `default` it replaces, if it has none."""
+    for cls in (FilesystemMiddleware, SkillsMiddleware):
+        if isinstance(default, cls) and default._permissions and isinstance(replacement, cls):
+            if replacement._permissions and replacement._permissions != default._permissions:
+                msg = f"{cls.__name__} permissions conflict with the agent permissions; use the same rules or omit middleware permissions."
+                raise ValueError(msg)
+            return replacement._with_permissions(default._permissions)
+    return replacement
+
+
 def _apply_custom_middleware(
     base: list[AgentMiddleware[Any, Any, Any]],
     custom: Sequence[AgentMiddleware[Any, Any, Any]],
@@ -264,13 +275,7 @@ def _apply_custom_middleware(
     result = list(base)
     for i, m in enumerate(result):
         if m.name in replacements:
-            replacement = replacements[m.name]
-            if isinstance(m, FilesystemMiddleware) and m._permissions and isinstance(replacement, FilesystemMiddleware):
-                if replacement._permissions and replacement._permissions != m._permissions:
-                    msg = "FilesystemMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions."
-                    raise ValueError(msg)
-                replacement = replacement._with_permissions(m._permissions)
-            result[i] = replacement
+            result[i] = _inherit_permissions(m, replacements[m.name])
     if to_append and core_names is not None:
         # Land new middleware after the last core entry, ahead of the tail.
         pos = max((i for i, m in enumerate(result) if m.name in core_names), default=len(result) - 1) + 1
@@ -406,8 +411,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             for the full case-by-case breakdown.
         middleware: Additional middleware to apply after the base stack
             but before the tail middleware. Replacement `FilesystemMiddleware`
-            inherits agent permissions when unconfigured; conflicting non-empty
-            rules raise `ValueError`. The full ordering is:
+            and `SkillsMiddleware` inherit agent permissions when unconfigured;
+            conflicting non-empty rules raise `ValueError`. The full ordering is:
 
             Base stack:
 
@@ -835,7 +840,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             # Harness-profile middleware for this subagent's model
             subagent_middleware.extend(_subagent_profile.materialize_extra_middleware())
             if subagent_skills is not None:
-                subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills))
+                subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills, permissions=subagent_permissions))
 
             append_prompt_caching_middleware(subagent_middleware)
             if is_forked and memory is not None:
@@ -934,7 +939,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # Add harness-profile middleware, if any
         gp_middleware.extend(_profile.materialize_extra_middleware())
         if skills is not None:
-            gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+            gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills, permissions=permissions))
 
         append_prompt_caching_middleware(gp_middleware)
         gp_middleware.append(ModelRefusalMiddleware())
@@ -1033,7 +1038,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # conversation and the model actually called (after user fallback or
         # routing middleware). Kept out of `_main_core_names` so novel user
         # middleware still lands ahead of it.
-        deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+        deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills, permissions=permissions))
     append_prompt_caching_middleware(deepagent_middleware)
     if memory is not None:
         # MemoryMiddleware applies the cache_control breakpoint only when the

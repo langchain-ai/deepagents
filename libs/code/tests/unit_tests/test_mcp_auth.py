@@ -4425,12 +4425,9 @@ class TestLogin:
             assert info.client_secret is None
             assert info.token_endpoint_auth_method == "none"
             assert info.redirect_uris is not None
-            redirects.append(
-                (
-                    str(info.redirect_uris[0]),
-                    str(provider.context.client_metadata.redirect_uris[0]),
-                )
-            )
+            metadata_redirects = provider.context.client_metadata.redirect_uris
+            assert metadata_redirects is not None
+            redirects.append((str(info.redirect_uris[0]), str(metadata_redirects[0])))
             await provider.context.storage.set_tokens(_make_tokens())
 
         config = {

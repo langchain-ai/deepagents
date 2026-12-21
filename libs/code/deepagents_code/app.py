@@ -5067,36 +5067,7 @@ class DeepAgentsApp(App):
         self._session_cost_breakdown: Mapping[str, Any] | None = None
         """Authoritative thread-wide structured detail when checkpoints provide it."""
 
-        from deepagents_code.config_manifest import (
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
-            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
-            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
-        )
-
-        self._model_switch_warning_threshold = _load_non_negative_int_option(
-            "warnings.model_switch_token_threshold",
-            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
-            label="model-switch token threshold",
-        )
-        """Context size above which interactive model switches require confirmation."""
-
-        self._session_cost_warning_threshold_usd = _load_float_option(
-            "warnings.session_cost_threshold_usd",
-            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
-            label="session cost warning threshold",
-        )
-        """Configured soft limit for the active thread's estimated cost."""
-
-        # Negative is rejected here but accepted above: the manifest documents
-        # a negative session-cost threshold as "disabled", while a negative
-        # cold-cache delta has no meaning -- every delta would clear it.
-        self._cold_cache_warning_threshold_usd = _load_float_option(
-            "warnings.cold_cache_min_delta_usd",
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
-            label="cold-cache warning threshold",
-            minimum=0.0,
-        )
-        """Minimum estimated cold-versus-warm cost delta that opens the modal."""
+        self._load_warning_thresholds()
 
         self._idle_compaction_seen: dict[str, datetime] = {}
         self._cache_expiring_seen: dict[str, datetime] = {}
@@ -19713,6 +19684,44 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             await self._run_reload_unlocked()
 
+    def _load_warning_thresholds(self) -> None:
+        """Read the `[warnings]` thresholds from the current config generation.
+
+        The app keeps its own copy of each value, so it has to read them again
+        whenever the generation advances. Called at startup and after `/reload`
+        and `/restart` refresh the settings.
+        """
+        from deepagents_code.config_manifest import (
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
+            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        self._model_switch_warning_threshold = _load_non_negative_int_option(
+            "warnings.model_switch_token_threshold",
+            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
+            label="model-switch token threshold",
+        )
+        """Context size above which interactive model switches require confirmation."""
+
+        self._session_cost_warning_threshold_usd = _load_float_option(
+            "warnings.session_cost_threshold_usd",
+            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
+            label="session cost warning threshold",
+        )
+        """Configured soft limit for the active thread's estimated cost."""
+
+        # Negative is rejected here but accepted above: the manifest documents
+        # a negative session-cost threshold as "disabled", while a negative
+        # cold-cache delta has no meaning -- every delta would clear it.
+        self._cold_cache_warning_threshold_usd = _load_float_option(
+            "warnings.cold_cache_min_delta_usd",
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+            label="cold-cache warning threshold",
+            minimum=0.0,
+        )
+        """Minimum estimated cold-versus-warm cost delta that opens the modal."""
+
     @staticmethod
     async def _reload_settings_from_environment(
         *, start_path: Path | None = None
@@ -19783,6 +19792,7 @@ class DeepAgentsApp(App):
 
                 clear_caches()
                 self._sync_status_model()
+                self._load_warning_thresholds()
                 self._ask_about_selection = _load_bool_display_preference(
                     "display.ask_about_selection", fallback=True
                 )
@@ -31756,6 +31766,7 @@ class DeepAgentsApp(App):
                 # stop before a respawn could report "Restart complete."
                 return False
             clear_caches()
+            self._load_warning_thresholds()
         except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
             logger.exception("Failed to reload configuration during restart")
             await self._mount_message(

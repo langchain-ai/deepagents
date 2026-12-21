@@ -23114,9 +23114,6 @@ class TestHostedAgent:
             await asyncio.Event().wait()
 
         monkeypatch.setattr(agent, lookup, never_answers)
-        monkeypatch.setattr(
-            agent, "thread_arguments", lambda thread: ("robin", thread or "new")
-        )
         async with app.run_test() as pilot:
             await pilot.pause()
             worker = MagicMock()
@@ -23934,9 +23931,27 @@ class _HostedWithThreads(_Hosted):
         super().__init__()
         self.listed = listed
         """The threads the service lists, or the error it answers with."""
+        self.opened: list[str] = []
+        """The threads the app said it was about to show."""
+        self.shown: list[str] = []
+        """The thread the app said it shows, each time it said so."""
+        self.unreadable = False
+        """Whether the service fails to give a thread's history."""
 
-    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:
-        return ("elsewhere", "--thread", thread) if thread else ("elsewhere",)
+    def open_thread(self, thread: str) -> str:
+        self.opened.append(thread)
+        return thread
+
+    def thread_shown(self, thread_id: str) -> None:
+        self.shown.append(thread_id)
+
+    async def aget_state(self, config: dict[str, Any]) -> SimpleNamespace:
+        thread = config["configurable"]["thread_id"]
+        if self.unreadable:
+            msg = "could not be read (HTTP 500)."
+            raise HostedError(msg)
+        said = {"type": "ai", "content": f"Said in {thread}", "id": f"{thread}-a"}
+        return SimpleNamespace(values={"messages": [said]})
 
     async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
         del thread_id
@@ -24247,52 +24262,115 @@ class TestMoveBetweenThisMachineAndRobin:
         left.assert_not_called()
 
 
+def _said_in(app: DeepAgentsApp) -> list[str]:
+    """What the transcript holds of what an agent said, oldest first."""
+    return [
+        message.content
+        for message in app._message_store.get_all_messages()
+        if message.type == MessageType.ASSISTANT
+    ]
+
+
 class TestMoveBetweenThreadsOfAHostingService:
-    """`/threads` and `/clear` end a hosted session and start the next in its place."""
+    """`/threads` and `/clear` change a hosted session's thread in place."""
+
+    @staticmethod
+    def _app(agent: _HostedWithThreads) -> DeepAgentsApp:
+        return DeepAgentsApp(agent=cast("Any", agent), thread_id="s1")
 
     @staticmethod
     async def _choose(
         app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch, choice: str | None
-    ) -> tuple[list[object], MagicMock, AsyncMock]:
+    ) -> list[object]:
         """Run `/threads` to its end, answering the list with `choice`."""
         asked: list[object] = []
-        left = MagicMock()
-        said = AsyncMock()
 
         async def ask(screen: object) -> str | None:  # noqa: RUF029 - replaces an async method
             asked.append(screen)
             return choice
 
         monkeypatch.setattr(app, "_push_screen_wait", ask)
-        monkeypatch.setattr(app, "_mount_message", said)
-        monkeypatch.setattr(app, "notify", MagicMock())
-        monkeypatch.setattr(app, "exit", left)
         await app._pick_hosted_thread("/threads", cast("Any", app._agent))
-        return asked, left, said
+        return asked
 
-    async def test_the_thread_chosen_from_the_services_list_is_opened(
+    async def test_the_thread_chosen_from_the_services_list_is_opened_in_place(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
 
-        app = _hosted_app(_HostedWithThreads())
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._thread_name = "The thread being left"
 
-        asked, left, _said = await self._choose(app, monkeypatch, "s2")
+            asked = await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
 
-        assert [type(screen) for screen in asked] == [HostedThreadsScreen]
-        assert app._relaunch == ("elsewhere", "--thread", "s2")
-        left.assert_called_once_with()
+            assert [type(screen) for screen in asked] == [HostedThreadsScreen]
+            assert app._lc_thread_id == "s2"
+            assert _said_in(app) == ["Said in s2"]
+            assert (agent.opened, agent.shown) == (["s2"], ["s2"])
+            # The service names its threads, and has not named this one yet
+            # when the last one's name comes down.
+            assert app._thread_name != "The thread being left"
+            # The same app goes on: nothing ended to start again elsewhere.
+            assert app._relaunch is None
+            assert not app._exiting
 
     @pytest.mark.parametrize("choice", [None, "s1"])
     async def test_closing_the_list_or_choosing_the_open_thread_stays_put(
         self, monkeypatch: pytest.MonkeyPatch, choice: str | None
     ) -> None:
-        app = _hosted_app(_HostedWithThreads())
+        agent = _HostedWithThreads()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "notify", MagicMock())
 
-        _asked, left, _said = await self._choose(app, monkeypatch, choice)
+        await self._choose(app, monkeypatch, choice)
 
-        assert app._relaunch is None
-        left.assert_not_called()
+        assert (agent.opened, agent.shown) == ([], [])
+
+    async def test_a_thread_that_cannot_be_opened_leaves_the_open_one_shown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            agent.unreadable = True
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+
+            assert app._lc_thread_id == "s1"
+            # The agent is told the app still shows the thread it showed.
+            assert (agent.opened, agent.shown) == (["s2"], ["s1"])
+            failed = app._thread_switch_error_widget
+            assert failed is not None
+            assert "Failed to switch to thread s2" in str(failed._content)
+
+    async def test_leaving_a_thread_the_service_is_working_in_does_not_stop_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the watching ends. Esc is what asks a service to stop."""
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            worker.wait = AsyncMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+            app._agent_running = False
+
+            worker.cancel.assert_called_once_with()
+            worker.wait.assert_awaited_once_with()
+            assert agent.asked_to_stop == 0
+            assert app._lc_thread_id == "s2"
+            assert _said_in(app) == ["Said in s2"]
 
     @pytest.mark.parametrize(
         ("error", "said"),
@@ -24307,13 +24385,16 @@ class TestMoveBetweenThreadsOfAHostingService:
     async def test_a_list_the_service_cannot_give_is_explained(
         self, monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
     ) -> None:
-        app = _hosted_app(_HostedWithThreads(listed=error))
+        agent = _HostedWithThreads(listed=error)
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
 
-        asked, left, mounted = await self._choose(app, monkeypatch, "s2")
+        asked = await self._choose(app, monkeypatch, "s2")
 
         assert asked == []
         assert str(mounted.await_args_list[-1].args[0]._content).startswith(said)
-        left.assert_not_called()
+        assert agent.opened == []
 
     async def test_threads_lists_the_services_threads_not_this_machines(
         self, monkeypatch: pytest.MonkeyPatch
@@ -24339,17 +24420,24 @@ class TestMoveBetweenThreadsOfAHostingService:
 
         assert said.startswith("In a Elsewhere thread, /threads takes no arguments.")
 
-    async def test_clear_starts_a_new_thread_in_the_service(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        app = _hosted_app(_HostedWithThreads())
-        left = MagicMock()
-        monkeypatch.setattr(app, "exit", left)
+    async def test_clear_starts_a_new_thread_in_place(self) -> None:
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert _said_in(app) == ["Said in s1"]
 
-        await app._handle_command("/clear")
+            await app._handle_command("/clear")
+            await pilot.pause()
 
-        assert app._relaunch == ("elsewhere",)
-        left.assert_called_once_with()
+            fresh = app._lc_thread_id
+            assert fresh not in {None, "s1"}
+            assert _said_in(app) == []
+            # The service creates the thread with its first message, so the
+            # agent is only told which thread the app shows.
+            assert (agent.opened, agent.shown) == ([], [fresh])
+            assert app._relaunch is None
+            assert not app._exiting
 
     @pytest.mark.parametrize("answers", [True, False])
     async def test_clear_asks_where_the_open_thread_works_when_nobody_has_said(
@@ -24357,52 +24445,34 @@ class TestMoveBetweenThreadsOfAHostingService:
     ) -> None:
         """A new thread starts where the open one works, which the agent is told."""
         agent = _HostedWithThreads()
-        app = _hosted_app(agent)
-        known_when_leaving: list[bool] = []
+        app = self._app(agent)
+        asked: list[str] = []
+        known_when_told: list[bool] = []
 
         async def describe(thread_id: str) -> HostedThread | None:
-            del thread_id
+            asked.append(thread_id)
             if not answers:
                 await asyncio.Event().wait()
             return HostedThread(repository="org/repo")
 
-        def arguments(thread: str | None) -> tuple[str, ...]:
-            del thread
-            known_when_leaving.append(app._hosted_thread is not None)
-            return ("elsewhere",)
+        def shown(thread_id: str) -> None:
+            del thread_id
+            known_when_told.append(app._hosted_thread is not None)
 
         monkeypatch.setattr("deepagents_code.app._HOSTED_THREAD_ASK_WAIT_SECONDS", 0.05)
         monkeypatch.setattr(agent, "describe", describe)
-        monkeypatch.setattr(agent, "thread_arguments", arguments)
-        monkeypatch.setattr(app, "_status_bar", MagicMock())
-        monkeypatch.setattr(app, "exit", MagicMock())
-        app._lc_thread_id = "t1"
+        monkeypatch.setattr(agent, "thread_shown", shown)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._hosted_thread = None
+            asked.clear()
 
-        await app._handle_command("/clear")
+            await app._handle_command("/clear")
 
-        # A service that does not answer in time does not keep the person.
-        assert known_when_leaving == [answers]
-        assert app._relaunch == ("elsewhere",)
-
-        # Once the service has said, it is not asked again to leave.
-        asked_again = AsyncMock()
-        monkeypatch.setattr(agent, "describe", asked_again)
-        app._hosted_thread = HostedThread(repository="org/repo")
-        await app._handle_command("/clear")
-        asked_again.assert_not_awaited()
-
-    async def test_a_service_that_cannot_reopen_its_threads_says_so(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        app = _hosted_app(_Hosted())
-        left = MagicMock()
-        monkeypatch.setattr(app, "exit", left)
-
-        said = await _open(app, "/clear", monkeypatch)
-
-        assert said == "This session cannot open another Elsewhere thread."
-        assert app._relaunch is None
-        left.assert_not_called()
+            # A service that does not answer in time does not keep the person.
+            assert asked[0] == "s1"
+            assert known_when_told == [answers]
+            assert app._lc_thread_id != "s1"
 
 
 class TestChooseTheModelOfAHostedThread:

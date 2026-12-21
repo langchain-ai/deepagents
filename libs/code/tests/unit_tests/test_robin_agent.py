@@ -22,10 +22,11 @@ from deepagents_code.client.robin_agent import RobinAgent
 from deepagents_code.event_bus import ExternalEvent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 _API = "https://robin.example.com/dashboard/api"
 _THREAD = str(UUID(int=1))
+_OTHER = str(UUID(int=2))
 _RUNS = f"threads/{_THREAD}/runs"
 _PAGES = "https://smith.example.com/o/workspace/robin"
 
@@ -231,9 +232,35 @@ class _Robin:
                 pytest.fail(f"Unexpected request: {request.method} {path}")
 
 
+class _TwoThreads:
+    """A Robin deployment with two threads, each recording what is done to it."""
+
+    def __init__(self) -> None:
+        self.first = _Robin()
+        self.other = _Robin()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if _OTHER not in path:
+            return self.first(request)
+        # A `_Robin` knows its one thread by the first one's ID.
+        there = request.url.copy_with(path=path.replace(_OTHER, _THREAD))
+        return self.other(
+            httpx.Request(
+                request.method,
+                there,
+                headers=request.headers,
+                content=request.content,
+            )
+        )
+
+
 @contextlib.asynccontextmanager
 async def _agent(
-    robin: _Robin, *, thread: str | None = _THREAD, repo: str | None = None
+    robin: Callable[[httpx.Request], httpx.Response],
+    *,
+    thread: str | None = _THREAD,
+    repo: str | None = None,
 ) -> AsyncIterator[RobinAgent]:
     async with httpx.AsyncClient(
         base_url=_API, transport=httpx.MockTransport(robin)
@@ -259,11 +286,11 @@ async def _turn(
 
 
 async def _replayed(
-    agent: RobinAgent, prompt: ExternalEvent
+    agent: RobinAgent, prompt: ExternalEvent, thread: str = _THREAD
 ) -> list[tuple[tuple[str, ...], str, object]]:
     """Run the turn the app starts for a prompt the agent handed it."""
     agent.next_turn_shows(prompt.correlation_id)
-    return await _turn(agent, prompt.payload)
+    return await _turn(agent, prompt.payload, thread)
 
 
 async def _started(agent: RobinAgent) -> AsyncGenerator[object]:
@@ -1070,39 +1097,103 @@ async def test_a_list_robin_cannot_give_says_why(
     assert str(refused.value) == said
 
 
-async def test_another_thread_opens_the_way_the_session_was_told() -> None:
-    def another(thread: str | None, working_in: str | None) -> tuple[str, ...]:
-        opened = ("--thread", thread) if thread else ("--repo", working_in or "none")
-        return ("robin", "https://robin.example.com", *opened)
+async def _moved(agent: RobinAgent, thread: str) -> Any:  # noqa: ANN401 - a `StateSnapshot`
+    """Show another thread the way the app does, and say what it loaded."""
+    local = agent.open_thread(thread)
+    state = await agent.aget_state(_config(local))
+    agent.thread_shown(local)
+    return state
 
-    async with httpx.AsyncClient(
-        base_url=_API, transport=httpx.MockTransport(_Robin())
-    ) as http:
-        told = RobinAgent(RobinClient(http), thread=_THREAD, thread_arguments=another)
-        untold = RobinAgent(RobinClient(http))
 
-        assert told.thread_arguments("t2") == (
-            "robin",
-            "https://robin.example.com",
-            "--thread",
-            "t2",
-        )
-        assert told.thread_arguments(None) == (
-            "robin",
-            "https://robin.example.com",
-            "--repo",
-            "none",
-        )
-        # Once Robin has said where the open thread works, a new thread is
-        # asked for there: a session opened on a thread was told no repository.
-        await told.describe(_THREAD)
-        assert told.thread_arguments(None) == (
-            "robin",
-            "https://robin.example.com",
-            "--repo",
-            "org/repo",
-        )
-        assert untold.thread_arguments("t2") is None
+async def test_another_thread_is_shown_and_followed_in_place() -> None:
+    robin = _TwoThreads()
+    robin.other.saved = [{"type": "ai", "content": "Earlier, there.", "id": "b1"}]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        state = await _moved(agent, _OTHER)
+        # What starts in the thread left is no longer this terminal's to show.
+        robin.first.starting = [
+            robin.first.elsewhere("left", "Asked where we were", status="running")
+        ]
+        robin.other.starting = [
+            robin.other.elsewhere("web", "Asked on the web", status="running")
+        ]
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        shown = await _replayed(agent, prompt, _OTHER)
+        typed = await _turn(agent, "And this", _OTHER)
+
+    assert [said["content"] for said in state.values["messages"]] == ["Earlier, there."]
+    assert prompt.payload == "Asked on the web"
+    assert prompts.empty()
+    assert robin.other.joined == [("web", "-1")]
+    assert ((), "messages", "On it.") in shown
+    assert ((), "messages", "On it.") in typed
+    assert len(robin.other.started) == 1
+    assert robin.first.started == []
+
+
+async def test_a_thread_that_could_not_be_opened_leaves_the_open_one_followed() -> None:
+    robin = _TwoThreads()
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        local = agent.open_thread(_OTHER)
+        await agent.aget_state(_config(local))
+        # The app could not show it, and says it still shows the first.
+        agent.thread_shown(_THREAD)
+        robin.first.starting = [
+            robin.first.elsewhere("web", "Asked on the web", status="running")
+        ]
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert prompt.payload == "Asked on the web"
+    assert robin.other.watched == 0
+
+
+async def test_what_robin_is_doing_in_the_thread_left_is_found_on_coming_back() -> None:
+    """Leaving stops nothing, and a run typed here is then one to watch again."""
+    robin = _TwoThreads()
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        await _turn(agent, "Fix the test")
+        await _moved(agent, _OTHER)
+        await _moved(agent, _THREAD)
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        sent_from = agent.next_turn_shows(prompt.correlation_id)
+
+    assert prompt.payload == "Fix the test"
+    assert prompt.correlation_id == "typed-1"
+    # It was typed in this terminal, which needs no saying.
+    assert sent_from is None
+    assert robin.first.cancelled == []
+
+
+async def test_a_turn_for_a_run_of_the_thread_left_sends_nothing() -> None:
+    """The app can start a turn for a prompt it was handed just before it moved."""
+    robin = _TwoThreads()
+    robin.first.starting = [
+        robin.first.elsewhere("web", "Asked on the web", status="running")
+    ]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        await _moved(agent, _OTHER)
+        shown = await _replayed(agent, prompt, _OTHER)
+
+    assert shown == []
+    assert robin.first.started == []
+    assert robin.other.started == []
+
+
+async def test_a_new_thread_starts_where_the_one_left_works() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        # Robin has said where the open thread works: a session opened on a
+        # thread was told no repository of its own.
+        await agent.describe(_THREAD)
+        agent.thread_shown("new")
+        described = await agent.describe("new")
+        await _turn(agent, "Fix the test", "new")
+
+    assert described is not None
+    assert (described.repository, described.started) == ("org/repo", False)
+    assert [made["repo"] for made in robin.created] == ["org/repo"]
+    assert agent.robin_thread("new") == _THREAD
 
 
 async def test_a_thread_is_described_as_robin_lists_it() -> None:

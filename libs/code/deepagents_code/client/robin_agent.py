@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
@@ -194,6 +194,26 @@ class _Elsewhere:
     """Where a person sent `asked` from, when Robin says and they sent any."""
 
 
+@dataclass
+class _Runs:
+    """What this session has made of the runs of the thread it shows."""
+
+    accounted: set[str] = field(default_factory=set)
+    """Runs already sorted: started here, left to history, or kept to replay."""
+
+    listed: bool = False
+    """Whether the thread's runs were read once. What turns up after is new."""
+
+    elsewhere: deque[_Elsewhere] = field(default_factory=deque)
+    """Runs started elsewhere that the app has yet to replay."""
+
+    unannounced: deque[_Elsewhere] = field(default_factory=deque)
+    """The ones among them the app has not been handed a prompt for."""
+
+    in_history: dict[str, frozenset[str]] = field(default_factory=dict)
+    """What the app loaded as history of each run found going, by run."""
+
+
 @dataclass(frozen=True)
 class _Unanswered:
     """A message sent to Robin whose turn ended before Robin answered."""
@@ -230,9 +250,6 @@ class RobinAgent(HostedAgent):
         thread: str | None = None,
         repo: str | None = None,
         leave_arguments: tuple[str, ...] = (),
-        thread_arguments: (
-            Callable[[str | None, str | None], tuple[str, ...]] | None
-        ) = None,
     ) -> None:
         """Pair dcode's app with a Robin deployment.
 
@@ -242,15 +259,10 @@ class RobinAgent(HostedAgent):
             repo: GitHub repository, in `owner/repo` form, for new threads.
             leave_arguments: dcode arguments that reopen the session the person
                 came from, when they came from one on this machine.
-            thread_arguments: Builds the dcode arguments that open another
-                thread of this deployment, or a new one for `None`, given
-                the repository the open thread works in. Without it, threads
-                cannot be changed from inside the app.
         """
         self._client = client
         self._repo = repo
         self._leave_arguments = leave_arguments
-        self._thread_arguments = thread_arguments
         self._working_in: str | None = None
         """Repository Robin last said the open thread works in."""
         self._threads: dict[str, str] = {thread: thread} if thread else {}
@@ -258,13 +270,16 @@ class RobinAgent(HostedAgent):
         self._opened = asyncio.Event()
         if thread:
             self._opened.set()
+        self._moved = asyncio.Event()
+        """Set when the app shows another thread, for the following to move on."""
         self._session = uuid4().hex
-        self._accounted: set[str] = set()
-        self._caught_up = False
+        """Marks the runs started here since the thread now shown was opened."""
+        self._visits: set[str] = set()
+        """The marks of this session's earlier visits to a thread."""
+        self._runs = _Runs()
+        self._opening: tuple[str, _Runs] | None = None
+        """A thread the app is about to show, and what was made of its runs."""
         self._accounting = asyncio.Lock()
-        self._elsewhere: deque[_Elsewhere] = deque()
-        self._unannounced: deque[_Elsewhere] = deque()
-        self._in_history: dict[str, frozenset[str]] = {}
         self._chosen: tuple[str, str] | None = None
         self._follows = False
         self._answered_at: float | None = None
@@ -349,19 +364,69 @@ class RobinAgent(HostedAgent):
         self._detached = True
 
     @override
-    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:
-        """Build the dcode arguments that open another thread of this deployment.
+    def open_thread(self, thread: str) -> str:
+        """Get ready for the app to show another thread of this deployment.
+
+        The app resumes a Robin thread under Robin's own ID. Nothing changes
+        for the thread now shown until the app says it has moved
+        (`thread_shown`), so a thread that cannot be opened leaves this one as
+        it was.
 
         Args:
-            thread: A Robin thread ID. `None` asks for a new thread.
+            thread: A Robin thread ID.
 
         Returns:
-            Arguments for a new dcode process, or `None` when this agent was
-                not told how its deployment is opened.
+            The ID the app resumes the thread under.
         """
-        if self._thread_arguments is None:
-            return None
-        return self._thread_arguments(thread, self._working_in)
+        self._threads[thread] = thread
+        self._opening = (thread, _Runs())
+        return thread
+
+    @override
+    def thread_shown(self, thread_id: str) -> None:
+        """Follow the thread the app shows now, and let go of the one it left.
+
+        What Robin is doing in the thread left carries on there. Coming back
+        to it finds that work like any other started outside this session.
+
+        Args:
+            thread_id: The thread now shown, as the app knows it. One with no
+                Robin thread behind it yet is new.
+        """
+        thread = self._threads.get(thread_id)
+        opening, self._opening = self._opening, None
+        if thread is not None and thread == self._followed:
+            return
+        if thread is None and self._working_in is not None:
+            # A new thread starts where the one being left works.
+            self._repo = self._working_in
+        ready = opening is not None and opening[0] == thread
+        self._runs = opening[1] if opening is not None and ready else _Runs()
+        self._visits.add(self._session)
+        self._session = uuid4().hex
+        self._chosen = None
+        self._working_in = None
+        self._replays = None
+        self._followed = thread
+        if thread is None:
+            self._opened.clear()
+        else:
+            self._opened.set()
+        self._moved.set()
+
+    def _runs_of(self, thread: str) -> _Runs:
+        """Find what was made of a thread's runs.
+
+        Args:
+            thread: A Robin thread: the one shown, or one about to be.
+
+        Returns:
+            The runs of the thread about to be shown, kept apart until the app
+                shows it, or of the one shown now.
+        """
+        if self._opening is not None and self._opening[0] == thread:
+            return self._opening[1]
+        return self._runs
 
     @override
     async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
@@ -483,9 +548,10 @@ class RobinAgent(HostedAgent):
                 model. `None` when Robin could not be reached.
         """
         thread = self.robin_thread(thread_id)
+        shown = thread == self._followed
         # A model chosen here is what the next message runs with, whatever
         # Robin still lists for the thread.
-        model, effort = self._chosen or ("", "")
+        model, effort = (self._chosen if shown else None) or ("", "")
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
             # the thread will work, and should see that before sending. With
@@ -505,7 +571,8 @@ class RobinAgent(HostedAgent):
             else {}
         )
         number = pull_request.get("number")
-        self._working_in = _named(summary, "repoFullName") or None
+        if shown:
+            self._working_in = _named(summary, "repoFullName") or None
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
@@ -594,7 +661,14 @@ class RobinAgent(HostedAgent):
         self._in_turn = True
         if (stale := self._let_go()) is not None:
             stale.reading.cancel()
+        replays = self._replays
         elsewhere = self._claim(input)
+        if replays is not None and replays not in self._runs.accounted:
+            # The app's turn is for a run of a thread it has since left. There
+            # is nothing of it to show here, and nobody typed its words here,
+            # so nothing is sent either.
+            self._in_turn = False
+            return
         in_history: frozenset[str] = frozenset()
         chosen = None
         # Until Robin answers, nobody can tell whether a message typed here
@@ -608,7 +682,7 @@ class RobinAgent(HostedAgent):
                     await self._send(local, input, subgraphs=subgraphs, chosen=chosen),
                 )
             else:
-                in_history = self._in_history.pop(elsewhere.run, in_history)
+                in_history = self._runs.in_history.pop(elsewhere.run, in_history)
                 events = self._client.sdk.runs.join_stream(
                     elsewhere.thread,
                     elsewhere.run,
@@ -811,7 +885,7 @@ class RobinAgent(HostedAgent):
         if mode == "metadata" and isinstance(data, dict):
             # A run this session started is never one to follow.
             if isinstance(run := data.get("run_id"), str):
-                self._accounted.add(run)
+                self._runs.accounted.add(run)
         elif mode == "error":
             raise RobinError(_failure(data))
         elif mode == "messages" and isinstance(data, list | tuple) and data:
@@ -840,7 +914,7 @@ class RobinAgent(HostedAgent):
                 Robin says where.
         """
         self._replays = event
-        for elsewhere in self._elsewhere:
+        for elsewhere in self._runs.elsewhere:
             if elsewhere.run == event:
                 return elsewhere.sent_from or None
         return None
@@ -863,13 +937,14 @@ class RobinAgent(HostedAgent):
         if run is None:
             return None
         typed = _typed(input)
-        for elsewhere in self._elsewhere:
+        waiting = self._runs.elsewhere
+        for elsewhere in waiting:
             if elsewhere.run == run and elsewhere.asked == typed:
-                self._elsewhere.remove(elsewhere)
+                waiting.remove(elsewhere)
                 return elsewhere
         return None
 
-    async def _account(self, thread: str) -> None:
+    async def _account(self, thread: str, runs: _Runs) -> None:
         """Sort the thread's latest runs into ones to replay and ones already seen.
 
         The first time, what has finished is history the app loads from the
@@ -878,15 +953,17 @@ class RobinAgent(HostedAgent):
 
         Args:
             thread: The Robin thread.
+            runs: What was made of the thread's runs so far.
         """
         async with self._accounting:
-            runs = await self._client.sdk.runs.list(thread, limit=_RECENT)
-            history = not self._caught_up
-            self._caught_up = True
-            for run in reversed(runs):
+            latest = await self._client.sdk.runs.list(thread, limit=_RECENT)
+            history = not runs.listed
+            runs.listed = True
+            for run in reversed(latest):
                 finished = run.get("status") not in _ACTIVE
                 self._note(
                     thread,
+                    runs,
                     run,
                     replay=not (history and finished),
                     under_way=history,
@@ -895,6 +972,7 @@ class RobinAgent(HostedAgent):
     def _note(
         self,
         thread: str,
+        runs: _Runs,
         run: Mapping[str, Any],
         *,
         replay: bool,
@@ -904,19 +982,18 @@ class RobinAgent(HostedAgent):
 
         Args:
             thread: The Robin thread the run is in.
+            runs: What was made of the thread's runs so far.
             run: A run as Robin describes it.
             replay: Whether the run is one to show as a live turn.
             under_way: Whether the run was found going as the thread was opened.
         """
         run_id = run.get("run_id")
-        if not isinstance(run_id, str) or run_id in self._accounted:
+        if not isinstance(run_id, str) or run_id in runs.accounted:
             return
-        self._accounted.add(run_id)
+        runs.accounted.add(run_id)
         metadata = run.get("metadata")
-        typed_here = isinstance(metadata, dict) and (
-            metadata.get(_STARTED_BY) == self._session
-        )
-        if typed_here or not replay:
+        mark = metadata.get(_STARTED_BY) if isinstance(metadata, dict) else None
+        if mark == self._session or not replay:
             return
         origin = metadata.get("origin") if isinstance(metadata, dict) else None
         origin = origin if isinstance(origin, str) else ""
@@ -926,42 +1003,71 @@ class RobinAgent(HostedAgent):
         if said:
             # Another dcode session reaches Robin the way its web app does, so
             # the session's own mark on the run is what tells the two apart.
-            another_terminal = isinstance(metadata, dict) and isinstance(
-                metadata.get(_STARTED_BY), str
-            )
-            sent_from = (
-                _SENT_FROM_A_TERMINAL
-                if another_terminal
-                else _SENT_FROM.get(origin, "")
-            )
+            # A mark of this session's is on what was typed here before it
+            # left the thread and came back, which needs no saying.
+            if isinstance(mark, str):
+                sent_from = "" if mark in self._visits else _SENT_FROM_A_TERMINAL
+            else:
+                sent_from = _SENT_FROM.get(origin, "")
         elsewhere = _Elsewhere(
             thread, run_id, asked, under_way=under_way, sent_from=sent_from
         )
-        self._elsewhere.append(elsewhere)
-        self._unannounced.append(elsewhere)
+        runs.elsewhere.append(elsewhere)
+        runs.unannounced.append(elsewhere)
 
     async def _follow(
         self, announce: Callable[[ExternalEvent], Awaitable[None]]
     ) -> None:
         """Hand the app each run another client starts, for as long as it is open.
 
+        The thread followed is the one the app shows. When the app shows
+        another, the following moves there with it.
+
+        Args:
+            announce: Receives a prompt for each run started elsewhere.
+        """
+        while True:
+            await self._opened.wait()
+            self._moved.clear()
+            thread = self._followed
+            if thread is None:
+                return
+            following = asyncio.create_task(
+                self._follow_thread(thread, self._runs, announce)
+            )
+            moved = asyncio.create_task(self._moved.wait())
+            try:
+                await asyncio.wait(
+                    {following, moved}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                following.cancel()
+                moved.cancel()
+                await asyncio.gather(following, moved, return_exceptions=True)
+
+    async def _follow_thread(
+        self,
+        thread: str,
+        runs: _Runs,
+        announce: Callable[[ExternalEvent], Awaitable[None]],
+    ) -> None:
+        """Hand the app each run another client starts in one thread.
+
         Robin's stream of a thread's runs says when one starts. The list of
         latest runs is read again on every connection, so a run that started
         while the stream was down is still found.
 
         Args:
+            thread: The Robin thread.
+            runs: What was made of the thread's runs so far.
             announce: Receives a prompt for each run started elsewhere.
         """
-        await self._opened.wait()
-        thread = self._followed
-        if thread is None:
-            return
         wait = _RETRY_FIRST
         while True:
             self._answered_at = None
             quiet = False
             try:
-                await self._watch(thread, announce)
+                await self._watch(thread, runs, announce)
             except httpx.ReadTimeout:
                 # Nothing ran for a while; the stream is simply opened again.
                 quiet = True
@@ -985,53 +1091,43 @@ class RobinAgent(HostedAgent):
             await asyncio.sleep(wait)
 
     async def _watch(
-        self, thread: str, announce: Callable[[ExternalEvent], Awaitable[None]]
+        self,
+        thread: str,
+        runs: _Runs,
+        announce: Callable[[ExternalEvent], Awaitable[None]],
     ) -> None:
         """Catch up on the thread's runs, then announce new ones until the stream ends.
 
         Args:
             thread: The Robin thread.
+            runs: What was made of the thread's runs so far.
             announce: Receives a prompt for each run started elsewhere.
         """
-        await self._account(thread)
-        await self._announce(announce)
+        await self._account(thread, runs)
+        await _announce(runs, announce)
         self._answered_at = monotonic()
         watched = await self._client.sdk.threads.join_stream(
             thread, stream_mode="lifecycle"
         )
         async for part in watched:
-            await self._started(thread, part)
-            await self._announce(announce)
+            await self._started(thread, runs, part)
+            await _announce(runs, announce)
 
-    async def _started(self, thread: str, part: StreamPart) -> None:
+    async def _started(self, thread: str, runs: _Runs, part: StreamPart) -> None:
         """Look up the run a thread event is about, if it is new here.
 
         Args:
             thread: The Robin thread.
+            runs: What was made of the thread's runs so far.
             part: An event of the thread's stream.
         """
         data: Any = part.data
         run_id = data.get("run_id") if isinstance(data, dict) else None
-        if not isinstance(run_id, str) or run_id in self._accounted:
+        if not isinstance(run_id, str) or run_id in runs.accounted:
             return
         run = await self._client.sdk.runs.get(thread, run_id)
         async with self._accounting:
-            self._note(thread, run, replay=True)
-
-    async def _announce(
-        self, announce: Callable[[ExternalEvent], Awaitable[None]]
-    ) -> None:
-        while self._unannounced:
-            elsewhere = self._unannounced.popleft()
-            await announce(
-                ExternalEvent(
-                    kind="prompt",
-                    payload=elsewhere.asked,
-                    source="robin",
-                    # Comes back through `next_turn_shows` with the turn.
-                    correlation_id=elsewhere.run,
-                )
-            )
+            self._note(thread, runs, run, replay=True)
 
     async def aget_state(self, config: Mapping[str, Any]) -> Any:  # noqa: ANN401 - `StateSnapshot`, imported lazily
         """Read a thread's saved state, with only what people said as human turns.
@@ -1054,9 +1150,10 @@ class RobinAgent(HostedAgent):
         thread = self._threads.get(_require_thread_id(config))
         if thread is None:
             return None
+        runs = self._runs_of(thread)
         try:
             if self._follows:
-                await self._account(thread)
+                await self._account(thread, runs)
             state = await self._client.sdk.threads.get_state(thread)
         except NotFoundError:
             return None
@@ -1064,10 +1161,10 @@ class RobinAgent(HostedAgent):
         values = dict(saved) if isinstance(saved, dict) else {}
         messages = values.get("messages")
         shown = _before(
-            self._elsewhere, _transcript(messages if isinstance(messages, list) else [])
+            runs.elsewhere, _transcript(messages if isinstance(messages, list) else [])
         )
         values["messages"] = shown
-        self._loaded_as_history(shown)
+        _loaded_as_history(runs, shown)
         return StateSnapshot(
             values=values,
             next=tuple(state.get("next") or ()),
@@ -1079,28 +1176,6 @@ class RobinAgent(HostedAgent):
             tasks=(),
             interrupts=(),
         )
-
-    def _loaded_as_history(self, messages: list[Any]) -> None:
-        """Remember what the app has of each run it found going, before its replay.
-
-        A run with no request from a person has nothing to cut the saved
-        transcript at, so what it said so far is loaded as history. Its replay
-        then leaves those messages out. Only the first load after a run was
-        found counts: that is the one the app shows.
-
-        Args:
-            messages: The transcript handed to the app.
-        """
-        waiting = [run.run for run in self._elsewhere if run.under_way]
-        if not waiting:
-            return
-        loaded = frozenset(
-            ident
-            for message in messages
-            if isinstance(message, dict) and isinstance(ident := message.get("id"), str)
-        )
-        for run in waiting:
-            self._in_history.setdefault(run, loaded)
 
     @staticmethod
     async def aupdate_state(
@@ -1233,6 +1308,52 @@ class RobinAgent(HostedAgent):
             failed = failed or exc
         if failed is not None:
             raise RobinError(_not_stopped(failed)) from failed
+
+
+def _loaded_as_history(runs: _Runs, messages: list[Any]) -> None:
+    """Remember what the app has of each run it found going, before its replay.
+
+    A run with no request from a person has nothing to cut the saved
+    transcript at, so what it said so far is loaded as history. Its replay
+    then leaves those messages out. Only the first load after a run was
+    found counts: that is the one the app shows.
+
+    Args:
+        runs: What was made of the thread's runs so far.
+        messages: The transcript handed to the app.
+    """
+    waiting = [run.run for run in runs.elsewhere if run.under_way]
+    if not waiting:
+        return
+    loaded = frozenset(
+        ident
+        for message in messages
+        if isinstance(message, dict) and isinstance(ident := message.get("id"), str)
+    )
+    for run in waiting:
+        runs.in_history.setdefault(run, loaded)
+
+
+async def _announce(
+    runs: _Runs, announce: Callable[[ExternalEvent], Awaitable[None]]
+) -> None:
+    """Hand the app a prompt for each run it has not been told of.
+
+    Args:
+        runs: What was made of a thread's runs so far.
+        announce: Receives the prompts.
+    """
+    while runs.unannounced:
+        elsewhere = runs.unannounced.popleft()
+        await announce(
+            ExternalEvent(
+                kind="prompt",
+                payload=elsewhere.asked,
+                source="robin",
+                # Comes back through `next_turn_shows` with the turn.
+                correlation_id=elsewhere.run,
+            )
+        )
 
 
 class _TurnsElsewhere:
@@ -1370,8 +1491,8 @@ def _entry(
             thread ID or one Robin's own app sets aside.
     """
     try:
-        # A chosen thread is handed to a new dcode on its command line, which
-        # takes a thread ID there and nothing else.
+        # A chosen thread's ID goes into the paths Robin is then asked for,
+        # so only what reads as a thread ID is listed.
         thread = str(UUID(_named(summary, "id")))
     except ValueError:
         return None

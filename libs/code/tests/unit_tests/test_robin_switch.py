@@ -570,64 +570,6 @@ def test_a_robin_chat_keeps_the_setup_to_go_back_with(
     agent = chat.agents[0]
 
     assert agent.leave_arguments == ("-r", "t1", *setup)
-    # Another thread of the deployment still knows the way back, and how.
-    another = agent.thread_arguments(_THREAD) or ()
-    assert another[-2:] == ("--return-with", json.dumps(setup))
-
-
-def test_a_robin_chat_can_move_to_another_thread_of_its_deployment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    chat = _Chat(monkeypatch, leaves_for=None)
-
-    robin_command.run_robin_command(
-        _ORIGIN, thread=None, repo="org/repo", return_to="t1"
-    )
-    agent = chat.agents[0]
-
-    # An existing thread has its own repository. A new one keeps this
-    # session's. Either way the next session still knows the way back.
-    assert agent.thread_arguments(_THREAD) == (
-        "robin",
-        _ORIGIN,
-        "--thread",
-        _THREAD,
-        "--return-to",
-        "t1",
-    )
-    assert agent.thread_arguments(None) == (
-        "robin",
-        _ORIGIN,
-        "--repo",
-        "org/repo",
-        "--return-to",
-        "t1",
-    )
-    # Once Robin has said where the open thread works, a new one goes there.
-    agent._working_in = "other/repo"
-    assert (agent.thread_arguments(None) or ())[2:4] == ("--repo", "other/repo")
-
-
-@pytest.mark.parametrize(
-    ("working_in", "opened"),
-    [
-        ("org/other", ("--repo", "org/other")),
-        # Only a repository's name is passed on to a new dcode.
-        ("--model x", ()),
-        (None, ()),
-    ],
-)
-def test_a_new_thread_starts_where_the_open_one_works(
-    working_in: str | None, opened: tuple[str, ...]
-) -> None:
-    from deepagents_code.client.robin_switch import reopened
-
-    # A session opened on a thread was told no repository of its own.
-    arguments = reopened(
-        _ORIGIN, None, repo=None, return_to="t1", working_in=working_in
-    )
-
-    assert arguments == ("robin", _ORIGIN, *opened, "--return-to", "t1")
 
 
 def test_a_robin_chat_started_on_its_own_goes_back_to_a_new_session(

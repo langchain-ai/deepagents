@@ -15819,7 +15819,7 @@ class DeepAgentsApp(App):
         if any(entry.current and entry.thread == chosen for entry in entries):
             self.notify("That thread is already open.", timeout=3)
             return
-        await self._leave_for_hosted_thread(command, hosted, chosen)
+        await self._switch_hosted_thread(hosted, chosen)
 
     async def _handle_hosted_model_command(
         self, command: str, hosted: HostedAgent
@@ -15997,40 +15997,65 @@ class DeepAgentsApp(App):
             return None
         return model, wanted
 
-    async def _leave_for_hosted_thread(
-        self, command: str, hosted: HostedAgent, thread: str | None
-    ) -> None:
-        """End this session for another thread of the same hosting service.
+    async def _switch_hosted_thread(self, hosted: HostedAgent, thread: str) -> None:
+        """Show another thread of the hosting service in place of the open one.
 
-        The app does not change a hosted agent's thread in place. It ends, and
-        dcode starts again on the other thread in the same terminal, the way it
-        does between this machine and the service. Work the service is doing in
-        the thread being left carries on there.
+        The thread is resumed the way one of this machine's is. Work the
+        service is doing in the thread being left carries on there: only the
+        watching of it ends, which is not what Esc asks for.
 
         Args:
-            command: The raw command text (displayed as user message).
             hosted: The agent whose service hosts the thread.
-            thread: The thread to open, as the service knows it. `None` starts
-                a new one.
+            thread: The thread to open, as the service knows it.
         """
-        if thread is None and self._hosted_thread is None:
-            # A new thread starts where the open one works, which the service
-            # has not said yet: the thread was only just opened, or the
-            # service could not be reached then. Ask once more, briefly.
-            try:
-                await asyncio.wait_for(
-                    self._show_hosted_thread(), timeout=_HOSTED_THREAD_ASK_WAIT_SECONDS
-                )
-            except Exception:
-                # Leaving matters more than where the open thread works.
-                logger.debug("Could not ask where a hosted thread works", exc_info=True)
-        arguments = hosted.thread_arguments(thread)
-        if arguments is None:
-            output = f"This session cannot open another {hosted.label} thread."
-            await self._show_command_output(command, output)
+        local = hosted.open_thread(thread)
+        try:
+            if self._agent_running or self._shell_running:
+                self._force_interrupt_active_work()
+                await self._wait_for_cancelled_turn()
+            await self._resume_same_agent_thread(local)
+        finally:
+            # Said whether or not the thread opened, and even when the app is
+            # closing: the agent holds what it read of the thread until then.
+            self._hosted_thread_changed(hosted, opened=self._lc_thread_id == local)
+
+    def _hosted_thread_changed(self, hosted: HostedAgent, *, opened: bool) -> None:
+        """Tell a hosting service which thread is shown, and show where it runs.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+            opened: Whether the app now shows another thread than before.
+        """
+        shown = self._lc_thread_id or ""
+        hosted.thread_shown(shown)
+        if not opened:
             return
-        self._relaunch = arguments
-        self.exit()
+        # The service names its threads and says where they run. Until it has
+        # answered for this one, what it said of the last is not shown.
+        self._hosted_thread = None
+        self._thread_name = ""
+        self._thread_name_owner = shown
+        self._update_terminal_title()
+        if self._status_bar is not None:
+            self._status_bar.set_hosted_thread(repository="", branch="")
+        self._refresh_hosted_thread()
+
+    async def _learn_where_hosted_thread_works(self) -> None:
+        """Ask where the open hosted thread works, if the service never said.
+
+        A new thread starts where the open one works. The service may not have
+        said yet: the thread was only just opened, or the service could not be
+        reached then. So it is asked once more, briefly.
+        """
+        if self._hosted_thread is not None:
+            return
+        try:
+            await asyncio.wait_for(
+                self._show_hosted_thread(), timeout=_HOSTED_THREAD_ASK_WAIT_SECONDS
+            )
+        except Exception:
+            # A new thread matters more than where the open one works.
+            logger.debug("Could not ask where a hosted thread works", exc_info=True)
 
     async def _open_hosted_thread(
         self, hosted: HostedAgent, *, desktop: bool
@@ -19864,10 +19889,7 @@ class DeepAgentsApp(App):
         elif cmd in {"/clear", "/force-clear"}:
             hosted = self._hosted_agent()
             if hosted is not None:
-                # A hosted thread lives in its service, so a fresh one is a
-                # new session there, not a reset of this machine's state.
-                await self._leave_for_hosted_thread(command, hosted, None)
-                return
+                await self._learn_where_hosted_thread_works()
             from deepagents_code.hooks.models.domain import (
                 SessionEndCause,
                 SessionStartCause,
@@ -19921,6 +19943,9 @@ class DeepAgentsApp(App):
                 self._lc_thread_id = new_thread_id
                 self._release_thread(previous_thread_id)
                 await self._load_thread_name()
+                if hosted is not None:
+                    # The service creates the thread with its first message.
+                    self._hosted_thread_changed(hosted, opened=True)
                 # `_rubric_model` deliberately survives `/clear`, but the
                 # grader reads its selection from thread state -- which the
                 # fresh thread does not have yet. Carry it over, and on a
@@ -19938,7 +19963,11 @@ class DeepAgentsApp(App):
                     logger.debug(
                         "Screen stack empty during thread reset", exc_info=True
                     )
-                thread_links_configured = self._thread_links_configured()
+                # A hosted thread has no ID to show before its service creates
+                # it, and no page among this machine's traces.
+                thread_links_configured = (
+                    hosted is None and self._thread_links_configured()
+                )
                 started_message = (
                     f"Started new thread: {new_thread_id}"
                     if thread_links_configured
@@ -34741,6 +34770,9 @@ class DeepAgentsApp(App):
         Declining is free: `/compact` remains available for the rest of the
         session.
         """
+        if self._hosted_agent() is not None:
+            # A hosting service keeps its threads' context itself.
+            return
         from deepagents_code.config_manifest import (
             COMPACT_ON_RESUME_THRESHOLD_DEFAULT,
             _emit_ranked_diagnostics,

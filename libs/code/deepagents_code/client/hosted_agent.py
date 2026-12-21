@@ -254,22 +254,28 @@ class HostedAgent(ABC):
         """
         return thread_id
 
-    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:  # noqa: PLR6301 - subclasses answer from what they were opened with
-        """Build the dcode arguments that open another of the service's threads.
+    def open_thread(self, thread: str) -> str:  # noqa: PLR6301 - subclasses answer from the threads they know
+        """Get ready for the app to show another of the service's threads.
 
-        The app does not change threads in place for a hosted agent: it ends,
-        and dcode starts again on the other thread in the same terminal.
+        The app changes threads in place: it resumes the thread like one of
+        its own, then says which thread it shows (`thread_shown`). Until then
+        the thread now shown is still the open one, so a thread that cannot
+        be opened leaves the session where it was.
 
         Args:
-            thread: A thread ID as the service knows it. `None` asks for a new
-                thread.
+            thread: A thread ID as the service knows it.
 
         Returns:
-            Arguments for a new dcode process, or `None` when the service's
-                threads cannot be opened this way.
+            The ID the app resumes the thread under.
         """
-        del thread
-        return None
+        return thread
+
+    def thread_shown(self, thread_id: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Take note of the thread the app shows, after it opened or started one.
+
+        Args:
+            thread_id: The thread now shown, as the app knows it.
+        """
 
     async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:  # noqa: PLR6301 - subclasses ask their service
         """List the person's latest threads in the service, newest first.

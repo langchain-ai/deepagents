@@ -5429,7 +5429,9 @@ class DeepAgentsApp(App):
         )
 
         hosted = self._hosted_agent()
-        entries = get_slash_commands(hosted=hosted is not None)
+        entries = get_slash_commands(
+            hosted=hosted.label if hosted is not None else None
+        )
         if skills and self._discovered_skills:
             entries += build_skill_commands(self._discovered_skills)
         if hosted is None:

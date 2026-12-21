@@ -46,7 +46,8 @@ agent_timeout_multiplier = 0.5625
 
 [benchmarks.tbs]
 dataset = "terminal-bench-science/terminal-bench-science"
-tasks = "tbs.txt"
+tasks = "smoke_tbs.txt"
+rollouts = 1
 agent_timeout_multiplier = 0.5625
 
 [benchmarks.apex]
@@ -58,5 +59,6 @@ judge_models = "fireworks_ai/accounts/fireworks/models/glm-5p3"
 
 [benchmarks.harvey]
 dataset = "harveyai/lab"
-tasks = "harvey.txt"
+tasks = "smoke_harvey.txt"
+rollouts = 1
 agent_timeout_multiplier = 1.0

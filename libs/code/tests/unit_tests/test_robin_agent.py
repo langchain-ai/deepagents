@@ -627,7 +627,25 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
 
     assert {"/open", "/local", "/trace", "/help", "/quit", "/theme"} <= offered
     assert {"/threads", "/clear", "/rename", "/model", "/effort", "/cost"} <= offered
+    # Keeping dcode itself up to date has nothing to do with where the agent runs.
+    assert {"/update", "/auto-update", "/version"} <= offered
     assert not {"/agents", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
+
+
+async def test_a_command_goes_by_any_of_its_names_in_a_robin_thread() -> None:
+    from deepagents_code.command_registry import COMMANDS
+
+    async with _agent(_Robin()) as agent:
+        uneven = [
+            (command.name, alias)
+            for command in COMMANDS
+            for alias in command.aliases
+            if (agent.unavailable_reason(command.name, "command") is None)
+            != (agent.unavailable_reason(alias, "command") is None)
+        ]
+
+    # `/about` is `/version` under another name, so it is let through as well.
+    assert uneven == []
 
 
 async def test_every_command_a_hosted_tip_names_is_one_a_robin_thread_runs() -> None:

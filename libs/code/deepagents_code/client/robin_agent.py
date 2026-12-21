@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 _LOCAL_COMMANDS = frozenset(
     {
+        "/about",
+        "/auto-update",
         "/changelog",
         "/clear",
         "/copy",
@@ -71,6 +73,7 @@ _LOCAL_COMMANDS = frozenset(
         "/threads",
         "/timestamps",
         "/trace",
+        "/update",
         "/version",
     }
 )

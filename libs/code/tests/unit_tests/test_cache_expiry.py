@@ -19,6 +19,7 @@ from deepagents_code.tui.modals.cold_cache import (
 )
 from deepagents_code.tui.widgets.messages import ErrorMessage
 from deepagents_code.tui.widgets.status import StatusBar
+from unit_tests.conftest import save_warning_option
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -202,7 +203,7 @@ async def test_cache_expiring_timer_runs_without_prompt_or_refresh(
         assert app._status_bar is not None
         app._status_bar.cache_expires_at = datetime.now(UTC) + timedelta(seconds=20)
         app._cold_cache_suppressed_for_session = True
-        app._cold_cache_warning_threshold_usd = 0
+        save_warning_option("cold_cache_min_delta_usd", 0.0)
         app._set_agent_running(True)
         await asyncio.wait_for(started.wait(), timeout=5)
         app._check_cache_expiring()
@@ -437,7 +438,7 @@ async def test_short_terminal_keeps_handoff_actions_visible(
         reason="idle",
     )
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     monkeypatch.setattr(app, "_cold_cache_estimate", AsyncMock(return_value=warning))
     process = AsyncMock()
     handoff = AsyncMock()
@@ -1236,7 +1237,7 @@ async def test_handoff_honors_cost_threshold(
         reason="idle",
     )
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 10.0
+    save_warning_option("cold_cache_min_delta_usd", 10.0)
     monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG_COLD_CACHE", str(int(debug_forced)))
     process = AsyncMock()
     monkeypatch.setattr(app, "_process_message", process)
@@ -1272,7 +1273,7 @@ async def test_idle_handoff_estimate_failure_preserves_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 10.0
+    save_warning_option("cold_cache_min_delta_usd", 10.0)
     monkeypatch.setattr(
         app,
         "_cold_cache_estimate",
@@ -1297,7 +1298,7 @@ async def test_handoff_distinguishes_cache_skips_from_missing_prices(
     app = DeepAgentsApp()
     app._model_override = "openai:gpt-5.6"
     app._context_tokens = {"below_minimum": 500, "empty": 0}.get(cache_state, 50_000)
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None
@@ -1840,7 +1841,7 @@ async def test_expiry_acknowledgment_expires_after_a_cold_request(
     app = DeepAgentsApp()
     app._model_override = "openai:gpt-5.6"
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None
@@ -1914,7 +1915,7 @@ async def test_expiry_acknowledgment_does_not_hide_identity_change(
     app._last_cache_model_spec = "other"
     app._last_model_request_at = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None

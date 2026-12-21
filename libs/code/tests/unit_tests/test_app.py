@@ -91,6 +91,7 @@ from deepagents_code.cold_cache import (
     RewarmEstimate,
 )
 from deepagents_code.config import get_glyphs, runtime_state
+from deepagents_code.config_manifest import MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT
 from deepagents_code.event_bus import ExternalEvent
 from deepagents_code.goal_state_limits import (
     GOAL_APPLICATION_CHAR_LIMIT,
@@ -136,6 +137,7 @@ from deepagents_code.tui.widgets.messages import (
 )
 from deepagents_code.tui.widgets.startup_tip import StartupTip
 from deepagents_code.update_check import ExtraInstallOutcome
+from unit_tests.conftest import save_warning_option
 
 
 @pytest.mark.parametrize("hidden_count", [0, 2])
@@ -17624,8 +17626,7 @@ class TestDispatchModelSwitch:
             app._server_proc = proc
             app._server_kwargs = {"no_mcp": True}
             app._lc_thread_id = "original-thread"
-            app._context_tokens = 150_000
-            app._model_switch_warning_threshold = 100_000
+            app._context_tokens = MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT + 50_000
             app._agent_running = True
             await app._install_extra_then_switch("baseten", "baseten:test-model")
             app._defer_action(
@@ -32697,7 +32698,7 @@ def _cold_cache_app(*, last_spec: str = "openai:gpt-5.6") -> DeepAgentsApp:
     app._last_cache_model_params = None
     app._last_model_request_at = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     return app
 
 
@@ -32794,7 +32795,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_effective_kwargs.return_value = {
             "base_url": "https://api.openai.com/v1",
@@ -32836,7 +32837,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=31)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw"
 
@@ -32907,7 +32908,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_params = {"reasoning_effort": "medium"}
         app._last_model_request_at = datetime.now(UTC).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         provider, _, model_name = model_spec.partition(":")
         config = ModelConfig(
             providers={
@@ -32964,7 +32965,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_endpoint = "default"
         app._last_model_request_at = datetime.now(UTC).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw/"
 
@@ -33036,7 +33037,7 @@ class TestColdCacheWarningFlow:
                 datetime.now(UTC) - timedelta(minutes=31)
             ).isoformat()
             app._context_tokens = 50_000
-            app._cold_cache_warning_threshold_usd = 0.10
+            save_warning_option("cold_cache_min_delta_usd", 0.10)
             with (
                 patch(
                     "deepagents_code.model_config.ModelConfig.load",
@@ -33090,7 +33091,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = None
 
@@ -33157,7 +33158,7 @@ class TestColdCacheWarningFlow:
                 datetime.now(UTC) - timedelta(minutes=2)
             ).isoformat()
             app._context_tokens = 50_000
-            app._cold_cache_warning_threshold_usd = 0.10
+            save_warning_option("cold_cache_min_delta_usd", 0.10)
             with (
                 patch(
                     "deepagents_code.model_config.ModelConfig.load",
@@ -33245,7 +33246,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         with (
             patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
             patch(
@@ -33301,7 +33302,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=45)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = base_url
 
@@ -33377,7 +33378,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=31)
         ).isoformat()
         app._context_tokens = 150_000
-        app._cold_cache_warning_threshold_usd = 0.50
+        save_warning_option("cold_cache_min_delta_usd", 0.50)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw"
 
@@ -33415,7 +33416,7 @@ class TestColdCacheWarningFlow:
         monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG_COLD_CACHE", "1")
         app = DeepAgentsApp()
         app._model_override = "openai:gpt-5.6"
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         app._context_tokens = 50_000
 
         external = await app._cold_cache_warning_for(
@@ -33526,7 +33527,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
         app._last_model_request_at = "2026-08-11T12:30:00+00:00"
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
 
         with patch(
             "deepagents_code.model_config.ModelConfig.load",
@@ -33615,7 +33616,7 @@ class TestColdCacheWarningFlow:
         # And the gate actually honors it, with the debug override off.
         app._model_override = "anthropic:claude-sonnet-4-6"
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         app._context_tokens = 50_000
         app._last_model_request_at = "2026-08-11T12:30:00+00:00"
         config = MagicMock()
@@ -33940,7 +33941,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
         app._last_model_request_at = None
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = None
         with patch(
@@ -34562,7 +34563,7 @@ class TestSessionCostWarning:
         from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             app._set_session_cost(5.0)
@@ -34592,7 +34593,7 @@ class TestSessionCostWarning:
         from deepagents_code.tui.modals.resume_compact import ResumeCompactPromptScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen
@@ -34623,7 +34624,7 @@ class TestSessionCostWarning:
         from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen
@@ -34643,7 +34644,7 @@ class TestSessionCostWarning:
     @pytest.mark.parametrize("dismiss_key", ["enter", "escape"])
     async def test_dismiss_preserves_running_agent(self, dismiss_key: str) -> None:
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             app._set_agent_running(True)
@@ -34663,7 +34664,7 @@ class TestSessionCostWarning:
 
     async def test_zero_threshold_disables_warning(self) -> None:
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 0.0
+        save_warning_option("session_cost_threshold_usd", 0.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen

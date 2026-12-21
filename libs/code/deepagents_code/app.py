@@ -529,6 +529,16 @@ def _read_text_file_expanding_user(path_arg: str) -> tuple[Path, str]:
     return path, path.read_text(encoding="utf-8")
 
 
+@functools.cache
+def _warn_invalid_option(label: str, value: str) -> None:
+    """Log an unusable option value once per value.
+
+    The warning thresholds are resolved each time they are used, so an
+    unguarded warning would repeat on every message.
+    """
+    logger.warning("Invalid %s %s; using the default", label, value)
+
+
 def _load_non_negative_int_option(key: str, default: int, *, label: str) -> int:
     """Resolve a non-negative integer config option.
 
@@ -546,7 +556,7 @@ def _load_non_negative_int_option(key: str, default: int, *, label: str) -> int:
     _emit_ranked_diagnostics(option, resolved)
     value = resolved.value
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        logger.warning("Invalid %s %r; using the default", label, value)
+        _warn_invalid_option(label, repr(value))
         return default
     return value
 
@@ -609,7 +619,7 @@ def _load_float_option(
         or not math.isfinite(value)
         or (minimum is not None and value < minimum)
     ):
-        logger.warning("Invalid %s %r; using the default", label, value)
+        _warn_invalid_option(label, repr(value))
         return default
     return value
 
@@ -4607,15 +4617,6 @@ class DeepAgentsApp(App):
         `[ui].show_scrollbar` and re-persisted on toggle. Off by default.
         """
 
-        self._ask_about_selection = _load_bool_display_preference(
-            "display.ask_about_selection", fallback=True
-        )
-        """Whether selecting conversation text shows "Ask about this".
-
-        Read at startup and on `/reload` from `DEEPAGENTS_CODE_ASK_ABOUT_SELECTION`
-        or `[ui].ask_about_selection`. On by default.
-        """
-
         self._selection_action: SelectionAction | None = None
         """The mounted "Ask about this" action, if one is showing."""
 
@@ -5066,8 +5067,6 @@ class DeepAgentsApp(App):
 
         self._session_cost_breakdown: Mapping[str, Any] | None = None
         """Authoritative thread-wide structured detail when checkpoints provide it."""
-
-        self._load_warning_thresholds()
 
         self._idle_compaction_seen: dict[str, datetime] = {}
         self._cache_expiring_seen: dict[str, datetime] = {}
@@ -19684,43 +19683,72 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             await self._run_reload_unlocked()
 
-    def _load_warning_thresholds(self) -> None:
-        """Read the `[warnings]` thresholds from the current config generation.
+    @property
+    def _model_switch_warning_threshold(self) -> int:
+        """Context size above which interactive model switches require confirmation.
 
-        The app keeps its own copy of each value, so it has to read them again
-        whenever the generation advances. Called at startup and after `/reload`
-        and `/restart` refresh the settings.
+        Resolved from the current config generation on each read, like the
+        other `[warnings]` options. The app keeps no copy, so no path that
+        advances the generation can leave a stale one behind.
         """
         from deepagents_code.config_manifest import (
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
             MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
-            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
         )
 
-        self._model_switch_warning_threshold = _load_non_negative_int_option(
+        return _load_non_negative_int_option(
             "warnings.model_switch_token_threshold",
             MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
             label="model-switch token threshold",
         )
-        """Context size above which interactive model switches require confirmation."""
 
-        self._session_cost_warning_threshold_usd = _load_float_option(
+    @property
+    def _session_cost_warning_threshold_usd(self) -> float:
+        """Configured soft limit for the active thread's estimated cost.
+
+        Resolved from the current config generation on each read.
+        """
+        from deepagents_code.config_manifest import (
+            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        return _load_float_option(
             "warnings.session_cost_threshold_usd",
             SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
             label="session cost warning threshold",
         )
-        """Configured soft limit for the active thread's estimated cost."""
 
-        # Negative is rejected here but accepted above: the manifest documents
-        # a negative session-cost threshold as "disabled", while a negative
-        # cold-cache delta has no meaning -- every delta would clear it.
-        self._cold_cache_warning_threshold_usd = _load_float_option(
+    @property
+    def _cold_cache_warning_threshold_usd(self) -> float:
+        """Minimum estimated cold-versus-warm cost delta that opens the modal.
+
+        Resolved from the current config generation on each read.
+        """
+        from deepagents_code.config_manifest import (
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        # Negative is rejected here but accepted for the session cost: the
+        # manifest documents a negative session-cost threshold as "disabled",
+        # while a negative cold-cache delta has no meaning -- every delta
+        # would clear it.
+        return _load_float_option(
             "warnings.cold_cache_min_delta_usd",
             COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
             label="cold-cache warning threshold",
             minimum=0.0,
         )
-        """Minimum estimated cold-versus-warm cost delta that opens the modal."""
+
+    @property
+    def _ask_about_selection(self) -> bool:
+        """Whether selecting conversation text shows "Ask about this".
+
+        Resolved on each read from `DEEPAGENTS_CODE_ASK_ABOUT_SELECTION` or
+        `[ui].ask_about_selection` in the current config generation. On by
+        default.
+        """
+        return _load_bool_display_preference(
+            "display.ask_about_selection", fallback=True
+        )
 
     @staticmethod
     async def _reload_settings_from_environment(
@@ -19792,10 +19820,6 @@ class DeepAgentsApp(App):
 
                 clear_caches()
                 self._sync_status_model()
-                self._load_warning_thresholds()
-                self._ask_about_selection = _load_bool_display_preference(
-                    "display.ask_about_selection", fallback=True
-                )
                 if not self._ask_about_selection:
                     self._dismiss_selection_action()
             except OSError, ValueError:
@@ -31766,7 +31790,6 @@ class DeepAgentsApp(App):
                 # stop before a respawn could report "Restart complete."
                 return False
             clear_caches()
-            self._load_warning_thresholds()
         except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
             logger.exception("Failed to reload configuration during restart")
             await self._mount_message(

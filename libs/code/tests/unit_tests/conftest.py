@@ -846,6 +846,22 @@ def redirect_managed_config(monkeypatch: pytest.MonkeyPatch, path: Path) -> None
         )
 
 
+def save_warning_option(key: str, value: float) -> None:
+    """Save one `[warnings]` value to the test's `config.toml`.
+
+    Goes through the app's own config writer, which refreshes the shared config
+    generation, so the app sees the value the next time it reads the option.
+    """
+    from deepagents_code.configuration.writer import update_user_config
+
+    def _set(data: dict[str, Any]) -> bool:
+        data.setdefault("warnings", {})[key] = value
+        return True
+
+    result = update_user_config(_set)
+    assert result.ok, result.error
+
+
 @pytest.fixture(autouse=True)
 def _isolate_managed_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -67,6 +67,7 @@ from deepagents_code._paths import PATHS
 from deepagents_code._session_stats import SessionStats
 from deepagents_code._version import __version__
 from deepagents_code.app import (
+    _SHELL_CONTEXT_MAX_CHARS,
     DeepAgentsApp,
     DeferredAction,
     ExternalInput,
@@ -14262,6 +14263,33 @@ class TestShellCommandInterrupt:
         app._buffer_shell_for_model_context("true", "", 0)
 
         assert "(no output)" in app._pending_shell_messages[0].content
+
+    async def test_buffer_shell_caps_large_output(self) -> None:
+        """Very large output is saved for the model with its middle omitted."""
+        limit = _SHELL_CONTEXT_MAX_CHARS
+        output = "START" + "x" * (limit * 3) + "END"
+        app = DeepAgentsApp()
+        app._buffer_shell_for_model_context("cat big.log", output, 0)
+
+        content = app._pending_shell_messages[0].content
+        omitted = len(output) - limit
+        assert len(content) < limit + 500
+        assert "Output:\nSTART" in content
+        assert "END\n</result>" in content
+        assert (
+            f"[{omitted:,} characters omitted from the middle of this output]"
+            in content
+        )
+
+    async def test_buffer_shell_keeps_output_at_the_limit(self) -> None:
+        """Output that fits is saved unchanged."""
+        output = "x" * _SHELL_CONTEXT_MAX_CHARS
+        app = DeepAgentsApp()
+        app._buffer_shell_for_model_context("cat ok.log", output, 0)
+
+        content = app._pending_shell_messages[0].content
+        assert f"Output:\n{output}\n</result>" in content
+        assert "omitted" not in content
 
     async def test_buffer_shell_zero_exit_records_status(self) -> None:
         """A successful `!` command records the exit code in the structured result."""

@@ -2716,6 +2716,31 @@ def _truncate(text: str, *, limit: int) -> str:
     return text[: limit - len(ellipsis)].rstrip() + ellipsis
 
 
+_SHELL_CONTEXT_MAX_CHARS = 80_000
+"""Most characters of one `!` command's output saved for the model.
+
+About 20,000 tokens, the size past which the SDK stops keeping a tool result
+in context in full. The transcript still shows the whole output.
+"""
+
+
+def _cap_shell_output_for_model(output: str) -> str:
+    """Return *output* with its middle dropped when it is too long for the model.
+
+    The start and the end are both kept: a command's errors and summary are
+    usually at the end.
+    """
+    if len(output) <= _SHELL_CONTEXT_MAX_CHARS:
+        return output
+    half = _SHELL_CONTEXT_MAX_CHARS // 2
+    omitted = len(output) - 2 * half
+    return (
+        f"{output[:half]}\n\n"
+        f"... [{omitted:,} characters omitted from the middle of this output] ...\n\n"
+        f"{output[-half:]}"
+    )
+
+
 def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     """Build a markdown pipe table whose cells render as literal text.
 
@@ -15195,7 +15220,8 @@ class DeepAgentsApp(App):
         on output the user may never reference), the command/output are queued
         here as a structured `HumanMessage` and flushed when the user sends
         their next message or accepts a cache handoff. `!!` (incognito)
-        callers skip this and stay local-only.
+        callers skip this and stay local-only. Output longer than
+        `_SHELL_CONTEXT_MAX_CHARS` is saved with its middle omitted.
 
         Args:
             command: The shell command that was run (without the `!` prefix).
@@ -15205,7 +15231,8 @@ class DeepAgentsApp(App):
         from langchain_core.messages import HumanMessage, add_notification_metadata
 
         code = returncode if returncode is not None else "unknown"
-        body = output or "(no output)"
+        # Uncapped, a large log stays in context for every later model call.
+        body = _cap_shell_output_for_model(output) if output else "(no output)"
         content = (
             "<user_shell_command>\n"
             "<command>\n"

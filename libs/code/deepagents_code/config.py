@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import sys
 import threading
 from collections import UserDict
@@ -1552,12 +1551,12 @@ def _build_orphaned_tracing_disabled_notice() -> str:
         "LangSmith tracing was disabled because tracing is enabled but no "
         "credentials were found."
     )
-    if shutil.which("langsmith"):
-        return (
-            f"{base} Set LANGSMITH_API_KEY or run `langsmith auth login`, "
-            "then restart dcode."
-        )
-    return f"{base} Set LANGSMITH_API_KEY, then restart dcode."
+    from deepagents_code._invocation import invoked_name
+
+    name = invoked_name()
+    return (
+        f"{base} Set LANGSMITH_API_KEY or run `{name} auth login`, then restart {name}."
+    )
 
 
 def consume_orphaned_tracing_disabled_notice() -> str | None:

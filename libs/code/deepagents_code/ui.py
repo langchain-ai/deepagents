@@ -1018,6 +1018,8 @@ def show_auth_help() -> None:
     console.print("  list|ls               List providers and their status")
     console.print("  set <provider>        Store an API key (read from stdin)")
     console.print("  remove <provider>     Remove a stored credential (rm|delete)")
+    console.print("  login                 Sign in to LangSmith through the browser")
+    console.print("  logout                Sign out of LangSmith")
     console.print("  status <provider>     Show resolution source for one provider")
     console.print("  path                  Print the resolved auth.json path")
     console.print()
@@ -1025,8 +1027,12 @@ def show_auth_help() -> None:
     console.print("  --from-env VAR        With `set`, copy the key from env var VAR")
     console.print("  --project NAME        With `set langsmith`, set the trace project")
     console.print(
-        "  --base-url URL        With `set`, pair an endpoint with the key "
-        "(langsmith accepts us|eu)"
+        "  --base-url URL        With `set`, pair an endpoint with the key; with "
+        "`login`, the LangSmith to sign in to (langsmith accepts us|eu)"
+    )
+    console.print(
+        "  --no-browser          With `login`, print the sign-in page instead of "
+        "opening it"
     )
     console.print("  -h, --help            Show this help message")
     console.print()
@@ -1045,6 +1051,8 @@ def show_auth_help() -> None:
         "  echo $LANGSMITH_API_KEY | dcode auth set langsmith --project my-app"
     )
     console.print("  echo $LANGSMITH_API_KEY | dcode auth set langsmith --base-url eu")
+    console.print("  dcode auth login")
+    console.print("  dcode auth login --base-url eu")
     console.print("  dcode auth status anthropic")
     console.print("  dcode auth remove anthropic")
     console.print("  dcode auth path")

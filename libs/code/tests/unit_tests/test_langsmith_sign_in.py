@@ -267,6 +267,27 @@ class TestSignIn:
 
         assert session.api_url == DEFAULT_API_URL
 
+    async def test_the_endpoint_dcode_is_pointed_at_wins_over_the_profile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _store({"profiles": {"default": {"api_url": "https://old.example"}}})
+        monkeypatch.setenv("LANGSMITH_ENDPOINT", f"{_API}/")
+        _serve(monkeypatch, _LangSmith(answers=[_TOKEN]))
+
+        session = await sign_in(_Shown())
+
+        assert session.api_url == _API
+
+    async def test_a_signed_out_profile_still_says_which_langsmith(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _store({"profiles": {"default": {"api_url": _API}}})
+        _serve(monkeypatch, _LangSmith(answers=[_TOKEN]))
+
+        session = await sign_in(_Shown())
+
+        assert session.api_url == _API
+
     async def test_a_browser_that_will_not_open_leaves_the_page_to_the_user(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

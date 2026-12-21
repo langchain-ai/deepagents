@@ -55,6 +55,9 @@ _DEFAULT_POLL_INTERVAL = 5
 _SLOW_DOWN_STEP = 5
 """Seconds added between polls each time LangSmith asks for fewer of them."""
 
+_ENDPOINT_ENV_VARS = ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT")
+"""Where the LangSmith SDK is told to send requests, in the order it reads them."""
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _API_PATH_SUFFIXES = ("/api/v1", "/api")
 """Path endings a LangSmith API URL may carry that the sign-in service lacks."""
@@ -173,8 +176,8 @@ async def sign_in(
     Args:
         interaction: How to show the user the page and code. Prints to stdout
             when `None`.
-        api_url: LangSmith deployment to sign in to. Defaults to the active
-            profile's, then to the US cloud.
+        api_url: LangSmith deployment to sign in to. Defaults to
+            `default_api_url()`.
         open_browser: Whether to launch a browser on the approval page.
 
     Returns:
@@ -184,7 +187,7 @@ async def sign_in(
         LangSmithSignInError: If LangSmith cannot be reached, the user declines
             or lets the code expire, or the session cannot be stored.
     """  # noqa: DOC502 - raised by the helpers this delegates to
-    target = _checked_api_url(api_url or _remembered_api_url())
+    target = _checked_api_url(api_url or default_api_url())
     ui = interaction or SignInInteraction()
     async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
         endpoints = await _discover(http, target)
@@ -217,10 +220,23 @@ async def sign_out() -> bool:
     return await asyncio.to_thread(_forget, name)
 
 
-def _remembered_api_url() -> str:
-    """Return the active profile's deployment, falling back to the US cloud."""
-    session = get_session()
-    return session.api_url if session else DEFAULT_API_URL
+def default_api_url() -> str:
+    """Return the LangSmith a sign-in is for when the caller names none.
+
+    Follows the LangSmith SDK, so the session ends up where the SDK will use
+    it: `LANGSMITH_ENDPOINT` (or `LANGCHAIN_ENDPOINT`) when set, then the
+    active profile's deployment, then the US cloud.
+    """
+    for variable in _ENDPOINT_ENV_VARS:
+        configured = os.environ.get(variable, "").strip()
+        if configured:
+            return configured
+    try:
+        config = _read_profiles()
+    except LangSmithSignInError:
+        return DEFAULT_API_URL
+    profile = _profile(config, _active_profile(config))
+    return _text(profile, "api_url") or DEFAULT_API_URL
 
 
 def _checked_api_url(api_url: str) -> str:
@@ -604,6 +620,7 @@ __all__ = [
     "LangSmithSession",
     "LangSmithSignInError",
     "SignInInteraction",
+    "default_api_url",
     "get_session",
     "profile_path",
     "sign_in",

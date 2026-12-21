@@ -21731,6 +21731,7 @@ class DeepAgentsApp(App):
 
     def action_edit_thread_name(self) -> None:
         """Open the thread name editor on demand."""
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
         hosted = self._hosted_agent()
@@ -21744,13 +21745,17 @@ class DeepAgentsApp(App):
             self.notify("Send a message before naming this thread.")
             return
         name = self._thread_name if named else ""
+        # A hosting service's title can be longer than a name may be here. The
+        # editor would refuse every keystroke on one, so it starts from the
+        # part that fits, and saving that part untouched changes nothing.
+        shown = name[:MAX_THREAD_NAME_LENGTH].rstrip()
 
         def apply_name(result: str | None) -> None:
-            if result is not None:
+            if result is not None and (result != shown or shown == name):
                 self.call_after_refresh(self._save_thread_name, thread_id, result)
             self._focus_chat_input_after_refresh()
 
-        self.push_screen(ThreadNameScreen(name), apply_name)
+        self.push_screen(ThreadNameScreen(shown), apply_name)
 
     async def on_unmount(self) -> None:
         """Allow bounded background cleanup and restore the terminal title."""

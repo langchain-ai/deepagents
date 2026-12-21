@@ -35,8 +35,8 @@ dependencies = [
     "httpx2>=2.16.2",
     # MCP already installs jsonschema. The dispatcher also validates arguments locally.
     "jsonschema>=4.20.0",
-    "langchain>=1.7.0,<2.0.0",
-    "langchain-core>=1.9.5,<2.0.0",
+    "langchain>=1.7.1,<2.0.0",
+    "langchain-core>=1.9.6,<2.0.0",
     "langgraph>=1.3.5,<2.0.0",
     "langgraph-checkpoint>=4.4.1,<5.0.0",
     "langgraph-checkpoint-sqlite>=3.2.0,<4.0.0",

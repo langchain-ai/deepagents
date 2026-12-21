@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from textual.app import ComposeResult
     from textual.events import Click, MouseMove
 
+    from deepagents_code.tui.modals.langsmith_account import LangSmithAccountResult
     from deepagents_code.tui.widgets.codex_auth import CodexSignedInAction
 
 from deepagents_code import auth_store, theme
@@ -54,6 +55,7 @@ from deepagents_code.config import (
 )
 from deepagents_code.model_config import (
     CODEX_PROVIDER,
+    LANGSMITH_SERVICE,
     PROVIDER_API_KEY_ENV,
     PROVIDERS_DOCS_URL as _PROVIDERS_DOCS_URL,
     SERVICE_API_KEY_ENV,
@@ -311,6 +313,39 @@ def _auth_status_for(provider: str) -> ProviderAuthStatus:
     if is_service(provider):
         return get_service_auth_status(provider)
     return get_provider_auth_status(provider)
+
+
+def _manager_status_for(provider: str) -> ProviderAuthStatus:
+    """Resolve the status the `/auth` manager lists for a row.
+
+    The same as `_auth_status_for`, except that LangSmith counts a browser
+    sign-in. An API key, stored or from the environment, is still reported as
+    usual, because the LangSmith SDK prefers a key to a sign-in. With no key, a
+    sign-in is reported as ambient auth, so the row reads `[signed in, ...]`
+    instead of `[missing]`.
+
+    The key prompt keeps using `_auth_status_for`: it is about the key alone.
+
+    Args:
+        provider: Provider or service config key.
+
+    Returns:
+        The auth status used for the row's ordering, badge, and Enter action.
+    """
+    status = _auth_status_for(provider)
+    if not is_langsmith(provider) or status.state is not ProviderAuthState.MISSING:
+        return status
+    from deepagents_code import _sign_in_tracing
+    from deepagents_code.integrations import langsmith_sign_in
+
+    if langsmith_sign_in.get_session() is None:
+        return status
+    tracing = "on" if _sign_in_tracing.is_on() else "off"
+    return ProviderAuthStatus(
+        state=ProviderAuthState.IMPLICIT,
+        provider=LANGSMITH_SERVICE,
+        detail=f"signed in, tracing {tracing}",
+    )
 
 
 class _SecretInput(Input):
@@ -1718,6 +1753,11 @@ class AuthManagerScreen(ModalScreen[None]):
             return "manage" if self._codex_session_is_active() else "sign in"
 
         status = self._auth_statuses.get(provider)
+        if is_langsmith(provider) and status is not None:
+            if status.state is ProviderAuthState.IMPLICIT:
+                return "manage"
+            if status.state is ProviderAuthState.MISSING:
+                return "sign in"
         if provider in self._stored_providers or (
             status is not None and status.source is ProviderAuthSource.STORED
         ):
@@ -1856,13 +1896,15 @@ class AuthManagerScreen(ModalScreen[None]):
             # callback wait on a worker.
             self._open_codex_screen()
             return
+        if is_langsmith(provider) and not self._langsmith_key_is_configured():
+            # With no API key in play, LangSmith is managed through the browser
+            # sign-in; that screen still offers the key prompt.
+            self._open_langsmith_screen()
+            return
         if is_service(provider):
             # Services (e.g. Tavily web search) use a plain API key, stored the
             # same way as a model-provider key.
-            self.app.push_screen(
-                AuthPromptScreen(provider, SERVICE_API_KEY_ENV[provider]),
-                partial(self._on_prompt_closed, provider),
-            )
+            self._open_service_key_prompt(provider)
             return
         env_var = get_credential_env_var(provider)
         self.app.push_screen(
@@ -1900,6 +1942,44 @@ class AuthManagerScreen(ModalScreen[None]):
             InstallProviderConfirmScreen(provider, extra),
             _on_confirm,
         )
+
+    def _open_service_key_prompt(self, provider: str) -> None:
+        """Push the API-key prompt for a non-model service."""
+        self.app.push_screen(
+            AuthPromptScreen(provider, SERVICE_API_KEY_ENV[provider]),
+            partial(self._on_prompt_closed, provider),
+        )
+
+    def _langsmith_key_is_configured(self) -> bool:
+        """Return whether a LangSmith API key, stored or from the env, is set.
+
+        Reads the status resolved when the option list was built, so selecting
+        the row never touches the credential file again.
+        """
+        status = self._auth_statuses.get(LANGSMITH_SERVICE)
+        return status is not None and status.state is ProviderAuthState.CONFIGURED
+
+    def _open_langsmith_screen(self) -> None:
+        """Push the LangSmith sign-in screen and refresh on close."""
+        from deepagents_code.tui.modals.langsmith_account import LangSmithAccountScreen
+
+        self.app.push_screen(LangSmithAccountScreen(), self._on_langsmith_closed)
+
+    def _on_langsmith_closed(self, result: LangSmithAccountResult | None) -> None:
+        """Act on how the LangSmith sign-in screen closed.
+
+        Args:
+            result: Why the screen closed.
+        """
+        from deepagents_code.tui.modals.langsmith_account import LangSmithAccountResult
+
+        if result is LangSmithAccountResult.API_KEY:
+            # Let the closing modal unwind before the key prompt opens over it.
+            self.call_after_refresh(self._open_service_key_prompt, LANGSMITH_SERVICE)
+            return
+        self._refresh_options()
+        if result is LangSmithAccountResult.CHANGED:
+            self.post_message(self.CredentialSaved(LANGSMITH_SERVICE))
 
     def _open_codex_screen(self) -> None:
         """Push the ChatGPT OAuth flow modal and refresh on close.
@@ -2060,7 +2140,7 @@ class AuthManagerScreen(ModalScreen[None]):
         # `auth.json` twice per row (and, on a corrupt store, log the same
         # warning twice). A single pass halves both.
         services = set(SERVICE_API_KEY_ENV) - shown - set(self._install_extras)
-        status_by_key = {key: _auth_status_for(key) for key in shown | services}
+        status_by_key = {key: _manager_status_for(key) for key in shown | services}
         self._auth_statuses = status_by_key
 
         # Float entries that already have a credential configured to the top so
@@ -2143,7 +2223,7 @@ class AuthManagerScreen(ModalScreen[None]):
                 Content.styled("[not installed]", "dim"),
             )
         if status is None:
-            status = _auth_status_for(provider)
+            status = _manager_status_for(provider)
         badge = format_auth_badge(status)
         return Content.assemble(
             Content.from_markup("$provider", provider=name),

@@ -422,7 +422,7 @@ async def test_a_name_from_robin_reaches_the_terminal_as_plain_text() -> None:
             httpx.Response(403, json={"detail": "Not your thread"}),
             (
                 "Robin refused the request (HTTP 403). Your message was not "
-                "sent. You may not have access to this thread."
+                "sent. You may not have access to this thread or repository."
             ),
         ),
         (

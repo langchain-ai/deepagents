@@ -59,6 +59,27 @@ class TestSlashCommands:
         assert {"/open", "/local", "/help"} <= names
         assert "/robin" not in names
 
+    def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
+        """Commands that do the hosting service's version of the job say so."""
+        local = {entry.name: entry for entry in get_slash_commands()}
+        hosted = {entry.name: entry for entry in get_slash_commands(hosted=True)}
+
+        assert local["/threads"].description == "Browse and resume past threads"
+        assert local["/threads"].argument_hint == "[-r [ID]]"
+        assert hosted["/threads"].description == (
+            "Browse your Robin threads and open one"
+        )
+        # Nothing saved on this machine to resume by ID.
+        assert hosted["/threads"].argument_hint == ""
+        # A hosted thread always runs with some effort: there is none to clear.
+        assert (local["/effort"].argument_hint, hosted["/effort"].argument_hint) == (
+            "[<level>|clear]",
+            "[<level>]",
+        )
+        assert "generated" not in hosted["/rename"].description
+        # A command that does the same job either way keeps its wording.
+        assert hosted["/theme"] == local["/theme"]
+
 
 class TestHiddenCommands:
     """`HIDDEN_COMMANDS` membership and autocomplete absence."""

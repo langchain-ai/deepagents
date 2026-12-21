@@ -67,18 +67,36 @@ class SlashCommand:
     why it does not apply.
     """
 
-    def to_entry(self) -> CommandEntry:
+    hosted_description: str = ""
+    """What the command does in a hosted thread, when that differs.
+
+    Some commands keep their name and do the hosting service's version of the
+    job: `/threads` lists the service's threads, not the ones saved here.
+    """
+
+    hosted_argument_hint: str | None = None
+    """Arguments the command takes in a hosted thread, when those differ."""
+
+    def to_entry(self, *, hosted: bool = False) -> CommandEntry:
         """Project this command into a `CommandEntry` for autocomplete.
+
+        Args:
+            hosted: Whether the session is a thread a hosting service runs.
 
         Returns:
             A `CommandEntry` carrying only the fields the autocomplete
-                layer needs.
+                layer needs, worded for the kind of session.
         """
+        description, argument_hint = self.description, self.argument_hint
+        if hosted:
+            description = self.hosted_description or description
+            if self.hosted_argument_hint is not None:
+                argument_hint = self.hosted_argument_hint
         return CommandEntry(
             name=self.name,
-            description=self.description,
+            description=description,
             hidden_keywords=self.hidden_keywords,
-            argument_hint=self.argument_hint,
+            argument_hint=argument_hint,
             aliases=self.aliases,
         )
 
@@ -159,6 +177,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/cost",
         description="Show estimated thread cost",
         bypass_tier=BypassTier.QUEUED,
+        hosted_description="Show what this thread has cost",
         hidden_keywords="price spend usage tokens dollars usd",
     ),
     SlashCommand(
@@ -191,6 +210,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="reasoning thinking level",
         argument_hint="[<level>|clear]",
+        hosted_argument_hint="[<level>]",
     ),
     SlashCommand(
         name="/mcp",
@@ -215,6 +235,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/model",
         description="Switch models or edit model settings",
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        hosted_description="Choose the model Robin runs this thread with",
+        hosted_argument_hint="[<model>]",
     ),
     SlashCommand(
         name="/notifications",
@@ -256,6 +278,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="title name",
         argument_hint="[name]",
+        hosted_description="Rename this thread",
     ),
     SlashCommand(
         name="/threads",
@@ -264,6 +287,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="continue history sessions resume back previous",
         argument_hint="[-r [ID]]",
         aliases=("/resume",),
+        hosted_description="Browse your Robin threads and open one",
+        hosted_argument_hint="",
     ),
     SlashCommand(
         name="/robin",
@@ -543,7 +568,7 @@ def get_slash_commands(*, hosted: bool = False) -> list[CommandEntry]:
     experimental = is_env_truthy(EXPERIMENTAL)
     offered = {"any", "hosted" if hosted else "local"}
     return [
-        command.to_entry()
+        command.to_entry(hosted=hosted)
         for command in COMMANDS
         if (experimental or not command.experimental) and command.session in offered
     ]

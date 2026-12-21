@@ -93,6 +93,24 @@ Enable MCP access for your Slack app and register `http://localhost:3118/callbac
 
 Credentials are isolated by server name, URL, and configured client ID, so changing apps requires a separate login and never reuses the default app's grant. Re-run login after rotating a client secret. Omitting `oauth` preserves the existing app and credentials. This selects the authenticated app; it does not let a message supply arbitrary attribution or suppress Slack's footer. These settings apply to dcode; Talon's separate OAuth implementation is unchanged.
 
+## Pre-registered MCP OAuth clients
+
+Some authorization servers accept only allowlisted clients for a resource and reject dynamically registered ones with `invalid_target`. Any `auth: oauth` server except GitHub accepts the same `oauth` object to use a pre-registered client instead:
+
+```json
+{
+  "mcpServers": {
+    "example": {
+      "url": "https://mcp.example.com/mcp",
+      "auth": "oauth",
+      "oauth": { "client_id": "${EXAMPLE_CLIENT_ID}" }
+    }
+  }
+}
+```
+
+The client must accept `http://localhost:<port>/callback` redirects on any port. dcode picks a port at the first login and reuses it afterwards.
+
 ## LangSmith tracing projects
 
 When LangSmith tracing is enabled and a `LANGSMITH_API_KEY` is available, `deepagents-code` traces its own agent runs to LangSmith. A key alone is not enough for environment-supplied keys — set `LANGSMITH_TRACING=true`. Keys stored via `/auth` auto- enable tracing unless you explicitly opt out (for example `DEEPAGENTS_CODE_LANGSMITH_TRACING=false`).

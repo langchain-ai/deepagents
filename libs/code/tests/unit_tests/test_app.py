@@ -23173,6 +23173,7 @@ class _RobinSwitch:
         self.asked: list[object] = []
         self.agreed: list[tuple[str, str]] = []
         self.checked: list[str] = []
+        self.threads_checked: list[str | None] = []
         self.said = AsyncMock()
         self.left = MagicMock()
         replies = iter(answers)
@@ -23181,8 +23182,9 @@ class _RobinSwitch:
             self.asked.append(screen)
             return next(replies)
 
-        def check(origin: str) -> None:
+        def check(origin: str, thread: str | None = None) -> None:
             self.checked.append(origin)
+            self.threads_checked.append(thread)
             if refusal is not None:
                 raise RobinError(refusal)
 
@@ -23304,6 +23306,29 @@ class TestMoveBetweenThisMachineAndRobin:
         said = await switch.run()
 
         assert said == "Robin: your LangSmith account is not allowed to use this Robin."
+        assert app._relaunch is None
+        switch.left.assert_not_called()
+
+    async def test_a_thread_that_is_not_there_is_found_out_before_leaving(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.client import robin_session
+        from deepagents_code.client.robin_switch import Needs
+
+        thread = "0d8f6f0c-6f0e-4c56-9d2e-0d3d3b9a6c11"
+        robin_session.remember_recent(_RobinSwitch.origin)
+        app = DeepAgentsApp()
+        switch = _RobinSwitch(
+            app,
+            monkeypatch,
+            needs=Needs(_RobinSwitch.issuer),
+            refusal=f"Robin at robin.example.com has no thread {thread}.",
+        )
+
+        said = await switch.run(f"/robin https://smith.example.com/agents/{thread}")
+
+        assert switch.threads_checked == [thread]
+        assert said == f"Robin: Robin at robin.example.com has no thread {thread}."
         assert app._relaunch is None
         switch.left.assert_not_called()
 

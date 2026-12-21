@@ -15566,7 +15566,7 @@ class DeepAgentsApp(App):
         self._update_status("Reaching Robin")
         try:
             target = await asyncio.to_thread(robin_switch.target, argument, self._cwd)
-            ready = await self._ready_for_robin(target.origin)
+            ready = await self._ready_for_robin(target.origin, target.thread)
         except RobinError as exc:
             await self._show_command_output(command, f"Robin: {exc}")
             return
@@ -15583,16 +15583,18 @@ class DeepAgentsApp(App):
         self._relaunch = robin_switch.arguments(target, return_to=back)
         self.exit()
 
-    async def _ready_for_robin(self, origin: str) -> bool:
+    async def _ready_for_robin(self, origin: str, thread: str | None) -> bool:
         """Settle what a Robin deployment needs before a chat with it can start.
 
         A deployment that signs people in with LangSmith gets that sign-in only
         once the person has agreed, here or in an earlier session. A
         `RobinError` says the deployment cannot be reached, the person did not
-        agree, or the deployment does not accept their sign-in.
+        agree, the deployment does not accept their sign-in, or it has no such
+        thread.
 
         Args:
             origin: Origin of the Robin deployment.
+            thread: Existing thread the person asked to open, if any.
 
         Returns:
             Whether a chat can start. `False` when the person cancelled the
@@ -15610,7 +15612,7 @@ class DeepAgentsApp(App):
             LangSmithSignInScreen(api_url=needs.issuer)
         ):
             return False
-        await asyncio.to_thread(robin_switch.check_access, origin)
+        await asyncio.to_thread(robin_switch.check_access, origin, thread)
         return True
 
     async def _agree_to_share_with_robin(self, origin: str, issuer: str) -> None:

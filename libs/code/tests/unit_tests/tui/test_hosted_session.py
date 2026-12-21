@@ -20,6 +20,7 @@ from textual.widgets import Input, OptionList
 
 from deepagents_code.app import (
     DeepAgentsApp,
+    QueuedMessage,
     TextualSessionState,
     _ThreadHistoryPayload,
 )
@@ -908,6 +909,31 @@ class TestOpenHostedThread:
             "https://github.test/org/repo/pull/7"
         )
 
+    async def test_a_pull_request_opened_by_the_first_turn_of_a_thread_is_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted(sent=False)
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        # The service has no thread to describe until a message reaches it.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=None))
+        await _session(app).show_thread()
+        agent.sent = True
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        assert str(mounted.await_args_list[0].args[0]._content).startswith(
+            "This thread has pull request #7."
+        )
+
     async def test_a_pull_request_seen_between_turns_is_still_pointed_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1205,6 +1231,35 @@ class TestMoveBetweenThreadsOfAHostingService:
             failed = app._thread_switch_error_widget
             assert failed is not None
             assert "Failed to switch to thread s2" in str(failed._content)
+
+    async def test_a_thread_that_cannot_be_opened_leaves_the_turn_and_the_queue_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Nothing is given up for a thread that then does not open."""
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            worker.wait = AsyncMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            waiting = QueuedMessage(text="And then this", mode="normal")
+            app._pending_messages.append(waiting)
+            agent.unreadable = True
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+            app._agent_running = False
+
+            worker.cancel.assert_not_called()
+            assert list(app._pending_messages) == [waiting]
+            assert app._lc_thread_id == "s1"
+            assert (agent.opened, agent.shown) == (["s2"], ["s1"])
+            failed = app._thread_switch_error_widget
+            assert failed is not None
+            assert "Failed to switch to thread s2" in str(failed._content)
+            app._pending_messages.clear()
 
     async def test_leaving_a_thread_the_service_is_working_in_does_not_stop_it(
         self, monkeypatch: pytest.MonkeyPatch

@@ -409,6 +409,8 @@ class TestDefaultModelScope:
             )
 
             await pilot.press("ctrl+s")
+            # The default is saved by a worker, off the key's own dispatch.
+            await screen.workers.wait_for_complete()
             await pilot.pause()
 
         assert notified
@@ -450,6 +452,8 @@ class TestDefaultModelScope:
             monkeypatch.setattr(screen, "notify", lambda msg, **_: notified.append(msg))
 
             await pilot.press("ctrl+s")
+            # The default is saved by a worker, off the key's own dispatch.
+            await screen.workers.wait_for_complete()
             await pilot.pause()
 
         assert notified
@@ -487,6 +491,8 @@ class TestDefaultModelScope:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
+            # The default is saved by a worker, off the key's own dispatch.
+            await screen.workers.wait_for_complete()
             await pilot.pause()
 
             assert "Default classifier model cleared" in str(help_widget.content)
@@ -519,6 +525,8 @@ class TestNamesToggle:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
+            # The default is saved by a worker, off the key's own dispatch.
+            await screen.workers.wait_for_complete()
             await pilot.pause()
             assert "Default set to" in str(help_widget.content)
 
@@ -549,6 +557,8 @@ class TestNamesToggle:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
+            # The default is saved by a worker, off the key's own dispatch.
+            await screen.workers.wait_for_complete()
             await pilot.pause()
             assert "Failed to save default" in str(help_widget.content)
 

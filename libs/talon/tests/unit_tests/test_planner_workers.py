@@ -64,12 +64,16 @@ class RecordingToolModel(FakeMessagesListChatModel):
 
     _seen_messages: list[list[BaseMessage]] = PrivateAttr(default_factory=list)
     _seen_tools: list[list[str]] = PrivateAttr(default_factory=list)
+    _task_descriptions: list[str] = PrivateAttr(default_factory=list)
     _seen_kwargs: list[dict[str, object]] = PrivateAttr(default_factory=list)
 
     def bind_tools(
         self, tools: Sequence[object], **kwargs: object
     ) -> Runnable[object, BaseMessage]:
         self._seen_tools.append([getattr(item, "name", str(item)) for item in tools])
+        self._task_descriptions.extend(
+            item.description for item in tools if isinstance(item, BaseTool) and item.name == "task"
+        )
         if kwargs:
             return self.bind(**kwargs)
         return self
@@ -84,6 +88,29 @@ class RecordingToolModel(FakeMessagesListChatModel):
         self._seen_messages.append(list(messages))
         self._seen_kwargs.append(dict(kwargs))
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("planner", [False, True])
+async def test_task_explains_connector_only_lookups_and_deltas(
+    tmp_path: Path, *, planner: bool
+) -> None:
+    model = RecordingToolModel(responses=[AIMessage(content="Done")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={}, include_web_tools=False)
+    await runtime.start()
+    try:
+        invoke = runtime.invoke_planner if planner else runtime.invoke
+        await invoke(AgentRequest("test", "Check thread updates against the baseline"))
+        guidance = " ".join(model._task_descriptions[0].split())
+        assert "full identifiers" in guidance
+        assert "thread and run IDs" in guidance
+        assert "never display prefixes" in guidance
+        assert "read each artifact with its attached tools" in guidance
+        assert "inline the smallest permitted excerpt" in guidance
+        assert "baseline and current data, or the exact changed identities" in guidance
+        assert "only the tools needed" in guidance
+        assert "in the background" in model._seen_messages[0][0].text
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("configured", [False, True])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,7 @@ from pydantic import Field
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
+from deepagents_talon.cron.jobs import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import conversation_tools
 from deepagents_talon.history.records import ScanLimitError
@@ -622,6 +624,63 @@ class _PlannerCapableAgent:
 
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         self.recovered_planner.append(conversation_id)
+
+
+async def test_scheduled_home_job_can_only_send_one_receipt(tmp_path: Path) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner")
+    agent = _PlannerCapableAgent()
+    duplicate = AIMessage(
+        content="",
+        tool_calls=[{"id": "call-2", "name": "message_planner", "args": {"message": "duplicate"}}],
+    )
+    model = _ScriptedChatModel(responses=[_RECEIPT_CALL, duplicate, AIMessage(content="")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={}, include_web_tools=False)
+    agent.on_main = runtime.invoke
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    origin = CronOrigin(conversation_id="dm-home", channel="slack", sender_id="owner")
+    job = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir).create_job(
+        prompt="Report CI", schedule=CronSchedule.parse("in 5m"), origin=origin
+    )
+    await runtime.start()
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner", "/planner on"))
+        assert await host.run_scheduled_job(job) == ""
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert "message_planner" in model.bound_tool_names[0]
+        assert not any("<planner_goals" in msg.text for msg in model.model_messages[0])
+        assert agent.main_requests[0].planner_home_check is None
+        assert agent.main_requests[0].approval_handler is None
+        assert agent.main_requests[0].metadata["tool_approval_operator"] is False
+        assert len(agent.planner_requests) == 1
+        assert "Scheduled job receipt" in agent.planner_requests[0].text
+        assert agent.planner_requests[0].text.endswith("receipt")
+        assert any("Only one Planner receipt" in msg.text for msg in model.model_messages[-1])
+
+        for other in (
+            replace(origin, channel="discord"),
+            replace(origin, conversation_id="other"),
+            replace(origin, sender_id="other"),
+            replace(origin, sender_id=None),
+        ):
+            await host.run_scheduled_job(replace(job, origin=other))
+            assert "message_planner" not in model.bound_tool_names[-1]
+            assert agent.main_requests[-1].planner_message_handler is None
+
+        async def disable_before_receipt(request: AgentRequest) -> AgentResult:
+            assert request.planner_message_handler is not None
+            await host.receive_message(channel, _dm("owner", "/planner off"))
+            return AgentResult(text=await request.planner_message_handler("stale"))
+
+        agent.on_main = disable_before_receipt
+        assert "no longer available" in await host.run_scheduled_job(job)
+        agent.on_main = runtime.invoke
+        await host.run_scheduled_job(job)
+        assert "message_planner" not in model.bound_tool_names[-1]
+    finally:
+        await host.stop()
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("work_request", [False, True])

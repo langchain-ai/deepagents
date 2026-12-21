@@ -697,6 +697,41 @@ async def test_esc_before_robin_answers_still_stops_what_the_message_started(
     assert robin.cancelled == ["typed-1"]
 
 
+async def test_esc_pressed_again_while_the_first_is_seen_to_still_stops_robin() -> None:
+    """The turn has ended by the second press, and the app is still clearing up."""
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        turn = await _started(agent)
+        agent.stop_asked()
+        await turn.aclose()
+        agent.stop_asked()
+        await agent.acancel_active_runs(_config())
+
+        # A press with nothing under way still asks for nothing.
+        agent.stop_asked()
+        await agent.acancel_active_runs(_config())
+
+    assert robin.cancelled == ["typed-1"]
+
+
+async def test_esc_pressed_again_before_robin_answers_still_stops_robin() -> None:
+    robin = _Robin()
+    async with _slow_to_answer(robin) as (agent, taken, answer):
+        turn = asyncio.create_task(_turn(agent, "Hello"))
+        await asyncio.wait_for(taken.wait(), timeout=5)
+        agent.stop_asked()
+        turn.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await turn
+        agent.stop_asked()
+        await agent.acancel_active_runs(_config())
+
+        answer.set()
+        await asyncio.wait_for(asyncio.gather(*agent._late_stops), timeout=5)
+
+    assert robin.cancelled == ["typed-1"]
+
+
 async def test_a_message_robin_has_not_answered_stands_when_nobody_asked_to_stop() -> (
     None
 ):

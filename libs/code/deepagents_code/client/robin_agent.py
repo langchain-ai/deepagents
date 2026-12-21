@@ -320,7 +320,9 @@ class RobinAgent(HostedAgent):
         """Stop Robin's run when the turn in progress is cancelled."""
         # Asked with no turn under way, there is nothing of this terminal's to
         # stop, and the request must not wait for a turn nobody asked to stop.
-        self._stop_asked = self._in_turn
+        # Asked again while the app is still clearing up after the first, the
+        # turn is over by now and the first request must stand all the same.
+        self._stop_asked = self._stop_asked or self._in_turn
 
     @override
     def detach(self) -> None:

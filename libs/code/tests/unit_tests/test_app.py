@@ -23231,6 +23231,38 @@ class TestHostedAgent:
         )
         generation.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("app", "looked_up"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_only_a_session_on_this_machine_looks_up_what_this_machine_has(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        looked_up: bool,
+    ) -> None:
+        """A hosted thread gets no notice about a tool that is missing here."""
+        session = app()
+        lookups = {
+            name: AsyncMock()
+            for name in (
+                "_prewarm_model_caches",
+                "_prewarm_threads_cache",
+                "_check_optional_tools_background",
+            )
+        }
+        for name, lookup in lookups.items():
+            monkeypatch.setattr(session, name, lookup)
+
+        async with session.run_test() as pilot:
+            for _ in range(5):
+                await pilot.pause()
+
+        assert {name: bool(lookup.await_count) for name, lookup in lookups.items()} == (
+            dict.fromkeys(lookups, looked_up)
+        )
+
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)

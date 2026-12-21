@@ -6169,27 +6169,32 @@ class DeepAgentsApp(App):
                 group="startup-whats-new",
             )
 
-        # Prewarm model discovery and profile caches unconditionally so
-        # /model opens instantly even before the agent/server is ready.
-        self.run_worker(
-            self._prewarm_model_caches,
-            exclusive=True,
-            group="startup-model-prewarm",
-        )
+        # A hosted thread runs with its service's models, threads and tools.
+        # What this machine has of each is not looked up for it: nothing would
+        # use the result, and a notice about a tool missing here (ripgrep, a
+        # web search key) would be about an agent that is not running.
+        if self._hosted_agent() is None:
+            # Prewarm model discovery and profile caches unconditionally so
+            # /model opens instantly even before the agent/server is ready.
+            self.run_worker(
+                self._prewarm_model_caches,
+                exclusive=True,
+                group="startup-model-prewarm",
+            )
 
-        # Prewarm thread message counts so /threads opens instantly.
-        self.run_worker(
-            self._prewarm_threads_cache,
-            exclusive=True,
-            group="startup-thread-prewarm",
-        )
+            # Prewarm thread message counts so /threads opens instantly.
+            self.run_worker(
+                self._prewarm_threads_cache,
+                exclusive=True,
+                group="startup-thread-prewarm",
+            )
 
-        # Optional tool warnings in a thread (shutil.which is sync I/O)
-        self.run_worker(
-            self._check_optional_tools_background,
-            exclusive=True,
-            group="startup-tool-check",
-        )
+            # Optional tool warnings in a thread (shutil.which is sync I/O)
+            self.run_worker(
+                self._check_optional_tools_background,
+                exclusive=True,
+                group="startup-tool-check",
+            )
 
         # Debug helpers: exercise the notification center and update-modal
         # flows without waiting for real conditions. The two env vars are

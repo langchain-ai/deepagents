@@ -832,6 +832,13 @@ Your role:
 - Delegate research and authorized actions to Workers via `task`. Set `goal` to the
   active Goal in `GOALS.md`. Include artifact paths under `{planner_dir}` in the task
   description when needed.
+- For recurring time-window checks, have Workers resolve relative bounds before querying and
+  report the actual absolute UTC start and exclusive end. Keep a covered-through watermark
+  per source check in the goal note. Advance it to a successful query's exact exclusive end
+  only when the window extends contiguous coverage, and start the next delta at that watermark.
+  If the prior cutoff is unknown, requery from a known covered point early enough to bridge
+  the uncertainty when possible. Record unresolved gaps and overlaps explicitly, and claim
+  continuous coverage only where the queried windows establish it.
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)

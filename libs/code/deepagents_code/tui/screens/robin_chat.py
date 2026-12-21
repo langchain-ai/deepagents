@@ -27,7 +27,8 @@ class RobinChat(App[None]):
         """Configure the remote thread or the repo for a new thread."""
         super().__init__()
         self._client = client
-        self._backend = backend.rstrip("/")
+        # Where thread links open; the deployment's API origin until it names its pages.
+        self._pages = backend.rstrip("/")
         self._thread = thread
         self._repo = repo
 
@@ -50,6 +51,7 @@ class RobinChat(App[None]):
 
     @work
     async def _load_history(self) -> None:
+        self._pages = await self._client.pages_url() or self._pages
         self._show_thread()
         if self._thread:
             try:
@@ -93,7 +95,7 @@ class RobinChat(App[None]):
 
     def _show_thread(self) -> None:
         status = (
-            f"{self._backend}/agents/{self._thread}"
+            f"{self._pages}/agents/{self._thread}"
             if self._thread
             else "Your first message starts a private thread."
         )

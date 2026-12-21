@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 _TEST_THREAD = str(UUID(int=1))
 _API = "https://robin.example.com/dashboard/api"
+_PAGES = "https://smith.example.com/o/workspace/robin"
 
 
 def test_langsmith_handoff_uses_matching_pkce_verifier(
@@ -95,6 +96,8 @@ def _exchange_chat(request: httpx.Request) -> httpx.Response:
                     '[{"type":"text","text":"there!"}]},{}]\n\n'
                 ),
             )
+        case "GET", "/dashboard/api/desktop/environments":
+            return httpx.Response(200, json={"dashboard_link_base_url": _PAGES})
         case _:
             pytest.fail(f"Unexpected request: {request.method} {request.url.path}")
 
@@ -164,7 +167,7 @@ async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
         cookies={"osw_session": "robin-test-session"},
         transport=httpx.MockTransport(_exchange_chat),
     ) as http:
-        from textual.widgets import Input, RichLog
+        from textual.widgets import Input, RichLog, Static
 
         app = RobinChat(
             robin.RobinClient(http), "https://robin.example.com", None, "org/repo"
@@ -175,6 +178,9 @@ async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
             assert not app.query_one(Input).disabled
             transcript = "\n".join(line.text for line in app.query_one(RichLog).lines)
             assert "Robin: Hi there!" in transcript
+            # The thread link opens the deployment's pages, not its API origin.
+            status = str(app.query_one("#status", Static).render())
+            assert status == f"{_PAGES}/agents/{_TEST_THREAD}"
 
 
 def test_command_sends_robins_own_origin_on_sign_in_and_chat(
@@ -267,3 +273,24 @@ _SYSTEM_EVENT = (
 def test_resume_shows_only_what_the_person_typed(saved: str, shown: str | None) -> None:
     """Robin saves its own notes to the model as human messages beside the person's."""
     assert robin.person_text(saved) == shown
+
+
+@pytest.mark.parametrize(
+    ("answer", "pages"),
+    [
+        (httpx.Response(200, json={"dashboard_link_base_url": _PAGES + "/"}), _PAGES),
+        (httpx.Response(200, json={"dashboard_link_base_url": None}), None),
+        (httpx.Response(200, json={"dashboard_link_base_url": "http://a.test"}), None),
+        (httpx.Response(200, json=["unexpected"]), None),
+        (httpx.Response(200, text="not json"), None),
+        (httpx.Response(404), None),
+    ],
+)
+async def test_pages_url_is_what_the_deployment_names_or_nothing(
+    answer: httpx.Response, pages: str | None
+) -> None:
+    """A deployment mounted in LangSmith serves no pages at its API's origin."""
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(lambda _: answer)
+    ) as http:
+        assert await robin.RobinClient(http).pages_url() == pages

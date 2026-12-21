@@ -17,12 +17,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
+import httpx
 from langgraph_sdk.client import LangGraphClient
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    import httpx
     from langgraph_sdk.schema import StreamPart
 
 
@@ -195,6 +195,34 @@ class RobinClient:
         """Use an authenticated HTTP client for Robin's dashboard API."""
         self._http = http
         self._sdk = LangGraphClient(http)
+
+    async def pages_url(self) -> str | None:
+        """Ask the deployment where its web pages live.
+
+        A deployment's pages are often not at its API's origin: Robin mounted in
+        LangSmith serves them under a LangSmith workspace, and the API's own
+        origin then serves no page a thread link could open.
+
+        Returns:
+            The base URL of the deployment's pages, or `None` when it names none.
+        """
+        try:
+            response = await self._http.get("desktop/environments")
+            response.raise_for_status()
+            payload = response.json()
+        except httpx.HTTPError, ValueError:
+            return None
+        base = (
+            payload.get("dashboard_link_base_url")
+            if isinstance(payload, dict)
+            else None
+        )
+        if not isinstance(base, str):
+            return None
+        parts = urlsplit(base)
+        if parts.scheme != "https" or not parts.hostname or not base.isprintable():
+            return None
+        return base.rstrip("/")
 
     async def create_thread(self, prompt: str, repo: str | None) -> str:
         """Create a private thread without running the first prompt.

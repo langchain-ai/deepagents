@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from deepagents_code.app import DeepAgentsApp
+from deepagents_code.app import DeepAgentsApp, QueuedMessage
 from deepagents_code.tui import robin_handoff
 from unit_tests.tui.test_hosted_session import _Hosted, _hosted_app, _run_command
 
@@ -244,6 +244,54 @@ class TestMoveBetweenThisMachineAndRobin:
         assert said == ""
         assert app._relaunch is None
         switch.left.assert_not_called()
+
+    async def test_robin_stays_while_something_typed_meanwhile_waits_to_be_sent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The session that takes this one's place starts with nothing queued."""
+        from deepagents_code.client.robin_switch import Needs
+
+        app = DeepAgentsApp()
+        switch = _RobinSwitch(app, monkeypatch, needs=Needs())
+        app._pending_messages.append(QueuedMessage(text="And then this", mode="normal"))
+
+        said = await switch.run()
+
+        assert said.startswith("Robin: still here")
+        assert app._relaunch is None
+        switch.left.assert_not_called()
+        assert [waiting.text for waiting in app._pending_messages] == ["And then this"]
+
+    async def test_what_the_service_queued_does_not_keep_the_session_from_leaving(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedFromASession())
+        left = MagicMock()
+        monkeypatch.setattr(app, "exit", left)
+        # The service has what it announced, so nothing of it is lost.
+        announced = QueuedMessage(
+            text="Asked on the web", mode="normal", origin="external"
+        )
+        app._pending_messages.append(announced)
+
+        await app._handle_command("/local")
+
+        assert app._relaunch == ("-r", "left-behind")
+        left.assert_called_once_with()
+
+    async def test_local_stays_while_something_typed_meanwhile_waits_to_be_sent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedFromASession())
+        left = MagicMock()
+        monkeypatch.setattr(app, "exit", left)
+        app._pending_messages.append(QueuedMessage(text="And then this", mode="normal"))
+
+        said = await _run_command(app, "/local", monkeypatch)
+
+        assert said.startswith("Still here")
+        assert app._relaunch is None
+        left.assert_not_called()
 
     async def test_local_goes_back_to_the_session_left_behind(
         self, monkeypatch: pytest.MonkeyPatch

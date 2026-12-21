@@ -76,9 +76,33 @@ async def _move_to_robin(app: DeepAgentsApp, command: str) -> None:
         app._update_status("")
     if not ready:
         return
+    if _typed_and_waiting(app):
+        # Being told is the least: reaching Robin takes long enough to type.
+        output = (
+            "Robin: still here, because what you typed meanwhile is sent in this "
+            "session first. Run /robin again after that."
+        )
+        await app._show_command_output(command, output)
+        return
     back = await _thread_to_return_to(app)
     app._relaunch = robin_switch.arguments(target, return_to=back)
     app.exit()
+
+
+def _typed_and_waiting(app: DeepAgentsApp) -> bool:
+    """Say whether something the person typed is still waiting to be sent.
+
+    The session that takes this one's place starts with nothing queued, so
+    leaving now would drop it without a word. What a hosting service queued
+    here is not counted: the service has it already.
+
+    Args:
+        app: The app about to be left.
+
+    Returns:
+        Whether leaving would lose a message.
+    """
+    return any(waiting.origin == "interactive" for waiting in app._pending_messages)
 
 
 async def _ask_where_robin_is(app: DeepAgentsApp) -> str | None:
@@ -188,6 +212,13 @@ async def handle_local_command(app: DeepAgentsApp, command: str) -> None:
     hosted = app._hosted_agent()
     if hosted is None:
         output = "This session is already on this machine."
+        await app._show_command_output(command, output)
+        return
+    if _typed_and_waiting(app):
+        output = (
+            "Still here, because what you typed meanwhile is sent in this thread "
+            "first. Run /local again after that."
+        )
         await app._show_command_output(command, output)
         return
     app._relaunch = hosted.leave_arguments

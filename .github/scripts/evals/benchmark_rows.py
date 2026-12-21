@@ -4,7 +4,7 @@
 Runs in the aggregate job of `_harbor_run.yml` after the shard results are
 merged, once per benchmark, model and harness. Reads every trial's Harbor
 `result.json` under the merged directory, prices its tokens with the model's
-list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
+list prices (see `resolve_prices`), and writes to `--out-dir`:
 
 - `trials.jsonl`: one row per trial. Harbor deletes an attempt it retries, so
   only the attempt it kept has a `result.json`. `langsmith_trace_id` is the id
@@ -53,6 +53,18 @@ TBS_KEPT_ERROR = "AgentTimeoutError"
 TBS_AGENT_LIMIT_S = 272 * 60
 LANGSMITH_API = "https://api.smith.langchain.com"
 LANGSMITH_WEB = "https://smith.langchain.com"
+# Model list prices come from models.dev (MIT), keyed by its provider ids.
+MODELS_DEV_URL = "https://models.dev/api.json"
+MODELS_DEV_PROVIDERS = {
+    "fireworks": "fireworks-ai",
+    "google_genai": "google",
+    "ollama": "ollama-cloud",
+}
+# Providers whose uncached input is billed at the cache-write rate. In an agent
+# loop almost every new input token is written to the cache, and Anthropic
+# charges for those writes; other providers cache automatically at the input
+# price.
+CACHE_WRITE_PROVIDERS = frozenset({"anthropic"})
 # Resamples of the tasks for the cost's standard error; the seed keeps it
 # the same on every run.
 COST_RESAMPLES = 2000
@@ -130,11 +142,65 @@ def bigquery_schema(schema: Schema) -> list[dict[str, str]]:
 
 
 def model_prices(suite: dict[str, Any], model: str) -> dict[str, float] | None:
-    """Return the suite's list prices for a model ref, or `None` if unlisted."""
+    """Return a `suite.toml` price override for a model ref, or `None`."""
     for entry in suite.get("models", {}).values():
         if entry.get("ref") == model:
             return entry["prices"]
     return None
+
+
+def fetch_catalog(url: str = MODELS_DEV_URL) -> dict[str, Any]:
+    """Return the models.dev catalog, or `{}` when it can't be read.
+
+    Unpriced trials only lose their cost, so a failed fetch never fails the run.
+    """
+    # models.dev in CI; tests pass a file:// fixture.
+    headers = {"User-Agent": "deepagents-ci"}
+    request = urllib.request.Request(url, headers=headers)  # noqa: S310  # see above
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310  # same URL
+            catalog = json.loads(response.read())
+    except (OSError, ValueError) as error:
+        print(f"::warning::models.dev price lookup failed: {error}")
+        return {}
+    return catalog if isinstance(catalog, dict) else {}
+
+
+def catalog_prices(catalog: dict[str, Any], model: str) -> dict[str, float] | None:
+    """Return a model ref's list prices from the models.dev catalog, or `None`.
+
+    Prices are USD per 1M tokens. Cached input without a cache-read price is
+    priced as plain input.
+    """
+    provider, _, name = model.partition(":")
+    provider_id = MODELS_DEV_PROVIDERS.get(provider, provider)
+    entry = catalog.get(provider_id, {}).get("models", {}).get(name, {})
+    cost = entry.get("cost") or {}
+    if "input" not in cost or "output" not in cost:
+        return None
+    uncached = cost["input"]
+    if provider in CACHE_WRITE_PROVIDERS:
+        uncached = cost.get("cache_write", uncached)
+    return {
+        "uncached_input": uncached,
+        "cached_input": cost.get("cache_read", cost["input"]),
+        "output": cost["output"],
+    }
+
+
+def resolve_prices(
+    suite: dict[str, Any], model: str, url: str = MODELS_DEV_URL
+) -> tuple[dict[str, float] | None, str]:
+    """Return a model's list prices and where they came from.
+
+    A `[models.*]` entry in `suite.toml` overrides models.dev, for a model it
+    lacks or prices wrongly.
+    """
+    if (prices := model_prices(suite, model)) is not None:
+        return prices, "suite.toml"
+    if (prices := catalog_prices(fetch_catalog(url), model)) is not None:
+        return prices, "models.dev"
+    return None, "unpriced (not on models.dev or in suite.toml)"
 
 
 def trial_cost(
@@ -146,7 +212,7 @@ def trial_cost(
     """Price one trial's tokens; `None` when the model or the counts are missing.
 
     Harbor's input count includes cached tokens, so uncached input is the
-    difference. It is priced at the cache-write rate (see `suite.toml`).
+    difference. It is priced at `uncached_input` (see `catalog_prices`).
     """
     if prices is None or input_tokens is None or output_tokens is None:
         return None
@@ -481,6 +547,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--suite", type=Path, default=SUITE_PATH)
     parser.add_argument("--baseline", type=Path, default=BASELINE_PATH)
+    parser.add_argument("--prices-url", default=MODELS_DEV_URL)
     for name in ("run-id", "benchmark", "model", "harness"):
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--run-attempt", type=int, default=1)
@@ -532,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         msg = f"missing required arguments: {', '.join(missing)}"
         raise SystemExit(msg)
     suite = tomllib.loads(args.suite.read_text())
-    prices = model_prices(suite, args.model)
+    prices, source = resolve_prices(suite, args.model, args.prices_url)
     run = _run_columns(args)
     api_key = os.environ.get("LANGSMITH_API_KEY", "")
     if api_key and args.langsmith_experiment:
@@ -543,8 +610,8 @@ def main(argv: list[str] | None = None) -> int:
     _write_jsonl(out / "trials.jsonl", trials)
     tasks = task_set(json.loads(args.baseline.read_text()), args.benchmark, args.model)
     _write_jsonl(out / "run.jsonl", [run_row(run, trials, tasks)])
-    priced = "priced" if prices else "unpriced (model not in suite.toml)"
-    print(f"Wrote {len(trials)} trial rows and the run row to {out}, {priced}.")
+    print(f"Wrote {len(trials)} trial rows and the run row to {out}.")
+    print(f"Prices for {args.model} (USD per 1M tokens) from {source}: {prices}")
     return 0
 
 

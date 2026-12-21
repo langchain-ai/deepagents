@@ -912,6 +912,31 @@ class TestOpenHostedThread:
             "https://github.test/org/repo/pull/7"
         )
 
+    async def test_a_pull_request_opened_by_the_first_turn_of_a_thread_is_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted(sent=False)
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        # The service has no thread to describe until a message reaches it.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=None))
+        await _session(app).show_thread()
+        agent.sent = True
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        assert str(mounted.await_args_list[0].args[0]._content).startswith(
+            "This thread has pull request #7."
+        )
+
     async def test_a_pull_request_seen_between_turns_is_still_pointed_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

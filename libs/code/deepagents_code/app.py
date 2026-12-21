@@ -199,6 +199,10 @@ _SESSION_INIT_SPAWN_WAIT_SECONDS = 2.0
 The limit keeps a spawn that is late, or that never comes, from holding the
 session state back.
 """
+_HOSTED_THREAD_ASK_WAIT_SECONDS = 3.0
+"""Longest wait for a hosting service to say where a thread works, before the
+session leaves it for a new thread.
+"""
 _CANCELLED_TURN_WAIT_SECONDS = 5.0
 """Longest wait for a cancelled turn to end before a server restart.
 
@@ -15962,6 +15966,17 @@ class DeepAgentsApp(App):
             thread: The thread to open, as the service knows it. `None` starts
                 a new one.
         """
+        if thread is None and self._hosted_thread is None:
+            # A new thread starts where the open one works, which the service
+            # has not said yet: the thread was only just opened, or the
+            # service could not be reached then. Ask once more, briefly.
+            try:
+                await asyncio.wait_for(
+                    self._show_hosted_thread(), timeout=_HOSTED_THREAD_ASK_WAIT_SECONDS
+                )
+            except Exception:
+                # Leaving matters more than where the open thread works.
+                logger.debug("Could not ask where a hosted thread works", exc_info=True)
         arguments = hosted.thread_arguments(thread)
         if arguments is None:
             output = f"This session cannot open another {hosted.label} thread."

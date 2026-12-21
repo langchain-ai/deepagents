@@ -24207,6 +24207,46 @@ class TestMoveBetweenThreadsOfAHostingService:
         assert app._relaunch == ("elsewhere",)
         left.assert_called_once_with()
 
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_clear_asks_where_the_open_thread_works_when_nobody_has_said(
+        self, monkeypatch: pytest.MonkeyPatch, *, answers: bool
+    ) -> None:
+        """A new thread starts where the open one works, which the agent is told."""
+        agent = _HostedWithThreads()
+        app = _hosted_app(agent)
+        known_when_leaving: list[bool] = []
+
+        async def describe(thread_id: str) -> HostedThread | None:
+            del thread_id
+            if not answers:
+                await asyncio.Event().wait()
+            return HostedThread(repository="org/repo")
+
+        def arguments(thread: str | None) -> tuple[str, ...]:
+            del thread
+            known_when_leaving.append(app._hosted_thread is not None)
+            return ("elsewhere",)
+
+        monkeypatch.setattr("deepagents_code.app._HOSTED_THREAD_ASK_WAIT_SECONDS", 0.05)
+        monkeypatch.setattr(agent, "describe", describe)
+        monkeypatch.setattr(agent, "thread_arguments", arguments)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        monkeypatch.setattr(app, "exit", MagicMock())
+        app._lc_thread_id = "t1"
+
+        await app._handle_command("/clear")
+
+        # A service that does not answer in time does not keep the person.
+        assert known_when_leaving == [answers]
+        assert app._relaunch == ("elsewhere",)
+
+        # Once the service has said, it is not asked again to leave.
+        asked_again = AsyncMock()
+        monkeypatch.setattr(agent, "describe", asked_again)
+        app._hosted_thread = HostedThread(repository="org/repo")
+        await app._handle_command("/clear")
+        asked_again.assert_not_awaited()
+
     async def test_a_service_that_cannot_reopen_its_threads_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

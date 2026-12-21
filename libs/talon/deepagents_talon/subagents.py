@@ -42,6 +42,7 @@ from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
+    APPROVAL_OPERATOR,
     DEFAULT_RECURSION_LIMIT,
     resume_interrupts,
 )
@@ -445,6 +446,35 @@ async def _invoke_fresh_graph(
     )
 
 
+_SESSION_TOOL_NAMES = frozenset(
+    {
+        "list_claude_sessions",
+        "list_codex_sessions",
+        "list_dcode_sessions",
+        "message_claude_session",
+        "message_codex_session",
+        "message_dcode_session",
+    }
+)
+
+
+@wrap_model_call
+async def _operator_session_tools(
+    request: ModelRequest[Any],
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+) -> ModelResponse[Any]:
+    """Expose local session tools only in the paired operator's own turn."""
+    if _IN_SUBAGENT.get() or APPROVAL_OPERATOR.get() is not True:
+        request = request.override(
+            tools=[
+                item
+                for item in request.tools
+                if getattr(item, "name", None) not in _SESSION_TOOL_NAMES
+            ]
+        )
+    return await handler(request)
+
+
 def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any]:
     @wrap_model_call
     async def apply_effort(
@@ -476,6 +506,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
         }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
         SubagentControlMiddleware(),
+        _operator_session_tools,
     ]
     if approvals:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))

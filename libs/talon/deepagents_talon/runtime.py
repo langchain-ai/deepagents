@@ -155,6 +155,7 @@ from deepagents_talon.subagents import (
     LocalSubAgent,
     TaskTools,
     _load_local_subagents,
+    _operator_session_tools,
     _resolve_local_tools,
     _tool_map,
     prepare_subagents,
@@ -657,6 +658,7 @@ class DeepAgentRuntime:
             ),
             summarization,
             ModelSelectionMiddleware(),
+            _operator_session_tools,
             ProgressMessages(),
         ]
         main_interrupt_on = self._interrupt_on(
@@ -884,6 +886,7 @@ class DeepAgentRuntime:
             ),
             SelectedModelSummarization(default_model, self.backend),
             ModelSelectionMiddleware(),
+            _operator_session_tools,
             HumanInTheLoopMiddleware(interrupt_on=interrupt_on),
             planner_task_tools,
             planner_background,

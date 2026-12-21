@@ -324,6 +324,51 @@ async def test_send_honors_approval_policy(
     assert resolved == ([_ID] if approval is False else [])
 
 
+async def test_session_tools_are_visible_only_on_operator_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ToolModel(responses=[AIMessage(content="done")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:parent",
+        env={f"DEEPAGENTS_TALON_{bridge}_SESSIONS": "1" for bridge in ("CLAUDE", "CODEX", "DCODE")},
+        assistant_dir=tmp_path,
+        skills=(),
+        memory=(),
+        include_web_tools=False,
+    )
+    session_tools = {
+        "list_claude_sessions",
+        "list_codex_sessions",
+        "list_dcode_sessions",
+        "message_claude_session",
+        "message_codex_session",
+        "message_dcode_session",
+    }
+
+    await runtime.start()
+    try:
+        operator = {"tool_approval_operator": True}
+        with _IN_SUBAGENT.set(True):
+            await runtime.invoke(AgentRequest("subagent", "work", metadata=operator))
+        assert session_tools.isdisjoint(model._tools[-1])
+
+        await runtime.invoke_planner(AgentRequest("planner", "work", metadata=operator))
+        assert session_tools.isdisjoint(model._tools[-1])
+
+        for name, metadata in (
+            ("cron", {**operator, "trigger": "cron"}),
+            ("callback", {**operator, "background_delivery": True}),
+        ):
+            await runtime.invoke(AgentRequest(name, "work", metadata=metadata))
+            assert session_tools.isdisjoint(model._tools[-1])
+
+        await runtime.invoke(AgentRequest("operator", "work", metadata=operator))
+        assert session_tools <= set(model._tools[-1])
+    finally:
+        await runtime.stop()
+
+
 def test_codex_tools_are_off_by_default(tmp_path: Path) -> None:
     runtime = DeepAgentRuntime(
         model="test:parent",

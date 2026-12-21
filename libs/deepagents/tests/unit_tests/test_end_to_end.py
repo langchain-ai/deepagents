@@ -2782,8 +2782,39 @@ class TestLargeHumanMessageEviction:
         assert evicted_to in model_prompt.content
         assert model_notice.content == notice
 
-    def test_eviction_looks_past_trailing_notifications_only(self) -> None:
-        """Only the last message and the prompt behind trailing notifications are candidates."""
+    def test_large_notification_evicted_when_followed_by_prompt(self) -> None:
+        """An oversized notification saved before the user's prompt is evicted.
+
+        Harnesses save output the user produced outside the agent (such as a
+        shell command they ran) as a notification, then the prompt after it.
+        """
+        threshold = 50_000
+        large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
+        prompt = "what failed?"
+
+        fake_model = FakeChatModelWithHistory(messages=iter([AIMessage(content="Got it.")]))
+
+        agent = create_deep_agent(model=fake_model, checkpointer=InMemorySaver())
+        config = {"configurable": {"thread_id": "test-notification-eviction"}}
+        agent.update_state(config, {"messages": [add_notification_metadata(HumanMessage(content=large_content), source="shell")]})
+        result = agent.invoke({"messages": [HumanMessage(content=prompt)]}, config)
+
+        saved_output, saved_prompt = [msg for msg in result["messages"] if isinstance(msg, HumanMessage)]
+        assert saved_output.content == large_content
+        assert get_notification_metadata(saved_output) == {"source": "shell"}
+        evicted_to = saved_output.additional_kwargs.get("lc_evicted_to")
+        assert evicted_to is not None
+        assert result["files"][evicted_to]["content"] == large_content
+        assert saved_prompt.content == prompt
+        assert "lc_evicted_to" not in saved_prompt.additional_kwargs
+
+        model_output, model_prompt = [m for m in fake_model.call_history[0]["messages"] if isinstance(m, HumanMessage)]
+        assert len(model_output.content) < len(large_content)
+        assert evicted_to in model_output.content
+        assert model_prompt.content == prompt
+
+    def test_eviction_candidates_are_the_prompt_and_adjacent_notifications(self) -> None:
+        """Only the latest prompt and the notifications around it are candidates."""
         threshold = 50_000
         large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
         middleware = FilesystemMiddleware(backend=StateBackend())
@@ -2800,6 +2831,11 @@ class TestLargeHumanMessageEviction:
         assert middleware._check_eviction_needed([*history, notice]) == (False, [3])
         assert middleware._check_eviction_needed([*history, notice, large_notice]) == (False, [3, 5])
         assert middleware._check_eviction_needed([*history, HumanMessage(content="Do the task")]) == (False, [])
+        assert middleware._check_eviction_needed([AIMessage(content="Reply"), large_notice, HumanMessage(content="Do the task")]) == (False, [1])
+        assert middleware._check_eviction_needed([large_notice, *history[2:], large_notice, HumanMessage(content="Do the task"), notice]) == (
+            False,
+            [3],
+        )
 
         messages = [*history, notice, large_notice]
         processed, command = middleware._apply_eviction_and_truncate(messages, {3: "/conversation_history/a.md", 5: "/conversation_history/b.md"})

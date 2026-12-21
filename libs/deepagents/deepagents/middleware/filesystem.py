@@ -3578,7 +3578,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         2. If the most recent message is an untagged HumanMessage exceeding the
             eviction threshold, its content is written to the backend and the
             message is tagged in state via `ExtendedModelResponse`. The same
-            applies to the HumanMessage before any trailing notifications.
+            applies to the HumanMessage before any trailing notifications and
+            to notifications directly before that message.
 
         Args:
             request: The model request being processed.
@@ -3762,11 +3763,12 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
     ) -> tuple[bool, list[int]]:
         """Check whether any message processing is needed.
 
-        A new eviction is considered for the last message and, when that is a
-        notification (see `add_notification_metadata`), for each human message
-        before it up to and including the first one that is not a notification.
-        Harnesses save notifications after the user's prompt (context refreshes,
-        reminders), and the prompt must still be evicted then.
+        A new eviction is considered for the latest human message that is not a
+        notification (see `add_notification_metadata`) and for the notifications
+        directly before and after it. Harnesses save notifications around the
+        user's prompt (context refreshes and reminders after it, output of
+        commands the user ran before it), so the oversized message is often not
+        the last one.
 
         Args:
             messages: The message list to inspect.
@@ -3782,14 +3784,17 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         threshold = NUM_CHARS_PER_TOKEN * self._human_message_token_limit_before_evict
         has_tagged = any(isinstance(msg, HumanMessage) and msg.additional_kwargs.get("lc_evicted_to") for msg in messages)
         evict_indices: list[int] = []
+        seen_prompt = False
         for index in range(len(messages) - 1, -1, -1):
             msg = messages[index]
             if not isinstance(msg, HumanMessage):
                 break
+            if get_notification_metadata(msg) is None:
+                if seen_prompt:
+                    break
+                seen_prompt = True
             if not msg.additional_kwargs.get("lc_evicted_to") and len(_extract_text_from_message(msg)) > threshold:
                 evict_indices.append(index)
-            if get_notification_metadata(msg) is None:
-                break
         evict_indices.reverse()
         return has_tagged, evict_indices
 

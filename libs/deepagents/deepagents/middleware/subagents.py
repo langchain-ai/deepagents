@@ -43,6 +43,7 @@ from deepagents.middleware.summarization import (
     SummarizationEvent,
     _DeepAgentsSummarizationMiddleware,
 )
+from deepagents.middleware.tool_permissions import ToolPermission
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 
 if TYPE_CHECKING:
@@ -197,15 +198,20 @@ class SubAgent(TypedDict):
     For example, `["/skills/user/", "/skills/project/"]`.
     """
 
-    permissions: NotRequired[list[FilesystemPermission]]
-    """List of `FilesystemPermission` rules for this subagent.
+    permissions: NotRequired[Sequence[FilesystemPermission | ToolPermission]]
+    """Permission rules for this subagent.
+
+    The list mixes [`FilesystemPermission`][deepagents.middleware.filesystem.FilesystemPermission]
+    and [`ToolPermission`][deepagents.middleware.tool_permissions.ToolPermission]
+    rules.
 
     If omitted, inherits the parent agent's permissions. If specified, replaces
     the parent's permissions entirely for this subagent.
 
     Rules are evaluated in declaration order; the first match wins.
-    `FilesystemMiddleware` enforces these rules for the built-in filesystem
-    tools on the subagent stack.
+    `FilesystemMiddleware` enforces filesystem rules for the built-in
+    filesystem tools on the subagent stack, and tool rules gate every tool the
+    subagent can call.
     """
 
     response_format: NotRequired[ResponseFormat[Any] | type | dict[str, Any]]

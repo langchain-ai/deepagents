@@ -41,7 +41,6 @@ from deepagents._tools import _apply_tool_description_overrides
 from deepagents._version import _lc_version
 from deepagents.backends import StateBackend
 from deepagents.backends.protocol import BackendConsumer, BackendProtocol
-from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware._prompt_caching import append_prompt_caching_middleware
 from deepagents.middleware._state import private_state_field_names
@@ -61,6 +60,13 @@ from deepagents.middleware.subagents import (
     _is_forked_subagent,
 )
 from deepagents.middleware.summarization import create_summarization_middleware
+from deepagents.middleware.tool_permissions import (
+    ToolPermission,
+    _build_interrupt_on,
+    _known_tool_names,
+    _split_permissions,
+    _ToolPermissionMiddleware,
+)
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from deepagents.profiles.harness.harness_profiles import (
     GeneralPurposeSubagentProfile,
@@ -193,12 +199,12 @@ def _merge_fs_interrupt_on(
     fs_interrupt_on: dict[str, InterruptOnConfig],
     user_interrupt_on: dict[str, bool | InterruptOnConfig] | None,
 ) -> dict[str, bool | InterruptOnConfig] | None:
-    """Combine filesystem-permission configs with user-defined interrupts.
+    """Combine generated permission configs with user-defined interrupts.
 
     User-defined `interrupt_on` entries take precedence over generated
-    filesystem-permission entries with the same tool name. Returns `None` when
-    there are no interrupts to configure, allowing `HumanInTheLoopMiddleware` to
-    be omitted.
+    permission entries with the same tool name. Returns `None` when there are
+    no interrupts to configure, allowing `HumanInTheLoopMiddleware` to be
+    omitted.
     """
     if not fs_interrupt_on and not user_interrupt_on:
         return None
@@ -302,7 +308,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
     skills: list[str] | None = None,
     memory: list[str] | None = None,
-    permissions: list[FilesystemPermission] | None = None,
+    permissions: Sequence[FilesystemPermission | ToolPermission] | None = None,
     backend: BackendProtocol | None = None,
     interrupt_on: dict[str, bool | InterruptOnConfig] | None = None,
     response_format: ResponseFormat[ResponseT] | type[ResponseT] | dict[str, Any] | None = None,
@@ -506,16 +512,30 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Display names are automatically derived from paths.
 
             Memory is loaded at agent startup and added into the system prompt.
-        permissions: List of `FilesystemPermission` rules for the main agent
-            and its subagents.
+        permissions: Permission rules for the main agent and its subagents.
 
-            Rules are evaluated in declaration order; the first match wins.
-            If no rule matches, the call is allowed.
+            The list mixes two rule shapes, each evaluated in declaration
+            order:
+
+            - [`FilesystemPermission`][deepagents.middleware.filesystem.FilesystemPermission]
+                rules for the built-in filesystem tools, matched on the
+                operation and file path.
+            - [`ToolPermission`][deepagents.middleware.tool_permissions.ToolPermission]
+                rules for any tool, matched on the tool name and argument
+                values.
+
+            The first matching rule of each shape wins, and a call no rule
+            matches is allowed. List an `allow` rule before a broader `deny`
+            rule to exempt the calls it names. Filesystem and tool rules are
+            independent: a filesystem `deny` inside a file tool is not undone
+            by a tool `allow`, and vice versa; tool `deny` and `interrupt`
+            decisions apply before the tool runs.
 
             Each rule's `mode` can be:
 
-            - `"allow"` (default): the call proceeds.
-            - `"deny"`: the tool returns a permission-denied error.
+            - `"allow"`: the call proceeds; later rules are skipped.
+            - `"deny"`: the tool returns a permission-denied error without
+                running.
             - `"interrupt"`: the call pauses for human approval via
                 `HumanInTheLoopMiddleware`. A `HumanInTheLoopMiddleware` is
                 auto-installed when any interrupt-mode rule is present, and the
@@ -524,13 +544,20 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 tool name). Requires a `langchain` version that supports the
                 `when` predicate on `InterruptOnConfig`.
 
+            Tool rules match argument values literally and whole-value, with
+            `*` and `?` wildcards; values are not parsed. A deny rule on a
+            shell command matches only the exact command string, so compound
+            commands such as `cd x && cmd` are not a security boundary. A
+            `tool="*"` interrupt rule covers the tools known when the agent is
+            built (built-in tools, `tools=`, and middleware tools); a tool
+            exposed later at runtime needs a rule naming it exactly.
+
             Subagents inherit these rules unless they specify their own
             `permissions` field, which replaces the parent's rules entirely.
 
-            `FilesystemMiddleware` applies these permissions at the tool
-            level for its built-in filesystem tools, not at the backend
-            level. Direct backend usage does not currently incorporate
-            `permissions`.
+            `FilesystemMiddleware` applies filesystem rules at the tool level
+            for its built-in filesystem tools, not at the backend level. Direct
+            backend usage does not incorporate `permissions`.
         backend: Optional backend for file storage and execution.
 
             Pass a `Backend` instance (e.g. `StateBackend()`).
@@ -634,7 +661,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             [`SubAgentMiddleware`][deepagents.middleware.subagents.SubAgentMiddleware]),
             uses a private (underscore-prefixed) name, collides with multiple
             distinct middleware classes, or matches no entry in the assembled
-            stack.
+            stack. Also if a tool permission rule has an invalid `mode` or
+            field value, or an unknown field.
+        TypeError: If a tool permission rule is not a mapping or a field has
+            the wrong type.
 
     Examples:
         Given a chat `model` and a read-only `search` tool, configure middleware
@@ -727,6 +757,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         tools,
         _profile.tool_description_overrides,
     )
+    _fs_permissions, _tool_permissions = _split_permissions(permissions)
 
     backend = backend if backend is not None else StateBackend()
     _bind_backend(middleware or (), backend)
@@ -786,6 +817,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             # Resolve permissions: subagent's own rules take priority, else inherit parent's
             subagent_permissions = spec.get("permissions", permissions)
+            subagent_fs_permissions, subagent_tool_permissions = _split_permissions(subagent_permissions)
 
             # A fork inherits the main agent's skills and can't set its own. As
             # for the main agent, a `SkillsMiddleware` in the spec's own
@@ -802,11 +834,13 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 FilesystemMiddleware(
                     backend=backend,
                     custom_tool_descriptions=_subagent_profile.tool_description_overrides,
-                    permissions=subagent_permissions,
+                    permissions=subagent_fs_permissions,
                 ),
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
             ]
+            if subagent_tool_permissions:
+                subagent_middleware.insert(0, _ToolPermissionMiddleware(rules=subagent_tool_permissions))
             # Core names captured before the tail so new spec middleware (and a
             # fork's inherited parent middleware) splices in ahead of it,
             # including ahead of Skills.
@@ -863,7 +897,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             subagent_interrupt_on = spec.get("interrupt_on", interrupt_on)
             subagent_interrupt_on = _merge_fs_interrupt_on(
-                _build_interrupt_on_from_permissions(subagent_permissions or [], backend),
+                _build_interrupt_on(
+                    subagent_fs_permissions,
+                    subagent_tool_permissions,
+                    _known_tool_names(spec.get("tools") if "tools" in spec else tools, subagent_middleware),
+                    backend,
+                ),
                 subagent_interrupt_on,
             )
 
@@ -904,11 +943,13 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             FilesystemMiddleware(
                 backend=backend,
                 custom_tool_descriptions=_profile.tool_description_overrides,
-                permissions=permissions,
+                permissions=_fs_permissions,
             ),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
         ]
+        if _tool_permissions:
+            gp_middleware.insert(0, _ToolPermissionMiddleware(rules=_tool_permissions))
 
         # Add harness-profile middleware, if any
         gp_middleware.extend(_profile.materialize_extra_middleware())
@@ -957,7 +998,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         else:
             general_purpose_spec["system_prompt"] = _apply_profile_prompt(_profile, GENERAL_PURPOSE_SUBAGENT["system_prompt"])
         gp_interrupt_on = _merge_fs_interrupt_on(
-            _build_interrupt_on_from_permissions(permissions or [], backend),
+            _build_interrupt_on(_fs_permissions, _tool_permissions, _known_tool_names(_tools, gp_middleware), backend),
             interrupt_on,
         )
         if gp_interrupt_on is not None:
@@ -970,9 +1011,11 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         FilesystemMiddleware(
             backend=backend,
             custom_tool_descriptions=_profile.tool_description_overrides,
-            permissions=permissions,
+            permissions=_fs_permissions,
         ),
     ]
+    if _tool_permissions:
+        deepagent_middleware.insert(0, _ToolPermissionMiddleware(rules=_tool_permissions))
     sub_agent_middleware: SubAgentMiddleware | None = None
     if inline_subagents:
         sub_agent_middleware = SubAgentMiddleware(
@@ -1025,7 +1068,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             )
         )
     main_interrupt_on = _merge_fs_interrupt_on(
-        _build_interrupt_on_from_permissions(permissions or [], backend),
+        _build_interrupt_on(_fs_permissions, _tool_permissions, _known_tool_names(_tools, (*deepagent_middleware, *middleware)), backend),
         interrupt_on,
     )
     if main_interrupt_on is not None:

@@ -14,6 +14,7 @@ from deepagents.middleware.subagents import (
     SubAgent,
     SubAgentMiddleware,
 )
+from deepagents.middleware.tool_permissions import ToolPermission, load_tool_permissions
 from deepagents.profiles.harness.harness_profiles import (
     GeneralPurposeSubagentProfile,
     HarnessProfile,
@@ -41,8 +42,10 @@ __all__ = [
     "RubricMiddleware",
     "SubAgent",
     "SubAgentMiddleware",
+    "ToolPermission",
     "__version__",
     "create_deep_agent",
+    "load_tool_permissions",
     "register_harness_profile",
     "register_provider_profile",
 ]

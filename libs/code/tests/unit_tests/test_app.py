@@ -83,7 +83,7 @@ from deepagents_code.app import (
     _ThreadsResumeTarget,
     _warn_discarded_goal_channels,
 )
-from deepagents_code.client.hosted_agent import HostedAgent
+from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
 from deepagents_code.cold_cache import (
     CacheConfidence,
     CacheWriteBucket,
@@ -22896,6 +22896,15 @@ class _Hosted(HostedAgent):
 
     desktop_app = "dev.elsewhere.app"
 
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        del thread_id
+        return HostedThread(
+            repository="org/repo",
+            branch="fix-flaky-test",
+            model="openai:gpt-5",
+            effort="medium",
+        )
+
     async def thread_url(self, thread_id: str) -> str | None:
         return f"https://elsewhere.test/{thread_id}" if self.sent else None
 
@@ -22931,6 +22940,35 @@ class TestHostedAgent:
         assert isinstance(refusal, AppMessage)
         assert str(refusal._content) == "Not in this thread."
         handle_command.assert_awaited_once_with("/help")
+
+    async def test_the_status_bar_shows_where_the_service_runs_the_thread(
+        self,
+    ) -> None:
+        from deepagents_code.tui.widgets.status import (
+            BranchLabel,
+            CwdLabel,
+            ModelLabel,
+        )
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            # This machine's model is not the one running the thread.
+            app._sync_status_model()
+            await app._show_hosted_thread()
+            await pilot.pause()
+
+            model = app.query_one("#model-display", ModelLabel)
+            assert (model.provider, model.model, model.effort) == (
+                "openai",
+                "gpt-5",
+                "medium",
+            )
+            assert app.query_one("#cwd-display", CwdLabel).path == "org/repo"
+            assert app.query_one("#branch-display", BranchLabel).branch == (
+                "fix-flaky-test"
+            )
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()

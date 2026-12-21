@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
-from deepagents_code.client.hosted_agent import HostedAgent
+from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
 from deepagents_code.client.remote_client import (
     _convert_message_data,
     _require_thread_id,
@@ -169,6 +169,28 @@ class RobinAgent(HostedAgent):
         """
         thread = self.robin_thread(thread_id)
         return await self._client.thread_url(thread) if thread else None
+
+    @override
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        """Ask Robin where a thread runs and with which model.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            What Robin lists for the thread, or `None` before the first message
+                creates it or when Robin could not be reached.
+        """
+        thread = self.robin_thread(thread_id)
+        summary = await self._client.thread_summary(thread) if thread else {}
+        if not summary:
+            return None
+        return HostedThread(
+            repository=_named(summary, "repoFullName"),
+            branch=_named(summary, "branch"),
+            model=_named(summary, "model"),
+            effort=_named(summary, "effort"),
+        )
 
     @override
     def unavailable_reason(self, value: str, mode: str) -> str | None:
@@ -577,6 +599,20 @@ class _TurnsElsewhere:
     async def stop(self) -> None:
         """Stop handing prompts to the app."""
         self._announce = None
+
+
+def _named(summary: dict[str, object], field: str) -> str:
+    """Read a field of a thread summary that Robin fills with a name.
+
+    Args:
+        summary: What Robin lists about a thread.
+        field: The field to read.
+
+    Returns:
+        The name, or the empty string when Robin left the field out or empty.
+    """
+    value = summary.get(field)
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _thread_of(config: Mapping[str, Any]) -> object:

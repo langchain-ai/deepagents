@@ -252,6 +252,46 @@ class TestResizePriority:
             assert branch.display is True
 
 
+class HostedStatusBarApp(App[None]):
+    """Minimal app whose status bar belongs to a thread hosted by a service."""
+
+    def compose(self) -> ComposeResult:
+        yield StatusBar(hosted="Elsewhere", id="status-bar")
+
+
+class TestHostedThread:
+    """A hosted thread shows where the service runs it, not this machine."""
+
+    async def test_this_machines_directory_and_branch_never_show(self) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.cwd = "/home/user/projects/local"
+            bar.branch = "local-branch"
+            await pilot.pause()
+
+            assert pilot.app.query_one("#cwd-display").display is False
+            assert pilot.app.query_one("#branch-display").display is False
+
+            bar.set_hosted_thread(repository="org/repo", branch="fix-flaky-test")
+            bar.branch = "another-local-branch"
+            await pilot.pause()
+
+            workspace = pilot.app.query_one("#cwd-display", CwdLabel)
+            checkout = pilot.app.query_one("#branch-display", BranchLabel)
+            assert (workspace.display, workspace.path) == (True, "org/repo")
+            assert (checkout.display, checkout.branch) == (True, "fix-flaky-test")
+
+    async def test_a_thread_without_a_repository_shows_no_branch(self) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_hosted_thread(repository="org/repo", branch="main")
+            bar.set_hosted_thread(repository="", branch="main")
+            await pilot.pause()
+
+            assert pilot.app.query_one("#cwd-display").display is False
+            assert pilot.app.query_one("#branch-display").display is False
+
+
 class TestEdgeAlignment:
     """Tests that the status bar spans the full terminal width."""
 

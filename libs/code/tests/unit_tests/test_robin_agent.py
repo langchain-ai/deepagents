@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code.client.hosted_agent import HostedThread
 from deepagents_code.client.robin import RobinClient, RobinError
 from deepagents_code.client.robin_agent import RobinAgent
 from deepagents_code.event_bus import ExternalEvent
@@ -83,6 +84,13 @@ class _Robin:
         self.joined: list[tuple[str, str | None]] = []
         self.cancelled: list[str] = []
         self.pages: str | None = _PAGES
+        self.summary: dict[str, Any] | None = {
+            "repoFullName": "org/repo",
+            "branch": "fix-flaky-test",
+            "model": "openai:gpt-5",
+            "effort": "medium",
+            "title": "Fix the flaky test",
+        }
 
     def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
         """Describe a run another client started with `asked`."""
@@ -126,6 +134,10 @@ class _Robin:
         path = request.url.path.removeprefix("/dashboard/api/")
         run_id = path.removeprefix(f"{_RUNS}/").split("/")[0]
         match request.method, path:
+            case "GET", route if route == f"threads/{_THREAD}":
+                if self.summary is None:
+                    return httpx.Response(503)
+                return httpx.Response(200, json=self.summary)
             case "GET", "desktop/environments":
                 named = {"dashboard_link_base_url": self.pages}
                 return httpx.Response(200, json=named)
@@ -308,6 +320,28 @@ async def test_only_inputs_a_robin_thread_can_honor_are_let_through(
 ) -> None:
     async with _agent(_Robin()) as agent:
         assert (agent.unavailable_reason(value, mode) is not None) is refused
+
+
+async def test_a_thread_is_described_as_robin_lists_it() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None) as agent:
+        # Before the first message there is no thread to ask Robin about.
+        assert await agent.describe("dcode-thread") is None
+
+        await _turn(agent, "Fix the flaky test", thread="dcode-thread")
+
+        assert await agent.describe("dcode-thread") == HostedThread(
+            repository="org/repo",
+            branch="fix-flaky-test",
+            model="openai:gpt-5",
+            effort="medium",
+        )
+
+        # A thread with no repository names none, and Robin may not answer.
+        robin.summary = {"repoFullName": "", "branch": None, "model": "gpt-5"}
+        assert await agent.describe("dcode-thread") == HostedThread(model="gpt-5")
+        robin.summary = None
+        assert await agent.describe("dcode-thread") is None
 
 
 @pytest.mark.parametrize(

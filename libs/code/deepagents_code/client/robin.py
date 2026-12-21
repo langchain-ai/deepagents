@@ -220,6 +220,23 @@ class RobinClient:
             return None
         return base.rstrip("/")
 
+    async def thread_summary(self, thread: str) -> dict[str, object]:
+        """Read what Robin lists about a thread: its repository, model and more.
+
+        Args:
+            thread: A Robin thread ID.
+
+        Returns:
+            The thread's summary, or nothing when Robin did not answer with one.
+        """
+        try:
+            response = await self._http.get(f"threads/{thread}")
+            response.raise_for_status()
+            summary = response.json()
+        except httpx.HTTPError, ValueError:
+            return {}
+        return summary if isinstance(summary, dict) else {}
+
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.
 

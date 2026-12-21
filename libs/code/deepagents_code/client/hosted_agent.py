@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from deepagents_code.event_bus import EventSource
+
+
+@dataclass(frozen=True)
+class HostedThread:
+    """Where a hosting service runs a thread, and with which model.
+
+    The service decides these, and can change them between turns. A value it
+    does not name is empty.
+    """
+
+    repository: str = ""
+    """Repository the thread works in, as the service names it."""
+
+    branch: str = ""
+    """Branch of that repository the thread works on."""
+
+    model: str = ""
+    """Model running the thread, as `provider:model` when the provider is known."""
+
+    effort: str = ""
+    """Reasoning effort the model runs at."""
 
 
 class HostedAgent(ABC):
@@ -38,6 +60,18 @@ class HostedAgent(ABC):
         Returns:
             The page's URL, or `None` while the thread exists only in the app,
                 before its first message reaches the service.
+        """
+
+    @abstractmethod
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        """Ask the service where a thread runs and with which model.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            What the service says, or `None` when it has no answer: the thread
+                is not there yet, or the service could not be reached.
         """
 
     @abstractmethod

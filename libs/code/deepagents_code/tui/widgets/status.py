@@ -729,6 +729,9 @@ class StatusBar(Vertical):
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
         self._hosted = hosted
+        # A hosted thread works in the service's copy of a repository, so this
+        # machine's directory and branch stay hidden; `set_hosted_thread` shows
+        # the service's once they are known.
         self._hide_cwd = bool(hosted) or is_env_truthy(HIDE_CWD)
         self._hide_git_branch = bool(hosted) or is_env_truthy(HIDE_GIT_BRANCH)
         self._spinner = Spinner()
@@ -859,6 +862,8 @@ class StatusBar(Vertical):
 
     def watch_cwd(self, new_value: str) -> None:
         """Update cwd display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#cwd-display", CwdLabel)
         except NoMatches:
@@ -867,11 +872,36 @@ class StatusBar(Vertical):
 
     def watch_branch(self, new_value: str) -> None:
         """Update branch display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#branch-display", BranchLabel)
         except NoMatches:
             return
         display.branch = new_value
+
+    def set_hosted_thread(self, *, repository: str, branch: str) -> None:
+        """Show where a hosted thread works, where this machine's details go.
+
+        Args:
+            repository: Repository the hosting service runs the thread in, or
+                empty when the thread has none.
+            branch: Branch of that repository, shown only alongside it.
+        """
+        branch = branch if repository else ""
+        self._hide_cwd = not repository or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = not branch or is_env_truthy(HIDE_GIT_BRANCH)
+        try:
+            workspace = self.query_one("#cwd-display", CwdLabel)
+            checkout = self.query_one("#branch-display", BranchLabel)
+        except NoMatches:
+            return
+        workspace.path = repository
+        checkout.branch = branch
+        checkout.display = not self._hide_git_branch
+        self._set_cwd_visible(
+            not self._hide_cwd and self.size.width >= self._CWD_WIDTH_THRESHOLD
+        )
 
     def watch_status_message(self, new_value: str) -> None:
         """Update status message display."""

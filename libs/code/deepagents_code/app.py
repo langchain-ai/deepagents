@@ -5181,6 +5181,9 @@ class DeepAgentsApp(App):
         self._agent_event_source_task: asyncio.Task[None] | None = None
         """Lifecycle task for the event source the agent itself brings, if any."""
 
+        self._hosted_thread_tasks: set[asyncio.Task[None]] = set()
+        """Lookups of a hosted thread's details still in flight."""
+
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
 
@@ -13338,6 +13341,7 @@ class DeepAgentsApp(App):
                 # is already restored. Also fires when `should_load_history` is
                 # false, since nothing is being restored on that path either.
                 self._startup_history_ready.set()
+                self._refresh_hosted_thread()
                 self._clear_resume_indicator()
             if not should_load_history and self._has_initial_submission():
                 try:
@@ -21272,8 +21276,46 @@ class DeepAgentsApp(App):
         except NoMatches, ScreenStackError:
             logger.debug("Welcome banner unavailable for MCP tool mode")
 
+    def _refresh_hosted_thread(self) -> None:
+        """Start showing where a hosted thread runs, without waiting for it.
+
+        The hosting service is asked over the network, which must not hold up
+        the start of the app or the end of a turn.
+        """
+        if self._hosted_agent() is None:
+            return
+        task = asyncio.create_task(self._show_hosted_thread())
+        self._hosted_thread_tasks.add(task)
+        task.add_done_callback(self._hosted_thread_tasks.discard)
+        task.add_done_callback(_log_task_exception)
+
+    async def _show_hosted_thread(self) -> None:
+        """Show the repository, branch and model a hosted thread runs with.
+
+        The hosting service decides these and can change them between turns,
+        so what it says replaces what this machine would otherwise show.
+        """
+        hosted = self._hosted_agent()
+        asked = self._lc_thread_id
+        if hosted is None or not asked:
+            return
+        thread = await hosted.describe(asked)
+        if thread is None or self._status_bar is None or asked != self._lc_thread_id:
+            return
+        provider, named, model = thread.model.partition(":")
+        if not named:
+            provider, model = "", thread.model
+        self._status_bar.set_model(provider=provider, model=model, effort=thread.effort)
+        self._status_bar.set_hosted_thread(
+            repository=thread.repository, branch=thread.branch
+        )
+
     def _sync_status_model(self) -> None:
         """Update model displays and the `/effort` hint for the active model."""
+        if self._hosted_agent() is not None:
+            # A hosting service picks its own model; `_show_hosted_thread`
+            # shows that one, and this machine's choice must not replace it.
+            return
         from deepagents_code.config import runtime_state
         from deepagents_code.reasoning_effort import (
             available_efforts_for_model,
@@ -22042,6 +22084,7 @@ class DeepAgentsApp(App):
             # The cleanup can start the next turn from the queue, so record
             # the end of this turn first. See `TurnHeap.turn_started`.
             self._turn_heap.turn_ended()
+            self._refresh_hosted_thread()
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,
@@ -25398,6 +25441,8 @@ class DeepAgentsApp(App):
             self._external_event_source_task.cancel()
         if self._agent_event_source_task is not None:
             self._agent_event_source_task.cancel()
+        for lookup in self._hosted_thread_tasks:
+            lookup.cancel()
         # Cancellation alone is not enough: the task's `finally` block runs
         # asynchronously, and the event loop is about to be torn down by
         # `super().exit()`. Synchronously close the server and unlink the

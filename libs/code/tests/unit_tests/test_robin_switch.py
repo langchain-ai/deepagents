@@ -74,6 +74,7 @@ class _Robin:
         self.accepts = f"Bearer {accepts}"
         self.reachable = reachable
         self.requests: list[httpx.Request] = []
+        self.threads: dict[str, int] = {_THREAD: 200}
         client = httpx.Client
 
         def offline(**kwargs: object) -> httpx.Client:
@@ -91,6 +92,9 @@ class _Robin:
             return httpx.Response(200, json={"langsmith_sign_in": named})
         if request.headers.get("authorization") != self.accepts:
             return httpx.Response(401, json={})
+        if "/threads/" in request.url.path:
+            thread = request.url.path.rpartition("/")[2]
+            return httpx.Response(self.threads.get(thread, 404), json={})
         return httpx.Response(200, json={})
 
     @property
@@ -111,6 +115,10 @@ class _Robin:
         (_THREAD, Target(_ORIGIN, thread=_THREAD)),
         (_THREAD.upper(), Target(_ORIGIN, thread=_THREAD)),
         (f"{_ORIGIN}/threads/{_THREAD}", Target(_ORIGIN, thread=_THREAD)),
+        (
+            f"https://smith.example.com/o/ws/agents/{_THREAD}",
+            Target(_ORIGIN, thread=_THREAD),
+        ),
         (
             "https://staging.example.com/",
             Target("https://staging.example.com", repo="org/repo"),
@@ -148,6 +156,36 @@ def test_a_deployment_has_to_be_named_once(typed: str) -> None:
         robin_switch.target(typed, "/work")
 
     assert robin_switch.target(_ORIGIN, "/work") == Target(_ORIGIN, repo="org/repo")
+
+
+def test_a_thread_link_cannot_stand_in_for_the_deployment() -> None:
+    # A thread's page is often on the web app's host, not the deployment's.
+    link = f"https://smith.example.com/o/ws/agents/{_THREAD}"
+
+    with pytest.raises(RobinError, match="does not say which Robin deployment"):
+        robin_switch.target(link, "/work")
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        (404, r"Robin at robin\.example\.com has no thread .* another deployment"),
+        (403, "does not let you open thread"),
+        (500, r"could not look up the thread \(HTTP 500\)"),
+    ],
+)
+def test_a_thread_the_deployment_does_not_have_is_found_out_before_leaving(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, answer: int, problem: str
+) -> None:
+    _signed_in(profile_file)
+    robin_switch.agree(_ORIGIN, _LANGSMITH)
+    deployment = _Robin(monkeypatch)
+
+    robin_switch.check_access(_ORIGIN, _THREAD)
+
+    deployment.threads[_THREAD] = answer
+    with pytest.raises(RobinError, match=problem):
+        robin_switch.check_access(_ORIGIN, _THREAD)
 
 
 def test_the_deployment_last_chatted_with_is_kept_beside_everything_else() -> None:

@@ -4783,38 +4783,87 @@ def _update_effort_for_model(
 
 
 def is_warning_suppressed(key: str, config_path: Path | None = None) -> bool:
-    """Check if a warning key is suppressed in the config file.
+    """Check if a warning key is in the `[warnings].suppress` list.
 
-    Reads the `[warnings].suppress` list from managed config merged over
-    `config.toml` and checks whether `key` is present. A managed suppression
-    still applies when the user file is unusable.
+    With no `config_path`, the list is resolved through the shared process
+    generation, with managed config taking precedence over `config.toml`. That
+    is an in-memory lookup, so it is safe on the event loop and on the message
+    submit path. A hand edit to `config.toml` needs `/reload` to take effect;
+    `suppress_warning` and `unsuppress_warning` refresh the generation
+    themselves. A managed suppression still applies when the user file is
+    unusable.
 
     Args:
         key: Warning identifier to check (e.g., `'ripgrep'`).
-        config_path: Path to config file.
+        config_path: Read this file from disk instead of the shared generation.
 
-            Defaults to `~/.deepagents/config.toml`. Passing a path also
-            excludes managed policy from this read, so production callers must
-            pass `None`.
+            Passing a path also excludes managed policy from this read, so
+            production callers must pass `None`.
 
     Returns:
         `True` if the warning is suppressed, `False` otherwise (including
             when neither layer supplies the key, or the `[warnings]` section is
             missing or malformed).
     """
+    if config_path is None:
+        suppress_list = _resolve_suppressed_warnings()
+        source = "the effective configuration"
+    else:
+        suppress_list = _read_suppressed_warnings(config_path)
+        source = str(config_path)
+    if suppress_list is None:
+        return False
+    # Fail open on a value that is not a list, so a typo can never silently
+    # mute a warning.
+    if not isinstance(suppress_list, list):
+        logger.debug(
+            "[warnings].suppress in %s should be a list, got %s",
+            source,
+            type(suppress_list).__name__,
+        )
+        return False
+    return key in suppress_list
+
+
+def _resolve_suppressed_warnings() -> object:
+    """Return `[warnings].suppress` from the shared process generation.
+
+    Returns:
+        The raw configured value, or `None` when no layer declares one.
+    """
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+
+    option = get_option("warnings.suppress")
+    if option is None:
+        return None
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    return resolved.value
+
+
+def _read_suppressed_warnings(config_path: Path) -> object:
+    """Return `[warnings].suppress` from one file read off disk.
+
+    Args:
+        config_path: File to read. Managed policy is not consulted.
+
+    Returns:
+        The raw configured value, or `None` when the file is unusable or does
+            not declare one.
+    """
     try:
-        data, config_path = _load_effective_config_data(config_path)
+        data, _ = _load_effective_config_data(config_path)
     except OSError, tomllib.TOMLDecodeError:
         logger.debug(
             "Could not read config file %s for warning suppression check",
             config_path,
             exc_info=True,
         )
-        return False
+        return None
 
     # A hand-edited `warnings = [...]` (or any non-table) would make the
-    # chained `.get` below raise `AttributeError`; fail open instead so a
-    # typo can never silently mute a warning.
+    # `.get` below raise `AttributeError`.
     warnings_section = data.get("warnings", {})
     if not isinstance(warnings_section, dict):
         logger.debug(
@@ -4822,17 +4871,8 @@ def is_warning_suppressed(key: str, config_path: Path | None = None) -> bool:
             config_path,
             type(warnings_section).__name__,
         )
-        return False
-
-    suppress_list = warnings_section.get("suppress", [])
-    if not isinstance(suppress_list, list):
-        logger.debug(
-            "[warnings].suppress in %s should be a list, got %s",
-            config_path,
-            type(suppress_list).__name__,
-        )
-        return False
-    return key in suppress_list
+        return None
+    return warnings_section.get("suppress")
 
 
 def suppress_warning(key: str, config_path: Path | None = None) -> bool:

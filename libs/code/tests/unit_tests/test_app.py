@@ -14,7 +14,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 if TYPE_CHECKING:
@@ -2730,7 +2730,7 @@ class TestCacheHandoffInterrupt:
         process = AsyncMock()
         monkeypatch.setattr(app, "_remote_agent", lambda: remote)
         monkeypatch.setattr(app, "_process_message", process)
-        monkeypatch.setattr(app, "_cold_cache_opted_out", AsyncMock(return_value=False))
+        monkeypatch.setattr(app, "_cold_cache_opted_out", MagicMock(return_value=False))
         monkeypatch.setattr(
             "deepagents_code.app._load_cache_prompt_mode", lambda: "expiry"
         )
@@ -32677,8 +32677,16 @@ async def _run_cold_cache_gate(
     app: DeepAgentsApp,
     *,
     message: QueuedMessage | None = None,
+    configured_opt_out: bool = False,
 ) -> ColdCacheWarning | None:
-    """Run the gate with pricing pinned to a $0.35 cold / $0.10 warm turn."""
+    """Run the gate with pricing pinned to a $0.35 cold / $0.10 warm turn.
+
+    Args:
+        app: App whose gate to run.
+        message: Message to submit instead of the default one.
+        configured_opt_out: Read the persistent opt-out from the test's real
+            configuration instead of pinning it to "not suppressed".
+    """
     config = MagicMock()
     config.get_base_url.return_value = None
 
@@ -32688,17 +32696,41 @@ async def _run_cold_cache_gate(
         details = usage.get("input_token_details", {})
         return 0.10 if "cache_read" in details else 0.35
 
-    with (
-        patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
-        patch(
+    opt_out = (
+        contextlib.nullcontext()
+        if configured_opt_out
+        else patch(
             "deepagents_code.model_config.is_warning_suppressed",
             return_value=False,
-        ),
+        )
+    )
+    with (
+        patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
+        opt_out,
         patch("deepagents_code.cost_tracking.estimate_cost", estimate),
     ):
         return await app._cold_cache_warning_for(
             message or QueuedMessage("continue", "normal")
         )
+
+
+def _record_toml_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the file name of every TOML file parsed from this point on.
+
+    Returns:
+        A list that grows as files are parsed, on any thread.
+    """
+    import tomllib
+
+    parsed: list[str] = []
+    real_load = tomllib.load
+
+    def load(handle: BinaryIO, /) -> dict[str, Any]:
+        parsed.append(Path(handle.name).name)
+        return real_load(handle)
+
+    monkeypatch.setattr(tomllib, "load", load)
+    return parsed
 
 
 _COLD_CACHE_EVAL_FAILURE_LOG = "Could not evaluate the cold prompt-cache warning"
@@ -33568,6 +33600,50 @@ class TestColdCacheWarningFlow:
                 await app._cold_cache_warning_for(QueuedMessage("continue", "normal"))
                 is None
             )
+
+    async def test_sends_do_not_reparse_config_files(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Checking the opt-out on each send must not read config files again.
+
+        The check runs between Enter and the request to the agent, so a file
+        read there is paid on every message.
+        """
+        (tmp_path / "config.toml").write_text(
+            '[warnings]\nsuppress = ["ripgrep"]\n', encoding="utf-8"
+        )
+        app = _cold_cache_app()
+        # The first read may build the shared configuration; later ones reuse it.
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
+        parsed = _record_toml_parses(monkeypatch)
+
+        warnings = [
+            await _run_cold_cache_gate(app, configured_opt_out=True) for _ in range(5)
+        ]
+
+        # Each send still consulted the opt-out and found the warning enabled.
+        assert all(warning is not None for warning in warnings)
+        assert parsed == []
+
+    async def test_never_warn_again_applies_to_the_next_send(self) -> None:
+        """A saved opt-out, or its removal, is honored by the very next send."""
+        from deepagents_code.cold_cache import COLD_CACHE_WARNING_KEY
+        from deepagents_code.model_config import unsuppress_warning
+
+        app = _cold_cache_app()
+        app.notify = MagicMock()  # ty: ignore
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
+
+        await app._suppress_cold_cache_warning()
+
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is None
+
+        # What unchecking the box in `/notifications` does.
+        assert unsuppress_warning(COLD_CACHE_WARNING_KEY) is True
+
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
 
     async def test_modal_that_cannot_be_shown_does_not_send(
         self,

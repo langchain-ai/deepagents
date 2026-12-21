@@ -3125,17 +3125,10 @@ def create_cli_agent(
         # By default each request picks: Anthropic's native search where the
         # model supports it, client-side dispatch everywhere else. The dispatch
         # option forces dispatch on every model.
-        try:
-            if searchable:
-                agent_middleware.extend(
-                    mcp_dispatch_middleware(
-                        searchable, auto=not mcp_tool_search_dispatch
-                    )
-                )
-        except ValueError:
-            logger.warning("Client-side MCP tool search is unavailable", exc_info=True)
-            if provider_tool_search:
-                agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        if searchable:
+            agent_middleware.extend(
+                mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
+            )
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
 

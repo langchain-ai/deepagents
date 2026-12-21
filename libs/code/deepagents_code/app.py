@@ -19294,6 +19294,9 @@ class DeepAgentsApp(App):
         ):
             await self._handle_rubric_command(command)
         elif cmd in {"/clear", "/force-clear"}:
+            hosted = self._hosted_session()
+            if hosted is not None:
+                await hosted.learn_where_thread_works()
             from deepagents_code.hooks.models.domain import (
                 SessionEndCause,
                 SessionStartCause,
@@ -19347,6 +19350,9 @@ class DeepAgentsApp(App):
                 self._lc_thread_id = new_thread_id
                 self._release_thread(previous_thread_id)
                 await self._load_thread_name()
+                if hosted is not None:
+                    # The service creates the thread with its first message.
+                    hosted.thread_changed(opened=True)
                 # `_rubric_model` deliberately survives `/clear`, but the
                 # grader reads its selection from thread state -- which the
                 # fresh thread does not have yet. Carry it over, and on a
@@ -19364,7 +19370,11 @@ class DeepAgentsApp(App):
                     logger.debug(
                         "Screen stack empty during thread reset", exc_info=True
                     )
-                thread_links_configured = self._thread_links_configured()
+                # A hosted thread has no ID to show before its service creates
+                # it, and no page among this machine's traces.
+                thread_links_configured = (
+                    hosted is None and self._thread_links_configured()
+                )
                 started_message = (
                     f"Started new thread: {new_thread_id}"
                     if thread_links_configured
@@ -25279,6 +25289,12 @@ class DeepAgentsApp(App):
                 return
             if self._chat_input.exit_mode():
                 return
+
+        # A list a hosting service is still being asked for is what the person
+        # is waiting on, and so what they mean to stop: not the turn behind it.
+        session = self._hosted_session()
+        if session is not None and session.cancel_lookup():
+            return
 
         # If shell command is running, cancel the worker
         if self._shell_running and self._shell_worker:
@@ -32850,6 +32866,10 @@ class DeepAgentsApp(App):
         Args:
             command: The raw command text, e.g. `"/threads -r abc123"`.
         """
+        session = self._hosted_session()
+        if session is not None:
+            await session.handle_threads_command(command)
+            return
         args = command.split()[1:]  # drop the leading "/threads"
 
         if not args:
@@ -33902,6 +33922,9 @@ class DeepAgentsApp(App):
         Declining is free: `/compact` remains available for the rest of the
         session.
         """
+        if self._hosted_agent() is not None:
+            # A hosting service keeps its threads' context itself.
+            return
         from deepagents_code.config_manifest import (
             COMPACT_ON_RESUME_THRESHOLD_DEFAULT,
             _emit_ranked_diagnostics,
@@ -34228,7 +34251,13 @@ class DeepAgentsApp(App):
             # old conversation would look frozen until the clear.
             with suppress(NoMatches, ScreenStackError):
                 self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
-            blocked = await self._thread_resume_block(thread_id)
+            # The policy reads the threads saved on this machine, which a
+            # hosted thread is not one of: its service says what may be opened.
+            blocked = (
+                None
+                if self._hosted_agent() is not None
+                else await self._thread_resume_block(thread_id)
+            )
             if blocked:
                 await self._mount_message(AppMessage(blocked))
                 return

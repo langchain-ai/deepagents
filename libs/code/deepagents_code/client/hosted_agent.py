@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from deepagents_code.event_bus import EventSource
 
 
@@ -56,6 +58,29 @@ class HostedThread:
 
     pull_request: str = ""
     """What to call that pull request, such as `#123`."""
+
+
+@dataclass(frozen=True)
+class HostedThreadEntry:
+    """One of the person's threads in a hosting service, as a list shows it."""
+
+    thread: str
+    """The thread's ID, as the service knows it."""
+
+    title: str
+    """What the service calls the thread."""
+
+    repository: str = ""
+    """Repository the thread works in, when it has one."""
+
+    updated: datetime | None = None
+    """When the thread last changed, when the service says."""
+
+    working: bool = False
+    """Whether the agent is working in the thread right now."""
+
+    current: bool = False
+    """Whether this is the thread the app has open."""
 
 
 class HostedAgent(ABC):
@@ -160,6 +185,45 @@ class HostedAgent(ABC):
                 has no such thread yet.
         """
         return thread_id
+
+    def open_thread(self, thread: str) -> str:  # noqa: PLR6301 - subclasses answer from the threads they know
+        """Get ready for the app to show another of the service's threads.
+
+        The app changes threads in place: it resumes the thread like one of
+        its own, then says which thread it shows (`thread_shown`). Until then
+        the thread now shown is still the open one, so a thread that cannot
+        be opened leaves the session where it was.
+
+        Args:
+            thread: A thread ID as the service knows it.
+
+        Returns:
+            The ID the app resumes the thread under.
+        """
+        return thread
+
+    def thread_shown(self, thread_id: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Take note of the thread the app shows, after it opened or started one.
+
+        Args:
+            thread_id: The thread now shown, as the app knows it.
+        """
+
+    async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:  # noqa: PLR6301 - subclasses ask their service
+        """List the person's latest threads in the service, newest first.
+
+        A `HostedError` says why the service could not list them.
+
+        Args:
+            thread_id: The open thread's ID as the app knows it, so its entry
+                can be marked.
+
+        Returns:
+            The threads the service lists. Empty when it lists none, or has no
+                list to offer.
+        """
+        del thread_id
+        return []
 
     @abstractmethod
     async def thread_url(self, thread_id: str) -> str | None:

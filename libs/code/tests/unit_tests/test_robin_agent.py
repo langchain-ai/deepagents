@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 import httpx
@@ -20,7 +20,7 @@ from deepagents_code.client.robin_agent import RobinAgent
 from deepagents_code.event_bus import ExternalEvent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
 _API = "https://robin.example.com/dashboard/api"
 _THREAD = str(UUID(int=1))
@@ -245,6 +245,31 @@ async def _turn(
     async for namespace, mode, data in turn:
         shown.append((namespace, mode, data[0].content if mode == "messages" else data))
     return shown
+
+
+async def _started(agent: RobinAgent) -> AsyncGenerator[object]:
+    """Start a turn the way the app does, and stop once Robin has answered."""
+    turn = cast(
+        "AsyncGenerator[object]",
+        agent.astream(
+            _typed("Hello"),
+            stream_mode=["messages", "updates", "custom"],
+            subgraphs=True,
+            config=_config(),
+            context={"cwd": "/home/me/project"},
+        ),
+    )
+    await anext(turn)
+    return turn
+
+
+async def _cut_short(agent: RobinAgent, *, asked: bool) -> None:
+    """Cancel a turn part-way, the way the app does, with or without Esc first."""
+    turn = await _started(agent)
+    if asked:
+        agent.stop_asked()
+    await turn.aclose()
+    await agent.acancel_active_runs(_config())
 
 
 @contextlib.asynccontextmanager
@@ -479,10 +504,10 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
         "going": robin.elsewhere("going", "Now", status="running"),
     }
     async with _agent(robin) as agent:
-        agent.stop_asked()
-        await agent.acancel_active_runs(_config())
+        await _cut_short(agent, asked=True)
 
-    assert sorted(robin.cancelled) == ["going", "queued"]
+    # The run this turn started, and the ones other clients had going.
+    assert sorted(robin.cancelled) == ["going", "queued", "typed-1"]
 
 
 async def test_a_turn_cancelled_without_anyone_asking_leaves_robin_working() -> None:
@@ -490,12 +515,25 @@ async def test_a_turn_cancelled_without_anyone_asking_leaves_robin_working() -> 
     robin = _Robin()
     robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
     async with _agent(robin) as agent:
-        await agent.acancel_active_runs(_config())
+        await _cut_short(agent, asked=False)
         assert robin.cancelled == []
 
         # Asking counts once, for the turn it was asked of.
+        await _cut_short(agent, asked=True)
+        stopped = list(robin.cancelled)
+        assert stopped
+        await _cut_short(agent, asked=False)
+
+    assert robin.cancelled == stopped
+
+
+async def test_asking_with_no_turn_under_way_does_not_stop_a_later_one() -> None:
+    """Esc can land on a turn that never reached Robin, which leaves no cleanup."""
+    robin = _Robin()
+    robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
+    async with _agent(robin) as agent:
         agent.stop_asked()
-        await _turn(agent, "Carry on")
+        # A later turn ends cancelled before it starts, with nobody asking.
         await agent.acancel_active_runs(_config())
 
     assert robin.cancelled == []
@@ -506,8 +544,10 @@ async def test_closing_the_app_leaves_robin_working() -> None:
     robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
     async with _agent(robin) as agent:
         # Esc, then quitting before the turn has finished being cancelled.
+        turn = await _started(agent)
         agent.stop_asked()
         agent.detach()
+        await turn.aclose()
         await agent.acancel_active_runs(_config())
 
     assert robin.cancelled == []
@@ -547,7 +587,7 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
     async with _agent(_Robin()) as agent:
         offered = {
             entry.name
-            for entry in get_slash_commands(hosted=True)
+            for entry in get_slash_commands(hosted="Robin")
             if agent.unavailable_reason(entry.name, "command") is None
         }
 

@@ -5435,7 +5435,9 @@ class DeepAgentsApp(App):
         )
 
         hosted = self._hosted_agent()
-        entries = get_slash_commands(hosted=hosted is not None)
+        entries = get_slash_commands(
+            hosted=hosted.label if hosted is not None else None
+        )
         if skills and self._discovered_skills:
             entries += build_skill_commands(self._discovered_skills)
         if hosted is None:
@@ -21784,6 +21786,7 @@ class DeepAgentsApp(App):
 
     def action_edit_thread_name(self) -> None:
         """Open the thread name editor on demand."""
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
         hosted = self._hosted_agent()
@@ -21797,13 +21800,17 @@ class DeepAgentsApp(App):
             self.notify("Send a message before naming this thread.")
             return
         name = self._thread_name if named else ""
+        # A hosting service's title can be longer than a name may be here. The
+        # editor would refuse every keystroke on one, so it starts from the
+        # part that fits, and saving that part untouched changes nothing.
+        shown = name[:MAX_THREAD_NAME_LENGTH].rstrip()
 
         def apply_name(result: str | None) -> None:
-            if result is not None:
+            if result is not None and (result != shown or shown == name):
                 self.call_after_refresh(self._save_thread_name, thread_id, result)
             self._focus_chat_input_after_refresh()
 
-        self.push_screen(ThreadNameScreen(name), apply_name)
+        self.push_screen(ThreadNameScreen(shown), apply_name)
 
     async def on_unmount(self) -> None:
         """Allow bounded background cleanup and restore the terminal title."""
@@ -22017,6 +22024,11 @@ class DeepAgentsApp(App):
                 self._hosted_pull_request = found
             return
         self._hosted_pull_request = found
+        if known is None or known[0] != asked:
+            # What the thread had before this turn was never learned (the
+            # service could not be asked when the thread was opened), so
+            # whether the turn opened this pull request cannot be told.
+            return
         if not thread.pull_request_url or known == found:
             return
         named = f" {thread.pull_request}" if thread.pull_request else ""
@@ -25496,7 +25508,6 @@ class DeepAgentsApp(App):
             self._shell_worker.cancel()
         if self._agent_running and self._agent_worker:
             agent_worker = self._agent_worker
-            self._tell_hosted_to_stop()
             agent_worker.cancel()
             self._recover_unstarted_agent_worker(agent_worker)
         self._warn_dropped_mcp_reconnect()
@@ -29925,10 +29936,12 @@ class DeepAgentsApp(App):
             # there is no breakdown on this machine to open.
             thread = self._hosted_thread
             cost = thread.cost_usd if thread is not None else None
+            # Written as the status bar writes it, which is what was clicked.
             said = (
                 f"{hosted.label} has not said what this thread has cost yet."
                 if cost is None
-                else f"{hosted.label} says this thread has cost ${cost:,.2f} so far."
+                else f"{hosted.label} says this thread has cost "
+                f"{format_cost(cost)} so far."
             )
             self.notify(said, markup=False, timeout=6)
             return

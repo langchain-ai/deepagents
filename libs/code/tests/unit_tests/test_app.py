@@ -23045,6 +23045,28 @@ class TestHostedAgent:
                 "fix-flaky-test"
             )
 
+    async def test_a_turn_that_ends_as_the_app_closes_asks_the_service_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        asked = AsyncMock(return_value=None)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for task in list(app._hosted_thread_tasks):
+                await task
+            monkeypatch.setattr(agent, "describe", asked)
+
+            # A turn cut short by closing still ends, with nowhere left to
+            # show what its thread runs with.
+            app._exiting = True
+            app._refresh_hosted_thread(turn_ended=True)
+            await pilot.pause()
+
+            assert not app._hosted_thread_tasks
+            asked.assert_not_awaited()
+            app._exiting = False
+
     async def test_closing_the_app_tells_the_service_before_the_turn_is_cancelled(
         self,
     ) -> None:
@@ -23101,8 +23123,9 @@ class TestHostedAgent:
         [
             ("action_interrupt", 1),
             ("action_quit_or_interrupt", 1),
-            ("_force_interrupt_active_work", 1),
-            # Closing cancels the turn too, and is not a request to stop.
+            # The app clearing its own stuck work, and closing, cancel the
+            # turn too. Neither is a request to stop the service.
+            ("_force_interrupt_active_work", 0),
             ("exit", 0),
         ],
     )
@@ -23207,6 +23230,48 @@ class TestHostedAgent:
 
             assert agent.renamed == [("t1", "Flaky test, fixed")]
             assert app._thread_name == "Flaky test, fixed"
+
+    @pytest.mark.parametrize("edited", [False, True])
+    async def test_a_title_longer_than_a_name_may_be_can_still_be_edited(
+        self, monkeypatch: pytest.MonkeyPatch, *, edited: bool
+    ) -> None:
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        title = "A title the service gave that is longer than a name may be here"
+        fits = title[:MAX_THREAD_NAME_LENGTH].rstrip()
+        assert fits != title
+        agent = _HostedTakesNames()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(title=title))
+        )
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            app.action_edit_thread_name()
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, ThreadNameScreen)
+            field = editor.query_one("#thread-name", Input)
+            # The editor refuses every keystroke on a value longer than it
+            # holds, so it starts from the part that fits.
+            assert field.value == fits
+            if edited:
+                await pilot.press("backspace", "backspace", "!")
+            await pilot.press("enter")
+            for _ in range(10):
+                await pilot.pause()
+
+            if edited:
+                assert agent.renamed == [("t1", f"{fits[:-2]}!")]
+                assert app._thread_name == f"{fits[:-2]}!"
+            else:
+                # Saving the part that fits untouched is not a rename.
+                assert agent.renamed == []
+                assert app._thread_name == title
 
     async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
         self, monkeypatch: pytest.MonkeyPatch
@@ -23336,14 +23401,16 @@ class TestHostedAgent:
         )
 
     @pytest.mark.parametrize(
-        ("sent", "said"),
+        ("cost", "said"),
         [
-            (True, "Elsewhere says this thread has cost $0.42 so far."),
-            (False, "Elsewhere has not said what this thread has cost yet."),
+            (0.42, "Elsewhere says this thread has cost $0.42 so far."),
+            # Written the way the status bar writes it, which is what was clicked.
+            (0.004, "Elsewhere says this thread has cost <$0.01 so far."),
+            (None, "Elsewhere has not said what this thread has cost yet."),
         ],
     )
     async def test_the_cost_of_a_hosted_thread_is_what_its_service_counted(
-        self, monkeypatch: pytest.MonkeyPatch, *, sent: bool, said: str
+        self, monkeypatch: pytest.MonkeyPatch, cost: float | None, said: str
     ) -> None:
         app = _hosted_app(_Hosted())
         notify = MagicMock()
@@ -23352,8 +23419,8 @@ class TestHostedAgent:
         monkeypatch.setattr(
             "deepagents_code.tui.modals.cost_breakdown.open_cost_breakdown", breakdown
         )
-        if sent:
-            app._hosted_thread = HostedThread(cost_usd=0.42)
+        if cost is not None:
+            app._hosted_thread = HostedThread(cost_usd=cost)
 
         await app._handle_command("/cost")
 
@@ -23588,6 +23655,31 @@ class TestOpenHostedThread:
         await app._show_hosted_thread(turn_ended=True)
 
         mounted.assert_not_awaited()
+
+    async def test_a_pull_request_is_not_news_when_the_threads_past_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        first = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+        second = HostedThread(pull_request_url="https://github.test/org/repo/pull/8")
+
+        # The service could not be asked when the thread was opened, so the
+        # first answer comes at the end of a turn that may have opened nothing.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=None))
+        await app._show_hosted_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=first))
+        await app._show_hosted_thread(turn_ended=True)
+        mounted.assert_not_awaited()
+
+        # From then on the thread's past is known, and a turn can bring news.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=second))
+        await app._show_hosted_thread(turn_ended=True)
+        mounted.assert_awaited_once()
 
     async def test_a_failure_the_service_worded_is_shown_as_it_is(self) -> None:
         from deepagents_code.client.hosted_agent import HostedError

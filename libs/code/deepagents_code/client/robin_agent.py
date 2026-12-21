@@ -253,6 +253,10 @@ class RobinAgent(HostedAgent):
             metadata={_STARTED_BY: self._session},
             stream_mode=_MODES,
             stream_subgraphs=subgraphs,
+            # The thread is shared with the web app and Slack, so a run must
+            # outlive this terminal's connection. Esc still stops it, through
+            # `acancel_active_runs`.
+            on_disconnect="continue",
         )
 
     def _event(

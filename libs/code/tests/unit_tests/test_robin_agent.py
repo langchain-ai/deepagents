@@ -211,6 +211,9 @@ async def test_a_turn_sends_robin_only_what_the_person_typed() -> None:
         "messages": [{"type": "human", "content": "Fix the flaky test"}]
     }
     assert "context" not in run
+    # Quitting dcode or losing the connection must not stop a run that people
+    # may be following in the web app or Slack.
+    assert run["on_disconnect"] == "continue"
     assert set(run["stream_mode"]) == {"messages-tuple", "updates"}
     # Robin's own notes to its model are not part of the conversation.
     assert shown == [

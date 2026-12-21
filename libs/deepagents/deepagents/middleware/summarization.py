@@ -167,6 +167,7 @@ _AGENT_PROMPT_SUMMARY_PREFIX = (
 )
 
 _AGENT_PROMPT_SUMMARY_FAILED = "Summary through the agent's prompt failed; summarizing standalone."
+_SUMMARY_FAILED = "Summarizing the conversation failed; sending it uncompacted."
 
 
 class CompactConversationSchema(BaseModel):
@@ -900,6 +901,55 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             if summary:
                 return summary
         return await self._lc_helper._acreate_summary(messages_to_summarize)
+
+    def _summary_failure_is_skippable(self, request: ModelRequest, total_tokens: int, overflow_error: Exception | None) -> bool:
+        """Whether a request whose summary failed can still be sent uncompacted.
+
+        A request that overflowed or is over the input budget cannot.
+        """
+        return overflow_error is None and not self._over_budget(request, total_tokens)
+
+    def _summary_unless_failed(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Any],
+        messages: list[AnyMessage],
+        *,
+        total_tokens: int,
+        overflow_error: Exception | None,
+    ) -> str | None:
+        """The summary of `messages`, or `None` when it failed and `request` can go uncompacted."""
+        try:
+            with self._sharing_agent_call(request, handler, overflowed=overflow_error is not None):
+                return self._create_summary(messages)
+        except GraphBubbleUp:
+            raise
+        except Exception:
+            if not self._summary_failure_is_skippable(request, total_tokens, overflow_error):
+                raise
+            logger.warning(_SUMMARY_FAILED, exc_info=True)
+            return None
+
+    async def _asummary_unless_failed(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Any],
+        messages: list[AnyMessage],
+        *,
+        total_tokens: int,
+        overflow_error: Exception | None,
+    ) -> str | None:
+        """The summary of `messages`, or `None` when it failed and `request` can go uncompacted."""
+        try:
+            with self._sharing_agent_call(request, handler, overflowed=overflow_error is not None):
+                return await self._acreate_summary(messages)
+        except GraphBubbleUp:
+            raise
+        except Exception:
+            if not self._summary_failure_is_skippable(request, total_tokens, overflow_error):
+                raise
+            logger.warning(_SUMMARY_FAILED, exc_info=True)
+            return None
 
     @contextmanager
     def _sharing_agent_call(
@@ -1922,8 +1972,15 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
-            summary = self._create_summary(offloaded_media_messages)
+        summary = self._summary_unless_failed(
+            request.override(messages=effective_messages),
+            handler,
+            offloaded_media_messages,
+            total_tokens=total_tokens,
+            overflow_error=overflow_error,
+        )
+        if summary is None:
+            return handler(request.override(messages=truncated_messages))
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -2048,11 +2105,18 @@ A condensed summary follows:
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
-        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
-            file_path, summary = await asyncio.gather(
-                self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
-                self._acreate_summary(offloaded_media_messages),
-            )
+        file_path, summary = await asyncio.gather(
+            self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
+            self._asummary_unless_failed(
+                request.override(messages=effective_messages),
+                handler,
+                offloaded_media_messages,
+                total_tokens=total_tokens,
+                overflow_error=overflow_error,
+            ),
+        )
+        if summary is None:
+            return await handler(request.override(messages=truncated_messages))
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)

@@ -524,12 +524,21 @@ def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
     )
 
 
+_SANDBOX_DESTINATION_ENV_VARS = ("DAYTONA_API_URL",)
+"""Sandbox provider env vars that choose where the user's sandbox key goes.
+
+`DAYTONA_API_URL` is passed to the Daytona client alongside `DAYTONA_API_KEY`.
+"""
+
+
 @functools.cache
 def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
     """Return the built-in endpoint env keys a *project* `.env` must not inject.
 
     Each of these decides where a credential is sent: every model provider
-    base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, and the LangSmith
+    base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, every provider host var
+    in `model_config.PROVIDER_HOST_ENV` (e.g. `OLLAMA_HOST`), the sandbox
+    endpoint vars in `_SANDBOX_DESTINATION_ENV_VARS`, and the LangSmith
     endpoint, replica-ingest, and profile-file vars. Both the plain name and its
     `DEEPAGENTS_CODE_`-prefixed override are denied, since the prefixed form wins
     when resolved.
@@ -548,12 +557,14 @@ def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
     Returns:
         Uppercased env var names.
     """
-    from deepagents_code.model_config import PROVIDER_BASE_URL_ENV
+    from deepagents_code.model_config import PROVIDER_BASE_URL_ENV, PROVIDER_HOST_ENV
 
     return _with_prefixed_names(
         {
             *_LANGSMITH_DESTINATION_ENV_VARS,
+            *_SANDBOX_DESTINATION_ENV_VARS,
             *(name for names in PROVIDER_BASE_URL_ENV.values() for name in names),
+            *PROVIDER_HOST_ENV.values(),
         }
     )
 

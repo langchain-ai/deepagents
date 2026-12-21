@@ -100,6 +100,32 @@ _RETURN_WITH = "--return-with"
 """Hidden `dcode robin` option that holds the setup to come back with."""
 
 
+class UnknownDeploymentError(RobinError):
+    """No Robin deployment was named, and none is remembered.
+
+    Apart from the other things that can stop `/robin`, this one the person
+    can settle on the spot, so the app asks them where their Robin is.
+    """
+
+
+def named(typed: str) -> str:
+    """Read a deployment's address the way a person types one when asked.
+
+    Args:
+        typed: What they typed: a URL, or a bare host name.
+
+    Returns:
+        The deployment's origin.
+
+    Raises:
+        RobinError: It is not the HTTPS address of a deployment.
+    """  # noqa: DOC502 - raised by `dashboard_api`
+    address = typed.strip()
+    origin = address if "://" in address else f"https://{address}"
+    dashboard_api(origin)
+    return origin.rstrip("/")
+
+
 @dataclass(frozen=True)
 class Target:
     """The Robin thread a session is about to move to."""
@@ -114,7 +140,7 @@ class Target:
     """GitHub repository, as `owner/repo`, a new thread checks out."""
 
 
-def target(argument: str, cwd: str | Path) -> Target:
+def target(argument: str, cwd: str | Path, *, origin: str | None = None) -> Target:
     """Work out what `/robin` was asked for.
 
     With nothing after it, the command starts a thread on the repository the
@@ -125,12 +151,15 @@ def target(argument: str, cwd: str | Path) -> Target:
     Args:
         argument: What was typed after the command.
         cwd: Directory the session works in.
+        origin: The deployment to use when the argument names none, in place
+            of the one used last: the one a person just named when asked.
 
     Returns:
         Where to go.
 
     Raises:
-        RobinError: The argument makes no sense, or no deployment is known yet.
+        UnknownDeploymentError: No deployment is known yet.
+        RobinError: The argument makes no sense.
     """
     words = argument.split()
     if len(words) > 1:
@@ -139,12 +168,14 @@ def target(argument: str, cwd: str | Path) -> Target:
     if _is_origin(word):
         dashboard_api(word)
         return Target(word.rstrip("/"), repo=_repository(cwd))
-    origin = robin_session.recent()
+    origin = origin or robin_session.recent()
     thread = _thread(word)
     if origin is None:
         # A thread's page is served by the deployment's web app, often on
         # another host, so a link cannot stand in for the deployment's URL.
-        raise RobinError(_UNKNOWN_FOR_LINK if thread and "/" in word else _UNKNOWN)
+        raise UnknownDeploymentError(
+            _UNKNOWN_FOR_LINK if thread and "/" in word else _UNKNOWN
+        )
     if not word:
         return Target(origin, repo=_repository(cwd))
     if thread:

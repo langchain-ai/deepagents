@@ -24000,7 +24000,7 @@ class _RobinSwitch:
         monkeypatch: pytest.MonkeyPatch,
         *,
         needs: object,
-        answers: tuple[bool, ...] = (),
+        answers: tuple[bool | str | None, ...] = (),
         refusal: str | None = None,
     ) -> None:
         from deepagents_code.client import robin_switch
@@ -24015,7 +24015,7 @@ class _RobinSwitch:
         self.left = MagicMock()
         replies = iter(answers)
 
-        async def ask(screen: object) -> bool:  # noqa: RUF029 - replaces an async method
+        async def ask(screen: object) -> bool | str | None:  # noqa: RUF029 - replaces an async method
             self.asked.append(screen)
             return next(replies)
 
@@ -24173,13 +24173,39 @@ class TestMoveBetweenThisMachineAndRobin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from deepagents_code.client.robin_switch import Needs
+        from deepagents_code.tui.modals.robin_where import RobinWhereScreen
 
         app = DeepAgentsApp()
-        switch = _RobinSwitch(app, monkeypatch, needs=Needs())
+        switch = _RobinSwitch(
+            app, monkeypatch, needs=Needs(), answers=("https://robin.example.com",)
+        )
+
+        await switch.run("/robin")
+
+        # Asked here, in place of being told to type the command again.
+        assert [type(screen) for screen in switch.asked] == [RobinWhereScreen]
+        assert app._relaunch == (
+            "robin",
+            "https://robin.example.com",
+            "--repo",
+            "org/repo",
+            "--return-to",
+            "t1",
+        )
+        switch.left.assert_called_once_with()
+
+    async def test_not_saying_where_robin_is_leaves_the_session_as_it_was(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.client.robin_switch import Needs
+
+        app = DeepAgentsApp()
+        switch = _RobinSwitch(app, monkeypatch, needs=Needs(), answers=(None,))
 
         said = await switch.run("/robin")
 
-        assert "does not know where your Robin is yet" in said
+        assert said == ""
+        assert app._relaunch is None
         switch.left.assert_not_called()
 
     async def test_local_goes_back_to_the_session_left_behind(

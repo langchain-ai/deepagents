@@ -158,6 +158,34 @@ def test_a_deployment_has_to_be_named_once(typed: str) -> None:
     assert robin_switch.target(_ORIGIN, "/work") == Target(_ORIGIN, repo="org/repo")
 
 
+def test_a_deployment_named_when_asked_stands_in_for_one_remembered() -> None:
+    with pytest.raises(robin_switch.UnknownDeploymentError):
+        robin_switch.target(_THREAD, "/work")
+
+    assert robin_switch.target("", "/work", origin=_ORIGIN) == Target(
+        _ORIGIN, repo="org/repo"
+    )
+    assert robin_switch.target(_THREAD, "/work", origin=_ORIGIN) == Target(
+        _ORIGIN, thread=_THREAD
+    )
+
+
+@pytest.mark.parametrize(
+    "typed", [_ORIGIN, f" {_ORIGIN}/ ", _ORIGIN.removeprefix("https://")]
+)
+def test_an_address_is_read_the_way_a_person_types_one(typed: str) -> None:
+    assert robin_switch.named(typed) == _ORIGIN
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["http://robin.example.com", "robin.example.com/threads/1", "two words", ""],
+)
+def test_what_is_not_a_deployments_address_is_refused(typed: str) -> None:
+    with pytest.raises(RobinError):
+        robin_switch.named(typed)
+
+
 def test_a_thread_link_cannot_stand_in_for_the_deployment() -> None:
     # A thread's page is often on the web app's host, not the deployment's.
     link = f"https://smith.example.com/o/ws/agents/{_THREAD}"

@@ -15638,7 +15638,20 @@ class DeepAgentsApp(App):
         argument = command.strip().partition(" ")[2]
         self._update_status("Reaching Robin")
         try:
-            target = await asyncio.to_thread(robin_switch.target, argument, self._cwd)
+            try:
+                target = await asyncio.to_thread(
+                    robin_switch.target, argument, self._cwd
+                )
+            except robin_switch.UnknownDeploymentError:
+                # The one thing in the way that the person can settle here.
+                self._update_status("")
+                origin = await self._ask_where_robin_is()
+                if origin is None:
+                    return
+                self._update_status("Reaching Robin")
+                target = await asyncio.to_thread(
+                    robin_switch.target, argument, self._cwd, origin=origin
+                )
             ready = await self._ready_for_robin(target.origin, target.thread)
         except RobinError as exc:
             await self._show_command_output(command, f"Robin: {exc}")
@@ -15655,6 +15668,19 @@ class DeepAgentsApp(App):
         back = await self._thread_to_return_to()
         self._relaunch = robin_switch.arguments(target, return_to=back)
         self.exit()
+
+    async def _ask_where_robin_is(self) -> str | None:
+        """Ask for the address of the person's Robin deployment.
+
+        It is remembered once a chat with it has started, by the session that
+        starts in this one's place.
+
+        Returns:
+            The deployment's origin, or `None` when they cancelled.
+        """
+        from deepagents_code.tui.modals.robin_where import RobinWhereScreen
+
+        return await self._push_screen_wait(RobinWhereScreen())
 
     async def _ready_for_robin(self, origin: str, thread: str | None) -> bool:
         """Settle what a Robin deployment needs before a chat with it can start.

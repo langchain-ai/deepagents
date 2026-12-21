@@ -15441,31 +15441,41 @@ class DeepAgentsApp(App):
         """
         url = _COMMAND_URLS[cmd]
         webbrowser.open(url)
-
-        if self._agent_running or self._shell_running:
-            queued_widget = QueuedUserMessage(command)
-            self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
-
-            async def _mount_output() -> None:
-                # Remove the ephemeral queued widget, then mount real output.
-                if queued_widget in self._queued_widgets:
-                    self._queued_widgets.remove(queued_widget)
-                with suppress(Exception):
-                    await queued_widget.remove()
-                await self._mount_message(UserMessage(command))
-                link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-                await self._mount_message(AppMessage(link))
-
-            # Append directly — no dedup; each URL command gets its own output.
-            self._deferred_actions.append(
-                DeferredAction(kind="chat_output", execute=_mount_output),
-            )
-            return
-
-        await self._mount_message(UserMessage(command))
         link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-        await self._mount_message(AppMessage(link))
+        await self._show_command_output(command, link)
+
+    async def _show_command_output(self, command: str, output: str | Content) -> None:
+        """Show what a command did, once the chat is free to take it.
+
+        While the agent or a shell command is running, a queued indicator
+        stands in, and the command with its output replaces it when that work
+        finishes.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            output: What to show under it.
+        """
+        if not (self._agent_running or self._shell_running):
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+            return
+        queued_widget = QueuedUserMessage(command)
+        self._queued_widgets.append(queued_widget)
+        await self._mount_message(queued_widget)
+
+        async def _mount_output() -> None:
+            # Remove the ephemeral queued widget, then mount real output.
+            if queued_widget in self._queued_widgets:
+                self._queued_widgets.remove(queued_widget)
+            with suppress(Exception):
+                await queued_widget.remove()
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+
+        # Append directly — no dedup; each command gets its own output.
+        self._deferred_actions.append(
+            DeferredAction(kind="chat_output", execute=_mount_output),
+        )
 
     @staticmethod
     def _thread_links_configured() -> bool:

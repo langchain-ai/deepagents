@@ -473,6 +473,35 @@ async def test_top_level_return_error_says_how_to_return_a_value(
     assert fixed.result == "2"
 
 
+async def test_parse_error_shows_where_received_code_ends(repl: _Slot) -> None:
+    outcome = await repl.eval_async("const r = await tools.search({query: ")
+    assert outcome.error_type == "SyntaxError"
+    assert '"const r = await tools.search({query: "' in outcome.error_message
+    assert 'unescaped `"`' in outcome.error_message
+
+
+async def test_parse_error_shows_only_the_end_of_long_code(repl: _Slot) -> None:
+    code = "const first = 1;\n" + "let x = 0;\n" * 50 + 'x = "abc'
+    outcome = await repl.eval_async(code)
+    assert outcome.error_type == "SyntaxError"
+    assert 'x = \\"abc"' in outcome.error_message
+    assert "first" not in outcome.error_message
+    assert len(outcome.error_message) < 1000
+
+
+async def test_parse_error_code_end_respects_max_result_chars(repl: _Slot) -> None:
+    outcome = await repl.eval_async('x = "abc')
+    formatted = format_outcome(outcome, max_result_chars=60)
+    assert "truncated" in formatted
+    assert "abc" not in formatted
+
+
+async def test_runtime_syntax_error_does_not_echo_code(repl: _Slot) -> None:
+    outcome = await repl.eval_async('JSON.parse("{")')
+    assert outcome.error_type == "SyntaxError"
+    assert "JSON.parse" not in outcome.error_message
+
+
 def test_timeout(make_repl: Callable[..., _Slot]) -> None:
     tight = make_repl(
         timeout=0.1,

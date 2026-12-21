@@ -30,8 +30,6 @@ from deepagents_code.mcp_auth import (
 )
 
 if TYPE_CHECKING:
-    from types import ModuleType
-
     from fastmcp.client.transports import StreamableHttpTransport
 
 _RESOURCE_METADATA_URL = "https://mcp.example.com/.well-known/oauth-protected-resource"
@@ -71,25 +69,22 @@ def _http_status_error(
     status_code: int,
     *,
     headers: dict[str, str] | list[tuple[str, str]] | None = None,
-    client: ModuleType = httpx2,
-) -> httpx.HTTPStatusError | httpx2.HTTPStatusError:
-    """Build an `HTTPStatusError` with a canned response.
+) -> httpx2.HTTPStatusError:
+    """Build an `httpx2.HTTPStatusError` with a canned response.
 
-    Defaults to `httpx2`, which is what the MCP SDK's client raises in
-    production; `httpx` is still reachable because dcode makes its own calls
-    (device flow, remote preflight) with that client.
+    `httpx2` is what both the MCP SDK's client and dcode's own MCP auth calls
+    raise in production.
 
     Args:
         status_code: Status code for the canned response.
         headers: Response headers to attach.
-        client: Which HTTP client library to build the error from.
 
     Returns:
-        An `HTTPStatusError` from the requested client library.
+        An `httpx2.HTTPStatusError` carrying the canned response.
     """
-    request = client.Request("GET", "https://mcp.example.com/")
-    response = client.Response(status_code, headers=headers or {}, request=request)
-    return client.HTTPStatusError("boom", request=request, response=response)
+    request = httpx2.Request("GET", "https://mcp.example.com/")
+    response = httpx2.Response(status_code, headers=headers or {}, request=request)
+    return httpx2.HTTPStatusError("boom", request=request, response=response)
 
 
 @pytest.fixture
@@ -2426,11 +2421,9 @@ class TestFindOauthChallenge:
 class TestFormatLoginFailure:
     """Tests for the token-safe summary helper used in app + CLI logs."""
 
-    @pytest.mark.parametrize("client", [httpx, httpx2])
     @pytest.mark.parametrize("kind", ["timeout", "connect", "forbidden"])
-    def test_nested_transport_failure_has_safe_guidance(
-        self, client, kind: str
-    ) -> None:
+    def test_nested_transport_failure_has_safe_guidance(self, kind: str) -> None:
+        client = httpx2
         sentinel = "SECRET_OAUTH_PAYLOAD"
         request = client.Request("POST", f"https://example.com/token?secret={sentinel}")
         if kind == "forbidden":
@@ -3725,15 +3718,15 @@ class TestDeviceFlow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A successful poll returns the issued `OAuthToken`."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
         state = {"polls": 0}
 
-        def _handler(request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
             if "device" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "device_code": "d",
@@ -3745,20 +3738,20 @@ class TestDeviceFlow:
                 )
             state["polls"] += 1
             if state["polls"] == 1:
-                return httpx.Response(200, json={"error": "authorization_pending"})
-            return httpx.Response(
+                return httpx2.Response(200, json={"error": "authorization_pending"})
+            return httpx2.Response(
                 200,
                 json={"access_token": "tok", "token_type": "Bearer"},
             )
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         token = await _run_device_flow(
             device_code_url="https://example/device",
@@ -3771,15 +3764,15 @@ class TestDeviceFlow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """`slow_down` errors bump the poll interval and continue polling."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
         state = {"polls": 0}
 
-        def _handler(request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
             if "device" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "device_code": "d",
@@ -3791,20 +3784,20 @@ class TestDeviceFlow:
                 )
             state["polls"] += 1
             if state["polls"] == 1:
-                return httpx.Response(200, json={"error": "slow_down"})
-            return httpx.Response(
+                return httpx2.Response(200, json={"error": "slow_down"})
+            return httpx2.Response(
                 200,
                 json={"access_token": "tok", "token_type": "Bearer"},
             )
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         token = await _run_device_flow(
             device_code_url="https://example/device",
@@ -3817,15 +3810,15 @@ class TestDeviceFlow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Providers returning HTTP 400 for `authorization_pending` still poll."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
         state = {"polls": 0}
 
-        def _handler(request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
             if "device" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "device_code": "d",
@@ -3837,20 +3830,20 @@ class TestDeviceFlow:
                 )
             state["polls"] += 1
             if state["polls"] == 1:
-                return httpx.Response(400, json={"error": "authorization_pending"})
-            return httpx.Response(
+                return httpx2.Response(400, json={"error": "authorization_pending"})
+            return httpx2.Response(
                 200,
                 json={"access_token": "tok", "token_type": "Bearer"},
             )
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         token = await _run_device_flow(
             device_code_url="https://example/device",
@@ -3863,13 +3856,13 @@ class TestDeviceFlow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Non-recoverable errors surface the provider's description."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
-        def _handler(request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
             if "device" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "device_code": "d",
@@ -3879,19 +3872,19 @@ class TestDeviceFlow:
                         "interval": 0,
                     },
                 )
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={"error": "access_denied", "error_description": "nope"},
             )
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         with pytest.raises(RuntimeError, match="access_denied"):
             await _run_device_flow(
@@ -3904,21 +3897,21 @@ class TestDeviceFlow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A 4xx on the initial device-code request raises `RuntimeError`."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
-        def _handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(400, json={})
+        def _handler(_request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(400, json={})
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         with pytest.raises(RuntimeError, match="Device code request failed"):
             await _run_device_flow(
@@ -4443,13 +4436,13 @@ class TestDeviceFlowTimeout:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The device-code deadline expires when polling never resolves."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
-        def _handler(request: httpx.Request) -> httpx.Response:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
             if "device" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "device_code": "d",
@@ -4461,16 +4454,16 @@ class TestDeviceFlowTimeout:
                         "interval": 0,
                     },
                 )
-            return httpx.Response(200, json={"error": "authorization_pending"})
+            return httpx2.Response(200, json={"error": "authorization_pending"})
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         with pytest.raises(RuntimeError, match="Device flow timed out"):
             await _run_device_flow(
@@ -4483,24 +4476,24 @@ class TestDeviceFlowTimeout:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A provider response missing `verification_uri` surfaces as RuntimeError."""
-        import httpx
+        import httpx2
 
         from deepagents_code.mcp_auth import _run_device_flow
 
-        def _handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
+        def _handler(_request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
                 200,
                 json={"device_code": "d", "user_code": "U", "expires_in": 30},
             )
 
-        transport = httpx.MockTransport(_handler)
-        real_client = httpx.AsyncClient
+        transport = httpx2.MockTransport(_handler)
+        real_client = httpx2.AsyncClient
 
-        def _patched(**kw: Any) -> httpx.AsyncClient:
+        def _patched(**kw: Any) -> httpx2.AsyncClient:
             kw.pop("transport", None)
             return real_client(transport=transport, **kw)
 
-        monkeypatch.setattr(httpx, "AsyncClient", _patched)
+        monkeypatch.setattr(httpx2, "AsyncClient", _patched)
 
         with pytest.raises(RuntimeError, match="missing required fields"):
             await _run_device_flow(

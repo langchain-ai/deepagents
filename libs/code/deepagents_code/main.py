@@ -3708,7 +3708,7 @@ async def _run_acp_cli_async(
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
-    from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+    from deepagents_code.tools import fetch_url, web_search
 
     try:
         model_result = create_model(
@@ -3770,7 +3770,7 @@ async def _run_acp_cli_async(
         )
     ]
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     if credentials.has_tavily:
         tools.append(web_search)
 
@@ -6821,6 +6821,7 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
+                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(
@@ -7121,6 +7122,10 @@ def cli_main() -> None:
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.
             _skip_final_gc()
+            if return_code:
+                # A crash inside the TUI (e.g. a dependency that fails to
+                # import) must not look like a clean exit to the shell.
+                sys.exit(return_code)
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.

@@ -354,7 +354,7 @@ async def wait_for_server_healthy(
         ModelConfigError: If startup reports missing credentials or a provider package.
         RuntimeError: If the server doesn't become healthy in time.
     """  # noqa: DOC502  # recovery error types are reconstructed from subprocess output
-    import httpx
+    import httpx2
 
     poll_interval = (
         _HEALTH_POLL_INTERVAL_LOCAL if local else _HEALTH_POLL_INTERVAL_REMOTE
@@ -364,7 +364,7 @@ async def wait_for_server_healthy(
     last_status: int | None = None
     last_exc: Exception | None = None
 
-    async with httpx.AsyncClient(trust_env=not local) as client:
+    async with httpx2.AsyncClient(trust_env=not local) as client:
         while time.monotonic() < deadline:
             if process and process.poll() is not None:
                 output = read_log() if read_log else ""
@@ -384,7 +384,7 @@ async def wait_for_server_healthy(
                     return
                 last_status = resp.status_code
                 logger.debug("Health check returned status %d", resp.status_code)
-            except (httpx.TransportError, OSError) as exc:
+            except (httpx2.TransportError, OSError) as exc:
                 logger.debug("Health check attempt failed: %s", exc)
                 last_exc = exc
 
@@ -1196,7 +1196,7 @@ class ServerProcess:
             RuntimeError: If the process exits, the request fails, or the
                 endpoint does not answer successfully in time.
         """
-        import httpx
+        import httpx2
 
         if self._process is None:
             msg = "Server process is not running"
@@ -1205,7 +1205,7 @@ class ServerProcess:
         url = f"{self.url}{path}"
         deadline = time.monotonic() + timeout
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx2.AsyncClient(trust_env=False) as client:
             while time.monotonic() < deadline:
                 if self._process.poll() is not None:
                     msg = f"Server process exited with code {self._process.returncode}"
@@ -1221,7 +1221,7 @@ class ServerProcess:
                 remaining = max(0.1, deadline - time.monotonic())
                 try:
                     resp = await client.get(url, timeout=remaining)
-                except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
+                except (httpx2.TransportError, httpx2.TimeoutException, OSError) as exc:
                     output = self._read_log_file()
                     summary = _extract_startup_error_marker(output)
                     if self._process.poll() is not None:

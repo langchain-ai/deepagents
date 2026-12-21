@@ -30,7 +30,7 @@ from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR
 from tests.conftest import RecordingChannel
 from tests.test_host import _config
-from tests.unit_tests.test_research_subagents import ToolModel, _call
+from tests.unit_tests.test_workers import ToolModel, _call
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

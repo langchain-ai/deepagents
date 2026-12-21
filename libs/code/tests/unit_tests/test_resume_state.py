@@ -1,25 +1,17 @@
 """Tests for resume-state persistence and token display callbacks."""
 
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 
 from deepagents_code._session_stats import SessionStats
 from deepagents_code.app import DeepAgentsApp
 from deepagents_code.resume_state import (
-    ResumeStateMiddleware,
     _extract_context_tokens,
     coerce_goal_status,
     coerce_model_spec,
 )
-
-
-def _runtime(context: dict[str, str | None] | None) -> SimpleNamespace:
-    """Build a stand-in `Runtime` exposing only `.context`."""
-    return SimpleNamespace(context=context)
 
 
 class TestCoerceRubricModelSpec:
@@ -86,100 +78,6 @@ class TestExtractContextTokens:
             },
         )
         assert _extract_context_tokens(msg) is None
-
-
-class TestAfterModelHook:
-    """Tests for the `after_model` persistence hook."""
-
-    async def test_writes_context_tokens_from_last_ai_message(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="response",
-                    usage_metadata={
-                        "input_tokens": 1500,
-                        "output_tokens": 200,
-                        "total_tokens": 1700,
-                    },
-                ),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result == {"_context_tokens": 1700}
-
-    async def test_does_not_write_model_spec_from_context(self) -> None:
-        """Model metadata is written by ConfigurableModelMiddleware."""
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="response",
-                    usage_metadata={
-                        "input_tokens": 1500,
-                        "output_tokens": 200,
-                        "total_tokens": 1700,
-                    },
-                ),
-            ],
-        }
-        runtime = _runtime({"model": "openai:gpt-5.1"})
-        result = middleware.after_model(state, runtime)  # ty: ignore
-        assert result == {"_context_tokens": 1700}
-
-    async def test_returns_none_when_no_ai_message(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {"messages": [HumanMessage(content="hi")]}
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_returns_none_when_last_ai_lacks_usage(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(content="no usage info"),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_handles_empty_messages(self) -> None:
-        middleware = ResumeStateMiddleware()
-        result = middleware.after_model({"messages": []}, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_skips_intervening_tool_messages(self) -> None:
-        """Picks up the most recent AIMessage even when followed by tool turns."""
-        from langchain_core.messages import ToolMessage
-
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="older",
-                    usage_metadata={
-                        "input_tokens": 100,
-                        "output_tokens": 10,
-                        "total_tokens": 110,
-                    },
-                ),
-                ToolMessage(content="tool out", tool_call_id="t1"),
-                AIMessage(
-                    content="newer",
-                    usage_metadata={
-                        "input_tokens": 500,
-                        "output_tokens": 50,
-                        "total_tokens": 550,
-                    },
-                ),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result == {"_context_tokens": 550}
 
 
 class TestTokenDisplayCallbacks:

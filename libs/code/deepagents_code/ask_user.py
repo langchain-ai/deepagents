@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 
 ASK_USER_TOOL_DESCRIPTION = """Ask the user one or more questions when you need clarification or input before proceeding.
 
+Keep questions concise and specific. Group related questions in one call.
+
 Each question can be one of:
 - "text": Free-form text response from the user
 - "multiple_choice": User selects exactly one of the predefined options (an "Other" option is always available)
@@ -65,19 +67,6 @@ Do NOT use this tool for:
 - Simple yes/no confirmations (just proceed with your best judgment)
 - Questions you can answer yourself from context
 - Trivial decisions that don't meaningfully affect the outcome"""  # noqa: E501
-
-ASK_USER_SYSTEM_PROMPT = """## `ask_user`
-
-You have access to the `ask_user` tool to ask the user questions when you need clarification or input.
-Use this tool sparingly - only when you genuinely need information from the user that you cannot determine from context.
-
-When using `ask_user`:
-- Be concise and specific with your questions
-- Use multiple choice when there are clear options and exactly one applies
-- Use multi-select when the user may legitimately pick several of the options
-- Use text input when you need free-form responses
-- Group related questions into a single ask_user call rather than making multiple calls
-- Never ask questions you can answer yourself from the available context"""  # noqa: E501
 
 
 def _context_string(context: object, name: str) -> str | None:
@@ -350,14 +339,13 @@ class AskUserMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
     def __init__(
         self,
         *,
-        system_prompt: str = ASK_USER_SYSTEM_PROMPT,
+        system_prompt: str = "",
         tool_description: str = ASK_USER_TOOL_DESCRIPTION,
     ) -> None:
         """Initialize AskUserMiddleware.
 
         Args:
-            system_prompt: System-level instructions injected into every LLM
-                request to guide `ask_user` usage.
+            system_prompt: Optional system-level instructions for `ask_user` usage.
             tool_description: Description string passed to the `ask_user` tool
                 decorator, visible to the LLM in the tool schema.
         """
@@ -521,6 +509,8 @@ class AskUserMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
         Returns:
             Model response from the wrapped handler.
         """
+        if not self.system_prompt:
+            return handler(request)
         if request.system_message is not None:
             new_system_content = [
                 *request.system_message.content_blocks,
@@ -545,6 +535,8 @@ class AskUserMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
         Returns:
             Model response from the wrapped handler.
         """
+        if not self.system_prompt:
+            return await handler(request)
         if request.system_message is not None:
             new_system_content = [
                 *request.system_message.content_blocks,

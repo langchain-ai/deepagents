@@ -1375,8 +1375,19 @@ def extract_project_server_summaries(
             continue
         kind = _resolve_server_type(server)
         if kind == "stdio":
-            args = server.get("args") or []
-            summary = f"{server.get('command', '')} {' '.join(args)}".strip()
+            raw_args = server.get("args")
+            args = (
+                [str(arg) for arg in raw_args]
+                if isinstance(raw_args, list)
+                else ([str(raw_args)] if raw_args is not None else [])
+            )
+            command = server.get("command")
+            command_str = (
+                command
+                if isinstance(command, str)
+                else (str(command) if command is not None else "")
+            )
+            summary = f"{command_str} {' '.join(args)}".strip()
         elif kind in _SUPPORTED_REMOTE_TYPES:
             summary = str(server.get("url", ""))
         else:

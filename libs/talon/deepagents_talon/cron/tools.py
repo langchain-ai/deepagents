@@ -25,6 +25,7 @@ _UPCOMING_COUNT = 3
 
 SCHEDULE_HELP = """Use `in 30m`, `every 6h`, `at YYYY-MM-DD HH:MM TZ`, `daily at HH:MM TZ`,
 or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_York for TZ.
+One-shot schedules (`in ...` and `at ...`) run once. Omit repeat_times for these schedules.
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
@@ -81,7 +82,7 @@ class CronTools:
             prompt: Prompt to run when the job fires.
             schedule: Schedule text, in any form `SCHEDULE_HELP` lists.
             name: Optional human-readable label.
-            repeat_times: Optional cap for recurring schedules.
+            repeat_times: Optional recurring run cap. Omit for one-shot schedules.
             until: Optional end time, in the form `UNTIL_HELP` describes.
             deliver_to: Where results post, as `DELIVER_TO_HELP` describes.
             skills: Skills to pin to each run, as `SKILLS_HELP` describes.
@@ -131,7 +132,7 @@ class CronTools:
             schedule: Optional replacement schedule text, in any form
                 `SCHEDULE_HELP` lists.
             enabled: Optional enabled flag.
-            repeat_times: Optional replacement repeat cap for recurring jobs.
+            repeat_times: Optional replacement recurring cap. Omit for one-shot schedules.
             until: Optional replacement end time, in the form `UNTIL_HELP`
                 describes. An empty string removes the end time.
             deliver_to: Optional replacement delivery target.

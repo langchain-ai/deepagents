@@ -2141,6 +2141,43 @@ class TestRenderTeardownThreadHints:
         thread_exists_mock.assert_awaited_once()
 
 
+class TestTuiExitCode:
+    """The interactive session's return code reaches the shell."""
+
+    @pytest.mark.parametrize("return_code", [0, 1])
+    def test_tui_return_code_becomes_process_exit_code(self, return_code: int) -> None:
+        """A TUI that exits with an error must not exit the process with 0.
+
+        A worker crash (e.g. a dependency that fails to import) ends the app
+        with return code 1; the shell has to see that, not a clean exit.
+        """
+        launch = AsyncMock(
+            return_value=AppResult(return_code=return_code, thread_id=None)
+        )
+        with (
+            patch("sys.argv", ["dcode"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled", return_value=False
+            ),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=None),
+            patch("deepagents_code.main._check_project_hooks_trust", return_value=None),
+            patch("deepagents_code.main._render_teardown_thread_hints"),
+            patch("deepagents_code.main.run_textual_cli_async", launch),
+        ):
+            if return_code:
+                with pytest.raises(SystemExit) as exc_info:
+                    cli_main()
+                assert exc_info.value.code == return_code
+            else:
+                cli_main()
+
+        launch.assert_awaited_once()
+
+
 class TestTeardownHintsOnCrash:
     """Test crash handling still renders checkpoint-backed resume guidance."""
 

@@ -30,12 +30,13 @@ from langchain_core.runnables.config import patch_config
 from langchain_core.tools import StructuredTool
 from langgraph.channels import DeltaChannel
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 if TYPE_CHECKING:
     from langgraph.runtime import Runtime
 
-from langchain_quickjs._format import format_outcome
+from langchain_quickjs._format import _truncate, format_outcome
 from langchain_quickjs._prompt import (
     FS_SYSTEM_PROMPT,
     render_eval_tool_code_doc,
@@ -74,6 +75,12 @@ _DEFAULT_TIMEOUT = 5.0
 _DEFAULT_MAX_PTC_CALLS = 256
 _DEFAULT_MAX_RESULT_CHARS = 40_000
 _DEFAULT_TOOL_NAME = "eval"
+_MAX_STRAY_KEYS_CHARS = 200
+_STRAY_KEYS_MESSAGE = (
+    "The call also passed unexpected argument(s) {keys}, which usually means "
+    'an unescaped `"` ended this string early. Escape double quotes inside '
+    "the code. The code was not run."
+)
 
 
 class REPLState(AgentState):
@@ -99,6 +106,30 @@ class EvalSchema(BaseModel):
             "No network/real-clock access."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_unexpected_keys(cls, data: Any) -> Any:
+        """Reject keys other than `code`, which usually mean `code` was cut short.
+
+        The error sits at `code`: `ToolNode` leaves errors without a field
+        location out of the message the model sees.
+        """
+        # Without `code`, the "missing field" error is the accurate one.
+        if not isinstance(data, dict) or "code" not in data:
+            return data
+        # `ToolNode` adds the injected `runtime` to the arguments it validates.
+        stray = [k for k in data if k not in cls.model_fields and k != "runtime"]
+        if not stray:
+            return data
+        keys = _truncate(", ".join(f"`{k}`" for k in stray), _MAX_STRAY_KEYS_CHARS)
+        error = PydanticCustomError(
+            "unexpected_argument", _STRAY_KEYS_MESSAGE, {"keys": keys}
+        )
+        raise ValidationError.from_exception_data(
+            cls.__name__,
+            [{"type": error, "loc": ("code",), "input": {k: data[k] for k in stray}}],
+        )
 
 
 def _resolve_mode(

@@ -183,7 +183,9 @@ class LoadingWidget(Static):
         """
         self._status = status
         if self._status_widget:
-            self._status_widget.update(f" {self._status}... ")
+            # `_set_spinner` repeats the current status after every tool call,
+            # and `Static.update` would relayout the whole screen each time.
+            update_in_place(self._status_widget, f" {self._status}... ")
 
     def pause(self, status: str = "Awaiting decision") -> None:
         """Pause the animation and update status.

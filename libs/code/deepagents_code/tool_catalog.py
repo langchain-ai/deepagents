@@ -328,16 +328,11 @@ def _collect_dispatch_tools() -> list[ToolEntry]:
     descriptions are the ones the model sees.
 
     Returns:
-        The dispatch tools, or `[]` when the installed LangChain has no
-        client-side tool search (the agent then falls back to native search).
+        The dispatch tools.
     """
     from deepagents_code.provider_tool_search import mcp_dispatch_middleware
 
-    try:
-        middleware = mcp_dispatch_middleware([])
-    except ValueError:
-        logger.debug("Client-side MCP tool search is unavailable", exc_info=True)
-        return []
+    middleware = mcp_dispatch_middleware([])
     # Only the dispatch middleware registers tools; the recorder beside it has
     # no `tools` attribute at all.
     return [

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from textual.geometry import Region
 from textual.widget import Widget
 
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import (
     open_checked_url_async,
     update_link_tooltip,
@@ -36,6 +37,7 @@ _LAYOUT_CACHE_SIZE = 4
 """Widths kept in the layout cache."""
 
 
+@lays_out_once()
 class FinalMarkdown(Widget):
     """A markdown reply drawn as one widget, while it streams and after.
 

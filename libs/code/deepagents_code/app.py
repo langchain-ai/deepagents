@@ -63,6 +63,7 @@ from deepagents_code import (
     _textual_patches,  # noqa: F401
     theme,
 )
+from deepagents_code._app_focus_styles import restyle_for_app_focus
 from deepagents_code._cli_context import (
     INHERIT_CLASSIFIER_MODEL,
     INHERIT_SUMMARIZATION_MODEL,
@@ -153,11 +154,13 @@ from deepagents_code.notifications import (
     UpdateAvailablePayload,
 )
 from deepagents_code.tool_display import is_skill_read
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import open_url_async
 from deepagents_code.tui.widgets.chat_input import ChatInput
 from deepagents_code.tui.widgets.context_usage import ContextUsageScreen
 from deepagents_code.tui.widgets.goal_status import GoalStatusPanel
 from deepagents_code.tui.widgets.loading import LoadingWidget
+from deepagents_code.tui.widgets.message_list import MessageList
 from deepagents_code.tui.widgets.message_store import (
     MessageData,
     MessageStore,
@@ -1225,6 +1228,7 @@ if TYPE_CHECKING:
     from langgraph.pregel import Pregel
     from rich.console import RenderableType
     from textual.app import ComposeResult
+    from textual.dom import DOMNode
     from textual.events import Event, MouseUp, Resize
     from textual.geometry import Size
     from textual.layout import DockArrangeResult
@@ -3386,6 +3390,7 @@ class _TranscriptSpacer(Static):
         return self._rows
 
 
+@lays_out_once(unless_resized=True)
 class _ChatScroll(VerticalScroll):
     """Chat scroll container that doesn't steal focus when clicked.
 
@@ -3495,11 +3500,39 @@ class _ChatScroll(VerticalScroll):
             old_value: Previous vertical scroll offset.
             new_value: New vertical scroll offset.
         """
+        self._sync_hidden_scrollbar(new_value)
         super().watch_scroll_y(old_value, new_value)
         # Guard on `is_attached` (mirrors `ThreadControlsScroll.watch_scroll_y`)
         # so mount/teardown offset changes don't post to a detached widget.
         if old_value != new_value and self.is_attached:
             self.post_message(self.Scrolled())
+
+    def _sync_hidden_scrollbar(self, offset: float) -> None:
+        """Record the scroll offset on a zero-width scrollbar without a repaint.
+
+        The base `watch_scroll_y` assigns the offset to the scrollbar's
+        `position`, which refreshes the scrollbar. The chat scrollbar is zero
+        columns wide unless the user turns it on, so the compositor never
+        places it. A refresh of a widget the compositor has not placed makes
+        it lay out every mounted widget again to look for it, once per scroll
+        step. Storing the same value first makes the base assignment a no-op.
+
+        A scrollbar with a width keeps the stock path. Textual refreshes it
+        when the width changes, so it shows the stored offset once it is
+        turned on. Validated against Textual 8.2.8.
+
+        Args:
+            offset: New vertical scroll offset.
+        """
+        if not self.show_vertical_scrollbar or self.styles.scrollbar_size_vertical:
+            return
+        from textual.scrollbar import ScrollBar
+
+        scrollbar = self.vertical_scrollbar
+        # `set_reactive` skips `validate_position`, and the base assignment
+        # compares against the validated value.
+        position = scrollbar.validate_position(offset)
+        scrollbar.set_reactive(ScrollBar.position, position)
 
     def _is_scrollable(self) -> bool:
         """Return whether current chat content overflows the viewport."""
@@ -5462,7 +5495,7 @@ class DeepAgentsApp(App):
                 mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
-            yield Container(id="messages")
+            yield MessageList(id="messages")
         with _BottomChrome(id="bottom-app-container"):
             # Live fan-out panel for subagents spawned from js_eval. Hidden
             # until the first spawn event; sits at the top of the bottom
@@ -11981,12 +12014,26 @@ class DeepAgentsApp(App):
         else:
             await container.mount(*nodes, before=anchor)
 
+    @staticmethod
+    def _has_spacer(container: Container, spacer_id: str) -> bool:
+        """Return whether the spacer `spacer_id` is a child of `container`.
+
+        Spacers are direct children of `#messages`, so the container's own
+        child index answers this. A selector query would test every mounted
+        transcript widget, and this check runs for each new row.
+        """
+        try:
+            container.get_child_by_id(spacer_id)
+        except NoMatches:
+            return False
+        return True
+
     async def _ensure_transcript_spacers(self, container: Container) -> None:
         """Mount spacer rows that preserve full transcript scroll geometry."""
         if not container.is_attached:
             return
 
-        if not container.query(f"#{_MESSAGE_TOP_SPACER_ID}"):
+        if not self._has_spacer(container, _MESSAGE_TOP_SPACER_ID):
             top = _TranscriptSpacer(_MESSAGE_TOP_SPACER_ID)
             first = next(
                 (child for child in container.children if child.parent is container),
@@ -11997,7 +12044,7 @@ class DeepAgentsApp(App):
             else:
                 await container.mount(top, before=first)
 
-        if not container.query(f"#{_MESSAGE_BOTTOM_SPACER_ID}"):
+        if not self._has_spacer(container, _MESSAGE_BOTTOM_SPACER_ID):
             bottom = _TranscriptSpacer(_MESSAGE_BOTTOM_SPACER_ID)
             anchor = self._loading_widget
             if anchor is None or anchor.parent is not container:
@@ -15209,7 +15256,7 @@ class DeepAgentsApp(App):
             output: Combined stdout/stderr captured from the command.
             returncode: Process exit code, or `None` if unavailable.
         """
-        from langchain_core.messages import HumanMessage
+        from langchain_core.messages import HumanMessage, add_notification_metadata
 
         code = returncode if returncode is not None else "unknown"
         body = output or "(no output)"
@@ -15226,8 +15273,8 @@ class DeepAgentsApp(App):
             "</user_shell_command>"
         )
         self._pending_shell_messages.append(
-            HumanMessage(
-                content=content, additional_kwargs={"lc_source": "user_shell_command"}
+            add_notification_metadata(
+                HumanMessage(content=content), source="user_shell_command"
             )
         )
 
@@ -20977,7 +21024,7 @@ class DeepAgentsApp(App):
         Prefers a per-session `/model` override; otherwise falls back to the
         startup-resolved model from `runtime_state`. Returns `None` when neither
         yields a usable spec (e.g. credentials not yet configured), so
-        `ResumeStateMiddleware` records nothing rather than a malformed spec.
+        `ConfigurableModelMiddleware` records nothing rather than a malformed spec.
         """
         if self._model_override:
             return self._model_override
@@ -26965,6 +27012,56 @@ class DeepAgentsApp(App):
             return
         self._chat_input._notify_app_blur()
         self._chat_input.set_cursor_blink(blink=False)
+
+    _app_focus_restyle_pending: bool = False
+    """Set while Textual's focus watcher has yet to request its restyle."""
+
+    def _watch_app_focus(self, focus: bool) -> None:
+        """Respond to a change of terminal focus without restyling every node.
+
+        Textual's watcher first re-applies the stylesheet to the whole active
+        screen, so with a long transcript the first key after switching back to
+        the terminal waits for it. The flag set here lets `update_styles`
+        narrow that one restyle. Everything else the watcher does, such as
+        saving and restoring the focused widget, runs unchanged.
+
+        Shadows Textual's private `App._watch_app_focus`. Validated against
+        Textual 8.2.8. If the watcher is renamed, Textual runs its own and this
+        one does nothing. If it stops asking for the restyle first, the flag
+        narrows nothing.
+
+        Args:
+            focus: Whether the terminal now has focus.
+        """
+        stock = getattr(super(), "_watch_app_focus", None)
+        if stock is None:
+            return
+        self._app_focus_restyle_pending = True
+        try:
+            stock(focus)
+        finally:
+            self._app_focus_restyle_pending = False
+
+    def update_styles(self, node: DOMNode, animate: bool = True) -> None:
+        """Update the styles of `node` and its descendants.
+
+        The first request from Textual's focus watcher, when it is for a
+        screen, restyles only the nodes whose styles can depend on terminal
+        focus. Every other request is Textual's own, and so is that one
+        whenever the stylesheet has a rule that `restyle_for_app_focus` cannot
+        analyze.
+
+        Args:
+            node: Node to update.
+            animate: Whether to animate the changed styles.
+        """
+        if self._app_focus_restyle_pending:
+            self._app_focus_restyle_pending = False
+            if isinstance(node, Screen) and restyle_for_app_focus(
+                self, node, animate=animate
+            ):
+                return
+        super().update_styles(node, animate)
 
     def on_click(self, event: Click) -> None:
         """Handle clicks anywhere in the terminal.

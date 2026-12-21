@@ -9,7 +9,11 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
 
-from langchain.agents.middleware import ProviderToolSearchMiddleware
+from langchain.agents.middleware import (
+    BM25ToolRetriever,
+    ProviderToolSearchMiddleware,
+    ToolSearchMiddleware,
+)
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
@@ -502,31 +506,22 @@ def _respond(
 
 def mcp_dispatch_middleware(
     tools: Sequence[BaseTool], *, auto: bool = False
-) -> list[AgentMiddleware]:
+) -> list[AgentMiddleware[Any, Any]]:
     """Return client-side dispatch and strip native search blocks on resume.
 
     Args:
         tools: The MCP tools to keep out of the tool list.
         auto: Use Anthropic's native search instead of dispatch on requests
             whose model supports it; see `MCPProviderToolSearchMiddleware`.
-
-    Raises:
-        ValueError: The installed LangChain has no client-side search middleware.
     """
-    from langchain.agents import middleware
     from langchain_core._api import (  # noqa: PLC2701  # re-exported in _api.__all__
         suppress_langchain_beta_warning,
     )
 
-    tool_search = getattr(middleware, "ToolSearchMiddleware", None)
-    retriever = getattr(middleware, "BM25ToolRetriever", None)
-    if tool_search is None or retriever is None:
-        msg = "MCP dispatch requires a LangChain build with client-side tool search."
-        raise ValueError(msg)
-    cls = tool_search
+    cls: type[ToolSearchMiddleware] = ToolSearchMiddleware
     if auto:
 
-        class _RoutedDispatch(tool_search):  # ty: ignore[unsupported-base]
+        class _RoutedDispatch(ToolSearchMiddleware):
             """Dispatch, except on requests that use native search instead."""
 
             def wrap_model_call(self, request, handler):  # noqa: ANN001, ANN202
@@ -542,7 +537,7 @@ def mcp_dispatch_middleware(
         cls = _RoutedDispatch
     with suppress_langchain_beta_warning():
         dispatch = cls(
-            retriever=retriever(),
+            retriever=BM25ToolRetriever(),
             loading="dispatch",
             searchable_tools=[tool.name for tool in tools],
             search_tool_name="search_tools",

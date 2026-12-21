@@ -4400,6 +4400,44 @@ class TestLogin:
         assert await other.get_tokens() is None
         ui.show_success.assert_awaited_once()
 
+    async def test_preregistered_client_login(self) -> None:
+        """A configured client skips registration and keeps its loopback port."""
+        from deepagents_code.mcp_auth import login
+        from deepagents_code.mcp_oauth_ui import OAuthInteraction
+
+        redirects: list[str] = []
+
+        async def handshake(transport: StreamableHttpTransport) -> None:
+            provider = transport.auth
+            assert isinstance(provider, OAuthClientProvider)
+            info = await provider.context.storage.get_client_info()
+            assert info is not None
+            assert info.client_id == "lsc_app"
+            assert info.client_secret is None
+            assert info.token_endpoint_auth_method == "none"
+            assert info.redirect_uris
+            assert info.redirect_uris == provider.context.client_metadata.redirect_uris
+            redirects.append(str(info.redirect_uris[0]))
+
+        config = {
+            "type": "http",
+            "url": "https://homebase.example.com/mcp",
+            "auth": "oauth",
+            "oauth": {"client_id": "lsc_app"},
+        }
+        ui = AsyncMock(spec=OAuthInteraction)
+        with (
+            patch("deepagents_code.mcp_auth._drive_handshake", handshake),
+            patch(
+                "deepagents_code.mcp_auth._choose_loopback_port",
+                side_effect=[60001, 60002],
+            ),
+        ):
+            for _ in range(2):
+                await login(server_name="homebase", server_config=config, ui=ui)
+
+        assert redirects == ["http://localhost:60001/callback"] * 2
+
     async def test_slack_preseed_is_idempotent(self) -> None:
         """Preseeding Slack client info a second time reads rather than writes."""
         from deepagents_code.mcp_providers.slack import (

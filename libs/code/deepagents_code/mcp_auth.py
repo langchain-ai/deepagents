@@ -1838,7 +1838,7 @@ def build_oauth_provider(
         interactive: Whether the provider may prompt on stdin.
         ui: Interaction surface used for URL display and paste-back
             input in interactive mode.
-        oauth: Validated Slack app credentials from the server configuration.
+        oauth: Validated OAuth client settings from the server configuration.
 
     Returns:
         A configured `OAuthClientProvider`.

@@ -111,7 +111,10 @@ async def test_creates_and_streams_a_turn_without_binding_a_local_workspace() ->
         client = robin.RobinClient(http)
         thread = await client.create_thread("Hello", "org/repo")
         async with client.reply(thread, "Hello") as stream:
-            assert [chunk async for chunk in stream] == ["Hi ", "there!"]
+            assert [activity async for activity in stream] == [
+                robin.Said(None, "Hi "),
+                robin.Said(None, "there!"),
+            ]
 
 
 async def test_resume_reads_robin_state_and_only_shows_chat_messages() -> None:
@@ -124,7 +127,7 @@ async def test_resume_reads_robin_state_and_only_shows_chat_messages() -> None:
                 "values": {
                     "messages": [
                         {"type": "human", "content": "Hello"},
-                        {"type": "tool", "content": "internal result"},
+                        {"type": "system", "content": "internal note"},
                         {"type": "ai", "content": [{"type": "text", "text": "Hi"}]},
                     ]
                 }
@@ -135,8 +138,8 @@ async def test_resume_reads_robin_state_and_only_shows_chat_messages() -> None:
         base_url=_API, transport=httpx.MockTransport(handler)
     ) as http:
         assert await robin.RobinClient(http).history(_TEST_THREAD) == [
-            ("human", "Hello"),
-            ("ai", "Hi"),
+            robin.Asked("Hello"),
+            robin.Said(None, "Hi"),
         ]
 
 
@@ -167,7 +170,9 @@ async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
         cookies={"osw_session": "robin-test-session"},
         transport=httpx.MockTransport(_exchange_chat),
     ) as http:
-        from textual.widgets import Input, RichLog, Static
+        from textual.widgets import Input, Static
+
+        from deepagents_code.tui.widgets.messages import AssistantMessage
 
         app = RobinChat(
             robin.RobinClient(http), "https://robin.example.com", None, "org/repo"
@@ -176,8 +181,7 @@ async def test_terminal_chat_shows_streamed_text_and_reenables_input() -> None:
             await pilot.press("H", "e", "l", "l", "o", "enter")
             await app.workers.wait_for_complete()
             assert not app.query_one(Input).disabled
-            transcript = "\n".join(line.text for line in app.query_one(RichLog).lines)
-            assert "Robin: Hi there!" in transcript
+            assert app.query_one(AssistantMessage)._content == "Hi there!"
             # The thread link opens the deployment's pages, not its API origin.
             status = str(app.query_one("#status", Static).render())
             assert status == f"{_PAGES}/agents/{_TEST_THREAD}"
@@ -209,7 +213,7 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
     assert origins == ["https://robin.example.com", "https://robin.example.com"]
 
 
-async def test_reply_separates_the_messages_of_a_turn_that_calls_tools() -> None:
+async def test_reply_tells_the_messages_of_a_turn_that_calls_tools_apart() -> None:
     """Text before a tool call must not run into the text after it."""
 
     def stream(request: httpx.Request) -> httpx.Response:
@@ -233,9 +237,13 @@ async def test_reply_separates_the_messages_of_a_turn_that_calls_tools() -> None
         httpx.AsyncClient(base_url=_API, transport=httpx.MockTransport(stream)) as http,
         robin.RobinClient(http).reply(_TEST_THREAD, "Hello") as reply,
     ):
-        text = "".join([chunk async for chunk in reply])
+        said = [activity async for activity in reply]
 
-    assert text == "I'll check.\n\nFound it."
+    assert said == [
+        robin.Said("m1", "I'll check."),
+        robin.Said("m2", "Found "),
+        robin.Said("m2", "it."),
+    ]
 
 
 _HUMAN = (

@@ -2,9 +2,9 @@
     height: 1fr;
 }
 
-#reply {
-    max-height: 35%;
-    overflow-y: auto;
+#working {
+    display: none;
+    color: $primary;
 }
 
 #status {

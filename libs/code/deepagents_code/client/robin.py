@@ -11,6 +11,7 @@ import sys
 import webbrowser
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -21,13 +22,55 @@ import httpx
 from langgraph_sdk.client import LangGraphClient
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
     from langgraph_sdk.schema import StreamPart
 
 
 class RobinError(RuntimeError):
     """A user-facing error from the Robin client."""
+
+
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """Something the person said to Robin."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Said:
+    """Text Robin said, whole or as one streamed piece of a message."""
+
+    message: str | None
+    """ID of the message the text belongs to.
+
+    A turn that calls tools speaks in several messages.
+    """
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCalled:
+    """A tool Robin started."""
+
+    call: str
+    name: str
+    args: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReturned:
+    """What a tool Robin started gave back."""
+
+    call: str
+    output: str
+    failed: bool
+
+
+type Activity = Said | ToolCalled | ToolReturned
+"""What Robin does during a turn."""
 
 
 def dashboard_api(backend: str) -> str:
@@ -258,36 +301,35 @@ class RobinClient:
             msg = "Robin returned an invalid thread ID."
             raise RobinError(msg) from exc
 
-    async def history(self, thread_id: str) -> list[tuple[str, str]]:
-        """Read the human and assistant transcript for a thread.
+    async def history(self, thread_id: str) -> list[Asked | Activity]:
+        """Read what was said and done in a thread.
 
         Args:
             thread_id: ID of an existing Robin thread.
 
         Returns:
-            The user-visible text messages in order.
+            The person's messages, Robin's replies and its tool calls, in order.
         """
         state = await self._sdk.threads.get_state(thread_id)
         values = state.get("values")
         messages = values.get("messages") if isinstance(values, dict) else None
         if not isinstance(messages, list):
             return []
-        transcript: list[tuple[str, str]] = []
+        transcript: list[Asked | Activity] = []
         for message in messages:
             if not isinstance(message, dict):
                 continue
-            kind = message.get("type")
-            text: str | None = message_text(message.get("content"))
-            if kind == "human" and text:
-                text = person_text(text)
-            if kind in {"human", "ai"} and text:
-                transcript.append((kind, text))
+            text = message_text(message.get("content"))
+            if message.get("type") != "human":
+                transcript.extend(_saved_activity(message))
+            elif text and (said := person_text(text)):
+                transcript.append(Asked(said))
         return transcript
 
     @asynccontextmanager
     async def reply(
         self, thread_id: str, prompt: str
-    ) -> AsyncIterator[AsyncIterator[str]]:
+    ) -> AsyncIterator[AsyncIterator[Activity]]:
         """Start a turn and manage the lifetime of its HTTP stream.
 
         Args:
@@ -295,7 +337,7 @@ class RobinClient:
             prompt: The user message to send.
 
         Yields:
-            A stream of assistant text chunks.
+            A stream of what Robin says and the tools it runs.
         """
         events = self._sdk.runs.stream(
             thread_id,
@@ -304,19 +346,81 @@ class RobinClient:
             stream_mode=["messages-tuple", "updates"],
             on_disconnect="continue",
         )
-        chunks = _reply_text(events)
+        activity = _reply_activity(events)
         try:
-            yield chunks
+            yield activity
         finally:
-            await chunks.aclose()
+            await activity.aclose()
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
 
 
-async def _reply_text(events: AsyncIterator[StreamPart]) -> AsyncGenerator[str]:
-    # A turn that calls tools speaks in several messages; without a break between
-    # them the text before a tool call runs straight into the text after it.
-    last_message: object = None
+def _saved_activity(message: dict) -> Iterator[Activity]:
+    """Read a complete assistant or tool message.
+
+    Args:
+        message: A message as Robin saves it in a thread.
+
+    Yields:
+        The text it holds, then the tool calls it makes or answers.
+    """
+    kind = message.get("type")
+    text = message_text(message.get("content"))
+    if kind == "tool" and isinstance(call := message.get("tool_call_id"), str):
+        yield ToolReturned(call, text, failed=message.get("status") == "error")
+    if kind != "ai":
+        return
+    if text:
+        identifier = message.get("id")
+        yield Said(identifier if isinstance(identifier, str) else None, text)
+    calls = message.get("tool_calls")
+    for call in calls if isinstance(calls, list) else []:
+        if (
+            isinstance(call, dict)
+            and isinstance(identifier := call.get("id"), str)
+            and isinstance(name := call.get("name"), str)
+        ):
+            args = call.get("args")
+            yield ToolCalled(identifier, name, args if isinstance(args, dict) else {})
+
+
+def _tool_activity(update: dict) -> Iterator[ToolCalled | ToolReturned]:
+    """Read the tool calls and results that one step of a run added.
+
+    Text streams piece by piece in `messages` events, but a tool call's
+    arguments arrive there as fragments of JSON. The step's own update carries
+    the finished call, and later the finished result.
+
+    Args:
+        update: An `updates` event, keyed by the step that produced it.
+
+    Yields:
+        Each tool call and tool result in the update.
+    """
+    for step in update.values():
+        messages = step.get("messages") if isinstance(step, dict) else None
+        for message in messages if isinstance(messages, list) else []:
+            if isinstance(message, dict):
+                for activity in _saved_activity(message):
+                    if not isinstance(activity, Said):
+                        yield activity
+
+
+def _streamed_text(data: object) -> Said | None:
+    chunk = data[0] if isinstance(data, list) and data else None
+    if (
+        isinstance(chunk, dict)
+        and chunk.get("type") in {"ai", "AIMessageChunk"}
+        and (text := message_text(chunk.get("content")))
+    ):
+        identifier = chunk.get("id")
+        return Said(identifier if isinstance(identifier, str) else None, text)
+    return None
+
+
+async def _reply_activity(
+    events: AsyncIterator[StreamPart],
+) -> AsyncGenerator[Activity]:
     async for part in events:
         data = part.data
         if part.event == "error" or (
@@ -326,30 +430,13 @@ async def _reply_text(events: AsyncIterator[StreamPart]) -> AsyncGenerator[str]:
         ):
             msg = "The Robin run failed. Open the thread in Robin for details."
             raise RobinError(msg)
-        if (
-            part.event == "updates"
-            and isinstance(data, dict)
-            and data.get("__interrupt__")
+        if part.event == "updates" and isinstance(data, dict):
+            if data.get("__interrupt__"):
+                msg = "Robin is waiting for input. Open the thread in Robin to respond."
+                raise RobinError(msg)
+            for activity in _tool_activity(data):
+                yield activity
+        elif part.event in {"messages", "messages-tuple"} and (
+            said := _streamed_text(data)
         ):
-            msg = "Robin is waiting for input. Open the thread in Robin to respond."
-            raise RobinError(msg)
-        if (
-            part.event in {"messages", "messages-tuple"}
-            and isinstance(data, list)
-            and data
-        ):
-            chunk = data[0]
-            if (
-                isinstance(chunk, dict)
-                and chunk.get("type")
-                in {
-                    "ai",
-                    "AIMessageChunk",
-                }
-                and (text := message_text(chunk.get("content")))
-            ):
-                message = chunk.get("id")
-                if last_message is not None and message != last_message:
-                    yield "\n\n"
-                last_message = message
-                yield text
+            yield said

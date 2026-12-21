@@ -1331,7 +1331,15 @@ def _link(summary: dict[str, object], field: str) -> str:
     link = value.strip() if isinstance(value, str) else ""
     try:
         parts = urlsplit(link)
-        safe = parts.scheme == "https" and parts.hostname and link.isprintable()
+        safe = (
+            parts.scheme == "https"
+            and parts.hostname
+            # `https://github.com@other.example/` reads as GitHub and is not.
+            and parts.username is None
+            and link.isprintable()
+            # A browser would tidy a space away; what shows the link would not.
+            and not any(character.isspace() for character in link)
+        )
     except ValueError:
         # Not an address at all, such as one with half a bracketed host.
         return ""

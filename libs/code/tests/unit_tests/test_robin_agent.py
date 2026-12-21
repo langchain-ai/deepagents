@@ -1402,6 +1402,10 @@ async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
             "#7",
         ),
         ({"number": 7, "url": "https://github.com/org/repo/pull/7\x1b[2J"}, "", "#7"),
+        # Nor one that names a host only to be read as another, or that a
+        # browser would open as something other than what is shown.
+        ({"number": 7, "url": "https://github.com@x.test/org/repo/pull/7"}, "", "#7"),
+        ({"number": 7, "url": "https://github.com/org/repo/pull/7 8"}, "", "#7"),
         # Nor is something that cannot be read as an address at all.
         ({"number": 7, "url": "https://[half/pull/7"}, "", "#7"),
         ("https://github.com/org/repo/pull/7", "", ""),

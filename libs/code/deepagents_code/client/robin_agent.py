@@ -159,6 +159,7 @@ class RobinAgent(HostedAgent):
         self._elsewhere: deque[_Elsewhere] = deque()
         self._unannounced: deque[_Elsewhere] = deque()
         self._follows = False
+        self._detached = False
 
     def robin_thread(self, thread_id: str | None) -> str | None:
         """Look up the Robin thread behind one of the app's thread IDs.
@@ -188,6 +189,11 @@ class RobinAgent(HostedAgent):
     def desktop_app(self) -> str:
         """Bundle identifier of the Robin desktop app for macOS."""
         return _DESKTOP_APP
+
+    @override
+    def detach(self) -> None:
+        """Leave Robin working when the app closes on a turn in progress."""
+        self._detached = True
 
     @override
     def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:
@@ -636,13 +642,15 @@ class RobinAgent(HostedAgent):
         """Stop what Robin is doing in a thread.
 
         Closing the stream does not stop a Robin run, which is built to
-        outlive the tab that started it.
+        outlive the tab that started it. Once the app is closing nothing is
+        stopped: the app cancels its turn then, but nobody asked Robin to stop,
+        and the run may be one another client started.
 
         Args:
             config: Config naming the app's thread in `configurable.thread_id`.
         """
         thread = self._threads.get(_require_thread_id(config))
-        if thread is None:
+        if thread is None or self._detached:
             return
         runs = self._client.sdk.runs
         for status in _ACTIVE:

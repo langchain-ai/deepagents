@@ -22930,6 +22930,11 @@ class _Hosted(HostedAgent):
         self.elsewhere = _TurnStartedElsewhere()
         self.sent = sent
         """Whether the thread's first message has reached the service."""
+        self.detached = False
+        """Whether the app said it is closing."""
+
+    def detach(self) -> None:
+        self.detached = True
 
     @property
     def label(self) -> str:
@@ -23016,6 +23021,19 @@ class TestHostedAgent:
             assert app.query_one("#branch-display", BranchLabel).branch == (
                 "fix-flaky-test"
             )
+
+    async def test_closing_the_app_tells_the_service_before_the_turn_is_cancelled(
+        self,
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert not agent.detached
+
+            app.exit()
+
+            assert agent.detached
 
     async def test_a_hosted_thread_goes_by_the_name_its_service_gave_it(
         self, monkeypatch: pytest.MonkeyPatch

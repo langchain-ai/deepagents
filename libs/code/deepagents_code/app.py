@@ -25827,6 +25827,11 @@ class DeepAgentsApp(App):
             )
         restore_iterm_cursor_guide()
         self._exiting = True
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # Teardown cancels the turn in progress the way Esc does. A hosting
+            # service's work outlives this app, so it is told first.
+            hosted.detach()
         self._cancel_launch_status_watch()
         modal_command_tasks = self._cancel_modal_command_tasks()
 

@@ -101,6 +101,15 @@ class HostedAgent(ABC):
         """
         return ()
 
+    def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Stop treating the end of a turn as a request to stop the service.
+
+        The app calls this when it is closing. Closing cancels the turn in
+        progress the same way Esc does, but work the service is doing belongs
+        to the thread, which its other clients still show. Only a person asking
+        for it to stop should stop it.
+        """
+
     def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:  # noqa: PLR6301 - subclasses answer from what they were opened with
         """Build the dcode arguments that open another of the service's threads.
 

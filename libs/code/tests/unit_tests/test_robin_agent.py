@@ -308,6 +308,17 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
     assert sorted(robin.cancelled) == ["going", "queued"]
 
 
+async def test_closing_the_app_leaves_robin_working() -> None:
+    robin = _Robin()
+    robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
+    async with _agent(robin) as agent:
+        agent.detach()
+        # The app cancels its turn as it closes, which reaches here like Esc.
+        await agent.acancel_active_runs(_config())
+
+    assert robin.cancelled == []
+
+
 @pytest.mark.parametrize(
     ("value", "mode", "refused"),
     [

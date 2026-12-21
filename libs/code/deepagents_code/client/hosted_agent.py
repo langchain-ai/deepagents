@@ -219,6 +219,21 @@ class HostedAgent(ABC):
         for it to stop should stop it.
         """
 
+    def service_thread(self, thread_id: str | None) -> str | None:  # noqa: PLR6301 - subclasses answer from the threads they created
+        """Look up the service's own ID for one of the app's threads.
+
+        A service that issues the ID when the first message arrives knows a
+        thread the app started by a different ID than the app does.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The thread's ID as the service knows it, or `None` while the service
+                has no such thread yet.
+        """
+        return thread_id
+
     def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:  # noqa: PLR6301 - subclasses answer from what they were opened with
         """Build the dcode arguments that open another of the service's threads.
 

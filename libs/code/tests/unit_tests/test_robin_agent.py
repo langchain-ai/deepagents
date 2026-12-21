@@ -291,9 +291,13 @@ async def _prompts(agent: RobinAgent) -> AsyncIterator[asyncio.Queue[ExternalEve
 async def test_a_turn_sends_robin_only_what_the_person_typed() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None, repo="org/repo") as agent:
+        # Robin has no thread until a first message asks it for one.
+        assert agent.service_thread("dcode-thread") is None
+
         shown = await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
         assert agent.robin_thread("dcode-thread") == _THREAD
+        assert agent.service_thread("dcode-thread") == _THREAD
 
     assert robin.created == [
         {

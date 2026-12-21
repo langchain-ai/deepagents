@@ -121,7 +121,8 @@ class EffortSelectorScreen(ModalScreen[str | None]):
             subtitle = "Provider default unknown — select an explicit effort"
         with Vertical():
             yield Static("Select Reasoning Effort", classes="effort-selector-title")
-            yield Static(subtitle, classes="effort-selector-subtitle")
+            # A model's name is not markup, whoever named it.
+            yield Static(subtitle, classes="effort-selector-subtitle", markup=False)
             option_list = OptionList(*options, id="effort-options")
             option_list.highlighted = highlighted
             yield option_list

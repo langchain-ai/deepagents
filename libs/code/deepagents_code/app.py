@@ -19617,6 +19617,10 @@ class DeepAgentsApp(App):
             await self._show_theme_selector()
         elif cmd == "/notifications":
             self._open_notification_center()
+        elif cmd.split()[0] in {"/model", "/effort"} and (
+            session := self._hosted_session()
+        ):
+            await session.handle_model_command(command)
         elif cmd == "/effort" or cmd.startswith("/effort "):
             await self._handle_effort_command(command)
         elif cmd.split()[:2] == ["/offload", "model"]:
@@ -27576,11 +27580,15 @@ class DeepAgentsApp(App):
 
     async def _submit_footer_picker(self, command: str) -> None:
         """Submit a footer picker unless the same request is open or queued."""
+        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
         from deepagents_code.tui.widgets.effort_selector import EffortSelectorScreen
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
-        screen_type = (
-            ModelSelectorScreen if command == "/model" else EffortSelectorScreen
+        # A hosted thread answers `/model` with its service's own list.
+        screen_type: type | tuple[type, ...] = (
+            (ModelSelectorScreen, HostedModelsScreen)
+            if command == "/model"
+            else EffortSelectorScreen
         )
         if (
             command in self._footer_picker_requests

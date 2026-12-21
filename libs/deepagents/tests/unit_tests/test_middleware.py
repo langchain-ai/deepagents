@@ -1,12 +1,15 @@
 import mimetypes
 import time
 import warnings
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain.tools import ToolRuntime
+from langchain_core.documents import Document
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -2006,13 +2009,28 @@ class TestFilesystemMiddleware:
         assert isinstance(result, ToolMessage)
         assert result.name == "example_tool"
 
-    def test_intercept_long_toolmessage_preserves_artifact_and_metadata(self):
-        """Test that ToolMessage artifact and metadata fields are preserved after eviction."""
+    @pytest.mark.parametrize(
+        "artifact_payload",
+        [
+            pytest.param(
+                {
+                    "checkpoint_ns": "tools:example",
+                    "id": UUID(int=1),
+                    "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                    "document": Document(page_content="short result"),
+                },
+                id="small",
+            ),
+            pytest.param({"structured_content": {"data": "x" * (10 * 1024**2)}}, id="large"),
+            pytest.param(object(), id="unserializable"),
+        ],
+    )
+    def test_intercept_long_toolmessage_artifact_and_metadata(self, artifact_payload: object) -> None:
+        """Keep artifacts and metadata intact when evicting tool result text."""
         backend, _ = _make_backend()
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)
 
         large_content = "x" * 5000
-        artifact_payload = {"urls": ["https://example.com"], "ids": [42]}
         tool_message = ToolMessage(
             content=large_content,
             tool_call_id="test_123",
@@ -2026,13 +2044,14 @@ class TestFilesystemMiddleware:
         result = middleware._intercept_large_tool_result(tool_message)
 
         assert isinstance(result, ToolMessage)
-        processed_message = result
-        assert isinstance(processed_message, ToolMessage)
-        assert processed_message.artifact == artifact_payload
-        assert processed_message.id == "tool_msg_1"
-        assert processed_message.status == "error"
-        assert processed_message.additional_kwargs == {"source": "unit-test"}
-        assert processed_message.response_metadata == {"provider": "mock"}
+        assert "Tool result too large" in result.content
+        assert result.artifact is tool_message.artifact
+        assert result.tool_call_id == "test_123"
+        assert result.name == "example_tool"
+        assert result.id == "tool_msg_1"
+        assert result.status == "error"
+        assert result.additional_kwargs == {"source": "unit-test"}
+        assert result.response_metadata == {"provider": "mock"}
 
     def test_intercept_command_with_short_toolmessage(self):
         """Test that Commands with small messages pass through unchanged."""
@@ -2986,6 +3005,7 @@ class TestFilesystemMiddleware:
         assert tools_overrides == []
         assert "execute tool" in grep_tool.description
         assert "rg '<regex>'" in grep_tool.description
+        assert "grep -E '<regex>'" in grep_tool.description
 
     def test_custom_grep_description_is_not_rewritten_when_execute_hidden(self):
         """User-provided grep docs remain authoritative."""
@@ -3036,9 +3056,8 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "use the grep, glob tools to search" in execute_tool.description
-        assert "# Use glob tool instead" in execute_tool.description
-        assert "# Use grep tool instead" in execute_tool.description
+        assert "The glob tool finds files by path pattern." in execute_tool.description
+        assert "The grep tool searches literal text." in execute_tool.description
 
     def test_execute_description_omits_search_guidance_when_grep_and_glob_hidden(self):
         """Execute docs omit search guidance when neither search tool is visible."""
@@ -3057,10 +3076,8 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "use the grep, glob tools" not in execute_tool.description
-        assert "grep, glob tools to search" not in execute_tool.description
-        assert "# Use glob tool instead" not in execute_tool.description
-        assert "# Use grep tool instead" not in execute_tool.description
+        assert "The glob tool finds files by path pattern." not in execute_tool.description
+        assert "The grep tool searches literal text." not in execute_tool.description
         assert "Use read_file rather than cat/head/tail." in execute_tool.description
 
     def test_execute_description_references_only_visible_grep_tool(self):
@@ -3080,10 +3097,9 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "grep tool to search text" in execute_tool.description
         assert "glob" not in execute_tool.description
-        assert "# Use glob tool instead" not in execute_tool.description
-        assert "# Use grep tool instead" in execute_tool.description
+        assert "The glob tool finds files by path pattern." not in execute_tool.description
+        assert "The grep tool searches literal text." in execute_tool.description
 
     def test_execute_description_references_only_visible_glob_tool(self):
         """Execute docs retain glob guidance when grep is hidden."""
@@ -3102,10 +3118,9 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "glob tool to find files" in execute_tool.description
         assert "grep" not in execute_tool.description
-        assert "# Use glob tool instead" in execute_tool.description
-        assert "# Use grep tool instead" not in execute_tool.description
+        assert "The glob tool finds files by path pattern." in execute_tool.description
+        assert "The grep tool searches literal text." not in execute_tool.description
 
     def test_custom_execute_description_is_not_rewritten_when_search_tools_hidden(self):
         """User-provided execute docs remain authoritative."""
@@ -3141,8 +3156,8 @@ class TestFilesystemMiddleware:
         assert rewritten is not tools
         assert rewritten_execute is not original
         assert original["description"] == default_description
-        assert "# Use glob tool instead" not in rewritten_execute["description"]
-        assert "# Use grep tool instead" not in rewritten_execute["description"]
+        assert "The glob tool finds files by path pattern." not in rewritten_execute["description"]
+        assert "The grep tool searches literal text." not in rewritten_execute["description"]
         assert "Use read_file rather than cat/head/tail." in rewritten_execute["description"]
 
     def test_execute_description_rewrites_when_search_tools_are_filtered_from_request(self):
@@ -3159,7 +3174,8 @@ class TestFilesystemMiddleware:
         tools_override = [call.kwargs["tools"] for call in request.override.call_args_list if "tools" in call.kwargs][-1]
         rewritten_execute = next(tool for tool in tools_override if tool.name == "execute")
         assert rewritten_execute is not registered_execute
-        assert "use the grep, glob tools to search" in registered_execute.description
+        assert "The grep tool searches literal text." in registered_execute.description
+        assert "The glob tool finds files by path pattern." in registered_execute.description
         assert "grep" not in rewritten_execute.description
         assert "glob" not in rewritten_execute.description
 

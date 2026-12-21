@@ -27,8 +27,10 @@ _RELEASE_TITLE_RE = re.compile(r"^release\([^)]*\):\s")
 
 
 @lru_cache(maxsize=None)
-def _release_files(config_path: Path = DEFAULT_RELEASE_CONFIG) -> set[str]:
-    """Return release-please managed artifact paths.
+def _release_packages(
+    config_path: Path = DEFAULT_RELEASE_CONFIG,
+) -> dict[str, dict[str, Any]]:
+    """Return the validated release-please `packages` map.
 
     Cached per `config_path` so a single run does not re-read and re-parse the
     config once per changed file. The config is immutable within a process, and
@@ -39,7 +41,7 @@ def _release_files(config_path: Path = DEFAULT_RELEASE_CONFIG) -> set[str]:
         config_path: Path to `release-please-config.json`.
 
     Returns:
-        Set of repo-root-relative files release-please manages directly.
+        Map of package root to its release-please settings.
 
     Raises:
         ValueError: If the release-please config is missing required structure.
@@ -54,12 +56,28 @@ def _release_files(config_path: Path = DEFAULT_RELEASE_CONFIG) -> set[str]:
     if not isinstance(packages, dict) or not packages:
         msg = "release-please config has no non-empty 'packages' map"
         raise ValueError(msg)
-
-    files = {".release-please-manifest.json"}
     for root, package in packages.items():
         if not isinstance(root, str) or not isinstance(package, dict):
             msg = f"release-please package entry is malformed: {root!r}: {package!r}"
             raise ValueError(msg)
+    return packages
+
+
+@lru_cache(maxsize=None)
+def _release_files(config_path: Path = DEFAULT_RELEASE_CONFIG) -> set[str]:
+    """Return release-please managed artifact paths.
+
+    Args:
+        config_path: Path to `release-please-config.json`.
+
+    Returns:
+        Set of repo-root-relative files release-please manages directly.
+
+    Raises:
+        ValueError: If the release-please config is missing required structure.
+    """
+    files = {".release-please-manifest.json"}
+    for root, package in _release_packages(config_path).items():
         changelog = package.get("changelog-path")
         if isinstance(changelog, str):
             files.add(str(Path(root) / changelog))
@@ -73,6 +91,53 @@ def _release_files(config_path: Path = DEFAULT_RELEASE_CONFIG) -> set[str]:
                 raise ValueError(msg)
             files.add(str(Path(root) / extra))
     return files
+
+
+@lru_cache(maxsize=None)
+def _excluded_paths(config_path: Path = DEFAULT_RELEASE_CONFIG) -> tuple[str, ...]:
+    """Return every package's release-please `exclude-paths` entries.
+
+    Args:
+        config_path: Path to `release-please-config.json`.
+
+    Returns:
+        Repo-root-relative files and directories that never release a package.
+
+    Raises:
+        ValueError: If the release-please config is missing required structure
+            or an `exclude-paths` entry is malformed.
+    """
+    paths: list[str] = []
+    for root, package in _release_packages(config_path).items():
+        excluded = package.get("exclude-paths", [])
+        if not isinstance(excluded, list) or not all(
+            isinstance(path, str) and path for path in excluded
+        ):
+            msg = f"release-please package {root!r} has malformed 'exclude-paths'"
+            raise ValueError(msg)
+        paths.extend(path.rstrip("/") for path in excluded)
+    return tuple(paths)
+
+
+def is_excluded_file(
+    file: str, *, release_config_path: Path = DEFAULT_RELEASE_CONFIG
+) -> bool:
+    """Return whether release-please ignores `file` when deciding what to release.
+
+    Args:
+        file: Changed file path, repo-root-relative.
+        release_config_path: Path to `release-please-config.json`.
+
+    Returns:
+        `True` when `file` is, or sits under, a package's `exclude-paths` entry.
+
+    Raises:
+        ValueError: If the release-please config cannot be read or validated.
+    """
+    return any(
+        file == path or file.startswith(f"{path}/")
+        for path in _excluded_paths(release_config_path)
+    )
 
 
 def is_release_file(
@@ -311,9 +376,9 @@ def find_offenders(
     Returns:
         Sorted list of offender objects with `package` and `dirs` keys. Empty
             when the title declares no package scopes, when no package dirs are
-            touched (after `uv.lock` files and, for release PRs, other
-            release-managed artifacts are filtered out), or when every touched
-            package is covered by a declared scope.
+            touched (after `uv.lock` files, release-please `exclude-paths`, and,
+            for release PRs, other release-managed artifacts are filtered out),
+            or when every touched package is covered by a declared scope.
 
     Raises:
         ValueError: If required config sections are missing or malformed.
@@ -333,10 +398,16 @@ def find_offenders(
             if not is_release_file(file, release_config_path=release_config_path)
         ]
 
-    # Relocked `uv.lock` files are generated and never release a package (every
-    # package lists its `uv.lock` in release-please `exclude-paths`), so a
-    # dependency bump that relocks dependents doesn't touch their scopes.
-    changed = [file for file in changed if Path(file).name != "uv.lock"]
+    # Files release-please excludes from a package (its `tests/` and `uv.lock`)
+    # never release it, so a snapshot refresh or a dependent's relock doesn't
+    # need the title to name that package. `uv.lock` is also skipped outside
+    # package dirs, where release-please regenerates it too.
+    changed = [
+        file
+        for file in changed
+        if Path(file).name != "uv.lock"
+        and not is_excluded_file(file, release_config_path=release_config_path)
+    ]
 
     if not changed or not declared:
         return []

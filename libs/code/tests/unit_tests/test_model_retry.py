@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
 import httpx
+import httpx2
 import pytest
 from langchain.agents import create_agent
 from langchain_core.exceptions import (
@@ -27,12 +28,14 @@ from langgraph.errors import GraphBubbleUp
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from types import ModuleType
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.callbacks import (
         AsyncCallbackManagerForLLMRun,
         CallbackManagerForLLMRun,
     )
+    from langchain_core.language_models.chat_models import LangSmithParams
 
 from deepagents_code import model_retry
 from deepagents_code.config import MODEL_RETRIES_ATTR
@@ -120,6 +123,27 @@ _OVERLOAD_ERROR = APIError(
 def test_predicate_retries_only_bare_openai_api_error(
     exc: Exception, *, retryable: bool
 ) -> None:
+    assert _is_retryable_model_error(exc) is retryable
+
+
+@pytest.mark.parametrize("client", [httpx, httpx2], ids=["httpx", "httpx2"])
+@pytest.mark.parametrize(
+    ("error_name", "retryable"),
+    [
+        ("ReadTimeout", True),
+        ("ConnectError", True),
+        ("ReadError", True),
+        ("RemoteProtocolError", True),
+        ("UnsupportedProtocol", False),
+        ("LocalProtocolError", False),
+        ("ProxyError", False),
+    ],
+)
+def test_predicate_classifies_transport_errors_from_both_clients(
+    client: ModuleType, error_name: str, *, retryable: bool
+) -> None:
+    """Provider SDKs raise `httpx` or `httpx2` errors depending on their release."""
+    exc = getattr(client, error_name)("transport failure")
     assert _is_retryable_model_error(exc) is retryable
 
 
@@ -325,6 +349,12 @@ class _RateLimitError(Exception):
         self.response = SimpleNamespace(
             status_code=429, headers={"retry-after": retry_after}
         )
+
+
+def test_compute_backoff_delay_caps_large_attempt() -> None:
+    with patch.object(model_retry.random, "uniform", return_value=0.5) as jitter:
+        assert model_retry._compute_backoff_delay(1024) == pytest.approx(10.5)
+    jitter.assert_called_once_with(-1.0, 1.0)
 
 
 def test_retry_after_seconds_past_date_is_unusable() -> None:
@@ -876,3 +906,66 @@ def test_sync_model_call_is_retried_after_streaming(
 
 class _UnrelatedAPIConnectionError(Exception):
     """Same class name, different package: must not be classified transient."""
+
+
+class _RateLimitedError(Exception):
+    status_code = 429
+
+
+class _AlwaysRateLimitedModel(BaseChatModel):
+    """Reports a `provider:model` identity and answers every call with a 429."""
+
+    provider: str
+    model_name: str
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "always-rate-limited"
+
+    def _get_ls_params(
+        self, stop: list[str] | None = None, **kwargs: Any
+    ) -> LangSmithParams:
+        del stop, kwargs
+        return {"ls_provider": self.provider, "ls_model_name": self.model_name}
+
+    def bind_tools(self, *_args: Any, **_kwargs: Any) -> _AlwaysRateLimitedModel:
+        return self
+
+    def _generate(self, *_args: Any, **_kwargs: Any) -> ChatResult:
+        self.calls += 1
+        msg = "429 Too Many Requests"
+        raise _RateLimitedError(msg)
+
+
+@pytest.mark.parametrize("spec", model_retry._PROFILE_RETRY_MODEL_SPECS)
+def test_profile_retry_does_not_multiply_attempts(
+    spec: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model whose SDK profile retries 429s still gets one retry budget."""
+    from deepagents import create_deep_agent
+
+    monkeypatch.setattr("deepagents_code.model_retry.time.sleep", lambda *_: None)
+    provider, _, name = spec.partition(":")
+    model = _AlwaysRateLimitedModel(provider=provider, model_name=name)
+    model_retry.disable_profile_model_retries()
+    agent = create_deep_agent(
+        model=model,
+        middleware=[model_retry.CodeModelRetryMiddleware(max_retries=2)],
+    )
+
+    with pytest.raises(_RateLimitedError):
+        agent.invoke({"messages": [HumanMessage("hi")]})
+
+    assert model.calls == 3
+
+
+def test_profile_retry_specs_match_the_sdk_profile() -> None:
+    """A spec the SDK's Nemotron profile gains must be excluded here too."""
+    from deepagents.profiles.harness._nvidia_nemotron_3_ultra import (
+        _NEMOTRON_ULTRA_MODEL_SPECS,
+    )
+
+    assert set(model_retry._PROFILE_RETRY_MODEL_SPECS) == set(
+        _NEMOTRON_ULTRA_MODEL_SPECS
+    )

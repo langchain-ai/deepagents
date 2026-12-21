@@ -60,8 +60,16 @@ from deepagents_code.tui.widgets._js_eval_display import (
     JsEvalStdout,
     parse_js_eval_blocks,
 )
-from deepagents_code.tui.widgets._links import event_targets_link, open_style_link
-from deepagents_code.tui.widgets._static_update import update_in_place
+from deepagents_code.tui.widgets._layout_once import lays_out_once
+from deepagents_code.tui.widgets._links import (
+    event_targets_link,
+    open_style_link,
+    update_link_tooltip,
+)
+from deepagents_code.tui.widgets._static_update import (
+    update_full_width,
+    update_in_place,
+)
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
 
@@ -73,6 +81,7 @@ if TYPE_CHECKING:
         ConsoleOptions,
         RenderResult,
     )
+    from rich.style import Style as RichStyle
     from textual.app import ComposeResult
     from textual.content import _FormattedLine
     from textual.css.styles import RulesMap
@@ -1437,6 +1446,7 @@ class _StreamedTextParts:
             self._flush_timer = None
 
 
+@lays_out_once()
 class AssistantMessage(_StreamedTextParts, Vertical):
     """Widget displaying an assistant message with markdown support.
 
@@ -1680,6 +1690,12 @@ class _ReasoningToggle(Static):
     """Clickable header for a reasoning message."""
 
 
+@lays_out_once()
+class _ReasoningBody(Static):
+    """Plain text of a reasoning message, which grows while it streams."""
+
+
+@lays_out_once()
 class ReasoningMessage(_StreamedTextParts, Vertical):
     """Collapsible plain-text provider-visible reasoning."""
 
@@ -1730,7 +1746,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
             Header, plain-text body, and toggle hint widgets.
         """
         yield _ReasoningToggle(Content.styled("Reasoning", "bold"))
-        yield Static(Content(self._content), id="reasoning-body")
+        yield _ReasoningBody(Content(self._content), id="reasoning-body")
         # A toggle, not a plain Static: the hint says "click", so clicking the
         # hint itself has to work as well as clicking the header.
         yield _ReasoningToggle(id="reasoning-hint")
@@ -5271,7 +5287,7 @@ class ToolGroupSummary(Static):
                 return
             in_progress = self._sync_lifecycle()
             # A bare spinner advance keeps the line height. `_render_line`
-            # promotes this to a layout update if the pending summary changed.
+            # promotes this to a size check if the pending summary changed.
             self._render_line(
                 in_progress=in_progress, layout=evicted or not in_progress
             )
@@ -5321,9 +5337,10 @@ class ToolGroupSummary(Static):
         Args:
             in_progress: Pre-computed progress state to avoid re-scanning members
                 on the spinner hot path; recomputed when omitted.
-            layout: Whether to force a layout update. A changed summary always
-                triggers layout; the spinner hot path passes False so a bare
+            layout: Whether the line may have changed size. A changed summary
+                always counts; the spinner hot path passes False so a bare
                 glyph swap doesn't relayout the whole transcript 10x/second.
+                See `_update_line` for when a size check becomes a layout.
         """
         if not self.is_attached:
             return
@@ -5366,7 +5383,7 @@ class ToolGroupSummary(Static):
                 if show_progress
                 else f"{mark} {self._present_text}"
             )
-            self.update(Content(text), layout=layout or summary_changed)
+            self._update_line(Content(text), layout=layout or summary_changed)
         else:
             self.display = True
             mark = (
@@ -5378,7 +5395,21 @@ class ToolGroupSummary(Static):
                 self._past_text = summarize_tool_group(
                     [tool.summary_call for tool in self._tools], tense="past"
                 )
-            self.update(Content(f"{mark} {self._past_text}"), layout=layout)
+            self._update_line(Content(f"{mark} {self._past_text}"), layout=layout)
+
+    def _update_line(self, content: Content, *, layout: bool) -> None:
+        """Show `content`, relayouting only if the line changes height.
+
+        Args:
+            content: New summary line.
+            layout: Whether the caller could not rule out a size change. The
+                line is as wide as the transcript, so even then only a
+                different wrapped height moves anything.
+        """
+        if layout:
+            update_full_width(self, content)
+        else:
+            self.update(content, layout=False)
 
 
 class LazyToolGroupSummary(Vertical):
@@ -5866,6 +5897,13 @@ class ErrorMessage(Static):
         if event.style.link:
             open_style_link(event)
 
+    def watch_hover_style(
+        self, previous_hover_style: RichStyle, hover_style: RichStyle
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
+
     def on_mouse_move(self, event: MouseMove) -> None:
         """Match the pointer shape to the cell under the mouse."""
         self.styles.pointer = _pointer_shape_for(event)
@@ -6293,6 +6331,13 @@ class AppMessage(Static):
     def on_click(self, event: Click) -> None:  # noqa: PLR6301  # Textual event handler
         """Open style-embedded hyperlinks on single click."""
         open_style_link(event)
+
+    def watch_hover_style(
+        self, previous_hover_style: RichStyle, hover_style: RichStyle
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
 
     def on_mouse_move(self, event: MouseMove) -> None:
         """Match the pointer shape to the cell under the mouse."""

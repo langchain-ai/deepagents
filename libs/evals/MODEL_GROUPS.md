@@ -61,13 +61,16 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `xai:grok-3-mini-fast`
 - `xai:grok-4`
 
-### `frontier` (5 models)
+### `frontier` (8 models)
 
-- `anthropic:claude-opus-4-6`
-- `anthropic:claude-opus-4-7`
-- `google_genai:gemini-3.1-pro-preview`
-- `openai:gpt-5.4`
-- `openai:gpt-5.5`
+- `anthropic:claude-opus-5-5`
+- `fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214`
+- `fireworks:accounts/fireworks/models/glm-5p3`
+- `fireworks:accounts/fireworks/models/kimi-k3p1-pro`
+- `fireworks:accounts/fireworks/models/minimax-m4`
+- `google_genai:gemini-4-carbon`
+- `openai:gpt-6.3-astra`
+- `xai:grok-4.7`
 
 ### `mega` (1 model)
 
@@ -105,12 +108,13 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 
 ## Provider groups
 
-### `anthropic` (6 models)
+### `anthropic` (7 models)
 
 - `anthropic:claude-haiku-4-5`
 - `anthropic:claude-opus-4-5-20251101`
 - `anthropic:claude-opus-4-6`
 - `anthropic:claude-opus-4-7`
+- `anthropic:claude-opus-5-5`
 - `anthropic:claude-sonnet-4-5-20250929`
 - `anthropic:claude-sonnet-4-6`
 
@@ -121,24 +125,29 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `baseten:moonshotai/Kimi-K2.6`
 - `baseten:nvidia/Nemotron-120B-A12B`
 
-### `fireworks` (9 models)
+### `fireworks` (13 models)
 
 - `fireworks:accounts/fireworks/models/deepseek-v3-0324`
 - `fireworks:accounts/fireworks/models/deepseek-v3p2`
 - `fireworks:accounts/fireworks/models/deepseek-v4-pro`
+- `fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214`
 - `fireworks:accounts/fireworks/models/glm-5p2`
+- `fireworks:accounts/fireworks/models/glm-5p3`
 - `fireworks:accounts/fireworks/models/kimi-k2p6`
+- `fireworks:accounts/fireworks/models/kimi-k3p1-pro`
 - `fireworks:accounts/fireworks/models/minimax-m2p5`
 - `fireworks:accounts/fireworks/models/minimax-m2p7`
 - `fireworks:accounts/fireworks/models/minimax-m3`
+- `fireworks:accounts/fireworks/models/minimax-m4`
 - `fireworks:accounts/fireworks/models/qwen3-vl-235b-a22b-thinking`
 
-### Google (`google_genai`) (4 models)
+### Google (`google_genai`) (5 models)
 
 - `google_genai:gemini-3-flash-preview`
 - `google_genai:gemini-3.1-pro-preview`
 - `google_genai:gemini-3.5-flash-lite`
 - `google_genai:gemini-3.8-flash`
+- `google_genai:gemini-4-carbon`
 
 ### `groq` (3 models)
 
@@ -155,7 +164,7 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `ollama:minimax-m2.7:cloud`
 - `ollama:qwen3.5:cloud`
 
-### `openai` (7 models)
+### `openai` (8 models)
 
 - `openai:gpt-4.1`
 - `openai:gpt-5.1-codex`
@@ -164,6 +173,7 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `openai:gpt-5.4`
 - `openai:gpt-5.4-mini`
 - `openai:gpt-5.5`
+- `openai:gpt-6.3-astra`
 
 ### `openrouter` (4 models)
 
@@ -172,17 +182,19 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `openrouter:moonshotai/kimi-k2.6`
 - `openrouter:z-ai/glm-5.2`
 
-### `xai` (2 models)
+### `xai` (3 models)
 
 - `xai:grok-3-mini-fast`
 - `xai:grok-4`
+- `xai:grok-4.7`
 
-## `all` (43 models)
+## `all` (51 models)
 
 - `anthropic:claude-haiku-4-5`
 - `anthropic:claude-opus-4-5-20251101`
 - `anthropic:claude-opus-4-6`
 - `anthropic:claude-opus-4-7`
+- `anthropic:claude-opus-5-5`
 - `anthropic:claude-sonnet-4-5-20250929`
 - `anthropic:claude-sonnet-4-6`
 - `baseten:MiniMaxAI/MiniMax-M2.5`
@@ -192,16 +204,21 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `fireworks:accounts/fireworks/models/deepseek-v3-0324`
 - `fireworks:accounts/fireworks/models/deepseek-v3p2`
 - `fireworks:accounts/fireworks/models/deepseek-v4-pro`
+- `fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214`
 - `fireworks:accounts/fireworks/models/glm-5p2`
+- `fireworks:accounts/fireworks/models/glm-5p3`
 - `fireworks:accounts/fireworks/models/kimi-k2p6`
+- `fireworks:accounts/fireworks/models/kimi-k3p1-pro`
 - `fireworks:accounts/fireworks/models/minimax-m2p5`
 - `fireworks:accounts/fireworks/models/minimax-m2p7`
 - `fireworks:accounts/fireworks/models/minimax-m3`
+- `fireworks:accounts/fireworks/models/minimax-m4`
 - `fireworks:accounts/fireworks/models/qwen3-vl-235b-a22b-thinking`
 - `google_genai:gemini-3-flash-preview`
 - `google_genai:gemini-3.1-pro-preview`
 - `google_genai:gemini-3.5-flash-lite`
 - `google_genai:gemini-3.8-flash`
+- `google_genai:gemini-4-carbon`
 - `groq:moonshotai/kimi-k2-instruct`
 - `groq:openai/gpt-oss-120b`
 - `groq:qwen/qwen3-32b`
@@ -216,9 +233,11 @@ Source of truth: [`.github/scripts/evals/models.py`](../../.github/scripts/evals
 - `openai:gpt-5.4-mini`
 - `openai:gpt-5.5`
 - `openai:gpt-5.5-pro`
+- `openai:gpt-6.3-astra`
 - `openrouter:deepseek/deepseek-v4-pro`
 - `openrouter:minimax/minimax-m2.7`
 - `openrouter:moonshotai/kimi-k2.6`
 - `openrouter:z-ai/glm-5.2`
 - `xai:grok-3-mini-fast`
 - `xai:grok-4`
+- `xai:grok-4.7`

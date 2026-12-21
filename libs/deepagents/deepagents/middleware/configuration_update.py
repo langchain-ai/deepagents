@@ -9,8 +9,9 @@ and leaves everything before it cached.
 `ConfigurationUpdateMiddleware` does this for every model call. It remembers the
 first effort a thread sent to a model, keeps sending that one, and carries any
 later effort in a `configuration_update` block on the latest `HumanMessage`. The
-block is saved in `messages` so it keeps its position on later turns. Requests
-to any other model have saved blocks removed.
+block is saved in `messages` so it keeps its position on later turns. On supported
+requests with caller-authored updates, the middleware leaves effort unchanged.
+Unsupported requests have all configuration updates removed.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from langchain.agents.middleware.types import (
     ExtendedModelResponse,
     PrivateStateAttr,
 )
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import AnyMessage, HumanMessage
 from langgraph.types import Command
 
@@ -44,6 +46,8 @@ request-level effort OpenAI reports."""
 
 _GPT_VERSION = re.compile(r"^gpt-(\d+)")
 _FIRST_SUPPORTED_GPT = 6
+_MANAGED_EFFORT = "_deepagents_configuration_update_effort"
+_RESPONSES_ONLY_SETTINGS = frozenset({"context_management", "include", "previous_response_id", "reasoning", "text", "truncation"})
 
 
 class EffortPin(TypedDict):
@@ -104,6 +108,24 @@ def _block_effort(block: object) -> str | None:
     return effort if isinstance(effort, str) else None
 
 
+def _has_managed_update(message: HumanMessage, blocks: list[Any]) -> bool:
+    """Recognize the leading effort update this middleware wrote."""
+    effort = message.additional_kwargs.get(_MANAGED_EFFORT)
+    return bool(blocks and isinstance(effort, str) and _block_effort(blocks[0]) == effort)
+
+
+def _has_caller_update(messages: list[AnyMessage]) -> bool:
+    """Find provider-native updates not written by this middleware."""
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            blocks = _blocks(message)
+            if _has_managed_update(message, blocks):
+                blocks = blocks[1:]
+            if any(_is_update_block(block) for block in blocks):
+                return True
+    return False
+
+
 def _latest_block_effort(messages: list[AnyMessage]) -> str | None:
     """Return the effort set by the latest `configuration_update` in history."""
     for message in reversed(messages):
@@ -126,8 +148,8 @@ def _supported(request: ModelRequest) -> bool:
 
     OpenAI accepts it on GPT-6 and later through the Responses API, in standard
     (not `pro`) reasoning mode and without automatic truncation. With
-    `use_responses_api` unset, `langchain-openai` sends GPT-6 calls that have
-    tools through the Responses API.
+    `use_responses_api` unset, tools and Responses-only call settings can
+    still select the Responses API.
     """
     name = _openai_model_name(request.model)
     match = _GPT_VERSION.match((name or "").lower())
@@ -135,11 +157,16 @@ def _supported(request: ModelRequest) -> bool:
         return False
     model = request.model
     responses = getattr(model, "use_responses_api", None)
-    if not (responses is True or (responses is None and request.tools)):
+    model_kwargs = getattr(model, "model_kwargs", {})
+    settings = {**model_kwargs, **request.model_settings}
+    if responses is False or (
+        responses is None
+        and not (request.tools or isinstance(request.response_format, ToolStrategy) or _RESPONSES_ONLY_SETTINGS.intersection(settings))
+    ):
         return False
-    reasoning = request.model_settings.get("reasoning", getattr(model, "reasoning", None))
+    reasoning = settings.get("reasoning", getattr(model, "reasoning", None))
     pro = isinstance(reasoning, Mapping) and reasoning.get("mode") == "pro"
-    truncation = request.model_settings.get("truncation", getattr(model, "truncation", None))
+    truncation = settings.get("truncation", getattr(model, "truncation", None))
     return not pro and truncation != "auto"
 
 
@@ -186,15 +213,12 @@ def _with_block(message: HumanMessage, effort: str) -> HumanMessage:
     """Return `message` with a `configuration_update` setting `effort` first."""
     content = message.content
     blocks: list[Any] = list(content) if isinstance(content, list) else [{"type": "text", "text": content}]
-    for index, existing in enumerate(blocks):
-        if _is_update_block(existing):
-            reasoning = existing.get("reasoning")
-            nested = dict(reasoning) if isinstance(reasoning, Mapping) else {}
-            blocks[index] = {**existing, "reasoning": {**nested, "effort": effort}}
-            break
+    block = {"type": CONFIGURATION_UPDATE_TYPE, "reasoning": {"effort": effort}}
+    if _has_managed_update(message, blocks):
+        blocks[0] = block
     else:
-        blocks.insert(0, {"type": CONFIGURATION_UPDATE_TYPE, "reasoning": {"effort": effort}})
-    return message.model_copy(update={"content": blocks})
+        blocks.insert(0, block)
+    return message.model_copy(update={"content": blocks, "additional_kwargs": {**message.additional_kwargs, _MANAGED_EFFORT: effort}})
 
 
 def _target(request: ModelRequest, wanted: str | None) -> str | None:
@@ -205,19 +229,22 @@ def _target(request: ModelRequest, wanted: str | None) -> str | None:
     return default if isinstance(default, str) else None
 
 
-def _latest_saved_human(request: ModelRequest) -> HumanMessage | None:
-    """Return the latest `HumanMessage` that is saved in thread state.
+def _latest_saved_human(request: ModelRequest) -> tuple[HumanMessage, HumanMessage] | None:
+    """Return the latest `HumanMessage` saved in thread state, as (sent, stored) copies.
 
     Middleware may add messages to a request without saving them (context
-    envelopes, summaries). Saving a block on one of those would add it to the
-    history, so only a message already in state can carry the block.
+    envelopes, summaries), so only a message already in state can carry the
+    block. Middleware may also rewrite a saved message for one request only
+    (eviction previews, unsupported-content notices), so the block is saved on
+    the stored copy and sent on the request copy.
     """
-    stored = (request.state or {}).get("messages") or []
-    saved = {getattr(message, "id", None) for message in stored} - {None}
-    return next(
-        (m for m in reversed(request.messages) if isinstance(m, HumanMessage) and m.id in saved),
-        None,
-    )
+    stored = {
+        message.id: message for message in (request.state or {}).get("messages") or [] if isinstance(message, HumanMessage) and message.id is not None
+    }
+    for message in reversed(request.messages):
+        if isinstance(message, HumanMessage) and message.id is not None and message.id in stored:
+            return message, stored[message.id]
+    return None
 
 
 @dataclass
@@ -232,9 +259,11 @@ def _plan(request: ModelRequest) -> _Plan:
     """Decide how to send `request` so an effort change keeps the cache."""
     if not _supported(request):
         return _Plan(request.override(messages=without_configuration_updates(request.messages)))
+    pin = (request.state or {}).get("_effort_pin")
+    if _has_caller_update(request.messages):
+        return _Plan(request, {"_effort_pin": None} if pin is not None else {})
     name = _openai_model_name(request.model) or ""
     wanted = _requested_effort(request)
-    pin = (request.state or {}).get("_effort_pin")
     plan = _Plan(request)
     if isinstance(pin, Mapping) and pin.get("model") == name:
         pinned = pin.get("effort")
@@ -259,10 +288,11 @@ def _carry(request: ModelRequest, plan: _Plan, name: str, pinned: str | None, wa
         # Send the change at request level and keep it from now on.
         stripped = request.override(messages=without_configuration_updates(request.messages))
         return _Plan(_sending(stripped, wanted, wanted), {"_effort_pin": EffortPin(model=name, effort=wanted)})
-    updated = _with_block(latest, target)
-    messages = [updated if message.id == updated.id else message for message in request.messages]
+    sent, stored = latest
+    updated = _with_block(sent, target)
+    messages = [updated if message is sent else message for message in request.messages]
     plan.request = _sending(request.override(messages=messages), pinned, target)
-    plan.update["messages"] = [updated]
+    plan.update["messages"] = [_with_block(stored, target)]
     return plan
 
 

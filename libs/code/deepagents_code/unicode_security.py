@@ -330,8 +330,17 @@ def check_url_safety(url: str) -> UrlSafetyResult:
             f"URL contains hidden Unicode characters ({summarize_issues(issues)})"
         )
 
-    parsed = urlparse(url)
-    hostname = parsed.hostname
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        warnings.append("URL could not be parsed")
+        return UrlSafetyResult(
+            safe=False,
+            decoded_domain=None,
+            warnings=tuple(warnings),
+            issues=tuple(issues),
+        )
     if not hostname:
         return UrlSafetyResult(
             safe=not suspicious,

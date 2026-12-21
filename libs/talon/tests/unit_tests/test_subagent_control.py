@@ -16,7 +16,7 @@ from deepagents_talon.subagent_control import (
 )
 from deepagents_talon.subagents import _compile_fresh
 from tests.unit_tests.test_background import ToolModel, _request, _unused_handler
-from tests.unit_tests.test_research_subagents import (
+from tests.unit_tests.test_workers import (
     _call,
     _runtime,
     _write_agent,

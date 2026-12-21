@@ -623,8 +623,8 @@ class BackendProtocol(abc.ABC):  # noqa: B024
           match rather than widening it.
 
             Example: `/*.py` matches `top.py` but not `src/app/main.py`.
-        - Leading-dot names match only when the pattern segment itself starts
-          with `.`. Since `**` will not descend into dot-directories, a bare
+        - A wildcard at the start of a pattern segment does not match a leading
+          dot. Since `**` will not descend into dot-directories, a bare
           pattern is *broader* than its `**/` form.
 
             Example: `*.yml` matches `.github/workflows/ci.yml`; `**/*.yml`

@@ -3476,6 +3476,10 @@ async def run_textual_cli_async(
     flag_supplied = auto_classifier_model is not None
     flag_classifier_model = (auto_classifier_model or "").strip() or None
     auto_classifier_problem: str | None = None
+    # True only when nothing named a classifier, so the spec below comes from
+    # the main provider's default table. The app re-derives it on `/model`
+    # switches instead of keeping the old provider's default.
+    auto_classifier_is_provider_default = False
     if flag_classifier_model is not None:
         resolved_auto_classifier_model = flag_classifier_model
     elif flag_supplied:
@@ -3486,6 +3490,7 @@ async def run_textual_cli_async(
             auto_classifier_problem,
         ) = resolve_auto_classifier_model_with_problem()
         if resolved_auto_classifier_model is None and auto_classifier_problem is None:
+            auto_classifier_is_provider_default = True
             resolved_auto_classifier_model = default_auto_classifier_model(
                 runtime_state.model_provider
             )
@@ -3574,6 +3579,9 @@ async def run_textual_cli_async(
             mcp_preload_kwargs=mcp_preload_kwargs,
             model_kwargs=model_kwargs,
             model_explicitly_set=model_name is not None,
+            auto_classifier_model_is_provider_default=(
+                auto_classifier_is_provider_default
+            ),
             interpreter_arg=interpreter_arg,
             defer_server_start=defer_server_start,
             hook_trust=hook_trust,
@@ -3688,7 +3696,10 @@ async def _run_acp_cli_async(
         is_memory_auto_save_enabled,
         resolve_auto_classifier_model_for_provider,
     )
+    from deepagents_code.config_manifest import is_provider_package_installed
     from deepagents_code.model_config import (
+        RECOMMENDED_MODELS,
+        ModelConfig,
         ModelConfigError,
         ModelNotAllowedError,
         get_available_models,
@@ -3697,7 +3708,7 @@ async def _run_acp_cli_async(
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
-    from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+    from deepagents_code.tools import fetch_url, web_search
 
     try:
         model_result = create_model(
@@ -3731,6 +3742,20 @@ async def _run_acp_cli_async(
     with contextlib.suppress(ModelNotAllowedError):
         save_recent_model(resolved_spec)
     touch_recent_model(resolved_spec)
+
+    config = ModelConfig.load()
+    by_provider = {
+        provider: names.copy() for provider, names in get_available_models().items()
+    }
+    for spec in RECOMMENDED_MODELS:
+        if not config.is_model_allowed(spec):
+            continue
+        provider, _, name = spec.partition(":")
+        if provider in by_provider or (
+            config.is_provider_enabled(provider)
+            and is_provider_package_installed(provider)
+        ):
+            by_provider.setdefault(provider, []).append(name)
     models = [
         {"value": spec, "name": spec}
         for spec in dict.fromkeys(
@@ -3738,14 +3763,14 @@ async def _run_acp_cli_async(
                 resolved_spec,
                 *(
                     f"{provider}:{model}"
-                    for provider, available in get_available_models().items()
+                    for provider, available in by_provider.items()
                     for model in available
                 ),
             ]
         )
     ]
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     if credentials.has_tavily:
         tools.append(web_search)
 
@@ -6796,6 +6821,7 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
+                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(
@@ -7096,6 +7122,10 @@ def cli_main() -> None:
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.
             _skip_final_gc()
+            if return_code:
+                # A crash inside the TUI (e.g. a dependency that fails to
+                # import) must not look like a clean exit to the shell.
+                sys.exit(return_code)
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.

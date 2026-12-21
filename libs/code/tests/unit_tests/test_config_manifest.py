@@ -243,9 +243,8 @@ def test_manifest_covers_every_provider_credential() -> None:
 
 _UI_READER_ALLOWLIST: frozenset[str] = frozenset(
     {
-        # Terminal-default inspection and the theme provider retain bespoke
-        # terminal-program mapping semantics.
-        "app.py:_load_terminal_default",
+        # The theme provider retains bespoke terminal-program mapping
+        # semantics.
         "providers.py:ranked_theme_toml_value",
         # Reads `[ui]` only to repair and rewrite it; not a value reader.
         "app.py:_replace_malformed_ui",

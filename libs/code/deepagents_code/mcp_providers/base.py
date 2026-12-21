@@ -13,13 +13,41 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
-from mcp.shared.auth import AnyUrl, OAuthClientMetadata
+from mcp.shared.auth import AnyUrl, OAuthClientInformationFull, OAuthClientMetadata
 
 if TYPE_CHECKING:
     from deepagents_code.mcp_auth import FileTokenStorage
     from deepagents_code.mcp_oauth_ui import OAuthInteraction
+
+
+async def preseed_client_info(
+    storage: FileTokenStorage,
+    *,
+    client_id: str,
+    client_secret: str | None,
+    redirect_uri: str,
+) -> None:
+    """Persist a pre-registered client so the handshake skips registration.
+
+    Args:
+        storage: File-backed token storage for this server identity.
+        client_id: Client ID registered with the authorization server.
+        client_secret: Secret for a confidential client, or `None` for a
+            public client.
+        redirect_uri: Redirect URI the authorize request will carry.
+    """
+    client_info = OAuthClientInformationFull(
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uris=[AnyUrl(redirect_uri)],
+        grant_types=["authorization_code", "refresh_token"],
+        response_types=["code"],
+        token_endpoint_auth_method="client_secret_post" if client_secret else "none",
+    )
+    if await storage.get_client_info() != client_info:
+        await storage.set_client_info(client_info)
 
 
 @dataclass(frozen=True)
@@ -118,7 +146,61 @@ class OAuthProvider(ABC):
 
 
 class GenericProvider(OAuthProvider):
-    """Fallback provider for spec-compliant MCP servers with no quirks."""
+    """Register dynamically unless the server specifies an OAuth client."""
+
+    def __init__(
+        self,
+        *,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+    ) -> None:
+        """Select an optional pre-registered public or confidential client."""
+        self._client_id = client_id
+        self._client_secret = client_secret
+
+    @override
+    def client_metadata(
+        self, *, redirect_uri: str | None = None
+    ) -> OAuthClientMetadata:
+        """Apply the configured client's token authentication method.
+
+        Returns:
+            Client metadata for the requested redirect URI.
+        """
+        metadata = super().client_metadata(redirect_uri=redirect_uri)
+        if self._client_id is not None:
+            metadata.token_endpoint_auth_method = (
+                "client_secret_post" if self._client_secret else "none"
+            )
+        return metadata
+
+    @override
+    async def run_login(
+        self,
+        *,
+        server_name: str,
+        server_url: str,
+        storage: FileTokenStorage,
+        ui: OAuthInteraction,
+    ) -> LoginResult:
+        """Save the configured client with a reusable loopback port.
+
+        Returns:
+            An empty result to continue the standard handshake.
+        """
+        if self._client_id is not None:
+            from deepagents_code.mcp_auth import _choose_loopback_port
+
+            port = storage.stored_loopback_port()
+            if port is None:
+                port = _choose_loopback_port()
+            await preseed_client_info(
+                storage,
+                client_id=self._client_id,
+                client_secret=self._client_secret,
+                redirect_uri=f"http://localhost:{port}/callback",
+            )
+        return LoginResult()
 
     def matches(self, server_url: str) -> bool:  # noqa: PLR6301  # subclass hook
         """Match any URL — the registry places this provider last.

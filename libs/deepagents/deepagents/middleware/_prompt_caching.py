@@ -7,6 +7,7 @@ import sys
 from functools import cache
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlparse
 
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
+    from langchain_openai import ChatOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +116,25 @@ def _create_fireworks_prompt_caching_middleware() -> AgentMiddleware[Any, Any, A
     return middleware_cls(unsupported_model_behavior="ignore") if middleware_cls is not None else None
 
 
+def _gateway_anthropic_cache_key(request: ModelRequest[Any]) -> str | None:
+    """Opt a built-in Gateway Anthropic Responses request into automatic caching."""
+    model = cast("ChatOpenAI", request.model)
+    model_name = request.model_settings.get("model", model.model_kwargs.get("model", model.model_name))
+    if model.use_responses_api is not True or not isinstance(model_name, str) or not model_name.startswith("anthropic/"):
+        return None
+    clients = [client for client in (model.root_client, model.root_async_client) if client is not None]
+    urls = (urlparse(str(client.base_url)) for client in clients)
+    if clients and all(url.scheme == "https" and url.hostname == "gateway.smith.langchain.com" for url in urls):
+        return "deepagents"
+    return None
+
+
+def _create_openai_prompt_caching_middleware() -> AgentMiddleware[Any, Any, Any] | None:
+    """Install the Gateway policy when `langchain-openai` provides the middleware."""
+    middleware_cls = _prompt_caching_middleware_class("langchain_openai", "OpenAIPromptCachingMiddleware")
+    return middleware_cls(prompt_cache_key=_gateway_anthropic_cache_key) if middleware_cls is not None else None
+
+
 def append_prompt_caching_middleware(middleware: list[AgentMiddleware[Any, Any, Any]]) -> None:
     """Append provider-specific prompt caching middleware."""
     middleware.append(_LazyAnthropicPromptCachingMiddleware())
@@ -123,3 +144,6 @@ def append_prompt_caching_middleware(middleware: list[AgentMiddleware[Any, Any, 
     fireworks_middleware = _create_fireworks_prompt_caching_middleware()
     if fireworks_middleware is not None:
         middleware.append(fireworks_middleware)
+    openai_middleware = _create_openai_prompt_caching_middleware()
+    if openai_middleware is not None:
+        middleware.append(openai_middleware)

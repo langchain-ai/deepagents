@@ -80,3 +80,9 @@ remains the Terra fraction for compatibility with the existing adapter.
 | `cb-cloud-88` | hard | 6/6 | 6/6 | multi_hop_chain |
 
 _Full question text for each task is in its `instruction.md`; the answer key is `ground_truth` in `tests/case.json`._
+
+> **`cb-cloud-78` answer corrected.** Upstream's answer ("Katie Wells") comes from sorting the
+> `MM/YY` card expiry as text, which puts 02/26 ahead of 06/25. The card that expires first belongs
+> to "David Walker", and that is now the answer key (see `_GROUND_TRUTH_CORRECTIONS` in
+> `harbor_adapters/contextbench/adapter.py`). The 0/6 results above, and the calibration totals,
+> were measured against the upstream answer.

@@ -1,8 +1,11 @@
 """Tests for carrying reasoning effort changes in `configuration_update` blocks."""
 
+import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 from langchain.agents.middleware.types import AgentMiddleware, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
@@ -122,6 +125,17 @@ async def test_block_goes_on_a_saved_message() -> None:
     assert [m.id for m in result.command.update["messages"]] == ["h2"]
 
 
+async def test_block_is_saved_on_the_stored_copy() -> None:
+    """A request-only rewrite of a saved message (an eviction preview) never reaches state."""
+    stored = _history()
+    preview = HumanMessage("[preview of a large message]", id="h2")
+    sent, update = await _call(_gpt("high"), [*stored[:2], preview], state={"messages": stored, **_pin("medium")})
+
+    assert sent.messages[-1].content == [_block("high"), {"type": "text", "text": "[preview of a large message]"}]
+    assert update["messages"][0].content == [_block("high"), {"type": "text", "text": "second"}]
+    assert update["messages"][0].id == "h2"
+
+
 async def test_effort_in_call_settings_rides_a_block() -> None:
     sent, update = await _call(_gpt(), _history(), state=_pin("medium"), settings={"reasoning_effort": "high"})
 
@@ -137,12 +151,13 @@ async def test_nested_reasoning_keeps_other_keys() -> None:
     assert _sent_reasoning(sent) == {"effort": "medium", "summary": "auto"}
 
 
+async def _history_with_managed_update() -> list[AnyMessage]:
+    _, update = await _call(_gpt("high"), [HumanMessage("a", id="h1")], state=_pin("medium"))
+    return [update["messages"][0], AIMessage("done", id="a1"), HumanMessage("b", id="h2")]
+
+
 async def test_same_effort_on_a_later_turn_adds_nothing() -> None:
-    messages: list[AnyMessage] = [
-        HumanMessage([_block("high"), {"type": "text", "text": "a"}], id="h1"),
-        AIMessage("done", id="a1"),
-        HumanMessage("b", id="h2"),
-    ]
+    messages = await _history_with_managed_update()
     sent, update = await _call(_gpt("high"), messages, state=_pin("medium"))
 
     assert _sent_reasoning(sent) == {"effort": "medium"}
@@ -151,15 +166,30 @@ async def test_same_effort_on_a_later_turn_adds_nothing() -> None:
 
 
 async def test_returning_to_the_pinned_effort_adds_a_block() -> None:
-    messages: list[AnyMessage] = [
-        HumanMessage([_block("high"), {"type": "text", "text": "a"}], id="h1"),
-        AIMessage("done", id="a1"),
-        HumanMessage("b", id="h2"),
-    ]
+    messages = await _history_with_managed_update()
     sent, update = await _call(_gpt("medium"), messages, state=_pin("medium"))
 
     assert sent.messages[-1].content[0] == _block("medium")
     assert update["messages"] == [sent.messages[-1]]
+
+
+async def test_caller_update_disables_pinning_for_visible_history() -> None:
+    messages = await _history_with_managed_update()
+    caller_message = HumanMessage([_block("low"), {"type": "text", "text": "b"}], id="h2")
+    messages[-1] = caller_message
+    model = _gpt("medium")
+    sent, update = await _call(model, messages, state=_pin("high"))
+
+    assert sent.messages == messages
+    assert sent.model is model
+    assert update == {"_effort_pin": None}
+
+    sent, update = await _call(model, [*messages, AIMessage("done", id="a2"), HumanMessage("c", id="h3")], state=update)
+
+    assert sent.messages[-3] == caller_message
+    assert sent.messages[-1].content == "c"
+    assert sent.model is model
+    assert update == {}
 
 
 async def test_default_effort_uses_the_profile_default() -> None:
@@ -187,11 +217,7 @@ async def test_pinned_default_sends_no_effort() -> None:
 
 async def test_switching_gpt6_models_restates_the_effort() -> None:
     """Blocks saved for one model still apply after switching to another."""
-    messages: list[AnyMessage] = [
-        HumanMessage([_block("high"), {"type": "text", "text": "a"}], id="h1"),
-        AIMessage("done", id="a1"),
-        HumanMessage("b", id="h2"),
-    ]
+    messages = await _history_with_managed_update()
     sent, update = await _call(_gpt("low", model="gpt-6.3-astra"), messages, state=_pin("medium"))
 
     assert _sent_reasoning(sent) == {"effort": "low"}
@@ -239,6 +265,35 @@ async def test_unset_responses_api_follows_tools(tools: list[Any], supported: bo
     ConfigurationUpdateMiddleware().wrap_model_call(request, lambda req: sent.append(req) or ModelResponse(result=[]))
 
     assert (sent[0].messages[-1].content[0] == _block("high")) is supported
+
+
+@pytest.mark.parametrize(
+    ("responses", "settings", "profile"),
+    [
+        (None, {"reasoning": {"effort": "low"}}, {}),
+        (True, {}, {}),
+        (True, {}, {"reasoning_effort_default": "medium"}),
+    ],
+)
+def test_toolless_responses_preserves_caller_update(*, responses: bool | None, settings: dict[str, Any], profile: dict[str, Any]) -> None:
+    class NoTools(AgentMiddleware):
+        def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
+            return handler(request.override(tools=[], model_settings=settings))
+
+    update = _block("high")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert request.url.path == "/v1/responses"
+        assert not payload.get("tools")
+        assert payload.get("reasoning") == settings.get("reasoning")
+        assert [item for item in payload["input"] if item["type"] == "configuration_update"] == [update]
+        return httpx.Response(200, json={"id": "resp_test", "model": "gpt-6.2-sol", "object": "response", "output": []})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        model = ChatOpenAI(model="gpt-6.2-sol", api_key="test", use_responses_api=responses, profile=profile, http_client=client, max_retries=0)
+        agent = create_deep_agent(model=model, middleware=[NoTools()])
+        agent.invoke({"messages": [HumanMessage([update, {"type": "text", "text": "Say ok."}])]})
 
 
 def test_without_configuration_updates_returns_the_same_list_when_clean() -> None:

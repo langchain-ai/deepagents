@@ -43,7 +43,7 @@ async def runtime(tmp_path, monkeypatch):
         backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=False),
         memory=[str(memory)],
         include_web_tools=False,
-        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
+        env={},
     )
     await agent.start()
     try:
@@ -56,7 +56,7 @@ async def test_fresh_report_reads_configured_sources_without_writing_state(runti
     report = await runtime.context_doctor("chat")
 
     assert "System prompt (configured)" in report
-    assert "AGENTS.md memory (1 files)" in report
+    assert "AGENTS.md memory (1 file)" in report
     assert "Skills index (1 loaded)" in report
     assert "research" in report
     assert "Active tool schemas" in report
@@ -91,7 +91,7 @@ async def test_report_uses_current_thread_checkpoint_and_current_memory(runtime,
     assert await runtime._context_diagnostics._memory(
         {"memory_contents": {"cached": "obsolete preference"}}
     ) == {str(tmp_path / "assistant" / "memory.md"): "updated preference " * 1000}
-    assert "AGENTS.md memory (1 files)" in report
+    assert "AGENTS.md memory (1 file)" in report
     assert updated != report
 
     assert "1,234" in report
@@ -124,8 +124,8 @@ async def test_report_reflects_reloaded_tools(runtime):
 async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     model = ToolRecorder(
         responses=[
-            call("select_mcp_tools", names=["lookup"]),
-            *(AIMessage(content=text) for text in ("Selected", "Fresh", "Eager")),
+            call("describe_mcp_tools", names=["lookup"]),
+            *(AIMessage(content=text) for text in ("Described", "Fresh", "Eager")),
         ]
     )
     monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
@@ -154,10 +154,10 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     runtime.reload_tools = reload_tools
     await runtime.reload_mcp_configuration()
     deferred = await runtime.context_doctor("chat")
-    await runtime.invoke(AgentRequest("chat", "select a tool"))
+    await runtime.invoke(AgentRequest("chat", "describe a tool"))
     config = {"configurable": {"thread_id": "chat"}}
     before = await runtime._graph.aget_state(config)
-    selected = await runtime.context_doctor("chat")
+    described = await runtime.context_doctor("chat")
     fresh = await runtime.context_doctor("other-chat")
     after = await runtime._graph.aget_state(config)
     assert before.values == after.values
@@ -170,14 +170,14 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     await runtime.invoke(AgentRequest("chat", "continue with eager loading"))
 
     assert "active MCP tools: 0, deferred MCP tools: 2" in deferred
-    assert "active MCP tools: 1, deferred MCP tools: 1" in selected
+    assert "active MCP tools: 0, deferred MCP tools: 2" in described
     assert "active MCP tools: 0, deferred MCP tools: 2" in fresh
     assert "active MCP tools: 2" in eager
     assert "deferred MCP tools" not in eager
     mcp_names = {"lookup", "another_lookup", "skill_lookup"}
     assert [mcp_names.intersection(binding) for binding in model.schemas] == [
         set(),
-        {"lookup"},
+        set(),
         set(),
         {"lookup", "another_lookup"},
     ]
@@ -192,7 +192,7 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
         )
         for binding in model.bindings
     ]
-    for report, visible in zip((selected, fresh, eager), visible_estimates[1:], strict=True):
+    for report, visible in zip((described, fresh, eager), visible_estimates[1:], strict=True):
         reported_delta = estimate(report) - estimate(deferred)
         assert abs(reported_delta - (visible - visible_estimates[0])) <= 1
 

@@ -33,7 +33,6 @@ _CORE_BUILT_IN = {
     "task",
     "ask_user",
     "fetch_url",
-    "get_current_thread_id",
 }
 
 
@@ -136,6 +135,17 @@ class TestCollectBuiltInTools:
             collect_built_in_tools(fs_tools=["read_file"])
 
         assert not caplog.records
+
+    def test_dispatch_tools_listed_only_on_request(self) -> None:
+        """`search_tools` and `call_tool` exist only in a dispatching session."""
+        dispatch = {"search_tools", "call_tool"}
+
+        default = {tool.name for tool in collect_built_in_tools()}
+        dispatching = collect_built_in_tools(mcp_dispatch=True)
+
+        assert not dispatch & default
+        assert {tool.name for tool in dispatching} == default | dispatch
+        assert all(tool.description for tool in dispatching if tool.name in dispatch)
 
     def test_web_search_present_with_tavily(self) -> None:
         with patch.object(

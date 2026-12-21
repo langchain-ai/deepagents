@@ -152,6 +152,78 @@ def _commit_hash(path: str) -> str:
     return result.stdout.strip() or "unknown"
 
 
+_AGENT_RUNTIME_MODULES = ("deepagents_code.server_graph", "deepagents_code.agent")
+"""Modules the agent server imports at startup.
+
+Importing them pulls in the full agent stack (`langchain`, `langgraph`,
+`langgraph-sdk`, and their HTTP clients), so a broken dependency in the tool
+environment fails here the same way it fails when dcode starts an agent.
+"""
+
+_AGENT_RUNTIME_IMPORT_TIMEOUT = 60
+"""Seconds to wait for the agent runtime import probe."""
+
+
+def _reinstall_hint(method: str) -> str:
+    """Return the reinstall instruction for an install method.
+
+    Args:
+        method: Install method from `detect_install_method`.
+
+    Returns:
+        A short instruction for repairing the install.
+    """
+    if method == "uv":
+        return "reinstall with `uv tool install --reinstall deepagents-code`"
+    return "reinstall deepagents-code"
+
+
+def _agent_runtime_diagnostic(method: str) -> DiagnosticItem:
+    """Check that the agent stack imports, in a separate Python process.
+
+    The other diagnostics only read package metadata, so they stay green even
+    when a dependency is installed but broken (for example an incompatible
+    `httpx` pre-release). Importing in a subprocess keeps the heavy agent
+    modules, and any partial import state they leave behind, out of the
+    doctor process.
+
+    Args:
+        method: Install method, used to pick the reinstall hint.
+
+    Returns:
+        An `Agent runtime` item that is unhealthy when the import fails.
+    """
+    import subprocess  # noqa: S404  # fixed-argv import probe of our own modules
+
+    code = "import " + ", ".join(_AGENT_RUNTIME_MODULES)
+    hint = _reinstall_hint(method)
+    try:
+        # `-P` keeps the current directory off `sys.path`, so a stray local
+        # module cannot shadow a dependency and mask (or fake) a failure.
+        result = subprocess.run(  # noqa: S603  # fixed argv with our own interpreter
+            [sys.executable, "-P", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=_AGENT_RUNTIME_IMPORT_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return DiagnosticItem(
+            "Agent runtime",
+            f"import timed out after {_AGENT_RUNTIME_IMPORT_TIMEOUT}s",
+            ok=False,
+        )
+    except OSError as exc:
+        return DiagnosticItem(
+            "Agent runtime", f"could not run import check: {exc}", ok=False
+        )
+    if result.returncode == 0:
+        return DiagnosticItem("Agent runtime", "imports OK")
+    lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+    error = lines[-1] if lines else f"exit code {result.returncode}"
+    return DiagnosticItem("Agent runtime", f"import failed: {error}; {hint}", ok=False)
+
+
 def _collect_diagnostics() -> DiagnosticSection:
     """Collect core version, platform, and install-location facts.
 
@@ -191,6 +263,7 @@ def _collect_diagnostics() -> DiagnosticSection:
         items=[
             DiagnosticItem("deepagents-code", cli_value),
             DiagnosticItem("deepagents (SDK)", sdk_version, ok=sdk_ok),
+            _agent_runtime_diagnostic(method),
             DiagnosticItem("Commit hash", _commit_hash(path)),
             DiagnosticItem("Python", platform.python_version()),
             DiagnosticItem("Platform", _platform_tag()),

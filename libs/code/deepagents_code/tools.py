@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urljoin, urlparse
 
 from langchain_core.tools import tool
-from langgraph.config import get_config
 from pydantic import Field
 
 if TYPE_CHECKING:
@@ -530,19 +529,6 @@ def is_web_search_tool(candidate: object) -> bool:
         return True
     metadata = getattr(candidate, "metadata", None) or {}
     return metadata.get(_WEB_SEARCH_MARKER) is _WEB_SEARCH_TOKEN
-
-
-@tool
-def get_current_thread_id() -> str:
-    """Get the current Deep Agents thread ID for LangSmith or MCP tooling.
-
-    Returns:
-        The current `configurable.thread_id`, or an explanatory message if missing.
-    """
-    thread_id = get_config().get("configurable", {}).get("thread_id")
-    if isinstance(thread_id, str) and thread_id:
-        return thread_id
-    return "No current thread ID is available."
 
 
 def web_search(  # noqa: ANN201  # Return type depends on dynamic tool configuration

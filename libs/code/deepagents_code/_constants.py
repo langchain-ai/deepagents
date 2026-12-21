@@ -99,12 +99,18 @@ transcript and a thread's initial prompt. Shared here so the single producer
 LOCAL_CONTEXT_MESSAGE_SOURCE: Final[str] = "local_context"
 """Source for model-only local-context refresh messages."""
 
+THREAD_ID_MESSAGE_SOURCE: Final[str] = "thread_id"
+"""Source for the model-only message that names the current thread."""
+
 TASK_INTERRUPTED_MESSAGE_SOURCE: Final[str] = "task_interrupted"
 """Source for the cancellation notice saved when the user interrupts a turn.
 
 Lets readers outside the CLI tell it apart from user input without matching
 `SYSTEM_MESSAGE_PREFIX` text.
 """
+
+HEADLESS_TIME_MESSAGE_SOURCE: Final[str] = "headless_time"
+"""Source for the time-budget milestones saved during a headless run."""
 
 DEFAULT_PLUGIN_DIRNAME: Final[str] = "plugins"
 """Directory name for plugin storage under the profile root.

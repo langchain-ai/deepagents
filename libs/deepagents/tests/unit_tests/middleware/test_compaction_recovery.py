@@ -37,7 +37,14 @@ def _request(*, tail_size: int = 20000, limit: int = 100000) -> ModelRequest:
 
 
 def _middleware(request: ModelRequest, backend: MockBackend, *, trigger: int = 1, keep: int = 3) -> SummarizationMiddleware:
-    return SummarizationMiddleware(model=request.model, backend=backend, trigger=("messages", trigger), keep=("messages", keep), token_counter=_count)
+    return SummarizationMiddleware(
+        model=request.model,
+        backend=backend,
+        trigger=("messages", trigger),
+        keep=("messages", keep),
+        token_counter=_count,
+        reuse_agent_prompt=False,
+    )
 
 
 async def _invoke(

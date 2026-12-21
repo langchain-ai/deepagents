@@ -6,6 +6,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import pytest
 from langchain.agents import create_agent
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -16,6 +17,7 @@ from deepagents_code.mcp_tool_changes import (
     MCPToolChangesMiddleware,
     ToolChange,
     insert_tool_changes,
+    missing_tool_definitions,
     plan_tool_changes,
 )
 
@@ -181,6 +183,51 @@ def test_thread_withdraws_then_re_offers_without_editing_earlier_turns() -> None
         isinstance(message, SystemMessage)
         for message in state.checkpoint["channel_values"]["messages"]
     )
+
+
+def test_client_search_does_not_leave_all_tools_deferred() -> None:
+    result = ToolMessage(
+        [{"type": "tool_reference", "tool_name": "db_drop"}], tool_call_id="c1"
+    )
+    [definition] = missing_tool_definitions([result], [_tool(deferred=True)])
+
+    assert definition["name"] == "db_drop"
+    assert "defer_loading" not in definition
+
+
+@pytest.mark.parametrize(
+    ("model", "turns"),
+    [("claude-sonnet-5-5", [(3, [_REMOVAL])]), ("claude-sonnet-5", [])],
+)
+def test_dropped_tool_is_declared_and_withdrawn_when_supported(
+    model: str, turns: list[tuple[int, list[dict[str, Any]]]]
+) -> None:
+    payloads: list[httpx.Request] = []
+    live = _tool(stand_in=False)
+    live.name = "db_write"
+    graph = create_agent(
+        _anthropic(model, payloads), [live], middleware=[MCPToolChangesMiddleware()]
+    )
+    search = {
+        "type": "tool_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": {
+            "type": "tool_search_tool_search_result",
+            "tool_references": [
+                {"type": "tool_reference", "tool_name": "db_read"},
+                {"type": "tool_reference", "tool_name": "db_write"},
+            ],
+        },
+    }
+    messages = [HumanMessage("find"), AIMessage([search]), HumanMessage("again")]
+    graph.invoke({"messages": messages})
+
+    payload = json.loads(payloads[0].content)
+    assert [(tool["name"], tool.get("defer_loading")) for tool in payload["tools"]] == [
+        ("db_write", None),
+        ("db_read", True),
+    ]
+    assert _system_turns(payload) == turns
 
 
 def test_unsupported_model_gets_no_tool_changes() -> None:

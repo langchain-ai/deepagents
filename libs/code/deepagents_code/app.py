@@ -2355,6 +2355,9 @@ class QueuedMessage:
     origin: SubmissionOrigin = "interactive"
     """Submission source retained until dispatch for advisory warning policy."""
 
+    correlation_id: str | None = None
+    """The external event's own ID for this message, when it came with one."""
+
 
 class ExternalInput(Message):
     """Textual message carrying an external prompt or command."""
@@ -14860,6 +14863,13 @@ class DeepAgentsApp(App):
         Summarizing and canceling restore the draft. Otherwise the send-time
         cost warning applies.
         """
+        hosted = self._hosted_agent()
+        if hosted is not None and message.mode == "normal":
+            # Only a prompt the service itself announced is work it already
+            # has. The same words typed here are a new message to send.
+            hosted.next_turn_shows(
+                message.correlation_id if message.origin == "external" else None
+            )
         mode = _load_cache_prompt_mode()
         if mode == "off":
             await self._process_message(message.text, message.mode)
@@ -14912,6 +14922,7 @@ class DeepAgentsApp(App):
         *,
         force_bypass: bool = False,
         origin: SubmissionOrigin = "interactive",
+        correlation_id: str | None = None,
     ) -> None:
         """Submit input, fast-pathing always-immediate commands.
 
@@ -14927,6 +14938,7 @@ class DeepAgentsApp(App):
                 `ALWAYS_IMMEDIATE` fast path for commands they classify as
                 urgent.
             origin: Submission source used by advisory warning policy.
+            correlation_id: The external event's own ID, when it came with one.
         """
         if self._exiting:
             return
@@ -14990,7 +15002,9 @@ class DeepAgentsApp(App):
                 await self._process_message(value, mode)
                 return
             self._pending_messages.append(
-                QueuedMessage(text=value, mode=mode, origin=origin)
+                QueuedMessage(
+                    text=value, mode=mode, origin=origin, correlation_id=correlation_id
+                )
             )
             queued_widget = QueuedUserMessage(value)
             self._queued_widgets.append(queued_widget)
@@ -15001,7 +15015,9 @@ class DeepAgentsApp(App):
             return
 
         await self._dispatch_queued_message(
-            QueuedMessage(text=value, mode=mode, origin=origin)
+            QueuedMessage(
+                text=value, mode=mode, origin=origin, correlation_id=correlation_id
+            )
         )
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
@@ -15106,6 +15122,7 @@ class DeepAgentsApp(App):
             mode,
             force_bypass=force_bypass,
             origin="external",
+            correlation_id=external.correlation_id,
         )
 
     async def _handle_external_signal(self, payload: str) -> None:

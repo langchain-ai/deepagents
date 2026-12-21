@@ -219,6 +219,7 @@ class RobinAgent(HostedAgent):
         self._stop_asked = False
         self._in_turn = False
         self._detached = False
+        self._replays: str | None = None
 
     def robin_thread(self, thread_id: str | None) -> str | None:
         """Look up the Robin thread behind one of the app's thread IDs.
@@ -644,11 +645,23 @@ class RobinAgent(HostedAgent):
                 return (namespace, mode, data)
         return None
 
+    @override
+    def next_turn_shows(self, event: str | None) -> None:
+        """Take note of which run started elsewhere the next turn replays.
+
+        Args:
+            event: The run a prompt from `external_events` was announced for,
+                or `None` for a message a person typed here.
+        """
+        self._replays = event
+
     def _claim(self, input: object) -> _Elsewhere | None:  # noqa: A002 - mirrors `astream`
         """Match a turn the app starts to the run started elsewhere it is for.
 
-        The app starts such a turn from the prompt `external_events` handed it,
-        so what was typed is exactly what that run was asked.
+        The app says which run a turn is for when it starts one from a prompt
+        `external_events` handed it. The words alone do not say: the app can
+        drop such a prompt before its turn (Esc takes a queued message back),
+        and a person can later type the same words, which must reach Robin.
 
         Args:
             input: The app's turn input.
@@ -656,9 +669,12 @@ class RobinAgent(HostedAgent):
         Returns:
             The run to replay, or `None` for a message to send.
         """
+        run, self._replays = self._replays, None
+        if run is None:
+            return None
         typed = _typed(input)
         for elsewhere in self._elsewhere:
-            if elsewhere.asked == typed:
+            if elsewhere.run == run and elsewhere.asked == typed:
                 self._elsewhere.remove(elsewhere)
                 return elsewhere
         return None
@@ -797,7 +813,13 @@ class RobinAgent(HostedAgent):
         while self._unannounced:
             elsewhere = self._unannounced.popleft()
             await announce(
-                ExternalEvent(kind="prompt", payload=elsewhere.asked, source="robin")
+                ExternalEvent(
+                    kind="prompt",
+                    payload=elsewhere.asked,
+                    source="robin",
+                    # Comes back through `next_turn_shows` with the turn.
+                    correlation_id=elsewhere.run,
+                )
             )
 
     async def aget_state(self, config: Mapping[str, Any]) -> Any:  # noqa: ANN401 - `StateSnapshot`, imported lazily

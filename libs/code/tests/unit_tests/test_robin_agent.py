@@ -247,6 +247,14 @@ async def _turn(
     return shown
 
 
+async def _replayed(
+    agent: RobinAgent, prompt: ExternalEvent
+) -> list[tuple[tuple[str, ...], str, object]]:
+    """Run the turn the app starts for a prompt the agent handed it."""
+    agent.next_turn_shows(prompt.correlation_id)
+    return await _turn(agent, prompt.payload)
+
+
 async def _started(agent: RobinAgent) -> AsyncGenerator[object]:
     """Start a turn the way the app does, and stop once Robin has answered."""
     turn = cast(
@@ -866,11 +874,11 @@ async def test_a_run_started_elsewhere_arrives_as_a_prompt_and_is_replayed() -> 
     robin.starting = [robin.elsewhere("web", "Asked on the web", status="running")]
     async with _agent(robin) as agent, _prompts(agent) as prompts:
         prompt = await asyncio.wait_for(prompts.get(), timeout=5)
-        shown = await _turn(agent, prompt.payload)
+        shown = await _replayed(agent, prompt)
 
     # What had finished is history; only the new run is a turn.
     assert prompt == ExternalEvent(
-        kind="prompt", payload="Asked on the web", source="robin"
+        kind="prompt", payload="Asked on the web", source="robin", correlation_id="web"
     )
     assert prompts.empty()
     # The turn replays that run from its first event. Robin already has the
@@ -901,13 +909,35 @@ async def test_typing_what_was_asked_elsewhere_still_sends_it_once() -> None:
     robin = _Robin()
     robin.starting = [robin.elsewhere("web", "Again", status="running")]
     async with _agent(robin) as agent, _prompts(agent) as prompts:
-        await asyncio.wait_for(prompts.get(), timeout=5)
-        await _turn(agent, "Again")
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        await _replayed(agent, prompt)
         await _turn(agent, "Again")
 
     assert robin.joined == [("web", "-1")]
     assert [run["input"]["messages"][0]["content"] for run in robin.started] == [
         "Again"
+    ]
+
+
+async def test_words_asked_elsewhere_are_sent_when_typed_here() -> None:
+    """The app can drop an announced prompt, and a person can then type its words."""
+    robin = _Robin()
+    robin.starting = [robin.elsewhere("web", "Continue", status="running")]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        # Esc took the queued prompt back, so its turn never started.
+        await _turn(agent, "Continue")
+        # A prompt whose turn was set up and then given up is not owed to
+        # the next message either.
+        agent.next_turn_shows(prompt.correlation_id)
+        await _turn(agent, "Something else")
+        await _turn(agent, "Continue")
+
+    assert robin.joined == []
+    assert [run["input"]["messages"][0]["content"] for run in robin.started] == [
+        "Continue",
+        "Something else",
+        "Continue",
     ]
 
 
@@ -958,7 +988,7 @@ async def test_a_run_nobody_typed_is_still_shown(
     robin.starting = [resumed]
     async with _agent(robin) as agent, _prompts(agent) as prompts:
         prompt = await asyncio.wait_for(prompts.get(), timeout=5)
-        await _turn(agent, prompt.payload)
+        await _replayed(agent, prompt)
 
     assert prompt.payload == said
     assert robin.joined == [("resumed", "-1")]
@@ -998,7 +1028,7 @@ async def test_a_run_nobody_typed_found_going_is_not_shown_twice() -> None:
         robin.saved = [*robin.saved, {"type": "ai", "content": "Fixed it.", "id": "a3"}]
         await agent.aget_state(_config())
         prompt = await asyncio.wait_for(prompts.get(), timeout=5)
-        shown = await _turn(agent, prompt.payload)
+        shown = await _replayed(agent, prompt)
 
     assert [message["content"] for message in state.values["messages"]] == [
         "Earlier",
@@ -1029,7 +1059,7 @@ async def test_a_run_started_after_the_thread_was_opened_is_replayed_whole() -> 
                 {"type": "ai", "content": "On it.", "id": "a2"},
             ]
             await agent.aget_state(_config())
-            shown = await _turn(agent, prompt.payload)
+            shown = await _replayed(agent, prompt)
 
     assert ((), "messages", "On it.") in shown
 

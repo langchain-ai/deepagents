@@ -22917,7 +22917,12 @@ class _TurnStartedElsewhere:
         await self.started.wait()
         assert self._sink is not None
         await self._sink(
-            ExternalEvent(kind="prompt", payload="asked elsewhere", source="test")
+            ExternalEvent(
+                kind="prompt",
+                payload="asked elsewhere",
+                source="test",
+                correlation_id="run-1",
+            )
         )
         await asyncio.Event().wait()
 
@@ -22936,9 +22941,14 @@ class _Hosted(HostedAgent):
         """Whether the app said it is closing."""
         self.asked_to_stop = 0
         """How many times the app said the person asked for a turn to stop."""
+        self.shows: list[str | None] = []
+        """What the app said each turn was for, oldest first."""
 
     def detach(self) -> None:
         self.detached = True
+
+    def next_turn_shows(self, event: str | None) -> None:
+        self.shows.append(event)
 
     def stop_asked(self) -> None:
         self.asked_to_stop += 1
@@ -23504,6 +23514,28 @@ class TestHostedAgent:
             assert [message.text for message in app._pending_messages] == [
                 "asked elsewhere"
             ]
+
+    async def test_only_a_prompt_the_service_announced_is_work_it_already_has(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_process_message", AsyncMock())
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+            app._agent_running = False
+            await app._process_next_from_queue()
+
+            # The same words, typed here afterwards, are a message to send.
+            await app._submit_input("asked elsewhere", "normal")
+
+        assert agent.shows == ["run-1", None]
 
 
 async def _open(

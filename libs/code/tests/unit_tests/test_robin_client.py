@@ -45,7 +45,7 @@ def test_langsmith_handoff_uses_matching_pkce_verifier(
 
     monkeypatch.setattr(robin, "_browser_code", browser_code)
     with httpx.Client(base_url=_API, transport=httpx.MockTransport(exchange)) as http:
-        assert robin.sign_in(http) == "robin-test-session"
+        assert robin.sign_in(http) == ("robin-test-session", None)
 
 
 @pytest.mark.parametrize(
@@ -193,9 +193,9 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
     """Robin's CSRF check refuses a write whose `Origin` it does not serve."""
     origins: list[str | None] = []
 
-    def sign_in(http: httpx.Client) -> str:
+    def sign_in(http: httpx.Client) -> tuple[str, float | None]:
         origins.append(http.headers.get("origin"))
-        return "session"
+        return "session", None
 
     async def run_async(chat: RobinChat) -> None:  # noqa: RUF029 - replaces an async method
         http = chat._client._http

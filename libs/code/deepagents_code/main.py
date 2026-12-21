@@ -2364,6 +2364,11 @@ def build_parser() -> argparse.ArgumentParser:
     robin_target.add_argument(
         "--thread", help="Resume an existing Robin thread by UUID"
     )
+    robin_target.add_argument(
+        "--sign-out",
+        action="store_true",
+        help="End the remembered Robin sign-in for this deployment",
+    )
 
     agents_parser = subparsers.add_parser(
         "agents",
@@ -5733,7 +5738,12 @@ def cli_main() -> None:
             from deepagents_code.client.commands.robin import run_robin_command
 
             sys.exit(
-                run_robin_command(args.backend, thread=args.thread, repo=args.repo)
+                run_robin_command(
+                    args.backend,
+                    thread=args.thread,
+                    repo=args.repo,
+                    sign_out=args.sign_out,
+                )
             )
 
         if command == "tools":

@@ -146,14 +146,15 @@ def _browser_code(api: str, challenge: str) -> str:
     return code
 
 
-def sign_in(http: httpx.Client) -> str:
-    """Exchange a browser handoff code for an in-memory Robin session.
+def sign_in(http: httpx.Client) -> tuple[str, float | None]:
+    """Exchange a browser handoff code for a Robin session.
 
     Args:
         http: Client pointed at the trusted Robin dashboard API.
 
     Returns:
-        The Robin session value.
+        The Robin session value, and the seconds the deployment says it lasts
+            when it says.
 
     Raises:
         RobinError: The exchange did not return a session.
@@ -174,7 +175,9 @@ def sign_in(http: httpx.Client) -> str:
     if not isinstance(session, str) or not session:
         msg = "Robin didn't return a session after sign-in."
         raise RobinError(msg)
-    return session
+    lifetime = payload.get("expires_in")
+    lasts = isinstance(lifetime, int | float) and not isinstance(lifetime, bool)
+    return session, float(lifetime) if lasts and lifetime > 0 else None
 
 
 def message_text(content: object) -> str:

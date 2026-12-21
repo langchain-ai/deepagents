@@ -1494,6 +1494,75 @@ def test_ripgrep_nonzero_returncode_falls_back_with_warning(
 
 
 @pytest.mark.usefixtures("_isolate_rg_cache")
+def test_ripgrep_unreadable_paths_keep_its_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Paths ripgrep could not read do not discard what it found elsewhere."""
+    monkeypatch.setattr(fs_module.shutil, "which", lambda _name: "/usr/bin/rg")
+    frame = _rg_match_frame("a.txt", 1, "hello\n")
+    stderr = "rg: ./locked: Permission denied (os error 13)\nrg: ./gone.txt: No such file or directory (os error 2)\n"
+
+    def erroring_popen(_cmd: list[str], **_kwargs: object) -> _FakePopen:
+        return _FakePopen(stdout_lines=[frame], stderr=stderr, returncode=2)
+
+    monkeypatch.setattr(fs_module.subprocess, "Popen", erroring_popen)
+    # Two matching lines on disk, one in ripgrep's output: a single match in the
+    # result proves it came from ripgrep and not from the Python search.
+    (tmp_path / "a.txt").write_text("hello\nhello\n")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    with caplog.at_level(logging.WARNING, logger=fs_module.logger.name):
+        result = be.grep("hello", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.matches is not None
+    assert len(result.matches) == 1
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("could not read some paths" in message for message in messages)
+    assert not any("ripgrep exited 2" in message for message in messages)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        ("rg: ./locked: Permission denied (os error 13)\n", True),
+        ("rg: .\\locked: Access is denied. (os error 5)\n", True),
+        # The search path itself: nothing was searched.
+        ("rg: .: Permission denied (os error 13)\n", False),
+        ("rg: error parsing glob 'docs/[': unclosed character class\n", False),
+        ("rg: ./locked: Permission denied (os error 13)\nrg: regex parse error\n", False),
+        ("", False),
+        # Cut at the capture limit mid-line: the complete lines decide.
+        ("rg: ./locked: Permission denied (os error 13)\n" * 20, True),
+    ],
+)
+def test_ripgrep_only_skipped_paths(stderr: str, *, expected: bool) -> None:
+    captured = stderr[: fs_module._RIPGREP_STDERR_CAPTURE_LIMIT]
+    assert FilesystemBackend._ripgrep_only_skipped_paths(captured, ".") is expected
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs enforced POSIX directory permissions")
+def test_ripgrep_survives_an_unreadable_directory(tmp_path: Path) -> None:
+    """The real binary: one unreadable directory does not send the search to the fallback."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    write_file(root / "src" / "app.py", "needle\n")
+    write_file(root / "locked" / "secret.py", "needle\n")
+    (root / "locked").chmod(0)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+    try:
+        results, truncated = be._ripgrep_search("needle", root, None)
+    finally:
+        (root / "locked").chmod(0o755)
+
+    assert truncated is False
+    assert results is not None
+    assert set(results) == {"/src/app.py"}
+
+
+@pytest.mark.usefixtures("_isolate_rg_cache")
 def test_ripgrep_nonzero_returncode_discards_partial_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

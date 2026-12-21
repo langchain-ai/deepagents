@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -66,6 +67,14 @@ guarded by `test_glob_backend_budget_below_middleware_deadline`.
 
 _RIPGREP_STDERR_CAPTURE_LIMIT = 500
 """Maximum stderr characters retained for ripgrep error diagnostics."""
+
+_RIPGREP_PATH_ERROR = re.compile(r"rg: (?P<path>.+): .+ \(os error \d+\)")
+"""A ripgrep stderr line reporting one path it could not read.
+
+ripgrep prints these for a directory it cannot list or a file it cannot open,
+then carries on with the rest of the tree. Startup failures (a malformed glob,
+a bad argument) have a different shape and stop the search.
+"""
 
 _RIPGREP_STDERR_READ_SIZE = 8192
 """Number of stderr characters read per chunk while draining ripgrep."""
@@ -1017,7 +1026,8 @@ class FilesystemBackend(BackendProtocol):
                 of `(line_number, line_text)` tuples, or is `None` when ripgrep
                 is unavailable, hard-errored, or timed out before emitting any
                 output — in each case the caller should fall back to the Python
-                search. `truncated` is `True` when ripgrep hit the `max_count`
+                search. Paths ripgrep could not read are not a hard error: the
+                matches from the rest of the tree are returned. `truncated` is `True` when ripgrep hit the `max_count`
                 cap, or timed out but had already emitted partial output
                 (returned here instead of falling back). Results whose resolved
                 path lies outside `base_full` are silently filtered regardless
@@ -1134,15 +1144,46 @@ class FilesystemBackend(BackendProtocol):
             # Hit the total match cap; `results` is intentionally incomplete.
             return results, True
 
-        # Ripgrep exits 0 on match, 1 on no-match (both expected), 2+ on a hard
-        # error (invalid pattern, unreadable directory, malformed glob, etc.).
-        # Returning matches gathered before a hard error would present an
-        # incomplete search as complete, so fall back to the Python search.
+        # Ripgrep exits 0 on match, 1 on no-match (both expected), 2+ on any
+        # error. When every error is a path it could not read, it still
+        # searched the rest of the tree, and the Python search would skip those
+        # same paths, so its results stand. Anything else (invalid pattern,
+        # malformed glob) may have stopped the search early: returning those
+        # matches would present an incomplete search as complete, so fall back.
         if proc.returncode not in (0, 1):
+            if self._ripgrep_only_skipped_paths(stderr, "." if rg_cwd else str(base_full)):
+                logger.warning("ripgrep could not read some paths (stderr=%r); returning matches from the rest", stderr.strip()[:500])
+                return results, truncated
             logger.warning("ripgrep exited %d (stderr=%r); using Python grep fallback", proc.returncode, stderr.strip()[:500])
             return None, False
 
         return results, truncated
+
+    @staticmethod
+    def _ripgrep_only_skipped_paths(stderr: str, search_path: str) -> bool:
+        """Whether ripgrep's errors are all paths below the search root it could not read.
+
+        Args:
+            stderr: Captured ripgrep stderr, possibly cut at the capture limit.
+            search_path: The path ripgrep was asked to search, as passed to it.
+
+        Returns:
+            `True` when every reported error names one unreadable path, and none
+                of them is the search root itself.
+        """
+        lines = stderr.splitlines()
+        if len(stderr) >= _RIPGREP_STDERR_CAPTURE_LIMIT and not stderr.endswith("\n"):
+            # The capture stopped mid-line. Startup failures are printed first,
+            # so the complete lines before the cut are enough to rule them out.
+            lines = lines[:-1]
+        if not lines:
+            return False
+        for line in lines:
+            match = _RIPGREP_PATH_ERROR.fullmatch(line.strip())
+            # An error on the search path itself means nothing was searched.
+            if match is None or match["path"] == search_path:
+                return False
+        return True
 
     def _parse_rg_match(  # noqa: PLR0911  # one early return per skip reason reads clearer than nesting the checks
         self,

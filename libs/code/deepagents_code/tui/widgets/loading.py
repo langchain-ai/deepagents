@@ -100,6 +100,8 @@ class LoadingWidget(Static):
         """
         super().__init__()
         self._status = status
+        # Restored by `resume()`, so an effort-qualified label survives a pause.
+        self._thinking_status = status if status.startswith("Thinking") else "Thinking"
         self._spinner = Spinner()
         self._start_time = started_at
         self._spinner_widget: Static | None = None
@@ -182,6 +184,8 @@ class LoadingWidget(Static):
             status: New status text
         """
         self._status = status
+        if status.startswith("Thinking"):
+            self._thinking_status = status
         if self._status_widget:
             # `_set_spinner` repeats the current status after every tool call,
             # and `Static.update` would relayout the whole screen each time.
@@ -228,7 +232,7 @@ class LoadingWidget(Static):
             return
         self._start_time = time() - self._paused_elapsed
         self._paused = False
-        self._status = "Thinking"
+        self._status = self._thinking_status
         if self._status_widget:
             self._status_widget.update(f" {self._status}... ")
 

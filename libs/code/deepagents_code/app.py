@@ -12297,6 +12297,9 @@ class DeepAgentsApp(App):
             # silently so the streaming loop doesn't crash.
             return
 
+        if status == "Thinking":
+            status = self._thinking_spinner_status()
+
         if self._loading_widget is None or not self._loading_widget.is_attached:
             # Mount once per turn. `_mount_before_queued` keeps new messages
             # *above* the spinner, so it stays pinned at the bottom and never
@@ -12316,6 +12319,21 @@ class DeepAgentsApp(App):
                 self._reposition_spinner(messages)
         # NOTE: Don't call anchor() here - it would re-anchor and drag user back
         # to bottom if they've scrolled away during streaming
+
+    def _thinking_spinner_status(self) -> str:
+        """Build the "Thinking" spinner label, naming the selected effort.
+
+        Returns:
+            `Thinking with <effort> effort` when a reasoning effort is set for
+                the active model (via `/effort`, `--model-params`, or a resumed
+                thread), otherwise plain `Thinking`.
+        """
+        from deepagents_code.reasoning_effort import current_effort_from_model_params
+
+        effort = current_effort_from_model_params(
+            self._effective_model_spec(), self._model_params_override
+        )
+        return f"Thinking with {effort} effort" if effort else "Thinking"
 
     def _reposition_spinner(self, container: Container) -> None:
         """Move the spinner to its correct position without resetting state.

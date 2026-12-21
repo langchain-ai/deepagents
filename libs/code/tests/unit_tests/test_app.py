@@ -5526,6 +5526,39 @@ class TestLoadingSpinnerLifecycle:
 
             assert app._loading_widget is None
 
+    @pytest.mark.parametrize(
+        ("model_params", "expected"),
+        [
+            ({"effort": "high"}, "Thinking with high effort"),
+            ({}, "Thinking"),
+            (None, "Thinking"),
+        ],
+    )
+    async def test_thinking_spinner_names_selected_effort(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        model_params: dict[str, str] | None,
+        expected: str,
+    ) -> None:
+        """The Thinking spinner names the reasoning effort when one is selected."""
+        app = DeepAgentsApp()
+        monkeypatch.setattr(
+            app, "_effective_model_spec", lambda: "anthropic:claude-opus-5-5"
+        )
+        app._model_params_override = model_params
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._set_spinner("Thinking")
+            await pilot.pause()
+
+            assert app._loading_widget is not None
+            assert app._loading_widget._status == expected
+
+            # Other statuses pass through untouched.
+            await app._set_spinner("Reviewing approval request")
+            assert app._loading_widget._status == "Reviewing approval request"
+
     async def test_reposition_preserves_spinner_state(self) -> None:
         """Repositioning should reorder without disturbing widget state.
 

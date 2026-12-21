@@ -352,6 +352,14 @@ async def test_every_command_a_hosted_tip_names_is_one_a_robin_thread_runs() -> 
             assert agent.unavailable_reason(command, "command") is None
 
 
+async def test_a_new_thread_already_says_which_repository_it_was_opened_for() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None, repo="org/repo") as agent:
+        assert await agent.describe("dcode-thread") == HostedThread(
+            repository="org/repo"
+        )
+
+
 async def test_a_thread_is_described_as_robin_lists_it() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None) as agent:

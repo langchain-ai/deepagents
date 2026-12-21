@@ -196,11 +196,17 @@ class RobinAgent(HostedAgent):
             thread_id: A thread ID as the app knows it.
 
         Returns:
-            What Robin lists for the thread, or `None` before the first message
-                creates it or when Robin could not be reached.
+            What Robin lists for the thread. Before the first message creates
+                it, only the repository it was opened for, when there is one.
+                `None` when there is nothing to say or Robin could not be
+                reached.
         """
         thread = self.robin_thread(thread_id)
-        summary = await self._client.thread_summary(thread) if thread else {}
+        if thread is None:
+            # Nothing exists in Robin yet, but the person already chose where
+            # the thread will work, and should see that before sending.
+            return HostedThread(repository=self._repo) if self._repo else None
+        summary = await self._client.thread_summary(thread)
         if not summary:
             return None
         return HostedThread(

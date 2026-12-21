@@ -2662,6 +2662,20 @@ def create_cli_agent(
         .value
     )
 
+    def _searched_mcp_tools() -> list[BaseTool]:
+        """Return the registered MCP tools that tool search keeps out of the prompt.
+
+        Native search defers them and dispatch drops them, so the model never
+        receives their schemas.
+
+        Returns:
+            The searched MCP tools, or none when tool search is off.
+        """
+        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
+            return []
+        registered = {id(tool) for tool in tools}
+        return [tool for tool in mcp_tools if id(tool) in registered]
+
     def _mcp_tool_search_middleware() -> list[AgentMiddleware[Any, Any]]:
         """Build MCP tool search for one agent; the main agent and subagents match.
 
@@ -2674,10 +2688,7 @@ def create_cli_agent(
             The middleware to add, or none when tool search is off or no MCP tool
             is registered.
         """
-        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
-            return []
-        registered = {id(tool) for tool in tools}
-        searchable = [tool for tool in mcp_tools if id(tool) in registered]
+        searchable = _searched_mcp_tools()
         if not searchable:
             return []
         return mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
@@ -3318,6 +3329,7 @@ def create_cli_agent(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model,
         environ=environment,
+        searched_tools=_searched_mcp_tools(),
     )
     if auto_mode_config is not None and resolved_interrupt_on is not None:
         from deepagents_code.auto_mode import AutoModeHITLMiddleware

@@ -60,7 +60,7 @@ from deepagents_code.hooks.server_middleware import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 
     from deepagents.backends.composite import CompositeBackend
     from deepagents.backends.protocol import (
@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         ModelResponse,
     )
     from langchain_core.messages import AnyMessage
+    from langchain_core.tools import BaseTool
     from langgraph.runtime import Runtime
 
     from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
@@ -1033,6 +1034,7 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         cli_max_retries: int | None = None,
         summarization_model_spec: str | None = None,
         environ: Mapping[str, str] | None = None,
+        searched_tools: Collection[BaseTool] = (),
     ) -> None:
         """Initialize the CLI compaction middleware.
 
@@ -1043,8 +1045,12 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
                 rebuilding a runtime-selected model for `/offload`.
             summarization_model_spec: Startup model spec to use only for summaries.
             environ: Workspace environment retained for lazy model construction.
+            searched_tools: Tools that tool search keeps out of the prompt.
+                Budget checks and compaction thresholds leave them out, since
+                the model never receives their schemas.
         """
         super().__init__(summarization, system_prompt=system_prompt)
+        self._searched_tools = frozenset(id(tool) for tool in searched_tools)
         self._cli_max_retries = cli_max_retries
         self._summarization_model_spec = summarization_model_spec
         self._environ = environ
@@ -1169,12 +1175,16 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
             super().wrap_model_call,
             handler=lambda updated: handler(
                 updated.override(
-                    model=original.model, model_settings=original.model_settings
+                    model=original.model,
+                    model_settings=original.model_settings,
+                    tools=original.tools,
                 )
             ),
         )
         summarization = self._summarization_for_runtime(request.runtime)
-        request = self._summarization_request(request, summarization)
+        request = self._counted_request(
+            self._summarization_request(request, summarization)
+        )
         prepared = self._auto_compaction_request(request, summarization)
         if prepared is not None:
             if not self._pre_auto_compact(prepared):
@@ -1236,14 +1246,18 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
             super().awrap_model_call,
             handler=lambda updated: handler(
                 updated.override(
-                    model=original.model, model_settings=original.model_settings
+                    model=original.model,
+                    model_settings=original.model_settings,
+                    tools=original.tools,
                 )
             ),
         )
         summarization = await asyncio.to_thread(
             self._summarization_for_runtime, request.runtime
         )
-        request = self._summarization_request(request, summarization)
+        request = self._counted_request(
+            self._summarization_request(request, summarization)
+        )
         prepared = self._auto_compaction_request(request, summarization)
         if prepared is not None:
             if not self._pre_auto_compact(prepared):
@@ -1363,6 +1377,25 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         return request.override(
             model=summarization.model,
             model_settings={**request.model_settings, **config.model_params},
+        )
+
+    def _counted_request(self, request: ModelRequest) -> ModelRequest:
+        """Leave out the tools that tool search keeps out of the prompt.
+
+        Compaction runs before tool search, so it would otherwise count every
+        searched tool's full schema. The model never receives those schemas,
+        and with many MCP servers they alone can exceed the input budget.
+
+        Returns:
+            The request without searched tools. The model call gets the
+                original tools back.
+        """
+        if not self._searched_tools:
+            return request
+        return request.override(
+            tools=[
+                tool for tool in request.tools if id(tool) not in self._searched_tools
+            ]
         )
 
     def _summarization_for_runtime(
@@ -1669,6 +1702,7 @@ def _create_cli_compaction_middleware(
     cli_max_retries: int | None = None,
     summarization_model_spec: str | None = None,
     environ: Mapping[str, str] | None = None,
+    searched_tools: Collection[BaseTool] = (),
 ) -> CLICompactionMiddleware:
     """Create the dcode compaction middleware from the SDK configuration.
 
@@ -1678,6 +1712,8 @@ def _create_cli_compaction_middleware(
         cli_max_retries: Explicit `--max-retries` value for runtime rebuilds.
         summarization_model_spec: Startup model spec to use only for summaries.
         environ: Workspace environment retained for lazy model construction.
+        searched_tools: Tools that tool search keeps out of the prompt; token
+            counts leave them out.
 
     Returns:
         CLI compaction middleware with the SDK's model-aware defaults.
@@ -1690,6 +1726,7 @@ def _create_cli_compaction_middleware(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model_spec,
         environ=environ,
+        searched_tools=searched_tools,
     )
 
 

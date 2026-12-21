@@ -71,9 +71,12 @@ class SlashCommand:
     """What the command does in a hosted thread, when that differs.
 
     Some commands keep their name and do the hosting service's version of the
-    job: `/cost` shows what the service counted, not what this machine did.
+    job: `/threads` lists the service's threads, not the ones saved here.
     `{service}` stands for the service's name.
     """
+
+    hosted_argument_hint: str | None = None
+    """Arguments the command takes in a hosted thread, when those differ."""
 
     def to_entry(self, *, hosted: str | None = None) -> CommandEntry:
         """Project this command into a `CommandEntry` for autocomplete.
@@ -86,15 +89,17 @@ class SlashCommand:
             A `CommandEntry` carrying only the fields the autocomplete
                 layer needs, worded for the kind of session.
         """
-        description = self.description
+        description, argument_hint = self.description, self.argument_hint
         if hosted is not None:
             described = self.hosted_description.replace("{service}", hosted)
             description = described or description
+            if self.hosted_argument_hint is not None:
+                argument_hint = self.hosted_argument_hint
         return CommandEntry(
             name=self.name,
             description=description,
             hidden_keywords=self.hidden_keywords,
-            argument_hint=self.argument_hint,
+            argument_hint=argument_hint,
             aliases=self.aliases,
         )
 
@@ -282,6 +287,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="continue history sessions resume back previous",
         argument_hint="[-r [ID]]",
         aliases=("/resume",),
+        hosted_description="Browse your {service} threads and open one",
+        hosted_argument_hint="",
     ),
     SlashCommand(
         name="/open",

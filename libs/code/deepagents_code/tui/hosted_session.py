@@ -49,6 +49,8 @@ class HostedSession:
         """The thread a "Resumed thread" note was shown for, and the note."""
         self._pull_request: tuple[str, str] | None = None
         """The thread last asked about, and the pull request it had then."""
+        self._lookups: set[str] = set()
+        """The lists (`/threads`) the service is being asked for."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -76,6 +78,117 @@ class HostedSession:
         else:
             output = await self._open_thread(desktop=place == "desktop")
         await self._app._show_command_output(command, output)
+
+    async def handle_threads_command(self, command: str) -> None:
+        """List a hosting service's threads in place of this machine's.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        if command.split()[1:]:
+            output = (
+                f"In a {self.agent.label} thread, /threads takes no arguments. It "
+                f"lists your {self.agent.label} threads to choose from."
+            )
+            await self._app._show_command_output(command, output)
+            return
+        # The list is a modal, which cannot be awaited on the message pump.
+        self._app._schedule_off_message_pump(
+            self.pick_thread(command), context="hosted-threads"
+        )
+
+    async def pick_thread(self, command: str) -> None:
+        """Show a hosting service's threads, and move to the one chosen.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        from deepagents_code.client.hosted_agent import HostedError
+        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+
+        self._app._update_status(f"Listing {self.agent.label} threads")
+        self._lookups.add("hosted-threads")
+        try:
+            entries = await self.agent.recent_threads(self._app._lc_thread_id or "")
+        except HostedError as exc:
+            await self._app._show_command_output(command, f"{self.agent.label}: {exc}")
+            return
+        except Exception:
+            logger.warning("Could not list a hosting service's threads", exc_info=True)
+            output = (
+                f"Could not list your {self.agent.label} threads. See the debug "
+                "console (ctrl+\\)."
+            )
+            await self._app._show_command_output(command, output)
+            return
+        finally:
+            self._lookups.discard("hosted-threads")
+            self._app._update_status("")
+        chosen = await self._app._push_screen_wait(
+            HostedThreadsScreen(entries, service=self.agent.label)
+        )
+        if chosen is None:
+            return
+        if any(entry.current and entry.thread == chosen for entry in entries):
+            self._app.notify("That thread is already open.", timeout=3)
+            return
+        await self.switch_thread(chosen)
+
+    async def switch_thread(self, thread: str) -> None:
+        """Show another thread of the hosting service in place of the open one.
+
+        The thread is resumed the way one of this machine's is. Work the
+        service is doing in the thread being left carries on there: only the
+        watching of it ends, which is not what Esc asks for.
+
+        Args:
+            thread: The thread to open, as the service knows it.
+        """
+        local = self.agent.open_thread(thread)
+        try:
+            if self._app._agent_running or self._app._shell_running:
+                self._app._force_interrupt_active_work()
+                await self._app._wait_for_cancelled_turn()
+            await self._app._resume_same_agent_thread(local)
+        finally:
+            # Said whether or not the thread opened, and even when the app is
+            # closing: the agent holds what it read of the thread until then.
+            self.thread_changed(opened=self._app._lc_thread_id == local)
+
+    def thread_changed(self, *, opened: bool) -> None:
+        """Tell a hosting service which thread is shown, and show where it runs.
+
+        Args:
+            opened: Whether the app now shows another thread than before.
+        """
+        shown = self._app._lc_thread_id or ""
+        self.agent.thread_shown(shown)
+        if not opened:
+            return
+        # The service names its threads and says where they run. Until it has
+        # answered for this one, what it said of the last is not shown.
+        self.thread = None
+        self._app._thread_name = ""
+        self._app._thread_name_owner = shown
+        self._app._update_terminal_title()
+        if self._app._status_bar is not None:
+            self._app._status_bar.set_hosted_thread(repository="", branch="")
+        self.refresh_thread()
+
+    async def learn_where_thread_works(self) -> None:
+        """Ask where the open hosted thread works, if the service never said.
+
+        A new thread starts where the open one works. The service may not have
+        said yet: the thread was only just opened, or the service could not be
+        reached then. So it is asked once more, briefly.
+        """
+        if self.thread is not None:
+            return
+        try:
+            await asyncio.wait_for(self.show_thread(), timeout=_THREAD_ASK_WAIT_SECONDS)
+        except Exception:
+            # A new thread matters more than where the open one works.
+            logger.debug("Could not ask where a hosted thread works", exc_info=True)
 
     async def _open_thread(self, *, desktop: bool) -> str | Content:
         """Open the current thread in a hosting service's web or desktop app.
@@ -374,6 +487,27 @@ class HostedSession:
         await self._app._mount_message(
             AppMessage(_with_link(note, thread.pull_request_url))
         )
+
+    def cancel_lookup(self) -> bool:
+        """Give up on a list a hosting service is still being asked for.
+
+        `/threads` asks the service before it shows anything. Only that wait
+        is given up on. Once the list is on screen, Esc closes it as it does
+        any modal, and what follows a choice (leaving for the thread) is no
+        longer a question to withdraw.
+
+        Returns:
+            Whether there was one to give up on.
+        """
+        waiting = [
+            task
+            for context in sorted(self._lookups)
+            if (task := self._app._modal_command_tasks.get(context)) is not None
+            and not task.done()
+        ]
+        for task in waiting:
+            task.cancel()
+        return bool(waiting)
 
     def tell_to_stop(self) -> None:
         """Tell a hosting service the person asked for its turn to stop.

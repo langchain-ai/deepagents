@@ -57,7 +57,10 @@ class FakeGh:
         rows: dict[str, list[dict[str, Any]]],
         writers: set[str],
         pulls: list[dict[str, Any]] | None = None,
+        files: list[str] | None = None,
+        parent_baseline: list[dict[str, Any]] | None = None,
     ) -> None:
+        self.files, self.parent_baseline = files or [], parent_baseline
         self.comments, self.runs, self.rows, self.writers = (
             comments,
             runs,
@@ -84,6 +87,13 @@ class FakeGh:
         path = next(a for a in args if a.startswith("repos/"))
         if path.endswith(f"/commits/{SHA}/pulls"):
             return json.dumps(self.pulls)
+        if path.endswith(f"/commits/{SHA}"):
+            files = [{"filename": f} for f in self.files]
+            return json.dumps({"files": files, "parents": [{"sha": "parent"}]})
+        if "/contents/" in path:
+            if self.parent_baseline is None:
+                raise subprocess.CalledProcessError(1, "gh")
+            return json.dumps({"results": self.parent_baseline, "tasks": {}})
         if path.endswith("/comments"):
             return "".join(json.dumps(c) + "\n" for c in self.comments)
         if "/collaborators/" in path:
@@ -322,3 +332,55 @@ def test_json_columns_are_streamed_as_strings(mod: ModuleType) -> None:
         "reward": 1.0,
     }
     assert mod.streamable({"rewards": None}, mod.TRIAL_SCHEMA) == {"rewards": None}
+
+
+def _baseline_merge(
+    mod: ModuleType, tmp_path: Path, parent: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Collect a merge that changed the baseline from `parent`; return its rows."""
+    fake = FakeGh(
+        comments=[],
+        runs={},
+        rows={},
+        writers=set(),
+        files=[mod.BASELINE_FILE],
+        parent_baseline=parent,
+    )
+    mod.collect(REPO, SHA, tmp_path, run=fake)
+    lines = (tmp_path / "results.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_merge_adding_the_docs_baseline_publishes_every_row(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())["results"]
+
+    rows = _baseline_merge(mod, tmp_path, parent=None)
+
+    assert len(rows) == len(baseline)
+    assert {(r["run_id"], r["pr_number"]) for r in rows} == {("docs", 7)}
+    assert rows[0]["score"] == baseline[0]["score"]
+    assert "docs_baseline.json" in (tmp_path / "comment.md").read_text()
+
+
+def test_baseline_edit_publishes_only_the_changed_rows(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())["results"]
+    parent = [*baseline[:-1], {**baseline[-1], "score": 0.0}]
+
+    rows = _baseline_merge(mod, tmp_path, parent=parent)
+
+    # Re-appending unchanged rows would hide runs published since.
+    assert [(r["benchmark"], r["model"], r["harness"]) for r in rows] == [
+        (baseline[-1]["benchmark"], baseline[-1]["model"], baseline[-1]["harness"])
+    ]
+
+
+def test_baseline_task_set_edit_publishes_no_rows(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())["results"]
+
+    assert _baseline_merge(mod, tmp_path, parent=baseline) == []

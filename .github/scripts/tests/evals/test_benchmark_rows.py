@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import uuid
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -17,6 +18,35 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "evals" / "benchmark_rows.py"
 MODEL = "anthropic:claude-opus-5-5"
+# A slice of models.dev's catalog in its real shape (USD per 1M tokens).
+CATALOG = {
+    "anthropic": {
+        "models": {
+            "claude-opus-5-5": {
+                "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}
+            }
+        }
+    },
+    "openai": {
+        "models": {
+            "gpt-6.2-sol": {
+                "cost": {
+                    "input": 2,
+                    "output": 10,
+                    "cache_read": 0.1,
+                    "cache_write": 2.5,
+                }
+            }
+        }
+    },
+    "fireworks-ai": {
+        "models": {
+            "accounts/fireworks/models/kimi-k3p1-pro": {
+                "cost": {"input": 2, "output": 10, "cache_read": 0.2}
+            }
+        }
+    },
+}
 
 
 @pytest.fixture(scope="module")
@@ -53,10 +83,28 @@ def _read(path: Path) -> list[dict[str, Any]]:
 
 
 def _rows(
-    mod: ModuleType, root: Path, out: Path, model: str = MODEL
+    mod: ModuleType,
+    root: Path,
+    out: Path,
+    model: str = MODEL,
+    benchmark: str = "harvey",
+    tasks: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run the script and return its trial rows."""
+    """Run the script and return its trial rows.
+
+    The docs baseline is replaced by one whose only task set, if any, is
+    `tasks` for this benchmark and model.
+    """
+    baseline = out.parent / "baseline.json"
+    task_sets = {benchmark: {model: tasks}} if tasks else {}
+    baseline.write_text(json.dumps({"results": [], "tasks": task_sets}))
+    catalog = out.parent / "models_dev.json"
+    catalog.write_text(json.dumps(CATALOG))
     args = [
+        "--prices-url",
+        catalog.as_uri(),
+        "--baseline",
+        str(baseline),
         "--results-dir",
         str(root),
         "--out-dir",
@@ -68,7 +116,7 @@ def _rows(
     ]
     args += [
         "--benchmark",
-        "harvey",
+        benchmark,
         "--model",
         model,
         "--harness",
@@ -112,6 +160,8 @@ def test_graded_trial_row_carries_run_reward_rubric_and_cost(
     assert row["reward"] == 0.0
     assert row["rewards"] == {"reward": 0.0}
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+    # Harvey LAB scores the share of criteria met.
+    assert row["score"] == pytest.approx(2 / 3)
     # 200k uncached at $5, 800k cached at $0.20, 10k output at $20 per 1M tokens.
     assert row["cost_usd"] == pytest.approx(1.0 + 0.16 + 0.2)
     assert row["agent_duration_s"] == 480.0
@@ -123,9 +173,11 @@ def test_apex_criteria_come_from_ver_rewards(mod: ModuleType, tmp_path: Path) ->
     rewards = {"reward": 0.0, "ver_a": 1.0, "ver_b": 0.4, "ver_c": 1.0}
     _trial(root, "world__x", verifier_result={"rewards": rewards})
 
-    [row] = _rows(mod, root, tmp_path / "rows")
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark="apex")
 
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+    # APEX-Agents passes a trial only if it meets every criterion.
+    assert row["score"] == 0.0
 
 
 def test_errored_trial_keeps_its_error_without_a_score(
@@ -143,11 +195,52 @@ def test_errored_trial_keeps_its_error_without_a_score(
     assert len(row["error_message"]) == mod.MAX_ERROR_CHARS
     assert row["reward"] is None
     assert row["rewards"] is None
+    assert row["score"] is None
     assert row["criteria_total"] is None
     assert row["cost_usd"] is None
 
 
-def test_model_outside_the_suite_is_left_unpriced(
+@pytest.mark.parametrize(
+    ("benchmark", "score"),
+    [("tbs", 1.0), ("tb4", None)],
+)
+def test_graded_agent_timeout_counts_only_on_terminal_bench_science(
+    mod: ModuleType, tmp_path: Path, benchmark: str, score: float | None
+) -> None:
+    root = tmp_path / "shards"
+    timeout = {"exception_type": "AgentTimeoutError", "exception_message": "x"}
+    _trial(
+        root,
+        "task__t",
+        verifier_result={"rewards": {"reward": 1.0}},
+        exception_info=timeout,
+    )
+
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark=benchmark)
+
+    assert row["score"] == score
+
+
+def test_terminal_bench_science_pass_past_the_suite_timeout_fails(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    _trial(
+        root,
+        "task__slow",
+        verifier_result={"rewards": {"reward": 1.0}},
+        agent_execution={
+            "started_at": "2026-12-01T00:00:00Z",
+            "finished_at": "2026-12-01T04:40:00Z",
+        },
+    )
+
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark="tbs")
+
+    assert row["score"] == 0.0
+
+
+def test_model_missing_from_models_dev_is_left_unpriced(
     mod: ModuleType, tmp_path: Path
 ) -> None:
     root = tmp_path / "shards"
@@ -183,23 +276,27 @@ def test_rows_match_their_schemas(mod: ModuleType, tmp_path: Path) -> None:
 def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:
     root = tmp_path / "shards"
     tokens = {"n_input_tokens": 100, "n_cache_tokens": 0, "n_output_tokens": 10}
-    _trial(
-        root, "a__1", verifier_result={"rewards": {"reward": 1.0}}, agent_result=tokens
-    )
-    _trial(
-        root, "b__1", verifier_result={"rewards": {"reward": 0.5}}, agent_result=tokens
-    )
-    _trial(root, "c__1", exception_info={"exception_type": "RuntimeError"})
+    for trial, reward in (("a__1", 1.0), ("a__2", 0.0), ("b__1", 1.0), ("c__1", 0.5)):
+        _trial(
+            root,
+            trial,
+            verifier_result={"rewards": {"reward": reward}},
+            agent_result=tokens,
+        )
+    graded_then_errored = {"rewards": {"reward": 1.0}}
+    error = {"exception_type": "RuntimeError"}
+    _trial(root, "c__2", verifier_result=graded_then_errored, exception_info=error)
     out = tmp_path / "rows"
 
-    _rows(mod, root, out)
+    _rows(mod, root, out, benchmark="tb4")
 
     [run] = _read(out / "run.jsonl")
     assert (run["run_id"], run["harness"]) == ("42", "bare")
-    assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (3, 2, 1)
-    # The errored trial counts as 0.
+    assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (5, 4, 1)
+    # Pass is reward >= 1, averaged per task (a 0.5, b 1, c 0), then across
+    # tasks; the errored trial is left out even though it was graded.
     assert run["score"] == pytest.approx(0.5)
-    assert (run["input_tokens"], run["output_tokens"]) == (200, 20)
+    assert (run["input_tokens"], run["output_tokens"]) == (400, 40)
 
 
 def test_run_without_trials_has_an_empty_summary(
@@ -257,3 +354,111 @@ def test_experiment_link_opens_the_comparison_view(mod: ModuleType) -> None:
 def test_failed_experiment_lookup_leaves_the_run_unlinked(mod: ModuleType) -> None:
     # Port 9 (discard) on localhost refuses the connection without the network.
     assert mod.find_experiment("exp", "key", api="http://127.0.0.1:9") == {}
+
+
+def test_run_is_scored_on_its_docs_task_set(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    tokens = {"n_input_tokens": 1_000_000, "n_cache_tokens": 0, "n_output_tokens": 0}
+    for trial, reward in (("a__1", 1.0), ("a__2", 1.0), ("b__1", 0.0), ("c__1", 0.0)):
+        _trial(
+            root,
+            trial,
+            verifier_result={"rewards": {"reward": reward}},
+            agent_result=tokens,
+        )
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out, benchmark="tb4", tasks=["a", "b", "missing"])
+
+    [run] = _read(out / "run.jsonl")
+    # Task c is outside the set; the set's unrun task is not counted.
+    assert (run["n_tasks"], run["score"]) == (2, pytest.approx(0.5))
+    # Every trial costs $5 (1M uncached input at Opus's list price).
+    assert (run["cost_usd"], run["cost_se"]) == (pytest.approx(5.0), 0.0)
+
+
+def test_score_standard_error_holds_the_task_set_fixed(mod: ModuleType) -> None:
+    tasks = [[1.0, 0.0], [1.0]]
+
+    # Task 2's single trial takes task 1's variance (0.5): sqrt(.25 + .5) / 2.
+    assert mod.score_se(tasks) == pytest.approx(0.75**0.5 / 2)
+
+
+def test_harvey_standard_error_uses_the_spread_of_task_means(mod: ModuleType) -> None:
+    trials = [
+        {"task": task, "score": score, "cost_usd": None}
+        for task, score in (("a", 1.0), ("a", 1.0), ("b", 0.5), ("b", 0.5))
+    ]
+
+    harvey = mod.summarize(trials, benchmark="harvey")
+    other = mod.summarize(trials, benchmark="tb4")
+
+    # Task means 1.0 and 0.5: stdev 0.354, over sqrt(2) tasks.
+    assert harvey["score_se"] == pytest.approx(0.25)
+    assert other["score_se"] == 0.0
+
+
+def test_trial_row_links_the_langsmith_trace(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    _trial(root, "memo__abc", config={"job_id": "job-1"})
+    _trial(root, "memo__def")
+
+    traced, untraced = _rows(mod, root, tmp_path / "rows")
+
+    # The id Harbor's LangSmith plugin gives the trial's root run.
+    key = "harbor-langsmith:job-1:trial:memo__abc:id-memo__abc"
+    assert traced["langsmith_trace_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    assert untraced["langsmith_trace_id"] is None
+
+
+def test_docs_baseline_scores_every_task_set(mod: ModuleType) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())
+
+    for row in baseline["results"]:
+        tasks = mod.task_set(baseline, row["benchmark"], row["model"])
+        assert tasks is not None
+        assert row["n_tasks"] == len(tasks)
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # Anthropic bills uncached input at the cache-write rate.
+        (MODEL, {"uncached_input": 5, "cached_input": 0.2, "output": 20}),
+        # OpenAI lists a cache-write price, but caches automatically at input.
+        (
+            "openai:gpt-6.2-sol",
+            {"uncached_input": 2, "cached_input": 0.1, "output": 10},
+        ),
+        # Our `fireworks` prefix is models.dev's `fireworks-ai`.
+        (
+            "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+            {"uncached_input": 2, "cached_input": 0.2, "output": 10},
+        ),
+        ("openai:not-listed", None),
+    ],
+)
+def test_catalog_prices_follow_the_docs_method(
+    mod: ModuleType, model: str, expected: dict[str, float] | None
+) -> None:
+    assert mod.catalog_prices(CATALOG, model) == expected
+
+
+def test_suite_override_beats_models_dev(mod: ModuleType) -> None:
+    prices = {"uncached_input": 1.0, "cached_input": 0.1, "output": 2.0}
+    suite = {"models": {"x": {"ref": MODEL, "prices": prices}}}
+
+    assert mod.resolve_prices(suite, MODEL, "file:///nonexistent.json") == (
+        prices,
+        "suite.toml",
+    )
+
+
+def test_unreadable_models_dev_leaves_the_run_unpriced(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    missing = (tmp_path / "missing.json").as_uri()
+
+    prices, _ = mod.resolve_prices({}, MODEL, missing)
+
+    assert prices is None

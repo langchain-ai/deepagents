@@ -23454,6 +23454,31 @@ class TestOpenHostedThread:
 
         mounted.assert_not_awaited()
 
+    async def test_a_pull_request_is_not_news_when_the_threads_past_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        first = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+        second = HostedThread(pull_request_url="https://github.test/org/repo/pull/8")
+
+        # The service could not be asked when the thread was opened, so the
+        # first answer comes at the end of a turn that may have opened nothing.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=None))
+        await app._show_hosted_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=first))
+        await app._show_hosted_thread(turn_ended=True)
+        mounted.assert_not_awaited()
+
+        # From then on the thread's past is known, and a turn can bring news.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=second))
+        await app._show_hosted_thread(turn_ended=True)
+        mounted.assert_awaited_once()
+
     async def test_trace_opens_the_services_own_trace(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

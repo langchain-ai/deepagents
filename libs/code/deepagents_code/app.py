@@ -21949,6 +21949,11 @@ class DeepAgentsApp(App):
                 self._hosted_pull_request = found
             return
         self._hosted_pull_request = found
+        if known is None or known[0] != asked:
+            # What the thread had before this turn was never learned (the
+            # service could not be asked when the thread was opened), so
+            # whether the turn opened this pull request cannot be told.
+            return
         if not thread.pull_request_url or known == found:
             return
         named = f" {thread.pull_request}" if thread.pull_request else ""

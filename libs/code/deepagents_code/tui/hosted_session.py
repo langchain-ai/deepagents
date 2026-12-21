@@ -321,6 +321,8 @@ class HostedSession:
         local = self.agent.open_thread(thread)
         try:
             if self._app._agent_running or self._app._shell_running:
+                if not await self._can_leave_work_for(local):
+                    return
                 self._app._force_interrupt_active_work()
                 await self._app._wait_for_cancelled_turn()
             await self._app._resume_same_agent_thread(local)
@@ -328,6 +330,34 @@ class HostedSession:
             # Said whether or not the thread opened, and even when the app is
             # closing: the agent holds what it read of the thread until then.
             self.thread_changed(opened=self._app._lc_thread_id == local)
+
+    async def _can_leave_work_for(self, local: str) -> bool:
+        """Check that a thread can be read before the work shown is let go of.
+
+        Leaving a thread a turn is running in ends the watching of that turn
+        and drops what was queued behind it. Neither comes back if the other
+        thread then cannot be opened, so that is found out first.
+
+        Args:
+            local: The thread to open, as the app knows it.
+
+        Returns:
+            Whether to go on. `False` once the person was told why not.
+        """
+        if self._app._thread_switching:
+            note = AppMessage("Thread switch already in progress.")
+            await self._app._mount_message(note)
+            return False
+        try:
+            await self._app._get_thread_state_values(local)
+        except Exception as exc:
+            # Whatever went wrong, the open thread stays as it is.
+            logger.warning("Could not read hosted thread %s", local, exc_info=True)
+            await self._app._mount_thread_switch_error(
+                f"Failed to switch to thread {local}: {exc}. Use /threads to try again."
+            )
+            return False
+        return True
 
     def thread_changed(self, *, opened: bool) -> None:
         """Tell a hosting service which thread is shown, and show where it runs.
@@ -531,7 +561,10 @@ class HostedSession:
         if not asked:
             return
         name_asked_with = (self._app._thread_name, self._app._thread_name_owner)
+        new = self.agent.service_thread(asked) is None
         thread = await self.agent.describe(asked)
+        if thread is None and new and not turn_ended:
+            self._settle_new_thread(asked)
         if (
             thread is None
             or self._app._status_bar is None
@@ -590,6 +623,21 @@ class HostedSession:
         # Keep serialized content in sync with the rendered content.
         widget._content = named
         widget.update(named)
+
+    def _settle_new_thread(self, asked: str) -> None:
+        """Settle that a thread the service does not have yet has no pull request.
+
+        The service has a thread once the first message reaches it, and cannot
+        be asked about it before. Without this, what the thread had before its
+        first turn would count as unknown, and a pull request that turn opens
+        would go unmentioned.
+
+        Args:
+            asked: The thread the hosting service was asked about.
+        """
+        known = self._pull_request
+        if asked == self._app._lc_thread_id and (known is None or known[0] != asked):
+            self._pull_request = (asked, "")
 
     async def _note_pull_request(
         self, asked: str, thread: HostedThread, *, turn_ended: bool

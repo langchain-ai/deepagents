@@ -980,6 +980,14 @@ async def test_handoff_with_separate_server_checkpoints(
     async with app.run_test() as pilot:
         await pilot.pause()
         _prepare(app, monkeypatch)
+        # The handoff is driven directly, so record the expired window as already
+        # offered, as `_check_cache_expiry` does before a real handoff. Otherwise
+        # the app's one-second expiry poll opens the cold-cache prompt once this
+        # test has run for a second, and `/threads -r` is refused while it waits.
+        assert app._status_bar is not None
+        expired_at = app._status_bar.cache_expires_at
+        assert expired_at is not None
+        app._cache_expiry_seen["source"] = expired_at
         monkeypatch.setattr(app, "_agent", remote)
         assert app._chat_input is not None
         app._chat_input.value = "keep this edited draft"

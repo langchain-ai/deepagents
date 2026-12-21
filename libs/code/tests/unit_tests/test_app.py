@@ -23058,6 +23058,41 @@ class TestHostedAgent:
 
             assert agent.detached
 
+    async def test_esc_gives_up_on_a_list_the_service_has_not_answered_with(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        asked = asyncio.Event()
+
+        async def never_answers(thread_id: str) -> list[HostedThreadEntry]:
+            del thread_id
+            asked.set()
+            await asyncio.Event().wait()
+            return []
+
+        monkeypatch.setattr(agent, "recent_threads", never_answers)
+        monkeypatch.setattr(
+            agent, "thread_arguments", lambda thread: ("robin", thread or "new")
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command("/threads")
+            await asyncio.wait_for(asked.wait(), timeout=5)
+
+            app.action_interrupt()
+            await pilot.pause()
+
+            # The list is what was stopped, and the turn behind it carries on.
+            assert not app._modal_command_running()
+            worker.cancel.assert_not_called()
+            assert agent.asked_to_stop == 0
+            app._agent_running = False
+            app._agent_worker = None
+
     @pytest.mark.parametrize(
         ("action", "asked"),
         [

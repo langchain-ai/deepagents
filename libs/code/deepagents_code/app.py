@@ -25579,6 +25579,26 @@ class DeepAgentsApp(App):
             markup=False,
         )
 
+    def _cancel_hosted_lookup(self) -> bool:
+        """Give up on a list a hosting service is still being asked for.
+
+        `/threads` and `/model` ask the service before they show anything.
+        Once their list is on screen, Esc closes it as it does any modal, so
+        this only finds one that has not answered yet.
+
+        Returns:
+            Whether there was one to give up on.
+        """
+        waiting = [
+            task
+            for context in ("hosted-threads", "hosted-model")
+            if (task := self._modal_command_tasks.get(context)) is not None
+            and not task.done()
+        ]
+        for task in waiting:
+            task.cancel()
+        return bool(waiting)
+
     def _tell_hosted_to_stop(self) -> None:
         """Tell a hosting service the person asked for its turn to stop.
 
@@ -25913,6 +25933,11 @@ class DeepAgentsApp(App):
                 return
             if self._chat_input.exit_mode():
                 return
+
+        # A list a hosting service is still being asked for is what the person
+        # is waiting on, and so what they mean to stop: not the turn behind it.
+        if self._cancel_hosted_lookup():
+            return
 
         # If shell command is running, cancel the worker
         if self._shell_running and self._shell_worker:

@@ -29733,10 +29733,12 @@ class DeepAgentsApp(App):
             # there is no breakdown on this machine to open.
             thread = self._hosted_thread
             cost = thread.cost_usd if thread is not None else None
+            # Written as the status bar writes it, which is what was clicked.
             said = (
                 f"{hosted.label} has not said what this thread has cost yet."
                 if cost is None
-                else f"{hosted.label} says this thread has cost ${cost:,.2f} so far."
+                else f"{hosted.label} says this thread has cost "
+                f"{format_cost(cost)} so far."
             )
             self.notify(said, markup=False, timeout=6)
             return

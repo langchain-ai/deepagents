@@ -23264,14 +23264,16 @@ class TestHostedAgent:
         )
 
     @pytest.mark.parametrize(
-        ("sent", "said"),
+        ("cost", "said"),
         [
-            (True, "Elsewhere says this thread has cost $0.42 so far."),
-            (False, "Elsewhere has not said what this thread has cost yet."),
+            (0.42, "Elsewhere says this thread has cost $0.42 so far."),
+            # Written the way the status bar writes it, which is what was clicked.
+            (0.004, "Elsewhere says this thread has cost <$0.01 so far."),
+            (None, "Elsewhere has not said what this thread has cost yet."),
         ],
     )
     async def test_the_cost_of_a_hosted_thread_is_what_its_service_counted(
-        self, monkeypatch: pytest.MonkeyPatch, *, sent: bool, said: str
+        self, monkeypatch: pytest.MonkeyPatch, cost: float | None, said: str
     ) -> None:
         app = _hosted_app(_Hosted())
         notify = MagicMock()
@@ -23280,8 +23282,8 @@ class TestHostedAgent:
         monkeypatch.setattr(
             "deepagents_code.tui.modals.cost_breakdown.open_cost_breakdown", breakdown
         )
-        if sent:
-            app._hosted_thread = HostedThread(cost_usd=0.42)
+        if cost is not None:
+            app._hosted_thread = HostedThread(cost_usd=cost)
 
         await app._handle_command("/cost")
 

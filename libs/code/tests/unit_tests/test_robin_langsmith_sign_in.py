@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -37,6 +38,28 @@ def profile_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(path))
     monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
     return path
+
+
+class _Person:
+    """Whoever is at the terminal, and what they were asked."""
+
+    def __init__(self) -> None:
+        self.here = True
+        self.answer = "y"
+        self.asked: list[str] = []
+
+    def reply(self, prompt: str) -> str:
+        self.asked.append(prompt)
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def person(monkeypatch: pytest.MonkeyPatch) -> _Person:
+    """Put someone at the terminal who agrees to share their sign-in."""
+    someone = _Person()
+    monkeypatch.setattr(robin_command, "_at_a_terminal", lambda: someone.here)
+    monkeypatch.setattr(builtins, "input", someone.reply)
+    return someone
 
 
 def _signed_in(path: Path, **profiles: tuple[str, str]) -> None:
@@ -137,8 +160,118 @@ class _Robin:
         return [r for r in self.requests if r.url.path.endswith("/me")][1:]
 
 
-def _run(**options: bool) -> int:
-    return robin_command.run_robin_command(_ORIGIN, thread=None, repo=None, **options)
+def _run(*, sign_out: bool = False) -> int:
+    return robin_command.run_robin_command(
+        _ORIGIN, thread=None, repo=None, sign_out=sign_out
+    )
+
+
+def _credentials_sent(deployment: _Robin) -> list[str]:
+    return [
+        request.headers["authorization"]
+        for request in deployment.requests
+        if "authorization" in request.headers
+    ]
+
+
+def test_a_deployment_gets_the_sign_in_only_once_the_person_agrees(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+    person: _Person,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    person.answer = ""
+
+    assert _run() == 1
+
+    assert _credentials_sent(deployment) == []
+    assert deployment.chats == 0
+    assert person.asked == [
+        "Share your LangSmith sign-in with robin.example.com? [y/N] "
+    ]
+    output = capsys.readouterr()
+    assert "robin.example.com asks for your LangSmith sign-in" in output.out
+    assert "api.smith.example.com" in output.out
+    assert "was not shared with robin.example.com" in output.err
+
+    person.answer = "y"
+    assert _run() == 0
+    assert _credentials_sent(deployment)
+
+
+def test_someone_who_declines_is_not_sent_to_sign_in(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
+) -> None:
+    deployment = _Robin(monkeypatch, accepts="new")
+    deployment.sign_in_to_langsmith(monkeypatch, profile_file, "new")
+    person.answer = "n"
+
+    assert _run() == 1
+
+    assert deployment.langsmith_sign_ins == []
+    assert _credentials_sent(deployment) == []
+
+
+def test_agreeing_is_remembered_for_that_deployment_and_that_langsmith(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    _Robin(monkeypatch, accepts="tok")
+
+    assert _run() == 0
+    assert _run() == 0
+
+    assert len(person.asked) == 1
+    assert robin_session.shares_langsmith(_API, _LANGSMITH)
+    assert not robin_session.shares_langsmith(_API, _OTHER_LANGSMITH)
+    assert not robin_session.shares_langsmith(
+        "https://other.example.com/dashboard/api", _LANGSMITH
+    )
+
+
+def test_a_deployment_that_names_another_langsmith_is_asked_about_again(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
+) -> None:
+    robin_session.share_langsmith(_API, _OTHER_LANGSMITH)
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    person.answer = "no"
+
+    assert _run() == 1
+
+    assert len(person.asked) == 1
+    assert _credentials_sent(deployment) == []
+
+
+def test_nothing_is_shared_when_nobody_is_there_to_agree(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+    person: _Person,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    person.here = False
+
+    assert _run() == 1
+
+    assert person.asked == []
+    assert _credentials_sent(deployment) == []
+    assert "Run this once in a terminal" in capsys.readouterr().err
+
+    robin_session.share_langsmith(_API, _LANGSMITH)
+    assert _run() == 0
+
+
+def test_a_look_alike_host_is_shown_the_way_it_is_looked_up() -> None:
+    cyrillic_o = "\u043e"
+
+    shown = robin_command._host(f"https://r{cyrillic_o}bin.example.com/dashboard/api")
+
+    assert shown.startswith("xn--")
+    assert shown.isascii()
 
 
 def test_someone_signed_in_to_langsmith_is_not_asked_to_sign_in_again(
@@ -310,6 +443,24 @@ def test_sign_out_points_at_the_langsmith_sign_in(
     assert profile_file.read_text(encoding="utf-8") == before
 
 
+def test_sign_out_stops_sharing_the_sign_in_with_the_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+    person: _Person,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    _Robin(monkeypatch, accepts="tok")
+    assert _run() == 0
+
+    assert _run(sign_out=True) == 0
+
+    assert "Stopped sharing your LangSmith sign-in" in capsys.readouterr().out
+    assert not robin_session.shares_langsmith(_API, _LANGSMITH)
+    assert _run() == 0
+    assert len(person.asked) == 2
+
+
 def test_the_credential_is_asked_for_again_when_robin_turns_a_request_away() -> None:
     issued = iter(["stale", "renewed"])
     seen: list[str] = []
@@ -324,6 +475,47 @@ def test_the_credential_is_asked_for_again_when_robin_turns_a_request_away() -> 
         assert http.get(f"{_API}/me").status_code == 200
 
     assert seen == ["stale", "renewed", "renewed"]
+
+
+def test_a_sign_in_that_cannot_be_renewed_fails_like_a_dropped_connection() -> None:
+    def ended() -> str:
+        msg = "The LangSmith sign-in has ended. Sign in again."
+        raise LangSmithSignInError(msg)
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        pytest.fail("A request went out with no credential.")
+
+    auth = robin.SignInAuth(ended)
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer), auth=auth) as http,
+        pytest.raises(httpx.HTTPError, match="sign-in has ended"),
+    ):
+        http.get(f"{_API}/me")
+
+
+async def test_a_sign_in_lost_while_chatting_fails_like_a_dropped_connection() -> None:
+    issued = iter(["tok"])
+
+    def authorization() -> str:
+        try:
+            return next(issued)
+        except StopIteration:
+            msg = "Could not renew the LangSmith sign-in. Sign in again."
+            raise LangSmithSignInError(msg) from None
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200 if request.url.path.endswith("/me") else 401, request=request
+        )
+
+    auth = robin.SignInAuth(authorization)
+    transport = httpx.MockTransport(answer)
+    async with httpx.AsyncClient(transport=transport, auth=auth) as http:
+        assert (await http.get(f"{_API}/me")).status_code == 200
+        with pytest.raises(httpx.HTTPError, match="Could not renew") as lost:
+            await http.get(f"{_API}/threads")
+
+    assert lost.value.request.url.path.endswith("/threads")
 
 
 @pytest.mark.parametrize(

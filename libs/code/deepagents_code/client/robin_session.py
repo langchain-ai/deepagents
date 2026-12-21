@@ -5,6 +5,10 @@ its owner, apart from model-provider credentials. Each is filed under the
 dashboard API that issued it and is only ever read back for that same URL, so a
 session is never sent to another deployment.
 
+The same file records which deployments the person agreed to give their
+LangSmith sign-in to. That sign-in works across LangSmith, not only in Robin,
+so no deployment receives it on its own say-so.
+
 A session value must never be logged or put in an error message.
 """
 
@@ -15,6 +19,7 @@ import json
 import os
 import stat
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
 
@@ -37,33 +42,52 @@ def path() -> Path:
     return DEFAULT_STATE_DIR / "robin.json"
 
 
-def _live() -> dict[str, dict[str, object]]:
-    """Read the sessions that have not expired; an unreadable file holds none.
+@dataclass
+class _Contents:
+    """What the file holds."""
+
+    sessions: dict[str, dict[str, object]] = field(default_factory=dict)
+    """Each session and when it expires, by the dashboard API that issued it."""
+
+    shared: dict[str, str] = field(default_factory=dict)
+    """The LangSmith each dashboard API may receive the person's sign-in with."""
+
+
+def _read() -> _Contents:
+    """Read the file, leaving out expired sessions; an unreadable file is empty.
 
     Returns:
-        Each session and when it expires, by the dashboard API that issued it.
+        What the file holds.
     """
     try:
         data = json.loads(path().read_text(encoding="utf-8"))
     except OSError, ValueError:
-        return {}
-    known = data.get("version") == _VERSION if isinstance(data, dict) else False
-    sessions = data.get("sessions") if known else None
-    return {
-        api: entry
-        for api, entry in (sessions.items() if isinstance(sessions, dict) else ())
-        if isinstance(entry, dict)
-        and isinstance(entry.get("session"), str)
-        and isinstance(expires := entry.get("expires_at"), int | float)
-        and expires - _MARGIN > time()
-    }
+        return _Contents()
+    if not isinstance(data, dict) or data.get("version") != _VERSION:
+        return _Contents()
+    sessions, shared = data.get("sessions"), data.get("langsmith")
+    return _Contents(
+        sessions={
+            api: entry
+            for api, entry in (sessions.items() if isinstance(sessions, dict) else ())
+            if isinstance(entry, dict)
+            and isinstance(entry.get("session"), str)
+            and isinstance(expires := entry.get("expires_at"), int | float)
+            and expires - _MARGIN > time()
+        },
+        shared={
+            api: issuer
+            for api, issuer in (shared.items() if isinstance(shared, dict) else ())
+            if isinstance(api, str) and isinstance(issuer, str)
+        },
+    )
 
 
-def _write(sessions: dict[str, dict[str, object]]) -> None:
+def _write(contents: _Contents) -> None:
     """Replace the file in one step, never leaving it readable by others.
 
     Args:
-        sessions: Every session to keep.
+        contents: Everything to keep.
     """
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -73,9 +97,14 @@ def _write(sessions: dict[str, dict[str, object]]) -> None:
     descriptor, name = tempfile.mkstemp(
         dir=target.parent, prefix="robin.", suffix=".tmp"
     )
+    data = {
+        "version": _VERSION,
+        "sessions": contents.sessions,
+        "langsmith": contents.shared,
+    }
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump({"version": _VERSION, "sessions": sessions}, file)
+            json.dump(data, file)
         Path(name).replace(target)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -92,7 +121,7 @@ def remembered(api: str) -> str | None:
     Returns:
         The session, or `None` when there is none to reuse.
     """
-    session = _live().get(api, {}).get("session")
+    session = _read().sessions.get(api, {}).get("session")
     return session if isinstance(session, str) and session else None
 
 
@@ -106,8 +135,9 @@ def remember(api: str, session: str, lifetime: float) -> None:
         session: The session value.
         lifetime: Seconds the deployment says the session lasts.
     """
-    entry: dict[str, object] = {"session": session, "expires_at": time() + lifetime}
-    _write({**_live(), api: entry})
+    contents = _read()
+    contents.sessions[api] = {"session": session, "expires_at": time() + lifetime}
+    _write(contents)
 
 
 def forget(api: str) -> None:
@@ -120,6 +150,54 @@ def forget(api: str) -> None:
     """
     if not path().exists():
         return
-    sessions = _live()
-    sessions.pop(api, None)
-    _write(sessions)
+    contents = _read()
+    contents.sessions.pop(api, None)
+    _write(contents)
+
+
+def shares_langsmith(api: str, issuer: str) -> bool:
+    """Tell whether the person agreed to give a deployment their LangSmith sign-in.
+
+    The agreement covers one LangSmith. A deployment that later names another
+    has to be agreed to again.
+
+    Args:
+        api: The deployment's dashboard API URL.
+        issuer: API URL of the LangSmith the deployment names.
+
+    Returns:
+        Whether that sign-in may be sent to the deployment.
+    """
+    return _read().shared.get(api) == issuer
+
+
+def share_langsmith(api: str, issuer: str) -> None:
+    """Record that a deployment may receive the person's LangSmith sign-in.
+
+    An `OSError` from writing the file is left to the caller.
+
+    Args:
+        api: The deployment's dashboard API URL.
+        issuer: API URL of the LangSmith the deployment names.
+    """
+    contents = _read()
+    contents.shared[api] = issuer
+    _write(contents)
+
+
+def stop_sharing_langsmith(api: str) -> bool:
+    """Take back the agreement to give a deployment the LangSmith sign-in.
+
+    An `OSError` from rewriting the file is left to the caller.
+
+    Args:
+        api: The deployment's dashboard API URL.
+
+    Returns:
+        Whether there was an agreement to take back.
+    """
+    contents = _read()
+    if contents.shared.pop(api, None) is None:
+        return False
+    _write(contents)
+    return True

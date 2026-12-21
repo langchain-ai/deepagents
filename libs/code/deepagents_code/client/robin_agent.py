@@ -53,6 +53,7 @@ _LOCAL_COMMANDS = frozenset(
         "/prompts",
         "/q",
         "/quit",
+        "/rename",
         "/resume",
         "/robin",
         "/scrollbar",
@@ -65,8 +66,8 @@ _LOCAL_COMMANDS = frozenset(
 )
 """Slash commands that work in a Robin thread.
 
-Most only touch this terminal. `/clear` and `/threads` are answered from
-Robin's own threads instead of the ones saved on this machine. Every other
+Most only touch this terminal. `/clear`, `/rename` and `/threads` are answered
+from Robin's own threads instead of the ones saved on this machine. Every other
 command reaches for dcode's own server, a local model, or files on this
 machine, none of which a Robin thread has. Listing what is allowed, not what
 is refused, keeps a command added later refused until someone decides.
@@ -243,6 +244,30 @@ class RobinAgent(HostedAgent):
         ]
         return [entry for entry in listed if entry is not None]
 
+    @property
+    @override
+    def renames_threads(self) -> bool:
+        """Robin takes a new title for a thread from any of its clients."""
+        return True
+
+    @override
+    async def rename(self, thread_id: str, title: str) -> None:
+        """Give a thread another title in Robin.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+            title: The thread's new title.
+
+        Raises:
+            RobinError: Robin does not have the thread yet, or did not take
+                the title.
+        """
+        thread = self.robin_thread(thread_id)
+        if thread is None:
+            msg = "does not have this thread yet. Send a message first."
+            raise RobinError(msg)
+        await self._client.rename_thread(thread, title)
+
     @override
     async def thread_url(self, thread_id: str) -> str | None:
         """Find the page that shows a thread in Robin's web app.
@@ -274,7 +299,9 @@ class RobinAgent(HostedAgent):
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
             # the thread will work, and should see that before sending.
-            return HostedThread(repository=self._repo) if self._repo else None
+            if not self._repo:
+                return None
+            return HostedThread(repository=self._repo, started=False)
         summary = await self._client.thread_summary(thread)
         if not summary:
             return None

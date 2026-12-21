@@ -22964,6 +22964,22 @@ class _Hosted(HostedAgent):
         return self.elsewhere
 
 
+class _HostedTakesNames(_Hosted):
+    """A hosted agent whose service lets a person rename its threads."""
+
+    renames_threads = True
+
+    def __init__(self, *, refuses: Exception | None = None) -> None:
+        super().__init__()
+        self.refuses = refuses
+        self.renamed: list[tuple[str, str]] = []
+
+    async def rename(self, thread_id: str, title: str) -> None:
+        if self.refuses is not None:
+            raise self.refuses
+        self.renamed.append((thread_id, title))
+
+
 def _hosted_app(agent: _Hosted) -> DeepAgentsApp:
     # The app takes whatever `run_textual_app` hands it, which is typed loosely;
     # its own annotation names only the graph type.
@@ -23092,6 +23108,126 @@ class TestHostedAgent:
 
         said.assert_called_once_with("Elsewhere names its own threads.", markup=False)
         opened.assert_not_called()
+
+    async def test_a_thread_is_renamed_in_the_service_that_takes_names(self) -> None:
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._show_hosted_thread()
+
+            app.action_edit_thread_name()
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, ThreadNameScreen)
+            field = editor.query_one("#thread-name", Input)
+            # The editor starts from the name the service gave the thread.
+            assert field.value == "Fix the flaky test"
+            field.value = "Flaky test, fixed"
+            await pilot.press("enter")
+            for _ in range(10):
+                await pilot.pause()
+
+            assert agent.renamed == [("t1", "Flaky test, fixed")]
+            assert app._thread_name == "Flaky test, fixed"
+
+    async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        # The service already says where the thread will work, and that is
+        # not the thread existing.
+        unsent = HostedThread(repository="org/repo", started=False)
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=unsent))
+        await app._show_hosted_thread()
+
+        app.action_edit_thread_name()
+
+        said.assert_called_once_with("Send a message before naming this thread.")
+        opened.assert_not_called()
+
+    async def test_a_name_given_here_outlives_an_older_answer_from_the_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        await app._show_hosted_thread()
+        assert app._thread_name == "Fix the flaky test"
+
+        async def answer_late(thread_id: str) -> HostedThread:
+            # The thread is renamed here while the service is still answering
+            # with the title it had before.
+            await app._rename_current_thread("Flaky test, fixed")
+            return HostedThread(title=f"Fix the flaky test ({thread_id})")
+
+        monkeypatch.setattr(agent, "describe", answer_late)
+        await app._show_hosted_thread()
+
+        assert app._thread_name == "Flaky test, fixed"
+        # The next answer is newer than the rename, and is believed again.
+        newer = HostedThread(title="Renamed once more, elsewhere")
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=newer))
+        await app._show_hosted_thread()
+        assert app._thread_name == "Renamed once more, elsewhere"
+
+    @pytest.mark.parametrize(
+        ("refuses", "said"),
+        [
+            (
+                HostedError("could not rename the thread (HTTP 403)."),
+                "Elsewhere: could",
+            ),
+            (ValueError("an answer nobody expected"), "Could not rename thread."),
+        ],
+    )
+    async def test_a_name_the_service_does_not_take_is_said_and_not_shown(
+        self, monkeypatch: pytest.MonkeyPatch, refuses: Exception, said: str
+    ) -> None:
+        app = _hosted_app(_HostedTakesNames(refuses=refuses))
+        notify = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        app._lc_thread_id = "t1"
+        app._thread_name, app._thread_name_owner = "Fix the flaky test", "t1"
+
+        await app._rename_current_thread("Another name")
+
+        assert notify.call_args.args[0].startswith(said)
+        assert app._thread_name == "Fix the flaky test"
+
+    async def test_the_rename_command_takes_a_name_for_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        notify = MagicMock()
+        generation = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        monkeypatch.setattr(app, "_start_thread_name_generation", generation)
+        app._lc_thread_id = "t1"
+
+        await app._rename_current_thread("Another name")
+        assert agent.renamed == [("t1", "Another name")]
+        assert app._thread_name == "Another name"
+
+        # Without a name there is nothing to send: a model on this machine
+        # never reads a hosted thread to make one up.
+        await app._rename_current_thread("")
+        notify.assert_called_once_with(
+            "Give the thread a name: /rename <name>", markup=False
+        )
+        generation.assert_not_called()
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()

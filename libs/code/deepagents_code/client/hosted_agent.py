@@ -31,6 +31,10 @@ class HostedThread:
     title: str = ""
     """What the service calls the thread."""
 
+    started: bool = True
+    """Whether the service has the thread yet. One nothing was sent in has no
+    name, and cannot be given one."""
+
     repository: str = ""
     """Repository the thread works in, as the service names it."""
 
@@ -100,6 +104,22 @@ class HostedAgent(ABC):
         session, which is right for someone who started in the service.
         """
         return ()
+
+    @property
+    def renames_threads(self) -> bool:
+        """Whether a person can give the service's threads another name from here."""
+        return False
+
+    async def rename(self, thread_id: str, title: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Give a thread another name in the service.
+
+        Only called when `renames_threads` says the service takes one. A
+        `HostedError` says why the thread could not be renamed.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+            title: The thread's new name.
+        """
 
     def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
         """Stop treating the end of a turn as a request to stop the service.

@@ -97,6 +97,9 @@ class _Robin:
         }
         self.listed: tuple[int, object] = (200, [])
         """The status and body Robin answers a request for the person's threads."""
+        self.renamed: list[str] = []
+        """Titles the thread was given, in order."""
+        self.takes_titles = True
         self.garbled = 0
         """How many requests for the thread's runs are still answered wrongly."""
         self.watched = 0
@@ -152,6 +155,11 @@ class _Robin:
                 if self.summary is None:
                     return httpx.Response(503)
                 return httpx.Response(200, json=self.summary)
+            case "PATCH", route if route == f"threads/{_THREAD}":
+                if not self.takes_titles:
+                    return httpx.Response(422)
+                self.renamed.append(json.loads(request.content)["title"])
+                return httpx.Response(200, json={"ok": True})
             case "GET", "desktop/environments":
                 named = {"dashboard_link_base_url": self.pages}
                 return httpx.Response(200, json=named)
@@ -385,7 +393,7 @@ async def test_a_new_thread_already_says_which_repository_it_was_opened_for() ->
     robin = _Robin()
     async with _agent(robin, thread=None, repo="org/repo") as agent:
         assert await agent.describe("dcode-thread") == HostedThread(
-            repository="org/repo"
+            repository="org/repo", started=False
         )
 
 
@@ -748,3 +756,31 @@ async def test_a_stream_that_keeps_closing_is_opened_again_more_and_more_slowly(
         await asyncio.wait_for(enough.wait(), timeout=5)
 
     assert waits[:7] == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
+
+
+async def test_a_thread_is_given_another_title_in_robin() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        assert agent.renames_threads
+        await agent.rename(_THREAD, "Flaky test, fixed")
+
+    assert robin.renamed == ["Flaky test, fixed"]
+
+
+async def test_a_title_robin_does_not_take_says_why() -> None:
+    robin = _Robin()
+    robin.takes_titles = False
+    async with _agent(robin) as agent:
+        with pytest.raises(
+            RobinError, match=r"could not rename the thread \(HTTP 422\)"
+        ):
+            await agent.rename(_THREAD, "Flaky test, fixed")
+
+
+async def test_a_thread_robin_does_not_have_yet_cannot_be_renamed() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None) as agent:
+        with pytest.raises(RobinError, match="Send a message first"):
+            await agent.rename("local-thread", "A name")
+
+    assert robin.renamed == []

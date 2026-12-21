@@ -422,6 +422,30 @@ class RobinClient:
             raise RobinError(msg)
         return [summary for summary in listed if isinstance(summary, dict)]
 
+    async def rename_thread(self, thread: str, title: str) -> None:
+        """Give a thread another title, as Robin's own app does.
+
+        Args:
+            thread: A Robin thread ID.
+            title: The thread's new title.
+
+        Raises:
+            RobinError: Robin could not be reached, or did not take the title.
+        """
+        try:
+            response = await self._http.patch(
+                f"threads/{thread}", json={"title": title}
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            msg = f"could not rename the thread (HTTP {exc.response.status_code})."
+            raise RobinError(msg) from exc
+        except SignInLostError as exc:
+            raise RobinError(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            msg = "could not be reached to rename the thread."
+            raise RobinError(msg) from exc
+
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.
 

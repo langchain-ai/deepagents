@@ -21253,6 +21253,10 @@ class DeepAgentsApp(App):
 
         if thread_id != self._lc_thread_id or self._exiting:
             return
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            await self._save_hosted_thread_name(hosted, thread_id, name)
+            return
         self._thread_name_revision += 1
         pending = self._thread_name_tasks.get(thread_id)
         if pending is not None and pending is not asyncio.current_task():
@@ -21280,6 +21284,45 @@ class DeepAgentsApp(App):
                 f"Could not rename thread: {exc}", severity="error", markup=False
             )
 
+    async def _save_hosted_thread_name(
+        self, hosted: HostedAgent, thread_id: str, name: str
+    ) -> None:
+        """Rename a thread in the service that hosts it, and show the new name.
+
+        Args:
+            hosted: The agent whose service has the thread.
+            thread_id: The thread's ID as the app knows it.
+            name: The thread's new name.
+        """
+        from deepagents_code.client.hosted_agent import HostedError
+
+        if not hosted.renames_threads:
+            self.notify(f"{hosted.label} names its own threads.", markup=False)
+            return
+        try:
+            await hosted.rename(thread_id, name)
+        except HostedError as exc:
+            self.notify(f"{hosted.label}: {exc}", severity="error", markup=False)
+            return
+        except Exception:
+            logger.warning("Could not rename a hosted thread", exc_info=True)
+            self.notify(
+                "Could not rename thread. See the debug console (ctrl+\\).",
+                severity="error",
+                markup=False,
+            )
+            return
+        if thread_id != self._lc_thread_id:
+            return
+        self._thread_name = name
+        self._thread_name_owner = thread_id
+        self._update_terminal_title()
+        async with self._transcript_mutation_lock:
+            if self._tui_started and thread_id == self._lc_thread_id:
+                await self._mount_message_unlocked(
+                    AppMessage(f"Thread renamed: {name} (F2 to edit)")
+                )
+
     async def _rename_current_thread(self, name: str) -> None:
         """Apply a supplied or generated name to the current thread."""
         from deepagents_code.model_config import load_thread_config
@@ -21296,6 +21339,11 @@ class DeepAgentsApp(App):
                 self.notify(str(exc), severity="error", markup=False)
                 return
             await self._save_thread_name(thread_id, name)
+            return
+        if self._hosted_agent() is not None:
+            # Making up a name would hand the thread's messages to a model on
+            # this machine, which a hosted thread never does.
+            self.notify("Give the thread a name: /rename <name>", markup=False)
             return
         rename_model = load_thread_config().rename_model
         spec = rename_model or self._effective_model_spec()
@@ -21498,14 +21546,16 @@ class DeepAgentsApp(App):
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
         hosted = self._hosted_agent()
-        if hosted is not None:
+        if hosted is not None and not hosted.renames_threads:
             self.notify(f"{hosted.label} names its own threads.", markup=False)
             return
         thread_id = self._lc_thread_id
-        if not thread_id:
+        named = self._thread_name_owner == thread_id
+        # A hosted thread has a name from the moment its service has the thread.
+        if not thread_id or (hosted is not None and not named):
             self.notify("Send a message before naming this thread.")
             return
-        name = self._thread_name if self._thread_name_owner == thread_id else ""
+        name = self._thread_name if named else ""
 
         def apply_name(result: str | None) -> None:
             if result is not None:
@@ -21635,13 +21685,18 @@ class DeepAgentsApp(App):
         asked = self._lc_thread_id
         if hosted is None or not asked:
             return
+        name_asked_with = (self._thread_name, self._thread_name_owner)
         thread = await hosted.describe(asked)
         if thread is None or self._status_bar is None or asked != self._lc_thread_id:
             return
         self._hosted_thread = thread
-        # The service names its threads, so its title is the thread's name.
-        self._thread_name = thread.title
-        self._thread_name_owner = asked
+        # The service names its threads, so its title is the thread's name: once
+        # it has the thread, and unless the thread was renamed here while the
+        # service was answering, which is newer than what it said.
+        name_now = (self._thread_name, self._thread_name_owner)
+        if thread.started and name_now == name_asked_with:
+            self._thread_name = thread.title
+            self._thread_name_owner = asked
         self._update_terminal_title()
         self._refresh_session_cost_display()
         provider, named, model = thread.model.partition(":")

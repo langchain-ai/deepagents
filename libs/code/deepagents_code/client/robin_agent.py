@@ -1142,7 +1142,10 @@ def _link(summary: dict[str, object], field: str) -> str:
         The link, or the empty string unless it is an HTTPS address that is safe
             to hand to a browser.
     """
-    link = _named(summary, field)
+    # Read as sent, not as a name: a name has its control characters made
+    # plain, and a link carrying any is one to drop, not one to repair.
+    value = summary.get(field)
+    link = value.strip() if isinstance(value, str) else ""
     try:
         parts = urlsplit(link)
         safe = parts.scheme == "https" and parts.hostname and link.isprintable()

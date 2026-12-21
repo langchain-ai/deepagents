@@ -1198,6 +1198,14 @@ async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
         # Only an HTTPS address is handed to a browser.
         ({"number": 7, "url": "file:///etc/passwd"}, "", "#7"),
         ({"number": True, "url": "javascript:alert(1)"}, "", ""),
+        # A link with a control character in it is dropped, not tidied into
+        # one that looks safe.
+        (
+            {"number": 7, "url": "https://github.com/org/repo/pull/7\nhttps://x.test/"},
+            "",
+            "#7",
+        ),
+        ({"number": 7, "url": "https://github.com/org/repo/pull/7\x1b[2J"}, "", "#7"),
         # Nor is something that cannot be read as an address at all.
         ({"number": 7, "url": "https://[half/pull/7"}, "", "#7"),
         ("https://github.com/org/repo/pull/7", "", ""),

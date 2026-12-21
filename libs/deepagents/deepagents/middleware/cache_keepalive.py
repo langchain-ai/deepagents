@@ -64,11 +64,6 @@ class _PendingCall:
     task: asyncio.Task[None] | None = None
 
 
-def _messages(response: ModelCallResult) -> list[Any]:
-    """Return the messages of a model call result."""
-    return response.result if isinstance(response, ModelResponse) else [response]
-
-
 def _thread_key() -> str:
     """Return the current thread's id, or `""` when the run has none."""
     config = var_child_runnable_config.get() or {}
@@ -77,7 +72,8 @@ def _thread_key() -> str:
 
 def _tool_call_ids(response: ModelCallResult) -> list[str]:
     """Return the ids of the tool calls in a model response."""
-    ids = (call.get("id") for message in _messages(response) if isinstance(message, AIMessage) for call in message.tool_calls)
+    messages = response.result if isinstance(response, ModelResponse) else [response]
+    ids = (call.get("id") for message in messages if isinstance(message, AIMessage) for call in message.tool_calls)
     return [i for i in ids if i]
 
 
@@ -236,18 +232,6 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         """Seconds until the cache entry is due for a refresh."""
         return max(call.started_at + self.interval - time.monotonic(), 0.0)
 
-    def _log_ping(self, call: _PendingCall, response: ModelResponse) -> None:
-        """Log one ping and its cache usage."""
-        usage = next((m.usage_metadata for m in response.result if isinstance(m, AIMessage)), None) or {}
-        details = usage.get("input_token_details") or {}
-        logger.info(
-            "Prompt-cache keep-alive ping %d/%d: cache_read=%s cache_creation=%s",
-            call.pings,
-            self.max_pings,
-            details.get("cache_read"),
-            details.get("cache_creation"),
-        )
-
     def _warn_sync(self) -> None:
         """Warn once that a sync run gets no pings."""
         if not self._warned_sync:
@@ -289,11 +273,10 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
             call.pings += 1
             try:
                 with _ping_config():
-                    response = await call.handler(_ping_request(call.request))
+                    await call.handler(_ping_request(call.request))
             except Exception:  # noqa: BLE001  # A best-effort ping must never fail the running tool call.
                 logger.warning("Prompt-cache keep-alive ping failed; stopping pings.", exc_info=True)
                 return
-            self._log_ping(call, response)
 
     def wrap_tool_call(
         self,

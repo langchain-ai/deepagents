@@ -130,9 +130,8 @@ async def _chat(
             raise RobinError(str(exc)) from exc
         started = agent.robin_thread(result.thread_id)
         if started is not None:
-            pages = await client.pages_url() or backend.rstrip("/")
             sys.stdout.write(
-                f"Robin thread: {pages}/agents/{started}\n"
+                f"Robin thread: {await client.thread_url(started)}\n"
                 f"Resume with: {invoked_name()} robin {backend} --thread {started}\n"
             )
 

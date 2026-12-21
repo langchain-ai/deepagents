@@ -22885,12 +22885,19 @@ class _TurnStartedElsewhere:
 class _Hosted(HostedAgent):
     """A hosted agent that cannot switch models."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, sent: bool = True) -> None:
         self.elsewhere = _TurnStartedElsewhere()
+        self.sent = sent
+        """Whether the thread's first message has reached the service."""
 
     @property
     def label(self) -> str:
         return "Elsewhere"
+
+    desktop_app = "dev.elsewhere.app"
+
+    async def thread_url(self, thread_id: str) -> str | None:
+        return f"https://elsewhere.test/{thread_id}" if self.sent else None
 
     def unavailable_reason(self, value: str, mode: str) -> str | None:
         return "Not in this thread." if (value, mode) == ("/model", "command") else None
@@ -22941,6 +22948,104 @@ class TestHostedAgent:
             assert [message.text for message in app._pending_messages] == [
                 "asked elsewhere"
             ]
+
+
+async def _open(
+    app: DeepAgentsApp, command: str, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Run an `/open` command on thread `t1` and return what the app said."""
+    mount_message = AsyncMock()
+    monkeypatch.setattr(app, "_mount_message", mount_message)
+    app._session_state = TextualSessionState(thread_id="t1")
+    await app._handle_command(command)
+    said = mount_message.await_args_list[-1].args[0]
+    assert isinstance(said, AppMessage)
+    return str(said._content)
+
+
+class TestOpenHostedThread:
+    """`/open` shows a hosted thread in the service's own web or desktop app."""
+
+    async def test_the_browser_opens_the_threads_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        said = await _open(_hosted_app(_Hosted()), "/open", monkeypatch)
+
+        browser.assert_called_once_with("https://elsewhere.test/t1")
+        assert said == "Opened in the browser: https://elsewhere.test/t1"
+
+    @pytest.mark.parametrize(
+        ("on_a_mac", "installed", "said"),
+        [
+            (True, True, "Opened in the Elsewhere desktop app:"),
+            (True, False, "Could not find the Elsewhere desktop app on this machine."),
+            (False, True, "Opening the Elsewhere desktop app from here needs macOS."),
+        ],
+    )
+    async def test_the_desktop_app_is_handed_the_threads_page(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        on_a_mac: bool,
+        installed: bool,
+        said: str,
+    ) -> None:
+        open_link = AsyncMock(return_value=installed)
+        monkeypatch.setattr("deepagents_code._desktop_app.supported", lambda: on_a_mac)
+        monkeypatch.setattr("deepagents_code._desktop_app.open_link", open_link)
+        browser = MagicMock()
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        shown = await _open(_hosted_app(_Hosted()), "/open desktop", monkeypatch)
+
+        page = "https://elsewhere.test/t1"
+        if on_a_mac:
+            open_link.assert_awaited_once_with("dev.elsewhere.app", page)
+        else:
+            open_link.assert_not_awaited()
+        # Whatever happened, the link is there to open by hand.
+        assert shown.startswith(said)
+        assert shown.endswith(page)
+        browser.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("app", "command", "said"),
+        [
+            (
+                lambda: _hosted_app(_Hosted(sent=False)),
+                "/open",
+                "This thread is not in Elsewhere yet. Send a message first.",
+            ),
+            (
+                lambda: _hosted_app(_Hosted()),
+                "/open slack",
+                "Usage: /open [web|desktop]",
+            ),
+            (
+                DeepAgentsApp,
+                "/open",
+                (
+                    "This thread lives on this machine, so there is nowhere else "
+                    "to open it."
+                ),
+            ),
+        ],
+    )
+    async def test_nothing_opens_when_there_is_nowhere_to_open(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        command: str,
+        said: str,
+    ) -> None:
+        browser = MagicMock()
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        assert await _open(app(), command, monkeypatch) == said
+        browser.assert_not_called()
 
 
 class TestForceInterruptActiveWork:

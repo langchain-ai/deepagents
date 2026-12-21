@@ -40,6 +40,7 @@ _LOCAL_COMMANDS = frozenset(
         "/help",
         "/line-numbers",
         "/notifications",
+        "/open",
         "/prompts",
         "/q",
         "/quit",
@@ -75,6 +76,9 @@ _RETRY_LONGEST = 30.0
 
 _ASKED_ELSEWHERE = "(Robin was started from outside this terminal)"
 """Shown as the request of a run that carries no message from a person."""
+
+_DESKTOP_APP = "com.langchain.openswe"
+"""Bundle identifier the Robin desktop app is installed under on macOS."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,26 @@ class RobinAgent(HostedAgent):
     def label(self) -> str:
         """Name shown in the status bar in place of this machine's details."""
         return "Robin"
+
+    @property
+    @override
+    def desktop_app(self) -> str:
+        """Bundle identifier of the Robin desktop app for macOS."""
+        return _DESKTOP_APP
+
+    @override
+    async def thread_url(self, thread_id: str) -> str | None:
+        """Find the page that shows a thread in Robin's web app.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The page's URL, or `None` before the first message creates the
+                thread in Robin.
+        """
+        thread = self.robin_thread(thread_id)
+        return await self._client.thread_url(thread) if thread else None
 
     @override
     def unavailable_reason(self, value: str, mode: str) -> str | None:

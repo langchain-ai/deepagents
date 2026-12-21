@@ -220,6 +220,20 @@ class RobinClient:
             return None
         return base.rstrip("/")
 
+    async def thread_url(self, thread: str) -> str:
+        """Build the link that opens a thread in the deployment's web app.
+
+        Args:
+            thread: A Robin thread ID.
+
+        Returns:
+            The thread's page, under the pages the deployment names or, when it
+                names none, under the deployment's own origin.
+        """
+        api = str(self._http.base_url).rstrip("/")
+        pages = await self.pages_url() or api.removesuffix("/dashboard/api")
+        return f"{pages}/agents/{thread}"
+
     async def create_thread(self, prompt: str, repo: str | None) -> str:
         """Create a private thread without running the first prompt.
 

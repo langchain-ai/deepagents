@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 _API = "https://robin.example.com/dashboard/api"
 _THREAD = str(UUID(int=1))
 _RUNS = f"threads/{_THREAD}/runs"
+_PAGES = "https://smith.example.com/o/workspace/robin"
 
 _REPLY: tuple[tuple[str, object], ...] = (
     ("updates", {"before_model": {"messages": [{"type": "human", "content": "x"}]}}),
@@ -81,6 +82,7 @@ class _Robin:
         self.started: list[dict[str, Any]] = []
         self.joined: list[tuple[str, str | None]] = []
         self.cancelled: list[str] = []
+        self.pages: str | None = _PAGES
 
     def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
         """Describe a run another client started with `asked`."""
@@ -124,6 +126,9 @@ class _Robin:
         path = request.url.path.removeprefix("/dashboard/api/")
         run_id = path.removeprefix(f"{_RUNS}/").split("/")[0]
         match request.method, path:
+            case "GET", "desktop/environments":
+                named = {"dashboard_link_base_url": self.pages}
+                return httpx.Response(200, json=named)
             case "POST", "threads":
                 self.created.append(json.loads(request.content))
                 return httpx.Response(201, json={"thread_id": _THREAD})
@@ -293,6 +298,7 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
         ("/threads", "command", True),
         ("ls", "shell", True),
         ("ls", "shell_incognito", True),
+        ("/open desktop", "command", False),
         # Text that only looks like a command is a message for Robin.
         ("/model", "normal", False),
     ],
@@ -302,6 +308,27 @@ async def test_only_inputs_a_robin_thread_can_honor_are_let_through(
 ) -> None:
     async with _agent(_Robin()) as agent:
         assert (agent.unavailable_reason(value, mode) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    ("pages", "page"),
+    [
+        (_PAGES, f"{_PAGES}/agents/{_THREAD}"),
+        # A deployment that names no pages serves them at its own origin.
+        (None, f"https://robin.example.com/agents/{_THREAD}"),
+    ],
+)
+async def test_a_thread_has_a_page_once_robin_has_the_thread(
+    pages: str | None, page: str
+) -> None:
+    robin = _Robin()
+    robin.pages = pages
+    async with _agent(robin, thread=None) as agent:
+        assert await agent.thread_url("dcode-thread") is None
+
+        await _turn(agent, "Fix the flaky test", thread="dcode-thread")
+
+        assert await agent.thread_url("dcode-thread") == page
 
 
 async def test_a_run_started_elsewhere_arrives_as_a_prompt_and_is_replayed() -> None:

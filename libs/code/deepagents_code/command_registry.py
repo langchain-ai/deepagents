@@ -258,6 +258,13 @@ COMMANDS: tuple[SlashCommand, ...] = (
         aliases=("/resume",),
     ),
     SlashCommand(
+        name="/open",
+        description="Open this Robin thread in the web or desktop app",
+        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+        hidden_keywords="browser link url share view robin",
+        argument_hint="[web|desktop]",
+    ),
+    SlashCommand(
         name="/trace",
         description="Open this thread in LangSmith",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,

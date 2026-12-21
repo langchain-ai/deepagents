@@ -23,6 +23,23 @@ class HostedAgent(ABC):
     def label(self) -> str:
         """Name of the service hosting the agent, shown in the status bar."""
 
+    @property
+    def desktop_app(self) -> str | None:
+        """Bundle identifier of the service's macOS desktop app, if it has one."""
+        return None
+
+    @abstractmethod
+    async def thread_url(self, thread_id: str) -> str | None:
+        """Find the page that shows a thread in the service's own app.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The page's URL, or `None` while the thread exists only in the app,
+                before its first message reaches the service.
+        """
+
     @abstractmethod
     def unavailable_reason(self, value: str, mode: str) -> str | None:
         """Explain why an input cannot be honored.

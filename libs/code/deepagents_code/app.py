@@ -15443,31 +15443,109 @@ class DeepAgentsApp(App):
         """
         url = _COMMAND_URLS[cmd]
         webbrowser.open(url)
-
-        if self._agent_running or self._shell_running:
-            queued_widget = QueuedUserMessage(command)
-            self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
-
-            async def _mount_output() -> None:
-                # Remove the ephemeral queued widget, then mount real output.
-                if queued_widget in self._queued_widgets:
-                    self._queued_widgets.remove(queued_widget)
-                with suppress(Exception):
-                    await queued_widget.remove()
-                await self._mount_message(UserMessage(command))
-                link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-                await self._mount_message(AppMessage(link))
-
-            # Append directly — no dedup; each URL command gets its own output.
-            self._deferred_actions.append(
-                DeferredAction(kind="chat_output", execute=_mount_output),
-            )
-            return
-
-        await self._mount_message(UserMessage(command))
         link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-        await self._mount_message(AppMessage(link))
+        await self._show_command_output(command, link)
+
+    async def _show_command_output(self, command: str, output: str | Content) -> None:
+        """Show what a command did, once the chat is free to take it.
+
+        While the agent or a shell command is running, a queued indicator
+        stands in, and the command with its output replaces it when that work
+        finishes.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            output: What to show under it.
+        """
+        if not (self._agent_running or self._shell_running):
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+            return
+        queued_widget = QueuedUserMessage(command)
+        self._queued_widgets.append(queued_widget)
+        await self._mount_message(queued_widget)
+
+        async def _mount_output() -> None:
+            # Remove the ephemeral queued widget, then mount real output.
+            if queued_widget in self._queued_widgets:
+                self._queued_widgets.remove(queued_widget)
+            with suppress(Exception):
+                await queued_widget.remove()
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+
+        # Append directly — no dedup; each command gets its own output.
+        self._deferred_actions.append(
+            DeferredAction(kind="chat_output", execute=_mount_output),
+        )
+
+    async def _handle_open_command(self, command: str) -> None:
+        """Open the current thread in the app of the service hosting it.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        place = command.strip().lower().partition(" ")[2].strip() or "web"
+        hosted = self._hosted_agent()
+        if hosted is None:
+            output: str | Content = (
+                "This thread lives on this machine, so there is nowhere else to "
+                "open it."
+            )
+        elif place not in {"web", "desktop"}:
+            output = "Usage: /open [web|desktop]"
+        else:
+            output = await self._open_hosted_thread(hosted, desktop=place == "desktop")
+        await self._show_command_output(command, output)
+
+    async def _open_hosted_thread(
+        self, hosted: HostedAgent, *, desktop: bool
+    ) -> str | Content:
+        """Open the current thread in a hosting service's web or desktop app.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+            desktop: Whether to open the desktop app instead of the browser.
+
+        Returns:
+            What happened, with the thread's link whenever there is one.
+        """
+        thread_id = self._session_state.thread_id if self._session_state else None
+        url = await hosted.thread_url(thread_id) if thread_id else None
+        if url is None:
+            return f"This thread is not in {hosted.label} yet. Send a message first."
+        if desktop:
+            outcome = await self._open_in_desktop_app(hosted, url)
+        elif await asyncio.to_thread(webbrowser.open, url):
+            outcome = "Opened in the browser:"
+        else:
+            outcome = "Could not start a browser. Open it yourself:"
+        note = TStyle(dim=True, italic=True)
+        return Content.assemble(
+            (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
+        )
+
+    @staticmethod
+    async def _open_in_desktop_app(hosted: HostedAgent, url: str) -> str:
+        """Hand a thread's link to the hosting service's desktop app.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+            url: The thread's link.
+
+        Returns:
+            What happened, phrased to sit in front of the link.
+        """
+        from deepagents_code import _desktop_app
+
+        app = f"the {hosted.label} desktop app"
+        if hosted.desktop_app is None:
+            return f"{hosted.label} has no desktop app. Open it in the browser:"
+        if not _desktop_app.supported():
+            return f"Opening {app} from here needs macOS. Open it in the browser:"
+        if await _desktop_app.open_link(hosted.desktop_app, url):
+            return f"Opened in {app}:"
+        return f"Could not find {app} on this machine. Open it in the browser:"
 
     @staticmethod
     def _thread_links_configured() -> bool:
@@ -19307,6 +19385,8 @@ class DeepAgentsApp(App):
             await self._handle_threads_command(command)
         elif cmd == "/trace":
             await self._handle_trace_command(command)
+        elif cmd == "/open" or cmd.startswith("/open "):
+            await self._handle_open_command(command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":

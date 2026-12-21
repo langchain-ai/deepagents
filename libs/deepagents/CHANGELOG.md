@@ -25,6 +25,16 @@
 * **sdk:** skip hidden directories that can't match in `glob` ([#8635](https://github.com/langchain-ai/deepagents/issues/8635)) ([27fe1f7](https://github.com/langchain-ai/deepagents/commit/27fe1f7c50194305043082c5403319bb39a45f74))
 * **sdk:** walk the tree in the `grep` fallback the way `glob` does ([#8663](https://github.com/langchain-ai/deepagents/issues/8663)) ([71a1aaf](https://github.com/langchain-ai/deepagents/commit/71a1aafaf8dc4f42925674208da2ba7446612ebc))
 
+### Dependencies
+
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.1,<2.0.0`
+- `langchain-anthropic`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.6,<2.0.0`
+- `langchain-quickjs`: `>=0.4.2` → `>=0.4.3` (`quickjs` extra)
+- `langgraph`: `>=1.3.3,<2.0.0` → `>=1.3.5,<2.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.18.0`
+
 ## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
 
 ### Bug Fixes

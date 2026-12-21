@@ -1899,12 +1899,7 @@ def _warning_thresholds_toml(
 
 
 class TestReloadWarningThresholds:
-    """Edited `[warnings]` thresholds apply to the running app on reload.
-
-    The app holds its own copy of each threshold. Advancing the shared config
-    generation does not touch those copies, so without a re-read a new limit
-    stays unused until the process exits.
-    """
+    """Edited `[warnings]` thresholds apply to the running app on reload."""
 
     _STARTUP = _warning_thresholds_toml(
         cold_cache_usd=0.25, session_cost_usd=50.0, model_switch_tokens=100_000
@@ -2022,6 +2017,138 @@ class TestReloadWarningThresholds:
                 app._cold_cache_warning_threshold_usd
                 == COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT
             )
+
+
+async def _save_unrelated_setting(_app: DeepAgentsApp, _cwd: Path) -> None:
+    """Save a setting the way the app does, which refreshes the config."""
+    from deepagents_code.configuration.writer import update_user_config
+
+    def _set(data: dict[str, object]) -> bool:
+        data["unrelated"] = {"saved": True}
+        return True
+
+    result = await asyncio.to_thread(update_user_config, _set)
+    assert result.ok
+
+
+async def _switch_workspace(app: DeepAgentsApp, cwd: Path) -> None:
+    await app._refresh_project_context_for_cwd_switch(cwd)
+
+
+async def _save_api_key(app: DeepAgentsApp, _cwd: Path) -> None:
+    await app._reload_settings_from_environment_serialized()
+
+
+async def _restart(app: DeepAgentsApp, _cwd: Path) -> None:
+    assert await app._reload_configuration_for_restart() is True
+
+
+class TestWarningSettingsFollowEveryConfigRefresh:
+    """Settings the app reads at use cannot lag behind the config it holds.
+
+    `/reload` is not the only thing that refreshes the config: saving a setting
+    in the app, switching workspace, saving an API key, and `/restart` do too.
+    A hand edit picked up by any of them applies, with no step left to forget.
+    """
+
+    _STARTUP = (
+        _warning_thresholds_toml(
+            cold_cache_usd=0.25, session_cost_usd=50.0, model_switch_tokens=100_000
+        )
+        + "[ui]\nask_about_selection = true\n"
+    )
+    _EDITED = (
+        _warning_thresholds_toml(
+            cold_cache_usd=2.0, session_cost_usd=1.0, model_switch_tokens=5_000
+        )
+        + "[ui]\nask_about_selection = false\n"
+    )
+
+    @staticmethod
+    def _settings(app: DeepAgentsApp) -> tuple[float, float, int, bool]:
+        return (
+            app._cold_cache_warning_threshold_usd,
+            app._session_cost_warning_threshold_usd,
+            app._model_switch_warning_threshold,
+            app._ask_about_selection,
+        )
+
+    @pytest.mark.parametrize(
+        "refresh",
+        [_save_unrelated_setting, _switch_workspace, _save_api_key, _restart],
+        ids=["in-app-save", "workspace-switch", "api-key-save", "restart"],
+    )
+    async def test_hand_edit_applies_after_any_refresh(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        refresh: Callable[[DeepAgentsApp, Path], Coroutine[object, object, None]],
+    ) -> None:
+        from deepagents_code.app import DeepAgentsApp
+
+        monkeypatch.delenv(_env_vars.ASK_ABOUT_SELECTION, raising=False)
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(self._STARTUP, encoding="utf-8")
+        Credentials.from_environment()
+        app = DeepAgentsApp()
+        assert self._settings(app) == (0.25, 50.0, 100_000, True)
+
+        config_path.write_text(self._EDITED, encoding="utf-8")
+        assert self._settings(app) == (0.25, 50.0, 100_000, True)
+
+        await refresh(app, tmp_path)
+
+        assert self._settings(app) == (2.0, 1.0, 5_000, False)
+
+    @pytest.mark.parametrize(
+        ("config", "setting", "named", "fallback"),
+        [
+            (
+                "[warnings]\ncold_cache_min_delta_usd = -7.25\n",
+                "_cold_cache_warning_threshold_usd",
+                "-7.25",
+                0.5,
+            ),
+            (
+                '[warnings]\ncold_cache_min_delta_usd = "abc"\n',
+                "_cold_cache_warning_threshold_usd",
+                "cold_cache_min_delta_usd",
+                0.5,
+            ),
+            (
+                '[ui]\nask_about_selection = "abc"\n',
+                "_ask_about_selection",
+                "ask_about_selection",
+                True,
+            ),
+        ],
+        ids=["out-of-range", "wrong-type", "wrong-type-bool"],
+    )
+    def test_unusable_value_is_reported_once(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        config: str,
+        setting: str,
+        named: str,
+        fallback: object,
+    ) -> None:
+        """Reading at use must not repeat the warning on every message."""
+        from deepagents_code.app import DeepAgentsApp, _warn_invalid_option
+
+        monkeypatch.delenv(_env_vars.ASK_ABOUT_SELECTION, raising=False)
+        (tmp_path / "config.toml").write_text(config, encoding="utf-8")
+        Credentials.from_environment()
+        _warn_invalid_option.cache_clear()
+        app = DeepAgentsApp()
+
+        with caplog.at_level(logging.WARNING, logger="deepagents_code"):
+            values = [getattr(app, setting) for _ in range(5)]
+
+        assert values == [fallback] * 5
+        reports = [r for r in caplog.records if named in r.getMessage()]
+        assert len(reports) == 1
 
 
 class TestReloadPluginsViaReload:

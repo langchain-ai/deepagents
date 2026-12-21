@@ -1288,14 +1288,42 @@ async def test_a_stream_lost_after_working_a_while_is_opened_again_at_once(
             enough.set()
         await sleep(0)
 
+    class _DropsTheStream(_Robin):
+        def _watch(self) -> httpx.Response:
+            msg = "peer closed connection"
+            raise httpx.RemoteProtocolError(msg)
+
     monkeypatch.setattr(robin_agent.asyncio, "sleep", note)
     monkeypatch.setattr(robin_agent, "monotonic", lambda: float(next(clock)))
-    robin = _Robin()
-    robin.garbled = 4
-    async with _agent(robin) as agent, _prompts(agent):
+    async with _agent(_DropsTheStream()) as agent, _prompts(agent):
         await asyncio.wait_for(enough.wait(), timeout=5)
 
     assert waits[:4] == [1.0, 1.0, 1.0, 1.0]
+
+
+async def test_a_request_that_hangs_before_failing_is_still_retried_slowly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Time spent waiting on a Robin that never answers is not time it worked."""
+    waits: list[float] = []
+    enough = asyncio.Event()
+    sleep = asyncio.sleep
+    clock = itertools.count(step=60)
+
+    async def note(wait: float) -> None:
+        waits.append(wait)
+        if len(waits) == 4:
+            enough.set()
+        await sleep(0)
+
+    monkeypatch.setattr(robin_agent.asyncio, "sleep", note)
+    monkeypatch.setattr(robin_agent, "monotonic", lambda: float(next(clock)))
+    robin = _Robin()
+    robin.unreachable = True
+    async with _agent(robin) as agent, _prompts(agent):
+        await asyncio.wait_for(enough.wait(), timeout=5)
+
+    assert waits[:4] == [2.0, 4.0, 8.0, 16.0]
 
 
 async def test_a_thread_is_given_another_title_in_robin() -> None:

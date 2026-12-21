@@ -216,6 +216,12 @@ class RobinAgent(HostedAgent):
 
     @property
     @override
+    def place(self) -> str:
+        """Host of the Robin deployment, which tells one deployment from another."""
+        return self._client.host
+
+    @property
+    @override
     def leave_arguments(self) -> tuple[str, ...]:
         """Arguments for dcode that reopen the session the person came here from."""
         return self._leave_arguments

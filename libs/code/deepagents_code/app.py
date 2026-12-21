@@ -5526,6 +5526,7 @@ class DeepAgentsApp(App):
         # VerticalScroll tracks user scroll intent for better auto-scroll behavior.
         # `_ChatScroll` keeps clicks on messages from stealing input focus.
         with _ChatScroll(id="chat"):
+            hosted = self._hosted_agent()
             yield WelcomeBanner(
                 model_provider=runtime_state.model_provider or "",
                 model_name=runtime_state.model_name or "",
@@ -5536,6 +5537,7 @@ class DeepAgentsApp(App):
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
                 mcp_loading=self._banner_mcp_loading(),
+                hosted=(hosted.label, hosted.place) if hosted is not None else None,
                 id="welcome-banner",
             )
             yield MessageList(id="messages")

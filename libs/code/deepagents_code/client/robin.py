@@ -355,6 +355,11 @@ class RobinClient:
         self.sdk = LangGraphClient(http)
         """LangGraph SDK client for the run protocol the deployment serves."""
 
+    @property
+    def host(self) -> str:
+        """Host name of the deployment this client talks to."""
+        return self._http.base_url.host
+
     async def pages_url(self) -> str | None:
         """Ask the deployment where its web pages live.
 

@@ -138,6 +138,15 @@ class HostedAgent(ABC):
         """Name of the service hosting the agent, shown in the status bar."""
 
     @property
+    def place(self) -> str:
+        """Which of the service's deployments hosts the agent, such as its host.
+
+        Shown at the top of the session, for a person who uses more than one.
+        Empty when the service has only the one.
+        """
+        return ""
+
+    @property
     def desktop_app(self) -> str | None:
         """Bundle identifier of the service's macOS desktop app, if it has one."""
         return None

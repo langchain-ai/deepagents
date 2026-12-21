@@ -34,6 +34,7 @@ from deepagents_code.offload_middleware import (
     CLICompactionMiddleware,
     _ArchiveReadGuard,
     _install_lazy_summary_model,
+    _LazySummaryModel,
     _require_helper_slot,
     _RetryingModelInvoker,
     _runtime_model_config,
@@ -1366,6 +1367,37 @@ class TestLazySummaryModel:
             )
 
         assert summarization._lc_helper._summary_model._model is summarization.model
+
+    async def test_repeated_cancellation_releases_summary_lock(self) -> None:
+        """A second cancellation cannot strand a lock acquired by the worker."""
+        lazy = _LazySummaryModel(
+            cast("Any", self._dispatching_summarizer()), "p:test", None
+        )
+        lock = Lock()
+        started = asyncio.Event()
+        acquired = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def acquire() -> None:
+            loop.call_soon_threadsafe(started.set)
+            lock.acquire()
+            loop.call_soon_threadsafe(acquired.set)
+
+        lazy._invocation_lock = MagicMock(acquire=acquire, release=lock.release)
+        lock.acquire()
+        task = asyncio.create_task(lazy.acreate_summary([]))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+        finally:
+            lock.release()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(acquired.wait(), timeout=5)
+        assert not lock.locked()
 
     async def test_concurrent_async_invocation_failures_both_fall_back(self) -> None:
         """Async failures serialize the shared configure-and-fallback state."""

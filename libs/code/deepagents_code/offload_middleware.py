@@ -413,8 +413,15 @@ class _LazySummaryModel:
         )
         try:
             await asyncio.shield(acquisition)
-        except BaseException:
-            await acquisition
+        except asyncio.CancelledError:
+            # Cancelling the task cannot stop Lock.acquire in the worker thread.
+            # Keep shielding cleanup even if the caller cancels us again.
+            while not acquisition.done():
+                try:
+                    await asyncio.shield(acquisition)
+                except asyncio.CancelledError:
+                    continue
+            acquisition.result()
             self._invocation_lock.release()
             raise
         try:

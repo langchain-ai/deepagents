@@ -90,6 +90,8 @@ class _Hosted(HostedAgent):
     def label(self) -> str:
         return "Elsewhere"
 
+    desktop_app = "dev.elsewhere.app"
+
     async def describe(self, thread_id: str) -> HostedThread | None:
         del thread_id
         return HostedThread(
@@ -99,6 +101,7 @@ class _Hosted(HostedAgent):
             model="openai:gpt-5",
             effort="medium",
             cost_usd=0.42,
+            trace_url="https://elsewhere.test/trace/t1" if self.sent else "",
         )
 
     async def thread_url(self, thread_id: str) -> str | None:
@@ -224,7 +227,7 @@ class TestHostedAgent:
             # A turn cut short by closing still ends, with nowhere left to
             # show what its thread runs with.
             app._exiting = True
-            _session(app).refresh_thread()
+            _session(app).refresh_thread(turn_ended=True)
             await pilot.pause()
 
             assert not _session(app)._tasks
@@ -591,6 +594,7 @@ class TestHostedAgent:
             assert said["Model"] == "openai:gpt-5 medium"
             assert said["Repository"] == "org/repo"
             assert said["Branch"] == "fix-flaky-test"
+            assert said["Trace"] == "https://elsewhere.test/trace/t1"
             assert said["Cost"] == "$0.42"
             # No link into this machine's LangSmith project, which has no
             # thread by the service's ID.
@@ -625,9 +629,11 @@ class TestHostedAgent:
         # No ID to copy until a first message makes the service start a thread.
         assert (said["Thread"], fields["Thread"].copyable) == ("(not started)", False)
         # The service picks a model when none was chosen, and has said nothing
-        # yet about a repository or a cost.
+        # yet about a repository, a pull request or a cost.
         assert said["Model"] == "(chosen by Elsewhere)"
-        assert not {"Repository", "Branch", "Cost"} & said.keys()
+        assert not {"Repository", "Branch", "Pull request", "Trace", "Cost"} & (
+            said.keys()
+        )
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()
@@ -770,19 +776,266 @@ class TestHostedAgent:
         assert shown == [said]
 
 
+class TestOpenHostedThread:
+    """`/open` shows a hosted thread in the service's own web or desktop app."""
+
+    async def test_the_browser_opens_the_threads_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        said = await _run_command(_hosted_app(_Hosted()), "/open", monkeypatch)
+
+        browser.assert_called_once_with("https://elsewhere.test/t1")
+        assert said == "Opened in the browser: https://elsewhere.test/t1"
+
+    @pytest.mark.parametrize(
+        ("on_a_mac", "installed", "said"),
+        [
+            (True, True, "Opened in the Elsewhere desktop app:"),
+            (True, False, "Could not find the Elsewhere desktop app on this machine."),
+            (False, True, "Opening the Elsewhere desktop app from here needs macOS."),
+        ],
+    )
+    async def test_the_desktop_app_is_handed_the_threads_page(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        on_a_mac: bool,
+        installed: bool,
+        said: str,
+    ) -> None:
+        open_link = AsyncMock(return_value=installed)
+        monkeypatch.setattr("deepagents_code._desktop_app.supported", lambda: on_a_mac)
+        monkeypatch.setattr("deepagents_code._desktop_app.open_link", open_link)
+        browser = MagicMock()
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        shown = await _run_command(_hosted_app(_Hosted()), "/open desktop", monkeypatch)
+
+        page = "https://elsewhere.test/t1"
+        if on_a_mac:
+            open_link.assert_awaited_once_with("dev.elsewhere.app", page)
+        else:
+            open_link.assert_not_awaited()
+        # Whatever happened, the link is there to open by hand.
+        assert shown.startswith(said)
+        assert shown.endswith(page)
+        browser.assert_not_called()
+
+    async def test_the_pull_request_a_hosted_thread_opened_can_be_opened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        agent = _Hosted()
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+
+        said = await _run_command(_hosted_app(agent), "/open pr", monkeypatch)
+
+        browser.assert_called_once_with("https://github.test/org/repo/pull/7")
+        assert said == (
+            "Pull request #7. Opened in the browser: "
+            "https://github.test/org/repo/pull/7"
+        )
+
+    @pytest.mark.parametrize("answer", ["nothing", "never"])
+    async def test_a_pull_request_already_pointed_out_opens_when_the_service_is_away(
+        self, answer: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The service answers nothing when it cannot be reached, or not at all."""
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._THREAD_ASK_WAIT_SECONDS", 0.01
+        )
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        app._lc_thread_id = "t1"
+        _session(app).thread = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        async def away(thread_id: str) -> None:
+            del thread_id
+            if answer == "never":
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(agent, "describe", away)
+
+        said = await _run_command(app, "/open pr", monkeypatch)
+
+        browser.assert_called_once_with("https://github.test/org/repo/pull/7")
+        assert said.startswith("Pull request #7. Opened in the browser")
+
+    async def test_a_pull_request_opened_during_a_turn_is_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(
+            pull_request_url="https://github.test/org/repo/pull/7", pull_request="#7"
+        )
+
+        # Opening the thread, which has no pull request yet.
+        await _session(app).show_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        await _session(app).show_thread(turn_ended=True)
+        # The next turn leaves the same pull request, which is not news.
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        note = mounted.await_args_list[0].args[0]
+        assert isinstance(note, AppMessage)
+        assert str(note._content) == (
+            "This thread has pull request #7. /open pr opens it: "
+            "https://github.test/org/repo/pull/7"
+        )
+
+    async def test_a_pull_request_seen_between_turns_is_still_pointed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+
+        await _session(app).show_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+        # Something other than the end of a turn asks about the thread while
+        # the turn that opens the pull request is still going.
+        await _session(app).show_thread()
+        mounted.assert_not_awaited()
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+
+    async def test_a_pull_request_a_thread_already_had_is_not_news(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        opened = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=opened))
+
+        # Coming back to a thread that opened its pull request earlier.
+        await _session(app).show_thread()
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_not_awaited()
+
+    async def test_a_pull_request_is_not_news_when_the_threads_past_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        first = HostedThread(pull_request_url="https://github.test/org/repo/pull/7")
+        second = HostedThread(pull_request_url="https://github.test/org/repo/pull/8")
+
+        # The service could not be asked when the thread was opened, so the
+        # first answer comes at the end of a turn that may have opened nothing.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=None))
+        await _session(app).show_thread()
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=first))
+        await _session(app).show_thread(turn_ended=True)
+        mounted.assert_not_awaited()
+
+        # From then on the thread's past is known, and a turn can bring news.
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=second))
+        await _session(app).show_thread(turn_ended=True)
+        mounted.assert_awaited_once()
+
+    async def test_trace_opens_the_services_own_trace(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        said = await _run_command(_hosted_app(_Hosted()), "/trace", monkeypatch)
+
+        browser.assert_called_once_with("https://elsewhere.test/trace/t1")
+        assert said == "Opened in the browser: https://elsewhere.test/trace/t1"
+
+    @pytest.mark.parametrize(
+        ("app", "command", "said"),
+        [
+            (
+                lambda: _hosted_app(_Hosted(sent=False)),
+                "/open",
+                "This thread is not in Elsewhere yet. Send a message first.",
+            ),
+            (
+                lambda: _hosted_app(_Hosted(sent=False)),
+                "/trace",
+                "Elsewhere has no trace of this thread yet.",
+            ),
+            (
+                lambda: _hosted_app(_Hosted()),
+                "/open slack",
+                "Usage: /open [web|desktop|pr]",
+            ),
+            (
+                lambda: _hosted_app(_Hosted()),
+                "/open pr",
+                "Elsewhere has not opened a pull request in this thread.",
+            ),
+            (
+                DeepAgentsApp,
+                "/open",
+                (
+                    "This thread lives on this machine, so there is nowhere else "
+                    "to open it."
+                ),
+            ),
+        ],
+    )
+    async def test_nothing_opens_when_there_is_nowhere_to_open(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        command: str,
+        said: str,
+    ) -> None:
+        browser = MagicMock()
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        assert await _run_command(app(), command, monkeypatch) == said
+        browser.assert_not_called()
+
+
 class TestCommandsOfferedInAHostedThread:
     """The command menu and `/help` only list what the session can do."""
 
     def test_a_hosted_thread_leaves_out_what_its_service_cannot_do(self) -> None:
         names = {entry.name for entry in _hosted_app(_Hosted())._command_menu()}
 
-        assert "/help" in names
+        assert {"/open", "/help"} <= names
         assert "/model" not in names
 
     def test_a_session_on_this_machine_keeps_its_commands(self) -> None:
         names = {entry.name for entry in DeepAgentsApp()._command_menu()}
 
         assert {"/model", "/help"} <= names
+        assert "/open" not in names
 
     async def test_the_menu_is_narrowed_as_soon_as_a_hosted_thread_opens(
         self,
@@ -795,7 +1048,7 @@ class TestCommandsOfferedInAHostedThread:
             assert controller is not None
             names = {entry.name for entry in controller._commands}
 
-        assert "/help" in names
+        assert "/open" in names
         assert "/model" not in names
 
     async def test_the_startup_tip_is_one_for_a_hosted_thread(
@@ -815,8 +1068,8 @@ class TestCommandsOfferedInAHostedThread:
     @pytest.mark.parametrize(
         ("app", "listed", "left_out"),
         [
-            (lambda: _hosted_app(_Hosted()), ("/help",), ("/model", "/skill:<name>")),
-            (DeepAgentsApp, ("/model", "/skill:<name>"), ()),
+            (lambda: _hosted_app(_Hosted()), ("/open",), ("/model", "/skill:<name>")),
+            (DeepAgentsApp, ("/model", "/skill:<name>"), ("/open",)),
         ],
     )
     async def test_help_lists_the_same_commands_as_the_menu(

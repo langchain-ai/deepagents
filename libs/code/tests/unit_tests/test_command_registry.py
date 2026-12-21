@@ -43,6 +43,18 @@ class TestBypassTiers:
 class TestSlashCommands:
     """Validate the get_slash_commands() autocomplete list."""
 
+    def test_a_session_on_this_machine_is_not_offered_hosted_only_commands(
+        self,
+    ) -> None:
+        names = {entry.name for entry in get_slash_commands()}
+
+        assert "/open" not in names
+
+    def test_a_hosted_thread_is_offered_its_own_commands(self) -> None:
+        names = {entry.name for entry in get_slash_commands(hosted="Elsewhere")}
+
+        assert {"/open", "/help"} <= names
+
     def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
         """Commands that do the hosting service's version of the job say so."""
         local = {entry.name: entry for entry in get_slash_commands()}

@@ -8,7 +8,7 @@ Regenerate this file with `make commands-catalog` after changing command names,
 aliases, descriptions, visibility, or hidden-command metadata.
 
 
-## Public (46)
+## Public (47)
 
 | Command | Aliases | Description |
 | --- | --- | --- |
@@ -38,6 +38,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/model` |  | Switch models or edit model settings |
 | `/notifications` |  | Review notifications and configure warning settings |
 | `/offload` | `/compact` | Offload older messages or choose the summarization model |
+| `/open` |  | Open this Robin thread, or its pull request, outside the terminal |
 | `/plugins` |  | Manage plugins |
 | `/prompts` |  | Search and reuse a previous prompt |
 | `/quit` | `/q` | Exit app |

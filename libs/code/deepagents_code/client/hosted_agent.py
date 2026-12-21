@@ -77,6 +77,46 @@ class HostedThreadEntry:
     """Whether this is the thread the app has open."""
 
 
+@dataclass(frozen=True)
+class HostedModel:
+    """A model a hosting service offers to run a thread with."""
+
+    model: str
+    """The model as the service names it, such as `provider:model`."""
+
+    label: str
+    """What the service calls the model."""
+
+    efforts: tuple[str, ...] = ()
+    """Reasoning efforts the model can run with, lowest first."""
+
+    default_effort: str = ""
+    """The effort the service suggests for the model."""
+
+
+@dataclass(frozen=True)
+class HostedModelChoice:
+    """The models a hosting service offers, and what the next message runs with."""
+
+    models: tuple[HostedModel, ...]
+    """The models a person can choose from."""
+
+    model: str = ""
+    """The model the next message runs with, as the service names it."""
+
+    effort: str = ""
+    """The reasoning effort the next message runs with."""
+
+    def running(self) -> HostedModel | None:
+        """Find the offered model the next message runs with.
+
+        Returns:
+            The model, or `None` when the thread runs with one the service no
+                longer offers.
+        """
+        return next((model for model in self.models if model.model == self.model), None)
+
+
 class HostedAgent(ABC):
     """An agent hosted by a service other than dcode's own server, such as Robin.
 
@@ -119,6 +159,31 @@ class HostedAgent(ABC):
         Args:
             thread_id: A thread ID as the app knows it.
             title: The thread's new name.
+        """
+
+    async def model_choice(self, thread_id: str) -> HostedModelChoice | None:  # noqa: PLR6301 - subclasses ask their service
+        """Ask the service which models a person can run a thread with.
+
+        A `HostedError` says why the service could not say.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The models on offer and the one in effect, or `None` when the
+                service picks the model itself.
+        """
+        del thread_id
+        return None
+
+    def choose_model(self, model: str, effort: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Run the thread's next message with another model or effort.
+
+        Only called with a model and an effort `model_choice` offered.
+
+        Args:
+            model: The model, as the service names it.
+            effort: The reasoning effort.
         """
 
     def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing

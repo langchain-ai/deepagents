@@ -1,0 +1,41 @@
+HostedModelsScreen {
+    align: center middle;
+}
+
+HostedModelsScreen > Vertical {
+    width: 84;
+    max-width: 90%;
+    height: auto;
+    max-height: 80%;
+    background: $surface;
+    border: solid $primary;
+    padding: 1 2;
+}
+
+HostedModelsScreen .hosted-models-title {
+    text-style: bold;
+    color: $primary;
+    text-align: center;
+    margin-bottom: 1;
+}
+
+HostedModelsScreen .hosted-models-note {
+    height: auto;
+    color: $text-muted;
+    text-align: center;
+    margin-bottom: 1;
+}
+
+HostedModelsScreen OptionList {
+    height: auto;
+    background: $background;
+}
+
+HostedModelsScreen .hosted-models-help {
+    dock: bottom;
+    height: auto;
+    color: $text-muted;
+    text-style: italic;
+    margin-top: 1;
+    text-align: center;
+}

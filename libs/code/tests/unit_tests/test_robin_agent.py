@@ -97,6 +97,34 @@ class _Robin:
         }
         self.listed: tuple[int, object] = (200, [])
         """The status and body Robin answers a request for the person's threads."""
+        self.options: dict[str, Any] = {
+            "model_selection_enabled": True,
+            "default_agent_model": "a:careful",
+            "default_agent_reasoning_effort": "high",
+            "models": [
+                {
+                    "id": "a:careful",
+                    "label": "Careful",
+                    "efforts": ["low", "high"],
+                    "default_effort": "high",
+                },
+                {
+                    "id": "b:fast",
+                    "label": "Fast",
+                    "efforts": ["low", "medium"],
+                    "default_effort": "low",
+                },
+                {
+                    "id": "c:unlisted",
+                    "label": "Unlisted",
+                    "efforts": ["low"],
+                    "default_effort": "low",
+                    "hidden": True,
+                },
+                {"id": "d:garbled", "label": "No efforts"},
+            ],
+        }
+        """What Robin lets a person choose for a thread."""
         self.renamed: list[str] = []
         """Titles the thread was given, in order."""
         self.takes_titles = True
@@ -160,6 +188,8 @@ class _Robin:
                     return httpx.Response(422)
                 self.renamed.append(json.loads(request.content)["title"])
                 return httpx.Response(200, json={"ok": True})
+            case "GET", "options":
+                return httpx.Response(200, json=self.options)
             case "GET", "desktop/environments":
                 named = {"dashboard_link_base_url": self.pages}
                 return httpx.Response(200, json=named)
@@ -342,7 +372,10 @@ async def test_closing_the_app_leaves_robin_working() -> None:
         ("Fix the test", "normal", False),
         ("/help", "command", False),
         ("/THEME dark", "command", False),
-        ("/model", "command", True),
+        ("/agents", "command", True),
+        ("/model", "command", False),
+        ("/effort high", "command", False),
+        ("/rename A name", "command", False),
         ("/threads", "command", False),
         ("/clear", "command", False),
         ("/force-clear", "command", True),
@@ -372,8 +405,8 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
         }
 
     assert {"/open", "/local", "/trace", "/help", "/quit", "/theme"} <= offered
-    assert {"/threads", "/clear"} <= offered
-    assert not {"/model", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
+    assert {"/threads", "/clear", "/rename", "/model", "/effort"} <= offered
+    assert not {"/agents", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
 
 
 async def test_every_command_a_hosted_tip_names_is_one_a_robin_thread_runs() -> None:
@@ -784,3 +817,112 @@ async def test_a_thread_robin_does_not_have_yet_cannot_be_renamed() -> None:
             await agent.rename("local-thread", "A name")
 
     assert robin.renamed == []
+
+
+async def test_the_models_robin_offers_are_the_ones_its_own_picker_shows() -> None:
+    robin = _Robin()
+    robin.summary = {"model": "b:fast", "effort": "medium"}
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    assert [(model.model, model.label) for model in choice.models] == [
+        ("a:careful", "Careful"),
+        ("b:fast", "Fast"),
+    ]
+    assert choice.models[1].efforts == ("low", "medium")
+    assert (choice.model, choice.effort) == ("b:fast", "medium")
+
+
+async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
+    robin = _Robin()
+    robin.options["models"] = [
+        {"id": "a:careful", "label": "Careful", "efforts": ["low", "high", "low"]},
+        {"id": "a:careful", "label": "Careful again", "efforts": ["high"]},
+        # A name that cannot be shown is not one a person can choose.
+        {"id": "b:fast\x1b[2J", "label": "Fast", "efforts": ["low"]},
+        {"id": "c:plain", "label": "Plain", "efforts": ["low\x07", "medium"]},
+    ]
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    assert [(model.model, model.label, model.efforts) for model in choice.models] == [
+        ("a:careful", "Careful", ("low", "high")),
+        ("c:plain", "Plain", ("medium",)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        # Robin lists a thread left on the deployment's default this way.
+        {"model": "Default", "effort": None},
+        {"model": "z:retired", "effort": "high"},
+    ],
+)
+async def test_a_thread_robin_picks_the_model_for_names_none(
+    summary: dict[str, Any],
+) -> None:
+    robin = _Robin()
+    robin.summary = summary
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("", "")
+    assert choice.running() is None
+
+
+@pytest.mark.parametrize("enabled", [False, None])
+async def test_a_deployment_that_picks_the_model_itself_offers_none(
+    *, enabled: bool | None
+) -> None:
+    robin = _Robin()
+    robin.options["model_selection_enabled"] = enabled
+    async with _agent(robin) as agent:
+        assert await agent.model_choice(_THREAD) is None
+
+
+async def test_a_model_chosen_here_goes_to_robin_with_the_next_message_only() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        agent.choose_model("b:fast", "medium")
+        # What was chosen is what the thread is shown to run with, before
+        # Robin has heard of it.
+        described = await agent.describe(_THREAD)
+        choice = await agent.model_choice(_THREAD)
+        await _turn(agent, "First")
+        await _turn(agent, "Second")
+        after = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.effort) == ("b:fast", "medium")
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("b:fast", "medium")
+    assert [run.get("config") for run in robin.started] == [
+        {
+            "configurable": {
+                "agent_model_id": "b:fast",
+                "agent_effort": "medium",
+                "model_selection": "explicit",
+                "model_selection_changed": True,
+            }
+        },
+        # Robin keeps the choice for the thread, so a later change made in its
+        # own app is not undone from here.
+        None,
+    ]
+    assert after is not None
+    assert (after.model, after.effort) == ("openai:gpt-5", "medium")
+
+
+async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None) as agent:
+        assert await agent.describe("local-thread") is None
+        agent.choose_model("b:fast", "low")
+        described = await agent.describe("local-thread")
+
+    # Shown as what the thread will run with, and not as a thread Robin has.
+    assert described == HostedThread(model="b:fast", effort="low", started=False)

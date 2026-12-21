@@ -422,6 +422,34 @@ class RobinClient:
             raise RobinError(msg)
         return [summary for summary in listed if isinstance(summary, dict)]
 
+    async def options(self) -> dict[str, object]:
+        """Read what the deployment lets a person choose for a thread.
+
+        Returns:
+            Robin's options: the models it offers, whether a person may pick
+                one, and what it runs with by default.
+
+        Raises:
+            RobinError: Robin could not be reached, or did not answer with its
+                options.
+        """
+        try:
+            response = await self._http.get("options")
+            response.raise_for_status()
+            options = response.json()
+        except httpx.HTTPStatusError as exc:
+            msg = f"could not list its models (HTTP {exc.response.status_code})."
+            raise RobinError(msg) from exc
+        except SignInLostError as exc:
+            raise RobinError(str(exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            msg = "could not be reached to list its models."
+            raise RobinError(msg) from exc
+        if not isinstance(options, dict):
+            msg = "did not answer with its models."
+            raise RobinError(msg)
+        return options
+
     async def rename_thread(self, thread: str, title: str) -> None:
         """Give a thread another title, as Robin's own app does.
 

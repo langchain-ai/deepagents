@@ -17,6 +17,8 @@ import httpx
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
 from deepagents_code.client.hosted_agent import (
     HostedAgent,
+    HostedModel,
+    HostedModelChoice,
     HostedThread,
     HostedThreadEntry,
 )
@@ -31,7 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
     from langgraph.types import CheckpointMetadata
-    from langgraph_sdk.schema import StreamMode, StreamPart
+    from langgraph_sdk.schema import Config, StreamMode, StreamPart
 
     from deepagents_code.client.robin import RobinClient
 
@@ -44,10 +46,12 @@ _LOCAL_COMMANDS = frozenset(
         "/copy",
         "/docs",
         "/editor",
+        "/effort",
         "/feedback",
         "/help",
         "/line-numbers",
         "/local",
+        "/model",
         "/notifications",
         "/open",
         "/prompts",
@@ -67,7 +71,8 @@ _LOCAL_COMMANDS = frozenset(
 """Slash commands that work in a Robin thread.
 
 Most only touch this terminal. `/clear`, `/rename` and `/threads` are answered
-from Robin's own threads instead of the ones saved on this machine. Every other
+from Robin's own threads instead of the ones saved on this machine, and
+`/model` and `/effort` choose among the models Robin offers. Every other
 command reaches for dcode's own server, a local model, or files on this
 machine, none of which a Robin thread has. Listing what is allowed, not what
 is refused, keeps a command added later refused until someone decides.
@@ -175,6 +180,7 @@ class RobinAgent(HostedAgent):
         self._elsewhere: deque[_Elsewhere] = deque()
         self._unannounced: deque[_Elsewhere] = deque()
         self._in_history: dict[str, frozenset[str]] = {}
+        self._chosen: tuple[str, str] | None = None
         self._follows = False
         self._detached = False
 
@@ -269,6 +275,52 @@ class RobinAgent(HostedAgent):
         await self._client.rename_thread(thread, title)
 
     @override
+    async def model_choice(self, thread_id: str) -> HostedModelChoice | None:
+        """Ask Robin which models a person can run a thread with.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The models the deployment offers and what the next message runs
+                with, or `None` when the deployment picks the model itself.
+                A thread left on the deployment's default has no model named:
+                Robin then picks one for each message.
+        """
+        options = await self._client.options()
+        offered = options.get("models")
+        # A list names each model once: a second entry could not be told from
+        # the first, here or in what is sent to Robin.
+        named: dict[str, HostedModel] = {}
+        for model in map(_offered, offered if isinstance(offered, list) else []):
+            if model is not None:
+                named.setdefault(model.model, model)
+        models = tuple(named.values())
+        if options.get("model_selection_enabled") is not True or not models:
+            return None
+        if self._chosen is not None:
+            return HostedModelChoice(models, *self._chosen)
+        thread = self.robin_thread(thread_id)
+        summary = await self._client.thread_summary(thread) if thread else {}
+        choice = HostedModelChoice(
+            models, _named(summary, "model"), _named(summary, "effort")
+        )
+        return choice if choice.running() else HostedModelChoice(models)
+
+    @override
+    def choose_model(self, model: str, effort: str) -> None:
+        """Run the thread's next message with another model or effort.
+
+        Robin takes the choice with a message, as its own app sends it, and
+        keeps it for the thread from then on.
+
+        Args:
+            model: The model, as Robin names it.
+            effort: The reasoning effort.
+        """
+        self._chosen = (model, effort)
+
+    @override
     async def thread_url(self, thread_id: str) -> str | None:
         """Find the page that shows a thread in Robin's web app.
 
@@ -296,12 +348,17 @@ class RobinAgent(HostedAgent):
                 reached.
         """
         thread = self.robin_thread(thread_id)
+        # A model chosen here is what the next message runs with, whatever
+        # Robin still lists for the thread.
+        model, effort = self._chosen or ("", "")
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
             # the thread will work, and should see that before sending.
-            if not self._repo:
+            if not self._repo and not model:
                 return None
-            return HostedThread(repository=self._repo, started=False)
+            return HostedThread(
+                repository=self._repo or "", model=model, effort=effort, started=False
+            )
         summary = await self._client.thread_summary(thread)
         if not summary:
             return None
@@ -309,8 +366,8 @@ class RobinAgent(HostedAgent):
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
-            model=_named(summary, "model"),
-            effort=_named(summary, "effort"),
+            model=model or _named(summary, "model"),
+            effort=effort if model else _named(summary, "effort"),
             cost_usd=_spent(summary),
             trace_url=_link(summary, "traceUrl"),
         )
@@ -377,8 +434,10 @@ class RobinAgent(HostedAgent):
         local = _require_thread_id(config)
         elsewhere = self._claim(input)
         in_history: frozenset[str] = frozenset()
+        chosen = None
         if elsewhere is None:
-            events = await self._send(local, input, subgraphs=subgraphs)
+            chosen = self._chosen
+            events = await self._send(local, input, subgraphs=subgraphs, chosen=chosen)
         else:
             in_history = self._in_history.pop(elsewhere.run, in_history)
             events = self._client.sdk.runs.join_stream(
@@ -388,6 +447,12 @@ class RobinAgent(HostedAgent):
                 last_event_id=_FROM_ITS_START,
             )
         async for part in events:
+            if chosen is not None:
+                # Robin took the message, and with it the model: the thread
+                # keeps that from now on, so it is not sent again.
+                if self._chosen == chosen:
+                    self._chosen = None
+                chosen = None
             if in_history and _message_id(part) in in_history:
                 # The app loaded this message with the thread's history.
                 continue
@@ -401,6 +466,7 @@ class RobinAgent(HostedAgent):
         input: object,  # noqa: A002 - mirrors `astream`
         *,
         subgraphs: bool,
+        chosen: tuple[str, str] | None = None,
     ) -> AsyncIterator[StreamPart]:
         """Start a run with what the person typed, creating the thread if needed.
 
@@ -408,6 +474,8 @@ class RobinAgent(HostedAgent):
             local: The app's thread ID.
             input: The app's turn input.
             subgraphs: Whether to stream subagent events.
+            chosen: The model and effort the person chose for the thread since
+                the last message, if they chose one.
 
         Returns:
             The run's event stream.
@@ -424,6 +492,7 @@ class RobinAgent(HostedAgent):
             thread,
             "agent",
             input=turn,
+            config=_running_with(chosen),
             metadata={_STARTED_BY: self._session},
             stream_mode=_MODES,
             stream_subgraphs=subgraphs,
@@ -776,6 +845,68 @@ class _TurnsElsewhere:
     async def stop(self) -> None:
         """Stop handing prompts to the app."""
         self._announce = None
+
+
+def _offered(option: object) -> HostedModel | None:
+    """Read one of the models Robin offers.
+
+    Args:
+        option: A model as Robin's options describe it.
+
+    Returns:
+        The model, or `None` for one Robin keeps out of its own picker, or
+            one described in a way nobody could choose from.
+    """
+    if not isinstance(option, dict) or option.get("hidden") is True:
+        return None
+    model, efforts = option.get("id"), option.get("efforts")
+    if not isinstance(model, str) or not model or not isinstance(efforts, list):
+        return None
+    if not model.isprintable():
+        return None
+    levels = tuple(
+        dict.fromkeys(
+            effort
+            for effort in efforts
+            if isinstance(effort, str) and effort and effort.isprintable()
+        )
+    )
+    if not levels:
+        return None
+    label, suggested = option.get("label"), option.get("default_effort")
+    return HostedModel(
+        model=model,
+        label=label if isinstance(label, str) and label else model,
+        efforts=levels,
+        default_effort=(
+            suggested
+            if isinstance(suggested, str) and suggested in levels
+            else levels[0]
+        ),
+    )
+
+
+def _running_with(chosen: tuple[str, str] | None) -> Config | None:
+    """Build the run config that carries a model chosen for the thread.
+
+    Args:
+        chosen: The model and effort, as Robin names them.
+
+    Returns:
+        The config Robin's own app sends with a message after its model picker
+            was used, or `None` to leave the thread's model as it is.
+    """
+    if chosen is None:
+        return None
+    model, effort = chosen
+    return {
+        "configurable": {
+            "agent_model_id": model,
+            "agent_effort": effort,
+            "model_selection": "explicit",
+            "model_selection_changed": True,
+        }
+    }
 
 
 def _named(summary: dict[str, object], field: str) -> str:

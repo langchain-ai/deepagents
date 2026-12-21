@@ -46,7 +46,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
 from textual.errors import NoWidget
-from textual.events import Click, Key
+from textual.events import Click, InputEvent, Key, Paste
 from textual.message import Message
 from textual.notifications import Notification as _Notification, Notify as _Notify
 from textual.screen import ModalScreen, Screen
@@ -1225,7 +1225,7 @@ if TYPE_CHECKING:
     from langgraph.pregel import Pregel
     from rich.console import RenderableType
     from textual.app import ComposeResult
-    from textual.events import Event, MouseUp, Paste, Resize
+    from textual.events import Event, MouseUp, Resize
     from textual.geometry import Size
     from textual.layout import DockArrangeResult
     from textual.timer import Timer
@@ -2293,6 +2293,18 @@ a pending approval widget can be shown.
 
 Two seconds balances responsiveness with avoiding accidental approval
 key presses.
+"""
+
+_FULL_COLLECTION_QUIET_SECONDS: float = 2.0
+"""Seconds without a key press, mouse event, or paste after which the user
+counts as idle for the garbage collection that scans the whole heap.
+
+That collection stops the UI thread for hundreds of milliseconds in a long
+session. Two seconds is longer than a pause between words, and short enough
+that the collection is over before most users type the next message.
+
+The app looks for input once per period, not per key press. The collection
+therefore starts between one and two periods after the last input.
 """
 
 _IDLE_COMPACTION_LEAD_SECONDS = 120
@@ -4668,6 +4680,15 @@ class DeepAgentsApp(App):
 
         self._turn_heap = TurnHeap()
         """Freezes the garbage collector's heap after startup and around each turn."""
+
+        self._full_collection_timer: Timer | None = None
+        """Timer for one quiet period before the whole-heap collection.
+
+        Runs only while `TurnHeap.full_collection_due` is true."""
+
+        self._input_in_quiet_period = False
+        """Whether a key press, mouse event, or paste arrived since
+        `_full_collection_timer` started. Set by `on_event`."""
 
         self._footer_picker_requests: set[str] = set()
         """Footer picker commands currently being submitted."""
@@ -21824,6 +21845,64 @@ class DeepAgentsApp(App):
             # only delay the exit.
             return
         self._turn_heap.settle()
+        if self._turn_heap.full_collection_due:
+            self._start_full_collection_quiet_period()
+
+    def _start_full_collection_quiet_period(self) -> None:
+        """Start the quiet period before the whole-heap collection, or start it again.
+
+        `_collect_whole_heap_when_idle` runs when the period ends.
+        """
+        if self._full_collection_timer is not None:
+            self._full_collection_timer.stop()
+        self._input_in_quiet_period = False
+        self._full_collection_timer = self.set_timer(
+            _FULL_COLLECTION_QUIET_SECONDS, self._collect_whole_heap_when_idle
+        )
+
+    def _collect_whole_heap_when_idle(self) -> None:
+        """Run the whole-heap collection if the quiet period found the user idle.
+
+        The collection stops the UI thread for hundreds of milliseconds in a
+        long session, so it must not run where the user sees or types
+        something. After a period with input, or one that ends while the app
+        is busy, another period starts.
+        """
+        self._full_collection_timer = None
+        if self._exiting or not self._turn_heap.full_collection_due:
+            return
+        if self._input_in_quiet_period or self._busy_for_full_collection():
+            self._start_full_collection_quiet_period()
+            return
+        self._turn_heap.collect_whole_heap()
+
+    def _busy_for_full_collection(self) -> bool:
+        """Return whether a long pause now would delay work or expected input.
+
+        Returns:
+            `True` while a turn or a shell command runs or ends, a message
+                waits in the queue, a thread loads, the server connects, or a
+                prompt or a modal waits for the user.
+        """
+        return bool(
+            self._agent_running
+            or self._agent_reconciling
+            or self._goal_state_mutating
+            or self._shell_running
+            or self._processing_pending
+            or self._pending_messages
+            or self._thread_switching
+            or self._startup_sequence_running
+            or self._hydration_scheduled
+            or self._connecting
+            or self._restart_in_flight
+            or self._reloading
+            or self._pending_approval_widget is not None
+            or self._pending_ask_user_widget is not None
+            or self._pending_goal_review_widget is not None
+            or self._modal_command_running()
+            or isinstance(self.screen, ModalScreen)
+        )
 
     async def _process_next_from_queue(self) -> None:
         """Process the next message from the queue if any exist.
@@ -27056,11 +27135,16 @@ class DeepAgentsApp(App):
             action.remove()
 
     async def on_event(self, event: Event) -> None:
-        """Dismiss the "Ask about this" action on any key before it is dispatched.
+        """Record input and dismiss the "Ask about this" action on any key.
 
-        The focused chat input stops most keys, including ordinary typing,
-        before they bubble, so an `on_key` handler on the app would miss them.
+        Both happen before the event is dispatched. The focused chat input
+        stops most keys, including ordinary typing, before they bubble, so an
+        `on_key` handler on the app would miss them.
         """
+        if isinstance(event, (InputEvent, Paste)):
+            # Every key press, mouse event, and paste passes here, so keep this
+            # to one write. `_collect_whole_heap_when_idle` reads it.
+            self._input_in_quiet_period = True
         if self._selection_action is not None and isinstance(event, Key):
             self._dismiss_selection_action()
         await super().on_event(event)

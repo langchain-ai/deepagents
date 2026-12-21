@@ -4,26 +4,22 @@
 
 ## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-21)
 
-
 ### Bug Fixes
 
-* **sdk:** correct how the `glob` tool describes dot-prefixed names ([#8672](https://github.com/langchain-ai/deepagents/issues/8672)) ([bcfceb1](https://github.com/langchain-ai/deepagents/commit/bcfceb14c1e0dfa09f678b0b791b5626b8a4dd66))
-* **sdk:** give forks the parent's auto-created async subagent tools ([#7738](https://github.com/langchain-ai/deepagents/issues/7738)) ([05dd4af](https://github.com/langchain-ai/deepagents/commit/05dd4af9fb31a9a4fe57ab90c04a762b68666f0e))
-* **sdk:** honor ignore files outside a git repository in local `grep` ([#8675](https://github.com/langchain-ai/deepagents/issues/8675)) ([12d8e47](https://github.com/langchain-ai/deepagents/commit/12d8e47abe522b15ac66e0f45d63edd877a01bce))
-* **sdk:** keep CRLF files editable and greppable across backends ([#8553](https://github.com/langchain-ai/deepagents/issues/8553)) ([2cb1fa6](https://github.com/langchain-ai/deepagents/commit/2cb1fa67a5872e0f74b1fb95e3d6973fab76ba12))
-* **sdk:** let agents choose filesystem search tools ([#8507](https://github.com/langchain-ai/deepagents/issues/8507)) ([ed06afc](https://github.com/langchain-ai/deepagents/commit/ed06afcef94cf9b722d82463bb16b5ce3afd3204))
-* **sdk:** match dot-prefixed names in sandbox `glob` the way local `glob` does ([#8667](https://github.com/langchain-ai/deepagents/issues/8667)) ([5fe5cfd](https://github.com/langchain-ai/deepagents/commit/5fe5cfd7e4827f5a7d6c08413577253599630428))
-* **sdk:** offload oversized prompts when a notification follows them ([#8641](https://github.com/langchain-ai/deepagents/issues/8641)) ([d057ee4](https://github.com/langchain-ai/deepagents/commit/d057ee488d92d3712ff1490736d7f05995004cec))
-* **sdk:** reject null characters in file paths ([#8122](https://github.com/langchain-ai/deepagents/issues/8122)) ([2d5ed5e](https://github.com/langchain-ai/deepagents/commit/2d5ed5e7454ec9d825f3b9f37846b6eb5a32541c))
-* **sdk:** search dot-files and dot-directories in local `grep` ([#8669](https://github.com/langchain-ai/deepagents/issues/8669)) ([4b0492f](https://github.com/langchain-ai/deepagents/commit/4b0492f25d7b461f9992260b511953046bd852b4))
-* **sdk:** stop shortening `write_file` and `edit_file` arguments by default ([#8463](https://github.com/langchain-ai/deepagents/issues/8463)) ([e81a51f](https://github.com/langchain-ai/deepagents/commit/e81a51f7c3e016c5f7adc62bc1dfd0d246e2f126))
-
+- Keep CRLF files editable and searchable across backends. ([#8553](https://github.com/langchain-ai/deepagents/pull/8553))
+- Stop shortening `write_file` and `edit_file` arguments by default. ([#8463](https://github.com/langchain-ai/deepagents/pull/8463))
+- Ensure forked agents inherit the parent's automatically created async subagent tools. ([#7738](https://github.com/langchain-ai/deepagents/pull/7738))
+- Correctly offload oversized prompts when followed by a notification. ([#8641](https://github.com/langchain-ai/deepagents/pull/8641))
+- Fix local `grep` to search dot-prefixed files and directories and honor ignore files outside Git repositories. ([#8669](https://github.com/langchain-ai/deepagents/pull/8669), [#8675](https://github.com/langchain-ai/deepagents/pull/8675))
+- Align sandbox `glob` matching of dot-prefixed names with local behavior and correct the tool's description. ([#8667](https://github.com/langchain-ai/deepagents/pull/8667), [#8672](https://github.com/langchain-ai/deepagents/pull/8672))
+- Let agents choose filesystem search tools. ([#8507](https://github.com/langchain-ai/deepagents/pull/8507))
+- Reject null characters in file paths. ([#8122](https://github.com/langchain-ai/deepagents/pull/8122))
 
 ### Performance Improvements
 
-* **sdk:** keep ripgrep results in local `grep` when a path is unreadable ([#8670](https://github.com/langchain-ai/deepagents/issues/8670)) ([5fccfd5](https://github.com/langchain-ai/deepagents/commit/5fccfd5344711f68990ffbbd87d9c3316198ff7f))
-* **sdk:** skip hidden directories that can't match in `glob` ([#8635](https://github.com/langchain-ai/deepagents/issues/8635)) ([27fe1f7](https://github.com/langchain-ai/deepagents/commit/27fe1f7c50194305043082c5403319bb39a45f74))
-* **sdk:** walk the tree in the `grep` fallback the way `glob` does ([#8663](https://github.com/langchain-ai/deepagents/issues/8663)) ([71a1aaf](https://github.com/langchain-ai/deepagents/commit/71a1aafaf8dc4f42925674208da2ba7446612ebc))
+- Preserve ripgrep results in local `grep` when a path is unreadable. ([#8670](https://github.com/langchain-ai/deepagents/pull/8670))
+- Skip hidden directories that cannot match the `glob` pattern. ([#8635](https://github.com/langchain-ai/deepagents/pull/8635))
+- Use the same directory traversal approach as `glob` in the `grep` fallback. ([#8663](https://github.com/langchain-ai/deepagents/pull/8663))
 
 ### Dependencies
 

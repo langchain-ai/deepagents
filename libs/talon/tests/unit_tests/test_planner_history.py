@@ -399,7 +399,7 @@ async def test_planner_reads_home_conversation_archive_read_only(
     tools: dict[str, BaseTool] = {}
     search_hits: list[dict[str, object]] = []
     listed_sessions: list[dict[str, object]] = []
-    foreign_entries: list[object] = []
+    foreign_results: list[object] = []
 
     def planner_factory(**kwargs: object):
         tools.update({item.name: item for item in kwargs["tools"]})
@@ -408,7 +408,7 @@ async def test_planner_reads_home_conversation_archive_read_only(
             page = await tools["search_conversations"].ainvoke({"query": "roadmap"})
             search_hits.extend(page["results"])
             listed_sessions.extend(await tools["list_conversations"].ainvoke({"limit": 10}))
-            foreign_entries.extend(
+            foreign_results.append(
                 await tools["read_conversation"].ainvoke({"session_id": "slack:COTHER:0"})
             )
             return {"messages": [AIMessage("checked home context")]}
@@ -472,7 +472,7 @@ async def test_planner_reads_home_conversation_archive_read_only(
                 == main_tool.get_input_schema().model_json_schema()
             )
         assert "delete_conversations" not in tools
-        assert not foreign_entries
+        assert foreign_results == ["Session not found."]
         assert [hit["session_id"] for hit in search_hits] == ["slack:DHOME:0"]
         assert all("Secret roadmap" not in str(hit["text"]) for hit in search_hits)
         assert [item["session_id"] for item in listed_sessions] == ["slack:DHOME:0"]

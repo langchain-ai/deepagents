@@ -163,7 +163,17 @@ async def test_tools_enforce_scope_and_paginate_search(tmp_path):
         assert first["semantic_status"] == "disabled"
         assert not second["has_more"]
         assert second["next_after"] is None
-        assert await read.ainvoke({"session_id": "secret"}) == []
+        for session_id in ("secret", "unknown"):
+            result = await read.ainvoke(
+                {
+                    "name": read.name,
+                    "args": {"session_id": session_id},
+                    "id": "call",
+                    "type": "tool_call",
+                }
+            )
+            assert isinstance(result, ToolMessage)
+            assert result.content == "Session not found."
 
 
 def _graph_factory(**kwargs: object):
@@ -315,13 +325,22 @@ async def test_list_conversations_is_scoped_paginated_and_readable(tmp_path):
         assert second[0]["message_count"] == 1
         assert second[0]["preview"] == ("orchard " * 2000)[:300]
         assert second[0]["started_at"] <= second[0]["updated_at"]
-        assert await listing.ainvoke({"after": second[0]["cursor"]}) == []
+        result = await listing.ainvoke(
+            {
+                "name": listing.name,
+                "args": {"after": second[0]["cursor"]},
+                "id": "call",
+                "type": "tool_call",
+            }
+        )
+        assert isinstance(result, ToolMessage)
+        assert result.content == "End of results."
         transcript = await tools["read_conversation"].ainvoke({"session_id": "old", "limit": 20})
         assert "".join(chunk["text"] for chunk in transcript) == (
             "orchard " * 2000 + "edited orchard"
         )
         await saver.clear_history(WHATSAPP)
-        assert await listing.ainvoke({}) == []
+        assert await listing.ainvoke({}) == "End of results."
         assert [item["session_id"] for item in await saver.archive.conversations(TELEGRAM)] == [
             "secret"
         ]
@@ -416,6 +435,17 @@ async def test_read_conversation_filters_a_review_window_by_role():
         ("human", "that sounds synthetic"),
         ("ai", "revised draft"),
     ]
+
+    result = await tools["read_conversation"].ainvoke(
+        {
+            "name": "read_conversation",
+            "args": {"session_id": "day", "after": page[-1]["cursor"]},
+            "id": "call",
+            "type": "tool_call",
+        }
+    )
+    assert isinstance(result, ToolMessage)
+    assert result.content == "End of results."
 
 
 async def test_read_conversation_rejects_a_cursor_from_another_session():

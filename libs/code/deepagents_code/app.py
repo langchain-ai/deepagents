@@ -5191,10 +5191,16 @@ class DeepAgentsApp(App):
         """Lookups of a hosted thread's details still in flight."""
 
         self._hosted_thread: HostedThread | None = None
-        self._hosted_pull_request: tuple[str, str] | None = None
-        self._hosted_resumed_note: tuple[str, AppMessage] | None = None
-        """The thread last asked about, and the pull request it had then."""
         """What the hosting service last said about the open thread."""
+
+        self._hosted_pull_request: tuple[str, str] | None = None
+        """The thread last asked about, and the pull request it had then."""
+
+        self._hosted_resumed_note: tuple[str, AppMessage] | None = None
+        """The thread a "Resumed thread" note was shown for, and the note."""
+
+        self._hosted_lookups: set[str] = set()
+        """The `/threads` and `/model` lists a hosting service is being asked for."""
 
         self._relaunch: tuple[str, ...] | None = None
         """Arguments to start dcode with once this session ends, when the person
@@ -15735,6 +15741,7 @@ class DeepAgentsApp(App):
         from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
 
         self._update_status(f"Listing {hosted.label} threads")
+        self._hosted_lookups.add("hosted-threads")
         try:
             entries = await hosted.recent_threads(self._lc_thread_id or "")
         except HostedError as exc:
@@ -15749,6 +15756,7 @@ class DeepAgentsApp(App):
             await self._show_command_output(command, output)
             return
         finally:
+            self._hosted_lookups.discard("hosted-threads")
             self._update_status("")
         chosen = await self._push_screen_wait(
             HostedThreadsScreen(entries, service=hosted.label)
@@ -15789,6 +15797,7 @@ class DeepAgentsApp(App):
 
         name, _, wanted = command.strip().partition(" ")
         self._update_status(f"Asking {hosted.label} for its models")
+        self._hosted_lookups.add("hosted-model")
         try:
             choice = await hosted.model_choice(self._lc_thread_id or "")
         except HostedError as exc:
@@ -15803,6 +15812,7 @@ class DeepAgentsApp(App):
             await self._show_command_output(command, output)
             return
         finally:
+            self._hosted_lookups.discard("hosted-model")
             self._update_status("")
         if choice is None:
             output = f"{hosted.label} picks the model for its threads itself."
@@ -25583,15 +25593,16 @@ class DeepAgentsApp(App):
         """Give up on a list a hosting service is still being asked for.
 
         `/threads` and `/model` ask the service before they show anything.
-        Once their list is on screen, Esc closes it as it does any modal, so
-        this only finds one that has not answered yet.
+        Only that wait is given up on. Once the list is on screen, Esc closes
+        it as it does any modal, and what follows a choice (leaving for the
+        thread, taking the model) is no longer a question to withdraw.
 
         Returns:
             Whether there was one to give up on.
         """
         waiting = [
             task
-            for context in ("hosted-threads", "hosted-model")
+            for context in sorted(self._hosted_lookups)
             if (task := self._modal_command_tasks.get(context)) is not None
             and not task.done()
         ]

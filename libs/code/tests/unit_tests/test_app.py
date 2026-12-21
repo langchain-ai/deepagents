@@ -23058,20 +23058,23 @@ class TestHostedAgent:
 
             assert agent.detached
 
+    @pytest.mark.parametrize(
+        ("command", "lookup"),
+        [("/threads", "recent_threads"), ("/model", "model_choice")],
+    )
     async def test_esc_gives_up_on_a_list_the_service_has_not_answered_with(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, command: str, lookup: str
     ) -> None:
-        agent = _Hosted()
+        agent = _HostedWithModels()
         app = _hosted_app(agent)
         asked = asyncio.Event()
 
-        async def never_answers(thread_id: str) -> list[HostedThreadEntry]:
+        async def never_answers(thread_id: str) -> None:
             del thread_id
             asked.set()
             await asyncio.Event().wait()
-            return []
 
-        monkeypatch.setattr(agent, "recent_threads", never_answers)
+        monkeypatch.setattr(agent, lookup, never_answers)
         monkeypatch.setattr(
             agent, "thread_arguments", lambda thread: ("robin", thread or "new")
         )
@@ -23080,7 +23083,7 @@ class TestHostedAgent:
             worker = MagicMock()
             app._agent_running = True
             app._agent_worker = worker
-            await app._handle_command("/threads")
+            await app._handle_command(command)
             await asyncio.wait_for(asked.wait(), timeout=5)
 
             app.action_interrupt()
@@ -24155,6 +24158,47 @@ class TestChooseTheModelOfAHostedThread:
         assert str(said.await_args_list[-1].args[0]._content) == (
             "Elsewhere runs this thread with Fast (low) from your next message."
         )
+
+    async def test_esc_after_a_model_is_chosen_stops_the_turn_not_the_choice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+        showing = asyncio.Event()
+        shown = asyncio.Event()
+
+        async def show_slowly(*, turn_ended: bool = False) -> None:
+            del turn_ended
+            showing.set()
+            await shown.wait()
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_show_hosted_thread", show_slowly)
+            said = AsyncMock()
+            monkeypatch.setattr(app, "_mount_message", said)
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command("/model b:fast")
+            await asyncio.wait_for(showing.wait(), timeout=5)
+
+            # The service answered and the model is chosen: what is left is
+            # showing it, which Esc does not withdraw.
+            app.action_interrupt()
+            await pilot.pause()
+
+            worker.cancel.assert_called_once()
+            assert agent.asked_to_stop == 1
+            shown.set()
+            for _ in range(10):
+                await pilot.pause()
+            assert agent.chosen == [("b:fast", "low")]
+            assert str(said.await_args_list[-1].args[0]._content) == (
+                "Elsewhere runs this thread with Fast (low) from your next message."
+            )
+            app._agent_running = False
+            app._agent_worker = None
 
     @pytest.mark.parametrize("listed", ["models", "threads"])
     async def test_shift_tab_moves_up_a_list_of_the_services(self, listed: str) -> None:

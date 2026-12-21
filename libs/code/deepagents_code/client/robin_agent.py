@@ -968,7 +968,7 @@ def _offered(option: object) -> HostedModel | None:
     label, suggested = option.get("label"), option.get("default_effort")
     return HostedModel(
         model=model,
-        label=label if isinstance(label, str) and label else model,
+        label=(_plain(label) if isinstance(label, str) else "") or model,
         efforts=levels,
         default_effort=(
             suggested
@@ -1001,6 +1001,25 @@ def _running_with(chosen: tuple[str, str] | None) -> Config | None:
     }
 
 
+def _plain(text: str) -> str:
+    """Reduce a name Robin sent to what a terminal can show on one line.
+
+    A thread's title is typed by people, in any of Robin's clients. A control
+    character in one (an escape sequence, a line break) is no part of a name,
+    and a terminal would take it as an instruction.
+
+    Args:
+        text: The name as Robin sent it.
+
+    Returns:
+        The name with every run of control characters and whitespace as one
+            space, and none at either end.
+    """
+    return " ".join(
+        "".join(char if char.isprintable() else " " for char in text).split()
+    )
+
+
 def _named(summary: dict[str, object], field: str) -> str:
     """Read a field of a thread summary that Robin fills with a name.
 
@@ -1009,10 +1028,11 @@ def _named(summary: dict[str, object], field: str) -> str:
         field: The field to read.
 
     Returns:
-        The name, or the empty string when Robin left the field out or empty.
+        The name on one line, or the empty string when Robin left the field
+            out or empty.
     """
     value = summary.get(field)
-    return value.strip() if isinstance(value, str) else ""
+    return _plain(value) if isinstance(value, str) else ""
 
 
 def _entry(
@@ -1244,7 +1264,8 @@ def _failure(data: object) -> str:
     detail = (
         data.get("message") or data.get("error") if isinstance(data, dict) else data
     )
-    return f"Robin's run failed: {detail}" if detail else "Robin's run failed."
+    said = _plain(detail) if isinstance(detail, str) else ""
+    return f"Robin's run failed: {said}" if said else "Robin's run failed."
 
 
 def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:

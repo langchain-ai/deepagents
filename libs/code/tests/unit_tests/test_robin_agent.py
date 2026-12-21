@@ -337,6 +337,11 @@ async def test_a_turn_with_nothing_from_the_person_is_never_sent() -> None:
     [
         (("updates", {"__interrupt__": [{"value": "Which branch?"}]}), "waiting for"),
         (("error", {"error": "Boom", "message": "sandbox died"}), "sandbox died"),
+        # What a terminal would take as an instruction is not passed on to it.
+        (
+            ("error", {"message": "sandbox\x1b[2J died\r\nagain"}),
+            r"^Robin's run failed: sandbox \[2J died again$",
+        ),
     ],
 )
 async def test_a_turn_robin_cannot_finish_here_says_why(
@@ -347,6 +352,31 @@ async def test_a_turn_robin_cannot_finish_here_says_why(
     async with _agent(robin) as agent:
         with pytest.raises(RobinError, match=message):
             await _turn(agent, "Hello")
+
+
+_UNPRINTABLE = "Fix\x1b[2J\x1b]52;c;QUJD\x07 the\ttest\nsecond line\x00"
+"""A title carrying a screen clear, a clipboard write, and a line break."""
+
+_PRINTED = "Fix [2J ]52;c;QUJD the test second line"
+"""The same title with nothing left a terminal would act on."""
+
+
+async def test_a_name_from_robin_reaches_the_terminal_as_plain_text() -> None:
+    """Titles are typed by people, in any of Robin's clients."""
+    other = str(UUID(int=2))
+    robin = _Robin()
+    robin.summary = {"title": _UNPRINTABLE, "branch": "fix\x1b[31m-it"}
+    robin.listed = (200, [{"id": other, "title": _UNPRINTABLE}])
+    robin.options["models"][0]["label"] = "Careful\x1b[5m"
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+        listed = await agent.recent_threads(_THREAD)
+        choice = await agent.model_choice(_THREAD)
+
+    assert described == HostedThread(title=_PRINTED, branch="fix [31m-it")
+    assert [entry.title for entry in listed] == [_PRINTED]
+    assert choice is not None
+    assert choice.models[0].label == "Careful [5m"
 
 
 @pytest.mark.parametrize(

@@ -34589,6 +34589,37 @@ class TestSessionCostWarning:
             assert isinstance(app.screen, SessionCostWarningScreen)
             await pilot.press(dismiss_key)
 
+    async def test_raised_limit_warns_again(self) -> None:
+        """Raising the limit after a warning re-arms it at the new value."""
+        from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
+
+        app = DeepAgentsApp()
+        save_warning_option("session_cost_threshold_usd", 5.0)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._set_session_cost(6.0)
+            await pilot.pause()
+            assert isinstance(app.screen, SessionCostWarningScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            save_warning_option("session_cost_threshold_usd", 20.0)
+            app._set_session_cost(19.0)
+            await pilot.pause()
+            assert not isinstance(app.screen, SessionCostWarningScreen)
+
+            app._set_session_cost(21.0)
+            await pilot.pause()
+            assert isinstance(app.screen, SessionCostWarningScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            # A lower limit that the cost already passed does not warn again.
+            save_warning_option("session_cost_threshold_usd", 10.0)
+            app._set_session_cost(22.0)
+            await pilot.pause()
+            assert not isinstance(app.screen, SessionCostWarningScreen)
+
     async def test_restored_cost_does_not_stack_with_compaction(self) -> None:
         from deepagents_code.tui.modals.resume_compact import ResumeCompactPromptScreen
 

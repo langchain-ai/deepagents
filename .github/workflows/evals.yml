@@ -36,9 +36,10 @@ on:
   workflow_dispatch:
     inputs:
       models:
-        description: "Models to evaluate: a model set name (set definitions:
-          libs/evals/MODEL_GROUPS.md) or comma-separated 'provider:model' specs,
-          e.g. 'openai:gpt-4.1,anthropic:claude-sonnet-4-6'. Defaults to all
+        description: "Models to evaluate: a model set name such as 'set0'
+          (set definitions: libs/evals/MODEL_GROUPS.md), or comma-separated
+          'provider:model' specs, e.g. 'anthropic:claude-opus-5-5' or
+          'openai:gpt-6.3-astra,anthropic:claude-opus-5-5'. Defaults to all
           models when empty."
         required: false
         default: "all"

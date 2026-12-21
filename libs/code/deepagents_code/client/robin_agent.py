@@ -436,9 +436,8 @@ class RobinAgent(HostedAgent):
 
         Returns:
             What Robin lists for the thread. Before the first message creates
-                it, only the repository it was opened for, when there is one.
-                `None` when there is nothing to say or Robin could not be
-                reached.
+                it, only what the person already chose for it: a repository, a
+                model. `None` when Robin could not be reached.
         """
         thread = self.robin_thread(thread_id)
         # A model chosen here is what the next message runs with, whatever
@@ -446,9 +445,10 @@ class RobinAgent(HostedAgent):
         model, effort = self._chosen or ("", "")
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
-            # the thread will work, and should see that before sending.
-            if not self._repo and not model:
-                return None
+            # the thread will work, and should see that before sending. With
+            # nothing chosen this is still an answer, and not Robin being out
+            # of reach: the thread has no pull request, which is what a first
+            # turn that opens one is told apart by.
             return HostedThread(
                 repository=self._repo or "", model=model, effort=effort, started=False
             )

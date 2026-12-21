@@ -952,8 +952,11 @@ async def test_another_thread_opens_the_way_the_session_was_told() -> None:
 async def test_a_thread_is_described_as_robin_lists_it() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None) as agent:
-        # Before the first message there is no thread to ask Robin about.
-        assert await agent.describe("dcode-thread") is None
+        # Before the first message there is no thread to ask Robin about, and
+        # that is an answer: the app tells a first turn that opens a pull
+        # request apart by the thread having had none.
+        assert await agent.describe("dcode-thread") == HostedThread(started=False)
+        assert robin.started == []
 
         await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
@@ -1361,7 +1364,7 @@ async def test_a_model_chosen_here_goes_to_robin_with_the_next_message_only() ->
 async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None) as agent:
-        assert await agent.describe("local-thread") is None
+        assert await agent.describe("local-thread") == HostedThread(started=False)
         agent.choose_model("b:fast", "low")
         described = await agent.describe("local-thread")
 

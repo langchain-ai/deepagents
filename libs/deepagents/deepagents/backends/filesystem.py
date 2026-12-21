@@ -65,6 +65,14 @@ returns partial results before that outer net abandons the call; the ordering is
 guarded by `test_glob_backend_budget_below_middleware_deadline`.
 """
 
+_RIPGREP_EXCLUDED_DIRS = (".git", ".hg", ".svn", ".jj")
+"""Version-control metadata directories ripgrep never searches.
+
+ripgrep runs with `--hidden` so dot-files and dot-directories are searched, and
+these are the hidden directories that hold repository internals, not project
+files. ripgrep does not skip them by itself once `--hidden` is set.
+"""
+
 _RIPGREP_STDERR_CAPTURE_LIMIT = 500
 """Maximum stderr characters retained for ripgrep error diagnostics."""
 
@@ -1037,7 +1045,10 @@ class FilesystemBackend(BackendProtocol):
         if rg_path is None:
             return None, False
 
-        cmd = [rg_path, "--json", "-F"]  # -F enables fixed-string (literal) mode
+        # -F enables fixed-string (literal) mode. --hidden searches dot-files and
+        # dot-directories (`.github/`, `.env.example`), which ripgrep skips by
+        # default; ignore files (`.gitignore`) still apply.
+        cmd = [rg_path, "--json", "-F", "--hidden"]
         if ignore_case:
             cmd.append("-i")
         if max_count is not None:
@@ -1050,6 +1061,10 @@ class FilesystemBackend(BackendProtocol):
             cmd.extend(["-m", str(max_count + 1)])
         if include_glob:
             cmd.extend(["--glob", include_glob])
+        # After the include glob: ripgrep lets a later glob override an earlier
+        # one, so an include such as `*` cannot bring these directories back.
+        for excluded in _RIPGREP_EXCLUDED_DIRS:
+            cmd.extend(["--glob", f"!{excluded}"])
         # When rg is given an absolute search path, directory-component
         # globs (e.g. "docs/*.md") silently match nothing if the process cwd
         # != search root (#2732). For a directory, set `cwd=base_full` and

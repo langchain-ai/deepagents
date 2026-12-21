@@ -47,8 +47,8 @@ When the active genai-prices catalog -- the bundled data, or the auto-updated
 snapshot once one is installed -- has no rates for a model, a local override
 catalog is consulted as a fallback-on-miss (see `_override_price`): the user's
 own `~/.deepagents/prices.json` first, then a maintainer-curated file shipped
-as package data. A final offline llm-prices lookup requires an exact provider
-and model id. `PRICING.md` documents the user override and
+as package data. An optional offline llm-prices lookup requires an exact
+provider and model id. `PRICING.md` documents the user override and
 `bundled_prices.README.md` covers the maintainer file. Unsupported models and
 malformed usage return `None`; pricing must never interrupt a model turn.
 """
@@ -1572,8 +1572,16 @@ def _supplemental_price(
         # A generic write has no TTL. Do not guess the retention charge.
         return None
     try:
-        from llm_prices import Usage as TokenUsage, lookup_provider
+        # Optional package in the same interpreter as dcode. A normal install
+        # without it must retain the existing behavior on a pricing miss.
+        from llm_prices import (  # ty: ignore[unresolved-import]
+            Usage as TokenUsage,
+            lookup_provider,
+        )
+    except ImportError:
+        return None
 
+    try:
         host = {"google_genai": "google", "mistralai": "mistral"}.get(
             provider_key, provider_key
         )
@@ -1648,7 +1656,7 @@ def _override_price(
 ) -> _CostEstimate | None:
     """Price one request from the override catalog after a primary miss.
 
-    A final `llm-prices` lookup handles text requests neither catalog knows.
+    If installed, `llm-prices` handles text requests neither catalog knows.
     For matching overrides, pricing goes through `ModelInfo.calc_price`,
     never hand-rolled arithmetic, so the cache/audio/reasoning bucket
     decomposition behaves identically to a natively cataloged model -- and the

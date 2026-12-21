@@ -11,14 +11,7 @@ them, so a wrong rate costs you an inaccurate number and nothing else.
 
 ## When a model has no rates
 
-If genai-prices has no match, dcode checks your custom rates, then its built-in
-stopgaps. For text requests still missing an estimate, dcode tries the offline
-[llm-prices](https://pypi.org/project/llm-prices/) catalog on an exact provider
-and model ID match. This last source supplies standard token rates from the
-installed package. It skips audio and cache writes of unknown duration.
-It makes no network requests and does not refresh hourly.
-
-Requests with no match are left out of the total. `/cost` distinguishes
+A model with no matching rates is left out of the total. `/cost` distinguishes
 that from a genuinely free request: it reports how many of the recorded requests
 are included in the figure.
 
@@ -110,3 +103,25 @@ priced yet. Your file wins over it on a conflicting `(provider id, model id)`
 pair, and both are consulted only when genai-prices itself has no rates. See
 [`deepagents_code/bundled_prices.README.md`](./deepagents_code/bundled_prices.README.md)
 for that policy.
+
+## Optional offline coverage
+
+When genai-prices, your local file and the built-in stopgaps all miss,
+dcode can use the [llm-prices](https://pypi.org/project/llm-prices/) package
+if it is already installed in the same Python environment. No `prices.json`
+is required. To enable it, activate the environment containing dcode and run
+
+```sh
+python -m pip install "llm-prices==1.13.2"
+```
+
+For a new isolated uv tool installation, use
+
+```sh
+uv tool install --with "llm-prices==1.13.2" deepagents-code
+```
+
+Restart dcode. This last lookup uses the package's bundled standard rates for
+exact provider and model IDs. It skips audio and cache writes of unknown
+duration. The lookup makes no network requests. Its rates change when you
+upgrade the package. Without it, unmatched requests remain unpriced.

@@ -324,6 +324,135 @@ async def test_a_turn_robin_cannot_finish_here_says_why(
             await _turn(agent, "Hello")
 
 
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            httpx.Response(429),
+            (
+                "Robin could not take the request (HTTP 429). Your message was "
+                "not sent. Try again in a moment."
+            ),
+        ),
+        (
+            httpx.Response(401, json={"detail": "Not authenticated"}),
+            (
+                "Robin did not accept your sign-in (HTTP 401). Your message was "
+                "not sent. Quit and open Robin again to sign in."
+            ),
+        ),
+        (
+            httpx.Response(404),
+            "Robin no longer has this thread. Your message was not sent.",
+        ),
+        (
+            httpx.ConnectError("no route to host"),
+            "Robin could not be reached, so your message was not sent.",
+        ),
+    ],
+)
+async def test_a_message_robin_never_took_says_it_was_not_sent(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception, said: str
+) -> None:
+    robin = _Robin()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        del request
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(robin, "_start", refuse)
+    async with _agent(robin) as agent:
+        with pytest.raises(RobinError) as trouble:
+            await _turn(agent, "Hello")
+
+    assert str(trouble.value) == said
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            httpx.Response(503),
+            (
+                "Robin could not take the request (HTTP 503). Your message may "
+                "not have arrived: check the thread with /open web before "
+                "sending it again."
+            ),
+        ),
+        (
+            httpx.ReadTimeout("no answer"),
+            (
+                "The connection to Robin was lost. Your message may not have "
+                "arrived: check the thread with /open web before sending it again."
+            ),
+        ),
+    ],
+)
+async def test_a_message_robin_may_have_taken_is_not_called_unsent(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception, said: str
+) -> None:
+    # The request was made and its answer is what failed, so Robin may be
+    # working on the message already: sending it again would run it twice.
+    robin = _Robin()
+
+    def fail(request: httpx.Request) -> httpx.Response:
+        del request
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(robin, "_start", fail)
+    async with _agent(robin) as agent:
+        with pytest.raises(RobinError) as trouble:
+            await _turn(agent, "Hello")
+
+    assert str(trouble.value) == said
+
+
+async def test_a_thread_robin_cannot_create_says_the_message_was_not_sent() -> None:
+    class _TakesNoThreads(_Robin):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path.endswith("/threads"):
+                return httpx.Response(503)
+            return super().__call__(request)
+
+    robin = _TakesNoThreads()
+    async with _agent(robin, thread=None) as agent:
+        with pytest.raises(RobinError, match="Your message was not sent"):
+            await _turn(agent, "Hello", thread="new")
+
+    assert robin.started == []
+
+
+async def test_a_connection_lost_mid_run_says_robin_keeps_working(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robin = _Robin()
+
+    class _Dropped(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'event: metadata\ndata: {"run_id": "typed-1"}\n\n'
+            msg = "peer closed connection"
+            raise httpx.RemoteProtocolError(msg)
+
+    def start(request: httpx.Request) -> httpx.Response:
+        del request
+        headers = {"content-type": "text/event-stream"}
+        return httpx.Response(200, headers=headers, stream=_Dropped())
+
+    monkeypatch.setattr(robin, "_start", start)
+    async with _agent(robin) as agent:
+        with pytest.raises(RobinError) as trouble:
+            await _turn(agent, "Hello")
+
+    assert str(trouble.value) == (
+        "The connection to Robin was lost. Robin keeps working: open the "
+        "thread again to see where it got to."
+    )
+
+
 async def test_history_is_what_people_typed_and_what_robin_did() -> None:
     robin = _Robin()
     robin.saved = [

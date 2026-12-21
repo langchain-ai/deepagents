@@ -26,7 +26,12 @@ from deepagents_code.client.remote_client import (
     _convert_message_data,
     _require_thread_id,
 )
-from deepagents_code.client.robin import RobinError, message_text, person_text
+from deepagents_code.client.robin import (
+    RobinError,
+    SignInLostError,
+    message_text,
+    person_text,
+)
 from deepagents_code.event_bus import ExternalEvent
 
 if TYPE_CHECKING:
@@ -103,6 +108,12 @@ _SETTLED = 5.0
 One that ends sooner, even without an error, is retried more and more slowly,
 so a deployment that keeps closing the stream is not asked again every second.
 """
+
+_GONE = 404
+"""The status Robin answers with for a thread it does not have."""
+
+_SERVER_FAILED = 500
+"""The first status of a failure on Robin's side, after it took the request."""
 
 _ASKED_ELSEWHERE = "(Robin was started from outside this terminal)"
 """Shown as the request of a run that carries no message from a person."""
@@ -441,36 +452,49 @@ class RobinAgent(HostedAgent):
 
         Yields:
             3-tuples of `(namespace, stream_mode, data)`.
+
+        Raises:
+            RobinError: Robin could not be reached, turned the request down,
+                or the run failed. Says what became of a message typed here.
         """
         del context, stream_mode
         local = _require_thread_id(config)
         elsewhere = self._claim(input)
         in_history: frozenset[str] = frozenset()
         chosen = None
-        if elsewhere is None:
-            chosen = self._chosen
-            events = await self._send(local, input, subgraphs=subgraphs, chosen=chosen)
-        else:
-            in_history = self._in_history.pop(elsewhere.run, in_history)
-            events = self._client.sdk.runs.join_stream(
-                elsewhere.thread,
-                elsewhere.run,
-                stream_mode=_MODES,
-                last_event_id=_FROM_ITS_START,
-            )
-        async for part in events:
-            if chosen is not None:
-                # Robin took the message, and with it the model: the thread
-                # keeps that from now on, so it is not sent again.
-                if self._chosen == chosen:
-                    self._chosen = None
-                chosen = None
-            if in_history and _message_id(part) in in_history:
-                # The app loaded this message with the thread's history.
-                continue
-            event = self._event(part, subgraphs=subgraphs)
-            if event is not None:
-                yield event
+        # Until Robin answers, nobody can tell whether a message typed here
+        # reached it.
+        sent = None if elsewhere is None else True
+        try:
+            if elsewhere is None:
+                chosen = self._chosen
+                events = await self._send(
+                    local, input, subgraphs=subgraphs, chosen=chosen
+                )
+            else:
+                in_history = self._in_history.pop(elsewhere.run, in_history)
+                events = self._client.sdk.runs.join_stream(
+                    elsewhere.thread,
+                    elsewhere.run,
+                    stream_mode=_MODES,
+                    last_event_id=_FROM_ITS_START,
+                )
+            async for part in events:
+                sent = True
+                if chosen is not None:
+                    # Robin took the message, and with it the model: the thread
+                    # keeps that from now on, so it is not sent again.
+                    if self._chosen == chosen:
+                        self._chosen = None
+                    chosen = None
+                if in_history and _message_id(part) in in_history:
+                    # The app loaded this message with the thread's history.
+                    continue
+                event = self._event(part, subgraphs=subgraphs)
+                if event is not None:
+                    yield event
+        except httpx.HTTPError as exc:
+            raise RobinError(_trouble(exc, sent=sent)) from exc
 
     async def _send(
         self,
@@ -491,11 +515,18 @@ class RobinAgent(HostedAgent):
 
         Returns:
             The run's event stream.
+
+        Raises:
+            RobinError: Robin could not create the thread.
         """
         turn = _turn(input)
         thread = self._threads.get(local)
         if thread is None:
-            thread = await self._client.create_thread(_title(input), self._repo)
+            try:
+                thread = await self._client.create_thread(_title(input), self._repo)
+            except httpx.HTTPError as exc:
+                # No thread, so nowhere the message could have gone.
+                raise RobinError(_trouble(exc, sent=False)) from exc
             self._threads[local] = thread
             if self._followed is None:
                 self._followed = thread
@@ -1160,6 +1191,79 @@ def _failure(data: object) -> str:
         data.get("message") or data.get("error") if isinstance(data, dict) else data
     )
     return f"Robin's run failed: {detail}" if detail else "Robin's run failed."
+
+
+def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
+    """Say what went wrong between here and Robin during a turn.
+
+    Args:
+        exc: What the request to Robin, or the connection carrying its
+            answer, failed with.
+        sent: Whether a message typed here reached Robin. `None` when the
+            request was made and its answer is what failed: Robin may have
+            taken the message, and sending it again would have Robin do the
+            work twice.
+
+    Returns:
+        A sentence to show the person, saying what became of their message.
+    """
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, SignInLostError):
+            return str(cause)
+        cause = cause.__cause__ or cause.__context__
+    response = getattr(exc, "response", None)
+    status = response.status_code if isinstance(response, httpx.Response) else None
+    refused = _never_connected(exc) if status is None else status < _SERVER_FAILED
+    if sent is None and refused:
+        # Robin turned the request down, or was never reached.
+        sent = False
+    became = {
+        True: "",
+        False: " Your message was not sent.",
+        None: (
+            " Your message may not have arrived: check the thread with "
+            "/open web before sending it again."
+        ),
+    }[sent]
+    if status in {401, 403}:
+        return (
+            f"Robin did not accept your sign-in (HTTP {status}).{became} "
+            "Quit and open Robin again to sign in."
+        )
+    if status == _GONE:
+        return f"Robin no longer has this thread.{became}"
+    if status is not None:
+        again = "" if sent is None else " Try again in a moment."
+        return f"Robin could not take the request (HTTP {status}).{became}{again}"
+    if sent is False:
+        return "Robin could not be reached, so your message was not sent."
+    if sent is None:
+        return f"The connection to Robin was lost.{became}"
+    return (
+        "The connection to Robin was lost. Robin keeps working: open the "
+        "thread again to see where it got to."
+    )
+
+
+def _never_connected(exc: BaseException) -> bool:
+    """Tell whether a request failed before any of it could reach Robin.
+
+    Args:
+        exc: What the request failed with.
+
+    Returns:
+        Whether the failure, or what caused it, was in connecting: no
+            connection, so nothing sent.
+    """
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(
+            cause, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        ):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def _turn(input: object) -> dict[str, Any]:  # noqa: A002 - mirrors `astream`

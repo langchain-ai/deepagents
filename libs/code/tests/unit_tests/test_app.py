@@ -23454,6 +23454,26 @@ class TestOpenHostedThread:
 
         mounted.assert_not_awaited()
 
+    async def test_a_failure_the_service_worded_is_shown_as_it_is(self) -> None:
+        from deepagents_code.client.hosted_agent import HostedError
+
+        said = "Elsewhere could not be reached, so your message was not sent."
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            with patch(
+                "deepagents_code.tui.textual_adapter.execute_task_textual",
+                new_callable=AsyncMock,
+                side_effect=HostedError(said),
+            ):
+                await app._run_agent_task("hello")
+                await pilot.pause()
+
+            shown = [str(error._content) for error in app.query(ErrorMessage)]
+
+        # Not blamed on an agent of this machine's: the sentence stands alone.
+        assert shown == [said]
+
     async def test_trace_opens_the_services_own_trace(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

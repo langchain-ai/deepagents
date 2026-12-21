@@ -22624,9 +22624,16 @@ class DeepAgentsApp(App):
                 return
             logger.exception("Agent execution failed")
             try:
+                from deepagents_code.client.hosted_agent import HostedError
                 from deepagents_code.client.remote_client import format_agent_exception
 
-                error_text = f"Agent error: {format_agent_exception(e)}"
+                # A hosting service words its own failures for the person, so
+                # they are shown as they are.
+                error_text = (
+                    str(e)
+                    if isinstance(e, HostedError) and str(e)
+                    else f"Agent error: {format_agent_exception(e)}"
+                )
             except Exception:
                 # The formatter itself must never mask the original error.
                 logger.exception("format_agent_exception failed")

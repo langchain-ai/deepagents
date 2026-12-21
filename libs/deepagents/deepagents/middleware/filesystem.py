@@ -169,7 +169,7 @@ _FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
 `DOTGLOB` makes `*` and `**` match leading-dot names, so a rule like `/**` also covers
 `/.env` and `/secrets/.ssh/key`. Without it, hidden paths would slip past wildcard
 `deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
-semantics (see `backends/utils.py`), which skip dotfiles unless the pattern names them.
+semantics (see `backends/utils.py`), where a leading wildcard does not match a leading dot.
 """
 
 _SYNC_GLOB_WORKERS = 4

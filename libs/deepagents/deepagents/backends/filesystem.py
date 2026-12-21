@@ -1414,8 +1414,10 @@ class FilesystemBackend(BackendProtocol):
           (e.g. `'*.py'` matches nested files).
         - Patterns containing `/` match paths relative to `path`, with `**`
           support. A leading `/` anchors to the search root.
-        - Leading-dot names need an explicit leading `.` in the pattern segment.
-          `**` does not descend into dot-directories, so `'*.yml'` matches
+        - A wildcard at the start of a pattern segment does not match a leading
+          dot: `'*'` does not match `.env`. A leading `*` may match nothing,
+          though, so `'*.env'` matches `.env` as well as `prod.env`.
+        - `**` does not descend into dot-directories, so `'*.yml'` matches
           `.github/workflows/ci.yml` while `'**/*.yml'` does not.
 
         Args:
@@ -1462,7 +1464,8 @@ class FilesystemBackend(BackendProtocol):
         # ever checking the deadline. `_walk_tree` yields on every entry, letting
         # us honour the deadline while applying the shared glob contract
         # ourselves -- which is deliberately *not* `rglob` semantics: bare
-        # patterns are basename-scoped and dotfiles need an explicit leading `.`.
+        # patterns are basename-scoped and a leading wildcard does not match a
+        # leading `.`.
         # Dot-directories (`.git`, `.venv`) often hold most of a tree, so they
         # are skipped whenever the pattern provably cannot match inside one.
         skip_hidden_dirs = not _glob_can_match_in_hidden_dir(pattern)

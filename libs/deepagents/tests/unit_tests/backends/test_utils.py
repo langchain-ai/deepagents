@@ -332,6 +332,31 @@ class TestCompileGrepIncludeGlobRefusals:
             assert compile_grep_include_glob(pattern)("a.py") is False
 
 
+class TestCompileGrepIncludeGlobDotNames:
+    """How the shared matcher treats names that start with `.`."""
+
+    @pytest.mark.parametrize(
+        ("pattern", "path", "expected"),
+        [
+            # A wildcard at the start of a segment never takes the dot itself.
+            ("*", ".env", False),
+            ("?env", ".env", False),
+            ("*.py", ".hidden.py", False),
+            ("src/*", "src/.env", False),
+            # A leading `*` may match nothing, so what follows it can match the dot.
+            ("*.env", ".env", True),
+            ("*.env", "prod.env", True),
+            ("src/*.env", "src/.env", True),
+            ("*.venv/pyvenv.cfg", ".venv/pyvenv.cfg", True),
+            # Naming the dot always works.
+            (".env", ".env", True),
+            (".github/**/*.yml", ".github/workflows/ci.yml", True),
+        ],
+    )
+    def test_leading_dot_names(self, pattern: str, path: str, *, expected: bool) -> None:
+        assert compile_grep_include_glob(pattern)(path) is expected
+
+
 class TestGlobCanMatchInHiddenDir:
     """`_glob_can_match_in_hidden_dir` lets a walk skip dot-directories safely.
 

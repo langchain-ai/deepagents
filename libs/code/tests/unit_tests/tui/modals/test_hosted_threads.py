@@ -121,3 +121,19 @@ async def test_the_apps_shift_tab_binding_has_an_action_to_call() -> None:
         screen.action_move_up()
 
         assert rows.highlighted == before - 1
+
+
+async def test_a_title_cut_short_keeps_its_distance_without_unicode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents_code.config import ASCII_GLYPHS
+
+    # Without Unicode the ellipsis is three characters, not one.
+    monkeypatch.setattr(
+        "deepagents_code.tui.modals.hosted_threads.get_glyphs", lambda: ASCII_GLYPHS
+    )
+
+    _chosen, rows, _shown = await _pick()
+
+    assert "...  org/other" in rows[1]
+    assert rows[1].index("org/other") == rows[0].index("org/repo")

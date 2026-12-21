@@ -179,7 +179,8 @@ def _row(entry: HostedThreadEntry) -> Content:
     glyphs = get_glyphs()
     title = entry.title
     if len(title) > _TITLE_WIDTH:
-        title = title[: _TITLE_WIDTH - 1].rstrip() + glyphs.ellipsis
+        # The ellipsis is three characters wide without Unicode.
+        title = title[: _TITLE_WIDTH - len(glyphs.ellipsis)].rstrip() + glyphs.ellipsis
     details = [
         entry.repository,
         format_relative_timestamp(entry.updated.isoformat()) if entry.updated else "",

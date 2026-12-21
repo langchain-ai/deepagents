@@ -21903,7 +21903,9 @@ class DeepAgentsApp(App):
             turn_ended: Whether a turn just ended, which is when the service
                 may have opened a pull request worth pointing out.
         """
-        if self._hosted_agent() is None:
+        if self._hosted_agent() is None or self._exiting:
+            # A turn cut short by the app closing still ends, with nothing
+            # left to show its thread in.
             return
         task = asyncio.create_task(self._show_hosted_thread(turn_ended=turn_ended))
         self._hosted_thread_tasks.add(task)

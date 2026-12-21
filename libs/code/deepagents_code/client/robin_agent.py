@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -277,10 +277,14 @@ class RobinAgent(HostedAgent):
             The threads Robin's own app would list for the person.
         """
         current = self.robin_thread(thread_id)
-        listed = [
-            _entry(summary, current=current) for summary in await self._client.threads()
-        ]
-        return [entry for entry in listed if entry is not None]
+        # A list names each thread once: a second entry could not be told from
+        # the first.
+        listed: dict[str, HostedThreadEntry] = {}
+        for summary in await self._client.threads():
+            entry = _entry(summary, current=current)
+            if entry is not None:
+                listed.setdefault(entry.thread, entry)
+        return list(listed.values())
 
     @property
     @override
@@ -997,11 +1001,16 @@ def _entry(
         current: The Robin thread the app has open, if it exists yet.
 
     Returns:
-        The thread as the app lists it, or `None` for an entry without an ID
-            or one Robin's own app sets aside.
+        The thread as the app lists it, or `None` for an entry without a
+            thread ID or one Robin's own app sets aside.
     """
-    thread = _named(summary, "id")
-    if not thread or (thread != current and _set_aside(summary)):
+    try:
+        # A chosen thread is handed to a new dcode on its command line, which
+        # takes a thread ID there and nothing else.
+        thread = str(UUID(_named(summary, "id")))
+    except ValueError:
+        return None
+    if thread != current and _set_aside(summary):
         return None
     return HostedThreadEntry(
         thread=thread,

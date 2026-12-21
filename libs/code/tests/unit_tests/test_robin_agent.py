@@ -581,6 +581,11 @@ async def test_the_persons_threads_are_listed_as_robin_lists_them() -> None:
             # simply not shown.
             {"id": other, "title": "", "status": "idle", "updatedAt": "today"},
             {"title": "A thread with no ID cannot be opened"},
+            # Nor can one whose ID is not a thread ID: a chosen thread goes to
+            # a new dcode on its command line.
+            {"id": "--model", "title": "Not a thread ID"},
+            # A thread listed twice is one thread.
+            {"id": other.upper(), "title": "Listed again"},
             "not a thread",
         ],
     )

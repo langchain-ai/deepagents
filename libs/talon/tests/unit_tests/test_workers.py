@@ -268,7 +268,12 @@ async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
     runtime = _runtime(tmp_path, monkeypatch, parent, child)
     await runtime.start()
     try:
-        await runtime.invoke(AgentRequest("cron", "Report CI", metadata={"trigger": "cron"}))
+        await runtime.invoke(
+            AgentRequest(
+                "cron", "Report CI", metadata={"trigger": "cron"}, planner_message_handler=handoff
+            )
+        )
+        assert "message_planner" in parent._tools[-1]
         error = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
         assert error.status == "error"
         assert "'message_planner' is unavailable to workers" in error.text

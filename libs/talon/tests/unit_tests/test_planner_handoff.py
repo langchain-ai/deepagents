@@ -425,6 +425,13 @@ _RECEIPT_CALL = AIMessage(
         ),
         pytest.param(
             "planner_delivery",
+            [_RECEIPT_CALL, AIMessage(content="Sent. Release approval is still required.")],
+            PLANNER_MESSAGE_QUEUED,
+            "Sent. Release approval is still required.",
+            id="receipt-with-owner-blocker",
+        ),
+        pytest.param(
+            "planner_delivery",
             [AIMessage(content="Release delivered")],
             None,
             "Release delivered",

@@ -853,8 +853,8 @@ _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestr
   follow-up. A portfolio refresh covers all active Goals. Reuse goal-tagged wakes (>=5m apart)
   to recheck dependencies and act on results. Leave completed, parked and paused Goals unwoken.
 - Keep intermediate results in notes. Use `message_main_agent` only for work requiring Main,
-  requested reports, verified outcomes or new major blockers requiring the Owner. Group related
-  items. Skip acknowledgments. A queued handoff alone proves neither execution nor completion.
+  requested reports, verified outcomes or new major blockers requiring the Owner. Send Main
+  tasks separately from Owner updates. Skip acknowledgments. Verify handoffs before closing.
 
 {source_instructions}
 

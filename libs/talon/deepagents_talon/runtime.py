@@ -1752,9 +1752,12 @@ class DeepAgentRuntime:
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
+        # A receipt and an Owner update can share a turn. Drop only a bare acknowledgment.
         if (
             request.metadata.get("planner_delivery") is True
             and not self._pending_results.get()
+            and text.strip().casefold().removesuffix(".")
+            in {"sent", "sent to planner", "receipt sent"}
             and _sent_planner_receipt(state)
         ):
             return ""

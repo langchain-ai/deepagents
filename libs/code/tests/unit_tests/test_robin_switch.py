@@ -530,6 +530,28 @@ def test_a_robin_chat_can_move_to_another_thread_of_its_deployment(
     )
 
 
+@pytest.mark.parametrize(
+    ("working_in", "opened"),
+    [
+        ("org/other", ("--repo", "org/other")),
+        # Only a repository's name is passed on to a new dcode.
+        ("--model x", ()),
+        (None, ()),
+    ],
+)
+def test_a_new_thread_starts_where_the_open_one_works(
+    working_in: str | None, opened: tuple[str, ...]
+) -> None:
+    from deepagents_code.client.robin_switch import reopened
+
+    # A session opened on a thread was told no repository of its own.
+    arguments = reopened(
+        _ORIGIN, None, repo=None, return_to="t1", working_in=working_in
+    )
+
+    assert arguments == ("robin", _ORIGIN, *opened, "--return-to", "t1")
+
+
 def test_a_robin_chat_started_on_its_own_goes_back_to_a_new_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

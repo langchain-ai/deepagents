@@ -176,7 +176,9 @@ class RobinAgent(HostedAgent):
         thread: str | None = None,
         repo: str | None = None,
         leave_arguments: tuple[str, ...] = (),
-        thread_arguments: Callable[[str | None], tuple[str, ...]] | None = None,
+        thread_arguments: (
+            Callable[[str | None, str | None], tuple[str, ...]] | None
+        ) = None,
     ) -> None:
         """Pair dcode's app with a Robin deployment.
 
@@ -187,13 +189,16 @@ class RobinAgent(HostedAgent):
             leave_arguments: dcode arguments that reopen the session the person
                 came from, when they came from one on this machine.
             thread_arguments: Builds the dcode arguments that open another
-                thread of this deployment, or a new one for `None`. Without
-                it, threads cannot be changed from inside the app.
+                thread of this deployment, or a new one for `None`, given
+                the repository the open thread works in. Without it, threads
+                cannot be changed from inside the app.
         """
         self._client = client
         self._repo = repo
         self._leave_arguments = leave_arguments
         self._thread_arguments = thread_arguments
+        self._working_in: str | None = None
+        """Repository Robin last said the open thread works in."""
         self._threads: dict[str, str] = {thread: thread} if thread else {}
         self._followed = thread
         self._opened = asyncio.Event()
@@ -261,7 +266,9 @@ class RobinAgent(HostedAgent):
             Arguments for a new dcode process, or `None` when this agent was
                 not told how its deployment is opened.
         """
-        return self._thread_arguments(thread) if self._thread_arguments else None
+        if self._thread_arguments is None:
+            return None
+        return self._thread_arguments(thread, self._working_in)
 
     @override
     async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
@@ -405,6 +412,7 @@ class RobinAgent(HostedAgent):
             else {}
         )
         number = pull_request.get("number")
+        self._working_in = _named(summary, "repoFullName") or None
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),

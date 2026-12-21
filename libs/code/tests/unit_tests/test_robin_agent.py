@@ -663,13 +663,14 @@ async def test_a_list_robin_cannot_give_says_why(
 
 
 async def test_another_thread_opens_the_way_the_session_was_told() -> None:
-    def another(thread: str | None) -> tuple[str, ...]:
-        return ("robin", "https://robin.example.com", "--thread", thread or "new")
+    def another(thread: str | None, working_in: str | None) -> tuple[str, ...]:
+        opened = ("--thread", thread) if thread else ("--repo", working_in or "none")
+        return ("robin", "https://robin.example.com", *opened)
 
     async with httpx.AsyncClient(
         base_url=_API, transport=httpx.MockTransport(_Robin())
     ) as http:
-        told = RobinAgent(RobinClient(http), thread_arguments=another)
+        told = RobinAgent(RobinClient(http), thread=_THREAD, thread_arguments=another)
         untold = RobinAgent(RobinClient(http))
 
         assert told.thread_arguments("t2") == (
@@ -681,8 +682,17 @@ async def test_another_thread_opens_the_way_the_session_was_told() -> None:
         assert told.thread_arguments(None) == (
             "robin",
             "https://robin.example.com",
-            "--thread",
-            "new",
+            "--repo",
+            "none",
+        )
+        # Once Robin has said where the open thread works, a new thread is
+        # asked for there: a session opened on a thread was told no repository.
+        await told.describe(_THREAD)
+        assert told.thread_arguments(None) == (
+            "robin",
+            "https://robin.example.com",
+            "--repo",
+            "org/repo",
         )
         assert untold.thread_arguments("t2") is None
 

@@ -417,6 +417,7 @@ def reopened(
     repo: str | None,
     return_to: str | None,
     setup: tuple[str, ...] = (),
+    working_in: str | None = None,
 ) -> tuple[str, ...]:
     """Build the dcode arguments that move a Robin session to another thread.
 
@@ -428,10 +429,15 @@ def reopened(
         return_to: Thread on this machine the session came from, which the
             next one still goes back to.
         setup: Setup of the session on this machine the person came from.
+        working_in: Repository the open thread works in, as Robin names it.
+            A new thread starts there: a session opened on a thread was not
+            told a repository of its own.
 
     Returns:
         Arguments for a new dcode process.
     """
+    if working_in is not None and _REPOSITORY.fullmatch(working_in):
+        repo = working_in
     target = Target(origin, thread, repo if thread is None else None)
     return carrying(arguments(target, return_to=return_to), setup)
 

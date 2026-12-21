@@ -405,13 +405,14 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
     from deepagents_code.client.robin_switch import leave_arguments, reopened
     from deepagents_code.sessions import generate_thread_id
 
-    def another(thread: str | None) -> tuple[str, ...]:
+    def another(thread: str | None, working_in: str | None) -> tuple[str, ...]:
         return reopened(
             chat.backend,
             thread,
             repo=chat.repo,
             return_to=chat.return_to,
             setup=chat.setup,
+            working_in=working_in,
         )
 
     api = dashboard_api(chat.backend)

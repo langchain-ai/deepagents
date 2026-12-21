@@ -14867,9 +14867,13 @@ class DeepAgentsApp(App):
         if hosted is not None and message.mode == "normal":
             # Only a prompt the service itself announced is work it already
             # has. The same words typed here are a new message to send.
-            hosted.next_turn_shows(
+            sent_from = hosted.next_turn_shows(
                 message.correlation_id if message.origin == "external" else None
             )
+            if sent_from:
+                # A prompt nobody typed here would otherwise read as one that
+                # was. The words are the agent's own, not the service's.
+                await self._mount_message(AppMessage(sent_from))
         mode = _load_cache_prompt_mode()
         if mode == "off":
             await self._process_message(message.text, message.mode)

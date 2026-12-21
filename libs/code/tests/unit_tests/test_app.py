@@ -22943,12 +22943,15 @@ class _Hosted(HostedAgent):
         """How many times the app said the person asked for a turn to stop."""
         self.shows: list[str | None] = []
         """What the app said each turn was for, oldest first."""
+        self.sent_from: str | None = None
+        """Where the agent says a turn started elsewhere was sent from."""
 
     def detach(self) -> None:
         self.detached = True
 
-    def next_turn_shows(self, event: str | None) -> None:
+    def next_turn_shows(self, event: str | None) -> str | None:
         self.shows.append(event)
+        return self.sent_from if event else None
 
     def stop_asked(self) -> None:
         self.asked_to_stop += 1
@@ -23558,6 +23561,30 @@ class TestHostedAgent:
             await app._submit_input("asked elsewhere", "normal")
 
         assert agent.shows == ["run-1", None]
+
+    async def test_a_prompt_from_elsewhere_says_where_it_was_sent_from(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        agent.sent_from = "Sent from Slack"
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_process_message", AsyncMock())
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+            app._agent_running = False
+            await app._process_next_from_queue()
+            await app._submit_input("asked elsewhere", "normal")
+            await pilot.pause()
+            said = [str(note._content) for note in app.query(AppMessage)]
+
+        # Once, for the prompt that arrived, and not for the one typed here.
+        assert said.count("Sent from Slack") == 1
 
 
 async def _open(

@@ -201,7 +201,7 @@ class HostedAgent(ABC):
             effort: The reasoning effort.
         """
 
-    def next_turn_shows(self, event: str | None) -> None:  # noqa: B027 - optional hook, so the default does nothing
+    def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice
         """Take note of what the turn about to start is for.
 
         The app calls this before every turn. A prompt the agent handed the
@@ -213,7 +213,13 @@ class HostedAgent(ABC):
         Args:
             event: The `correlation_id` of the external event the turn is for,
                 or `None` for a message a person typed here.
+
+        Returns:
+            Where the turn's prompt was sent from, in the agent's own words
+                and not the service's, for the app to say above a prompt
+                nobody typed here. `None` to say nothing.
         """
+        return None
 
     def stop_asked(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
         """Take note that the person asked for the turn in progress to stop.

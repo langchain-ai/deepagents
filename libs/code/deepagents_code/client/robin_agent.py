@@ -150,6 +150,17 @@ Robin records that as the run's `origin`. Other origins, and the one it falls
 back to when it cannot tell, keep the general wording.
 """
 
+_SENT_FROM = {
+    "slack": "Sent from Slack",
+    "github": "Sent from GitHub",
+    "linear": "Sent from Linear",
+    "dashboard": "Sent from Robin's web app",
+}
+"""What to say above a person's message that arrived from another client."""
+
+_SENT_FROM_A_TERMINAL = "Sent from another terminal"
+"""The same, for a message typed into another dcode session."""
+
 _DESKTOP_APP = "com.langchain.openswe"
 """Bundle identifier the Robin desktop app is installed under on macOS."""
 
@@ -169,6 +180,9 @@ class _Elsewhere:
     The thread's saved state can then hold part of what the run said, which
     the app shows as history before the run is replayed.
     """
+
+    sent_from: str = ""
+    """Where a person sent `asked` from, when Robin says and they sent any."""
 
 
 @dataclass(frozen=True)
@@ -785,14 +799,22 @@ class RobinAgent(HostedAgent):
         return None
 
     @override
-    def next_turn_shows(self, event: str | None) -> None:
+    def next_turn_shows(self, event: str | None) -> str | None:
         """Take note of which run started elsewhere the next turn replays.
 
         Args:
             event: The run a prompt from `external_events` was announced for,
                 or `None` for a message a person typed here.
+
+        Returns:
+            Where the run's message was sent from, when a person sent one and
+                Robin says where.
         """
         self._replays = event
+        for elsewhere in self._elsewhere:
+            if elsewhere.run == event:
+                return elsewhere.sent_from or None
+        return None
 
     def _claim(self, input: object) -> _Elsewhere | None:  # noqa: A002 - mirrors `astream`
         """Match a turn the app starts to the run started elsewhere it is for.
@@ -868,9 +890,24 @@ class RobinAgent(HostedAgent):
         if typed_here or not replay:
             return
         origin = metadata.get("origin") if isinstance(metadata, dict) else None
-        started_from = _STARTED_FROM.get(origin) if isinstance(origin, str) else None
-        asked = _asked(run) or started_from or _ASKED_ELSEWHERE
-        elsewhere = _Elsewhere(thread, run_id, asked, under_way=under_way)
+        origin = origin if isinstance(origin, str) else ""
+        said = _asked(run)
+        asked = said or _STARTED_FROM.get(origin) or _ASKED_ELSEWHERE
+        sent_from = ""
+        if said:
+            # Another dcode session reaches Robin the way its web app does, so
+            # the session's own mark on the run is what tells the two apart.
+            another_terminal = isinstance(metadata, dict) and isinstance(
+                metadata.get(_STARTED_BY), str
+            )
+            sent_from = (
+                _SENT_FROM_A_TERMINAL
+                if another_terminal
+                else _SENT_FROM.get(origin, "")
+            )
+        elsewhere = _Elsewhere(
+            thread, run_id, asked, under_way=under_way, sent_from=sent_from
+        )
         self._elsewhere.append(elsewhere)
         self._unannounced.append(elsewhere)
 

@@ -1170,6 +1170,41 @@ async def test_a_run_nobody_typed_is_still_shown(
     assert robin.started == []
 
 
+@pytest.mark.parametrize(
+    ("metadata", "asked", "sent_from"),
+    [
+        ({"origin": "slack"}, "Do the thing", "Sent from Slack"),
+        ({"origin": "dashboard"}, "Do the thing", "Sent from Robin's web app"),
+        # Another dcode session reaches Robin the way its web app does.
+        (
+            {"origin": "dashboard", "dcode_client": "another-session"},
+            "Do the thing",
+            "Sent from another terminal",
+        ),
+        # Nothing to add when Robin does not say, or says something unknown.
+        ({"origin": "automation"}, "Do the thing", None),
+        ({"origin": "slack\x1b[2J"}, "Do the thing", None),
+        (None, "Do the thing", None),
+        # A run nobody typed already says what started it, in place of words.
+        ({"origin": "slack"}, "", None),
+    ],
+)
+async def test_a_message_sent_from_elsewhere_says_where_from(
+    metadata: dict[str, Any] | None, asked: str, sent_from: str | None
+) -> None:
+    robin = _Robin()
+    run = robin.elsewhere("web", asked, status="running")
+    run["metadata"] = metadata
+    robin.starting = [run]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        said = agent.next_turn_shows(prompt.correlation_id)
+        typed_here = agent.next_turn_shows(None)
+
+    assert said == sent_from
+    assert typed_here is None
+
+
 async def test_a_run_nobody_typed_found_going_is_not_shown_twice() -> None:
     """Such a run has no request to cut history at, so history holds its start."""
     robin = _Robin()

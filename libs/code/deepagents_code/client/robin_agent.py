@@ -7,6 +7,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -88,6 +89,13 @@ _RECENT = 10
 _RETRY_FIRST = 1.0
 _RETRY_LONGEST = 30.0
 
+_SETTLED = 5.0
+"""Seconds a watch of a thread has to last to count as having worked.
+
+One that ends sooner, even without an error, is retried more and more slowly,
+so a deployment that keeps closing the stream is not asked again every second.
+"""
+
 _ASKED_ELSEWHERE = "(Robin was started from outside this terminal)"
 """Shown as the request of a run that carries no message from a person."""
 
@@ -103,6 +111,13 @@ class _Elsewhere:
     run: str
     asked: str
     """What the person asked, as the app shows it for the turn."""
+
+    under_way: bool = False
+    """Whether the run was already going when the thread was opened.
+
+    The thread's saved state can then hold part of what the run said, which
+    the app shows as history before the run is replayed.
+    """
 
 
 class RobinAgent(HostedAgent):
@@ -158,6 +173,7 @@ class RobinAgent(HostedAgent):
         self._accounting = asyncio.Lock()
         self._elsewhere: deque[_Elsewhere] = deque()
         self._unannounced: deque[_Elsewhere] = deque()
+        self._in_history: dict[str, frozenset[str]] = {}
         self._follows = False
         self._detached = False
 
@@ -333,9 +349,11 @@ class RobinAgent(HostedAgent):
         del context, stream_mode
         local = _require_thread_id(config)
         elsewhere = self._claim(input)
+        in_history: frozenset[str] = frozenset()
         if elsewhere is None:
             events = await self._send(local, input, subgraphs=subgraphs)
         else:
+            in_history = self._in_history.pop(elsewhere.run, in_history)
             events = self._client.sdk.runs.join_stream(
                 elsewhere.thread,
                 elsewhere.run,
@@ -343,6 +361,9 @@ class RobinAgent(HostedAgent):
                 last_event_id=_FROM_ITS_START,
             )
         async for part in events:
+            if in_history and _message_id(part) in in_history:
+                # The app loaded this message with the thread's history.
+                continue
             event = self._event(part, subgraphs=subgraphs)
             if event is not None:
                 yield event
@@ -459,15 +480,28 @@ class RobinAgent(HostedAgent):
             self._caught_up = True
             for run in reversed(runs):
                 finished = run.get("status") not in _ACTIVE
-                self._note(thread, run, replay=not (history and finished))
+                self._note(
+                    thread,
+                    run,
+                    replay=not (history and finished),
+                    under_way=history,
+                )
 
-    def _note(self, thread: str, run: Mapping[str, Any], *, replay: bool) -> None:
+    def _note(
+        self,
+        thread: str,
+        run: Mapping[str, Any],
+        *,
+        replay: bool,
+        under_way: bool = False,
+    ) -> None:
         """Queue a run for replay unless it was seen or started from this session.
 
         Args:
             thread: The Robin thread the run is in.
             run: A run as Robin describes it.
             replay: Whether the run is one to show as a live turn.
+            under_way: Whether the run was found going as the thread was opened.
         """
         run_id = run.get("run_id")
         if not isinstance(run_id, str) or run_id in self._accounted:
@@ -479,7 +513,8 @@ class RobinAgent(HostedAgent):
         )
         if typed_here or not replay:
             return
-        elsewhere = _Elsewhere(thread, run_id, _asked(run) or _ASKED_ELSEWHERE)
+        asked = _asked(run) or _ASKED_ELSEWHERE
+        elsewhere = _Elsewhere(thread, run_id, asked, under_way=under_way)
         self._elsewhere.append(elsewhere)
         self._unannounced.append(elsewhere)
 
@@ -501,16 +536,25 @@ class RobinAgent(HostedAgent):
             return
         wait = _RETRY_FIRST
         while True:
+            began = monotonic()
             try:
                 await self._watch(thread, announce)
             except httpx.ReadTimeout:
                 # Nothing ran for a while; the stream is simply opened again.
                 wait = _RETRY_FIRST
-            except httpx.HTTPError as exc:
-                logger.warning("Lost the stream of Robin thread %s: %s", thread, exc)
+            except Exception as exc:  # noqa: BLE001 - whatever went wrong, the thread is still followed
+                # Not only a lost connection: an answer in a shape nobody
+                # expected must not end the following for the whole session.
+                logger.warning(
+                    "Lost the stream of Robin thread %s: %s: %s",
+                    thread,
+                    type(exc).__name__,
+                    exc,
+                )
                 wait = min(wait * 2, _RETRY_LONGEST)
             else:
-                wait = _RETRY_FIRST
+                settled = monotonic() - began >= _SETTLED
+                wait = _RETRY_FIRST if settled else min(wait * 2, _RETRY_LONGEST)
             await asyncio.sleep(wait)
 
     async def _watch(
@@ -585,9 +629,11 @@ class RobinAgent(HostedAgent):
         saved = state.get("values")
         values = dict(saved) if isinstance(saved, dict) else {}
         messages = values.get("messages")
-        values["messages"] = _before(
+        shown = _before(
             self._elsewhere, _transcript(messages if isinstance(messages, list) else [])
         )
+        values["messages"] = shown
+        self._loaded_as_history(shown)
         return StateSnapshot(
             values=values,
             next=tuple(state.get("next") or ()),
@@ -599,6 +645,28 @@ class RobinAgent(HostedAgent):
             tasks=(),
             interrupts=(),
         )
+
+    def _loaded_as_history(self, messages: list[Any]) -> None:
+        """Remember what the app has of each run it found going, before its replay.
+
+        A run with no request from a person has nothing to cut the saved
+        transcript at, so what it said so far is loaded as history. Its replay
+        then leaves those messages out. Only the first load after a run was
+        found counts: that is the one the app shows.
+
+        Args:
+            messages: The transcript handed to the app.
+        """
+        waiting = [run.run for run in self._elsewhere if run.under_way]
+        if not waiting:
+            return
+        loaded = frozenset(
+            ident
+            for message in messages
+            if isinstance(message, dict) and isinstance(ident := message.get("id"), str)
+        )
+        for run in waiting:
+            self._in_history.setdefault(run, loaded)
 
     @staticmethod
     async def aupdate_state(
@@ -791,6 +859,23 @@ def _link(summary: dict[str, object], field: str) -> str:
     parts = urlsplit(link)
     safe = parts.scheme == "https" and parts.hostname and link.isprintable()
     return link if safe else ""
+
+
+def _message_id(part: StreamPart) -> str | None:
+    """Read which message one of a run's stream events is a piece of.
+
+    Args:
+        part: An event of a run's stream.
+
+    Returns:
+        The message's ID, or `None` for an event that is not a message's.
+    """
+    data: Any = part.data
+    if part.event.partition("|")[0] != "messages" or not data:
+        return None
+    message = data[0] if isinstance(data, list | tuple) else None
+    ident = message.get("id") if isinstance(message, dict) else None
+    return ident if isinstance(ident, str) else None
 
 
 def _thread_of(config: Mapping[str, Any]) -> object:

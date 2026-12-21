@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code.client import robin_agent
 from deepagents_code.client.hosted_agent import HostedThread, HostedThreadEntry
 from deepagents_code.client.robin import RobinClient, RobinError
 from deepagents_code.client.robin_agent import RobinAgent
@@ -96,6 +97,10 @@ class _Robin:
         }
         self.listed: tuple[int, object] = (200, [])
         """The status and body Robin answers a request for the person's threads."""
+        self.garbled = 0
+        """How many requests for the thread's runs are still answered wrongly."""
+        self.watched = 0
+        """How many times the thread's stream of runs was opened."""
 
     def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
         """Describe a run another client started with `asked`."""
@@ -122,12 +127,16 @@ class _Robin:
 
     def _watch(self) -> httpx.Response:
         """Stream the thread's runs: the ones known, then any that start now."""
+        self.watched += 1
         for run in self.starting:
             self.runs[run["run_id"]] = run
         self.starting = []
         return _sse(tuple(("run_status", {"run_id": run_id}) for run_id in self.runs))
 
     def _listed(self, request: httpx.Request) -> httpx.Response:
+        if self.garbled:
+            self.garbled -= 1
+            return httpx.Response(200, json={"detail": "not a list of runs"})
         status = request.url.params.get("status")
         latest = reversed(self.runs.values())
         return httpx.Response(
@@ -636,3 +645,106 @@ async def test_a_run_nobody_typed_is_still_shown() -> None:
     assert "outside this terminal" in prompt.payload
     assert robin.joined == [("resumed", "-1")]
     assert robin.started == []
+
+
+async def test_a_run_nobody_typed_found_going_is_not_shown_twice() -> None:
+    """Such a run has no request to cut history at, so history holds its start."""
+    robin = _Robin()
+    going = robin.elsewhere("going", "", status="running")
+    going["kwargs"] = {"input": None}
+    robin.runs = {"going": going}
+    robin.saved = [
+        {"type": "human", "content": _envelope("Earlier"), "id": "h1"},
+        {"type": "ai", "content": "Done.", "id": "a1"},
+        {"type": "ai", "content": "CI failed, looking.", "id": "a2"},
+    ]
+    robin.reply = (
+        (
+            "messages",
+            [{"type": "AIMessageChunk", "content": "CI failed, ", "id": "a2"}, {}],
+        ),
+        (
+            "messages",
+            [{"type": "AIMessageChunk", "content": "looking.", "id": "a2"}, {}],
+        ),
+        (
+            "messages",
+            [{"type": "AIMessageChunk", "content": "Fixed it.", "id": "a3"}, {}],
+        ),
+        ("end", {"status": "success"}),
+    )
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        state = await agent.aget_state(_config())
+        # Reading the state again, as the app does for other reasons, does not
+        # change what the app is taken to have shown.
+        robin.saved = [*robin.saved, {"type": "ai", "content": "Fixed it.", "id": "a3"}]
+        await agent.aget_state(_config())
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        shown = await _turn(agent, prompt.payload)
+
+    assert [message["content"] for message in state.values["messages"]] == [
+        "Earlier",
+        "Done.",
+        "CI failed, looking.",
+    ]
+    assert robin.joined == [("going", "-1")]
+    assert [said for _namespace, mode, said in shown if mode == "messages"] == [
+        "Fixed it."
+    ]
+
+
+async def test_a_run_started_after_the_thread_was_opened_is_replayed_whole() -> None:
+    """Only what was loaded as history is left out, not what was saved since."""
+    robin = _Robin()
+    robin.saved = [{"type": "ai", "content": "Done.", "id": "a1"}]
+    robin.reply = (
+        ("messages", [{"type": "AIMessageChunk", "content": "On it.", "id": "a2"}, {}]),
+        ("end", {"status": "success"}),
+    )
+    async with _agent(robin) as agent:
+        await agent.aget_state(_config())
+        robin.starting = [robin.elsewhere("web", "Asked on the web", status="running")]
+        async with _prompts(agent) as prompts:
+            prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+            robin.saved = [
+                *robin.saved,
+                {"type": "ai", "content": "On it.", "id": "a2"},
+            ]
+            await agent.aget_state(_config())
+            shown = await _turn(agent, prompt.payload)
+
+    assert ((), "messages", "On it.") in shown
+
+
+async def test_an_answer_nobody_expected_does_not_end_the_following(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(robin_agent, "_RETRY_FIRST", 0.01)
+    robin = _Robin()
+    robin.garbled = 2
+    robin.starting = [robin.elsewhere("web", "Asked on the web", status="running")]
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert prompt.payload == "Asked on the web"
+    assert robin.garbled == 0
+
+
+async def test_a_stream_that_keeps_closing_is_opened_again_more_and_more_slowly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    enough = asyncio.Event()
+    sleep = asyncio.sleep
+
+    async def note(wait: float) -> None:
+        waits.append(wait)
+        if len(waits) == 7:
+            enough.set()
+        await sleep(0)
+
+    monkeypatch.setattr(robin_agent.asyncio, "sleep", note)
+    async with _agent(_Robin()) as agent, _prompts(agent):
+        await asyncio.wait_for(enough.wait(), timeout=5)
+
+    assert waits[:7] == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]

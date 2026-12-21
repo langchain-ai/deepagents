@@ -1047,8 +1047,11 @@ class FilesystemBackend(BackendProtocol):
 
         # -F enables fixed-string (literal) mode. --hidden searches dot-files and
         # dot-directories (`.github/`, `.env.example`), which ripgrep skips by
-        # default; ignore files (`.gitignore`) still apply.
-        cmd = [rg_path, "--json", "-F", "--hidden"]
+        # default; ignore files (`.gitignore`) still apply. --no-require-git
+        # applies them outside a git repository too: without it, a `.venv/` or
+        # tool cache that ignores itself with its own `.gitignore` is searched
+        # in any directory that is not a repository.
+        cmd = [rg_path, "--json", "-F", "--hidden", "--no-require-git"]
         if ignore_case:
             cmd.append("-i")
         if max_count is not None:

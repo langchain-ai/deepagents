@@ -1086,6 +1086,23 @@ def test_ripgrep_searches_dot_paths_but_not_ignored_or_vcs_dirs(tmp_path: Path) 
     }
 
 
+def test_ripgrep_honors_gitignore_outside_a_git_repository(tmp_path: Path) -> None:
+    """A self-ignoring `.venv/` stays out of results where there is no repository."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    write_file(root / "src" / "app.py", "needle\n")
+    write_file(root / ".github" / "workflows" / "ci.yml", "needle\n")
+    # What `uv venv` and `python -m venv` (3.13+) write into a new environment.
+    write_file(root / ".venv" / ".gitignore", "*\n")
+    write_file(root / ".venv" / "lib" / "site-packages" / "pkg" / "mod.py", "needle\n")
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, None)
+
+    assert results is not None
+    assert set(results) == {"/src/app.py", "/.github/workflows/ci.yml"}
+
+
 def test_ripgrep_include_glob_reaches_dot_directories(tmp_path: Path) -> None:
     """A glob naming a dot-directory finds files there instead of nothing."""
     require_ripgrep()
@@ -1228,6 +1245,7 @@ def test_resolve_ripgrep_uses_resolved_path_in_argv(tmp_path: Path, monkeypatch:
     assert "--json" in cmd
     assert "-F" in cmd
     assert "--hidden" in cmd
+    assert "--no-require-git" in cmd
     assert "!.git" in cmd
     assert "hello" in cmd  # pattern made it through
 

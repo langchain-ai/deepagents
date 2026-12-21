@@ -3005,6 +3005,7 @@ class TestFilesystemMiddleware:
         assert tools_overrides == []
         assert "execute tool" in grep_tool.description
         assert "rg '<regex>'" in grep_tool.description
+        assert "grep -E '<regex>'" in grep_tool.description
 
     def test_custom_grep_description_is_not_rewritten_when_execute_hidden(self):
         """User-provided grep docs remain authoritative."""

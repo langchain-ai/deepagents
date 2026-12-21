@@ -1688,7 +1688,7 @@ Wildcards never match a leading dot, so `*` skips `.env` and `**` skips dot-dire
 
 # Carries its own leading newline so the empty-string substitution below drops
 # the whole line cleanly, with no blank line left behind.
-_GREP_REGEX_EXECUTE_FALLBACK = "\n- For regex search, use the execute tool with `rg '<regex>'` instead."
+_GREP_REGEX_EXECUTE_FALLBACK = "\n- For regex search, use the execute tool with `rg '<regex>'`, or `grep -E '<regex>'` if `rg` is not installed."
 
 _GREP_TOOL_DESCRIPTION_TEMPLATE = """Search for a LITERAL text pattern across files (NOT regex).
 

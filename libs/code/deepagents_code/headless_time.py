@@ -12,10 +12,13 @@ from langchain.agents.middleware.types import (
     TracePolicy,
     omit_payload,
 )
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, add_notification_metadata
 
 from deepagents_code._cli_context import CLIContextSchema
-from deepagents_code._constants import SYSTEM_MESSAGE_PREFIX
+from deepagents_code._constants import (
+    HEADLESS_TIME_MESSAGE_SOURCE,
+    SYSTEM_MESSAGE_PREFIX,
+)
 
 if TYPE_CHECKING:
     from langgraph.runtime import Runtime
@@ -45,16 +48,17 @@ def _time_budget_update(
         return None
 
     deadline = datetime.now(UTC) + timedelta(seconds=remaining)
+    notice = HumanMessage(
+        id=notice_id,
+        content=(
+            f"{SYSTEM_MESSAGE_PREFIX} At this point in the headless run, "
+            f"the {budget}s time budget had about {remaining:.0f}s remaining. "
+            f"Deadline (UTC): {deadline.isoformat(timespec='seconds')}."
+        ),
+    )
     return {
         "messages": [
-            HumanMessage(
-                id=notice_id,
-                content=(
-                    f"{SYSTEM_MESSAGE_PREFIX} At this point in the headless run, "
-                    f"the {budget}s time budget had about {remaining:.0f}s remaining. "
-                    f"Deadline (UTC): {deadline.isoformat(timespec='seconds')}."
-                ),
-            )
+            add_notification_metadata(notice, source=HEADLESS_TIME_MESSAGE_SOURCE)
         ]
     }
 

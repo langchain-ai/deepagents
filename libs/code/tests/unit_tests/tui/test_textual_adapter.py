@@ -7214,7 +7214,7 @@ class TestToolHooksTextual:
         """Cancelling one `ask_user` call reports an answered sibling as undelivered.
 
         Needs two parallel `ask_user` tool calls: a single widget cancels its whole
-        prompt, never one question within it. `ASK_USER_SYSTEM_PROMPT` tells the
+        prompt, never one question within it. `ASK_USER_TOOL_DESCRIPTION` tells the
         model to group questions into one call, so this is an edge case — but
         nothing enforces it, and the data loss below is silent without this.
 

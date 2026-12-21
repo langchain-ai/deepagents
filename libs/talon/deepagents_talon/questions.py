@@ -23,7 +23,8 @@ MAX_QUESTIONS = 4
 MAX_ANSWER_CHARS = 2000
 _COMMANDS = frozenset({"back", "next", "cancel"})
 _SEPARATORS = " \t\n-\u2013\u2014:;,.)"
-_NUMBERS = re.compile(r"\d+(?:(?:\s*,\s*|\s+)\d+)*")
+# Menu choices are single digits. Keep multi-digit values in the answer or note.
+_NUMBERS = re.compile(r"\d(?:(?:\s*,\s*|\s+)\d)*(?!\d)")
 _NOT_APPROVAL = (
     "These answers clarify intent only. They do not approve any action: tools that "
     "require approval still ask for it separately."

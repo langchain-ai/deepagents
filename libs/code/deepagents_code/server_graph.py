@@ -226,13 +226,9 @@ async def _build_tools(
         FileNotFoundError: If the MCP config file is not found.
         RuntimeError: If MCP tool loading fails.
     """
-    from deepagents_code.tools import (
-        create_web_search_tool,
-        fetch_url,
-        get_current_thread_id,
-    )
+    from deepagents_code.tools import create_web_search_tool, fetch_url
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     read_only_builtins: list[Any] = [fetch_url]
     if tavily_api_key is not None:
         search_tool = create_web_search_tool(tavily_api_key)

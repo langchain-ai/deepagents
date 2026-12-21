@@ -9,7 +9,11 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
 
-from langchain.agents.middleware import ProviderToolSearchMiddleware
+from langchain.agents.middleware import (
+    BM25ToolRetriever,
+    ProviderToolSearchMiddleware,
+    ToolSearchMiddleware,
+)
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
@@ -25,25 +29,39 @@ from langchain_core.tools import BaseTool
 from langgraph.types import Command
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
 logger = logging.getLogger(__name__)
 
 TOOL_SEARCH_STATE_KEY = "_tool_search"
 """Private state channel holding the latest request's `ToolSearchSummary`."""
 
+ToolSearchMode = Literal["native", "dispatch", "eager"]
+"""How a request exposed MCP tools.
+
+`native` defers them behind provider search, `dispatch` hides them behind the
+client-side `search_tools` and `call_tool` tools, and `eager` sends them in full.
+"""
+
 
 class ToolSearchSummary(TypedDict):
     """How the latest model request exposed MCP tools."""
 
-    mode: Literal["native", "eager"]
-    """`native` when MCP tools were deferred behind provider search, else `eager`."""
+    mode: ToolSearchMode
+    """How the request exposed MCP tools."""
 
     sent: int
     """Tool definitions the model saw in full, including the provider search tool."""
 
     deferred: int
-    """MCP tools the model could load on demand through provider search."""
+    """MCP tools the model could find on demand instead of seeing up front."""
 
     provider: NotRequired[Literal["openai", "anthropic"]]
     """Provider whose native search deferred the tools; set only in `native` mode."""
@@ -58,7 +76,8 @@ class ToolSearchState(AgentState):
 def read_tool_search_summary(values: Mapping[str, Any]) -> ToolSearchSummary | None:
     """Return a well-formed summary from thread state values, if present."""
     raw = values.get(TOOL_SEARCH_STATE_KEY)
-    if not isinstance(raw, dict) or raw.get("mode") not in {"native", "eager"}:
+    modes = {"native", "dispatch", "eager"}
+    if not isinstance(raw, dict) or raw.get("mode") not in modes:
         return None
     sent, deferred = raw.get("sent"), raw.get("deferred")
     if not all(type(n) is int and n >= 0 for n in (sent, deferred)):
@@ -75,10 +94,11 @@ def format_tool_search_summary(summary: ToolSearchSummary) -> str:
     Returns:
         Text such as "19 sent in full, 137 MCP deferred (native tool search)".
     """
-    if summary["mode"] == "native":
+    if summary["mode"] != "eager":
+        how = "native" if summary["mode"] == "native" else "client-side"
         return (
             f"{summary['sent']} sent in full, "
-            f"{summary['deferred']} MCP deferred (native tool search)"
+            f"{summary['deferred']} MCP deferred ({how} tool search)"
         )
     return f"{summary['sent']} sent in full (no MCP tool search)"
 
@@ -231,9 +251,7 @@ def _supported_provider(request: ModelRequest) -> str | None:
     return None
 
 
-def predict_tool_search_mode(
-    model_spec: str | None,
-) -> Literal["native", "eager"] | None:
+def predict_tool_search_mode(model_spec: str | None) -> ToolSearchMode | None:
     """Predict, before any request, how a `provider:model` spec will expose MCP tools.
 
     Mirrors the middleware's gate from configuration alone, for displays shown
@@ -241,8 +259,8 @@ def predict_tool_search_mode(
     call it off the event loop.
 
     Returns:
-        `native` or `eager`, or `None` when the spec's provider or the client-side
-            dispatch mode leaves the outcome to the first request.
+        The predicted mode, or `None` when the spec's provider leaves the
+            outcome to the first request.
     """
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
@@ -259,13 +277,14 @@ def predict_tool_search_mode(
         return None
     try:
         if enabled("models.mcp_tool_search_dispatch"):
-            return None
+            return "dispatch"
         if not enabled("models.provider_tool_search"):
             return "eager"
         raw_provider, _, name = model_spec.partition(":")
         provider = raw_provider.strip().lower()
-        if provider not in {"openai", "anthropic"}:
-            return None
+        # Only Anthropic's native search is used; every other model dispatches.
+        if provider != "anthropic":
+            return "dispatch"
         config = ModelConfig.load()
         kwargs = config.get_effective_kwargs(provider, model_name=name)
         endpoint = (
@@ -276,20 +295,13 @@ def predict_tool_search_mode(
         capability = config.get_profile_overrides(provider, model_name=name).get(
             "provider_tool_search"
         )
-        use_responses_api = (
-            kwargs.get("use_responses_api") if isinstance(kwargs, dict) else None
-        )
     except Exception:
         logger.debug("Could not predict tool search for %r", model_spec, exc_info=True)
         return None
     found = native_search_provider(
-        provider,
-        name,
-        endpoint=endpoint,
-        capability=capability,
-        use_responses_api=use_responses_api,
+        provider, name, endpoint=endpoint, capability=capability
     )
-    return "native" if found else "eager"
+    return "native" if found else "dispatch"
 
 
 def _is_search_block(block: dict, provider: str | None) -> bool:
@@ -343,8 +355,29 @@ def _portable_history(
     return result
 
 
+def _routes_native(request: ModelRequest) -> bool:
+    """Whether an `auto` request should use the provider's own tool search.
+
+    Only Anthropic's native search keeps deferred tools entirely out of the
+    prompt. OpenAI's still sends every deferred tool's name and description, and
+    other providers have no native search, so both use client-side dispatch.
+
+    Returns:
+        `True` to use Anthropic's native search, `False` to dispatch.
+    """
+    return _supported_provider(request) == "anthropic"
+
+
 class MCPProviderToolSearchMiddleware(AgentMiddleware):
     """Defer only currently exposed MCP tools on verified native endpoints.
+
+    With `mode="dispatch"`, it only records the split: the client-side tool
+    search middleware listed after it hides the MCP tools.
+
+    With `mode="auto"`, each request picks: Anthropic's native search when the
+    request's model supports it, otherwise dispatch. On a native request it
+    drops the dispatch tools (`hide_on_native`) so the model sees only the
+    deferred MCP tools.
 
     Each request's split between tools sent in full and MCP tools deferred is
     added to the model run's LangSmith metadata and kept in the private
@@ -354,9 +387,16 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     trace_policy = TracePolicy(process_inputs=omit_payload)
     state_schema = ToolSearchState
 
-    def __init__(self, tools: Sequence[BaseTool], *, native: bool = True) -> None:
+    def __init__(
+        self,
+        tools: Sequence[BaseTool],
+        *,
+        mode: Literal["native", "dispatch", "auto"] = "native",
+        hide_on_native: Collection[str] = (),
+    ) -> None:
         """Retain eligible identities without modifying executor registrations."""
-        self._native = native
+        self._mode = mode
+        self._hide_on_native = frozenset(hide_on_native)
         self._tools = {id(tool) for tool in tools}
         self._warned: set[tuple[str, str]] = set()
 
@@ -366,7 +406,18 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     def _prepare_with_summary(
         self, request: ModelRequest
     ) -> tuple[ModelRequest, ToolSearchSummary | None]:
-        provider = _supported_provider(request) if self._native else None
+        mode = self._mode
+        if mode == "auto":
+            mode = "native" if _routes_native(request) else "dispatch"
+            if mode == "native" and self._hide_on_native:
+                request = request.override(
+                    tools=[
+                        tool
+                        for tool in request.tools
+                        if getattr(tool, "name", None) not in self._hide_on_native
+                    ]
+                )
+        provider = _supported_provider(request) if mode == "native" else None
         eligible = [
             tool
             for tool in request.tools
@@ -377,6 +428,14 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
         )
         if not eligible:
             return request, None
+        if mode == "dispatch":
+            # `call_tool` and `search_tools` are registered agent tools, so they
+            # are already on the request; the dispatch middleware drops the rest.
+            return request, ToolSearchSummary(
+                mode="dispatch",
+                sent=len(request.tools) - len(eligible),
+                deferred=len(eligible),
+            )
         if provider is None:
             key = (
                 type(request.model).__name__,
@@ -445,28 +504,48 @@ def _respond(
     )
 
 
-def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
+def mcp_dispatch_middleware(
+    tools: Sequence[BaseTool], *, auto: bool = False
+) -> list[AgentMiddleware[Any, Any]]:
     """Return client-side dispatch and strip native search blocks on resume.
 
-    Raises:
-        ValueError: The installed LangChain has no client-side search middleware.
+    Args:
+        tools: The MCP tools to keep out of the tool list.
+        auto: Use Anthropic's native search instead of dispatch on requests
+            whose model supports it; see `MCPProviderToolSearchMiddleware`.
     """
-    from langchain.agents import middleware
     from langchain_core._api import (  # noqa: PLC2701  # re-exported in _api.__all__
         suppress_langchain_beta_warning,
     )
 
-    tool_search = getattr(middleware, "ToolSearchMiddleware", None)
-    retriever = getattr(middleware, "BM25ToolRetriever", None)
-    if tool_search is None or retriever is None:
-        msg = "MCP dispatch requires a LangChain build with client-side tool search."
-        raise ValueError(msg)
+    cls: type[ToolSearchMiddleware] = ToolSearchMiddleware
+    if auto:
+
+        class _RoutedDispatch(ToolSearchMiddleware):
+            """Dispatch, except on requests that use native search instead."""
+
+            def wrap_model_call(self, request, handler):  # noqa: ANN001, ANN202
+                if _routes_native(request):
+                    return handler(request)
+                return super().wrap_model_call(request, handler)
+
+            async def awrap_model_call(self, request, handler):  # noqa: ANN001, ANN202
+                if _routes_native(request):
+                    return await handler(request)
+                return await super().awrap_model_call(request, handler)
+
+        cls = _RoutedDispatch
     with suppress_langchain_beta_warning():
-        dispatch = tool_search(
-            retriever=retriever(),
+        dispatch = cls(
+            retriever=BM25ToolRetriever(),
             loading="dispatch",
             searchable_tools=[tool.name for tool in tools],
             search_tool_name="search_tools",
         )
     dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
-    return [MCPProviderToolSearchMiddleware((), native=False), dispatch]
+    recorder = MCPProviderToolSearchMiddleware(
+        tools,
+        mode="auto" if auto else "dispatch",
+        hide_on_native=[tool.name for tool in dispatch.tools],
+    )
+    return [recorder, dispatch]

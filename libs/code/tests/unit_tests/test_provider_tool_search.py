@@ -22,6 +22,7 @@ from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
     from langgraph.pregel import Pregel
 
@@ -313,20 +314,61 @@ def test_cli_graph_default_and_opt_out(
         enable_shell=False,
     )
     graph.invoke({"messages": [HumanMessage("hello")]})
-    tools = payloads[0]["tools"]
-    deferred = setting is None
-    assert (
-        bool(
-            next(tool for tool in tools if tool.get("name") == "mcp_lookup").get(
-                "defer_loading"
-            )
-        )
-        is deferred
+    names = {tool.get("name") for tool in payloads[0]["tools"]}
+    # By default OpenAI dispatches: the MCP tool stays off the list entirely.
+    dispatched = setting is None
+    assert ("mcp_lookup" in names) is not dispatched
+    assert {"search_tools", "call_tool"} <= names if dispatched else True
+    assert not any(tool.get("type") == "tool_search" for tool in payloads[0]["tools"])
+    assert not any(tool.get("defer_loading") for tool in payloads[0]["tools"])
+
+
+@pytest.mark.parametrize("forked", ["true", "false"])
+async def test_cli_subagent_dispatches_mcp_tools_like_the_main_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forked: str
+) -> None:
+    from deepagents_code.agent import create_cli_agent
+    from deepagents_code.config import _apply_profile_overrides
+
+    monkeypatch.delenv("DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH", raising=False)
+    monkeypatch.setenv("DEEPAGENTS_CODE_FORKED_SUBAGENTS", forked)
+    task = {
+        "type": "function_call",
+        "id": "fc_task",
+        "call_id": "call_task",
+        "name": "task",
+        "arguments": json.dumps(
+            {"description": "Look something up", "subagent_type": "general-purpose"}
+        ),
+    }
+    payloads: list[dict] = []
+    model = model_with_transport(payloads, [[task], text_output(), text_output()])
+    model.use_responses_api = True
+    _apply_profile_overrides(
+        model, {"provider_tool_search": True}, model.model_name, label="test"
     )
-    assert any(tool.get("type") == "tool_search" for tool in tools) is deferred
-    assert not next(tool for tool in tools if tool.get("name") == "read_file").get(
-        "defer_loading"
+    graph, _ = create_cli_agent(
+        model,
+        "subagent-search-test",
+        cwd=tmp_path,
+        tools=[core_read, mcp_lookup],
+        mcp_tools=[mcp_lookup],
+        auto_approve=True,
+        enable_memory=False,
+        enable_skills=False,
+        enable_shell=False,
     )
+    await graph.ainvoke({"messages": [HumanMessage("hello")]})
+
+    # The second request is the subagent's: like the main agent's first, it
+    # hides the MCP tool behind dispatch instead of OpenAI's native search.
+    main, subagent = payloads[0]["tools"], payloads[1]["tools"]
+    for tools in (main, subagent):
+        names = {item.get("name") for item in tools}
+        assert "mcp_lookup" not in names
+        assert {"core_read", "search_tools", "call_tool"} <= names
+        assert not any(item.get("type") == "tool_search" for item in tools)
+        assert not any(item.get("defer_loading") for item in tools)
 
 
 async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
@@ -405,6 +447,12 @@ async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
     assert {"core_read", "search_tools", "call_tool"} <= set(offered)
     assert "mcp_write" not in offered
     assert all(item["tools"] == payloads[0]["tools"] for item in payloads)
+    state = (await switched.aget_state(config)).values
+    assert state["_tool_search"] == {
+        "mode": "dispatch",
+        "sent": len(offered),
+        "deferred": 1,
+    }
     replayed = next(
         item
         for item in payloads[-1]["input"]
@@ -576,6 +624,10 @@ def test_skips_state_write_when_split_is_unchanged() -> None:
             "19 sent in full, 137 MCP deferred (native tool search)",
         ),
         (
+            {"mode": "dispatch", "sent": 21, "deferred": 137},
+            "21 sent in full, 137 MCP deferred (client-side tool search)",
+        ),
+        (
             {"mode": "eager", "sent": 1, "deferred": 0},
             "1 sent in full (no MCP tool search)",
         ),
@@ -673,17 +725,22 @@ def test_native_search_provider(
 @pytest.mark.parametrize(
     ("spec", "env", "expected"),
     [
-        ("openai:gpt-6.2-sol", {}, "native"),
-        ("openai:gpt-4.1", {}, "eager"),
+        # OpenAI's native search still sends tool descriptions, so it dispatches.
+        ("openai:gpt-6.2-sol", {}, "dispatch"),
+        ("openai:gpt-4.1", {}, "dispatch"),
         ("anthropic:claude-opus-5-5", {}, "native"),
         (
-            "openai:gpt-6.2-sol",
-            {"OPENAI_BASE_URL": "https://proxy.example.com/v1"},
-            "eager",
+            "anthropic:claude-opus-5-5",
+            {"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
+            "dispatch",
         ),
         ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH": "0"}, "eager"),
-        ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"}, None),
-        ("google_genai:gemini-3.6-flash", {}, None),
+        (
+            "openai:gpt-6.2-sol",
+            {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"},
+            "dispatch",
+        ),
+        ("google_genai:gemini-3.6-flash", {}, "dispatch"),
         ("gpt-6.2-sol", {}, None),
         (None, {}, None),
     ],
@@ -710,3 +767,52 @@ def test_predict_tool_search_mode(
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(ModelConfig, "load", classmethod(lambda cls: cls()))
     assert predict_tool_search_mode(spec) == expected
+
+
+def test_auto_uses_native_search_only_on_anthropic() -> None:
+    from langchain_anthropic import ChatAnthropic
+    from langchain_core.tools import BaseTool
+
+    from deepagents_code.provider_tool_search import (
+        ToolSearchSummary,
+        mcp_dispatch_middleware,
+    )
+
+    recorder, dispatch = mcp_dispatch_middleware([mcp_lookup], auto=True)
+    assert isinstance(recorder, MCPProviderToolSearchMiddleware)
+    own = {tool.name for tool in dispatch.tools}
+    assert own == {"search_tools", "call_tool"}
+
+    def sent(model: BaseChatModel) -> tuple[set[str], ToolSearchSummary | None]:
+        request = ModelRequest(
+            model=model, tools=[core_read, mcp_lookup, *dispatch.tools], messages=[]
+        )
+        prepared, summary = recorder._prepare_with_summary(request)
+        captured: list[ModelRequest] = []
+
+        def handler(request: ModelRequest) -> AIMessage:
+            captured.append(request)
+            return AIMessage("ok")
+
+        dispatch.wrap_model_call(prepared, handler)  # ty: ignore[invalid-argument-type]
+        names = {
+            tool.name if isinstance(tool, BaseTool) else str(tool.get("name", ""))
+            for tool in captured[0].tools
+        }
+        return names, summary
+
+    anthropic, summary = sent(ChatAnthropic(model="claude-opus-5-5", api_key="fake"))  # ty: ignore[missing-argument]
+    assert summary is not None
+    assert (summary["mode"], summary.get("provider")) == ("native", "anthropic")
+    assert "mcp_lookup" in anthropic
+    assert not anthropic & own
+
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    unsupported = GenericFakeChatModel(messages=iter([]))
+    for model in (ChatOpenAI(model="gpt-5.4", api_key="fake"), unsupported):
+        names, summary = sent(model)
+        assert summary is not None
+        assert summary["mode"] == "dispatch"
+        assert "mcp_lookup" not in names
+        assert own <= names

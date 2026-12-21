@@ -56,7 +56,7 @@ async def test_fresh_report_reads_configured_sources_without_writing_state(runti
     report = await runtime.context_doctor("chat")
 
     assert "System prompt (configured)" in report
-    assert "AGENTS.md memory (1 files)" in report
+    assert "AGENTS.md memory (1 file)" in report
     assert "Skills index (1 loaded)" in report
     assert "research" in report
     assert "Active tool schemas" in report
@@ -91,7 +91,7 @@ async def test_report_uses_current_thread_checkpoint_and_current_memory(runtime,
     assert await runtime._context_diagnostics._memory(
         {"memory_contents": {"cached": "obsolete preference"}}
     ) == {str(tmp_path / "assistant" / "memory.md"): "updated preference " * 1000}
-    assert "AGENTS.md memory (1 files)" in report
+    assert "AGENTS.md memory (1 file)" in report
     assert updated != report
 
     assert "1,234" in report

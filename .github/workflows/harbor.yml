@@ -39,7 +39,7 @@
 
 name: "📊 Evals - Harbor"
 run-name: >-
-  📊 Evals - Harbor — ${{ inputs.models || 'fireworks:accounts/fireworks/models/glm-5p2' }} / ${{ inputs.sandbox_env }} / ${{ inputs.agent_impl || 'dcode' }}
+  📊 Evals - Harbor — ${{ inputs.models || 'fireworks:accounts/fireworks/models/kimi-k3p1-pro' }} / ${{ inputs.sandbox_env }} / ${{ inputs.agent_impl || 'dcode' }}
 
 on:
   workflow_dispatch:
@@ -74,7 +74,7 @@ on:
       models:
         description: "The single model to evaluate, as provider:model (e.g. 'openai:gpt-6.1-sol', 'anthropic:claude-opus-5-5', 'fireworks:accounts/fireworks/models/kimi-k3p1-pro'). Must resolve to exactly one model."
         required: true
-        default: "fireworks:accounts/fireworks/models/glm-5p2"
+        default: "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
         type: string
       sandbox_env:
         description: "Harbor sandbox environment."
@@ -296,7 +296,7 @@ jobs:
         id: set-matrix
         run: python .github/scripts/evals/models.py harbor
         env:
-          HARBOR_MODELS: ${{ inputs.models || 'fireworks:accounts/fireworks/models/glm-5p2' }}
+          HARBOR_MODELS: ${{ inputs.models || 'fireworks:accounts/fireworks/models/kimi-k3p1-pro' }}
 
       - name: "🔒 Validate single model + resource limits"
         # This workflow evaluates exactly ONE model. Fail fast (before the matrix

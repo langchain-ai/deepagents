@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    ToolMessage,
+    get_notification_metadata,
+)
 from langgraph.runtime import Runtime
 
 from deepagents_code import headless_time
@@ -32,6 +37,7 @@ async def test_headless_timeout_keeps_cacheable_history(
     initial_notice = first["messages"][0]
     assert "about 9s remaining" in initial_notice.text
     assert "Deadline (UTC):" in initial_notice.text
+    assert get_notification_metadata(initial_notice) == {"source": "headless_time"}
     state["messages"].extend(first["messages"])
     first_prefix = list(state["messages"])
     state["messages"].extend(

@@ -12330,11 +12330,14 @@ class DeepAgentsApp(App):
             # silently so the streaming loop doesn't crash.
             return
 
+        effort = self._selected_effort()
         if self._loading_widget is None or not self._loading_widget.is_attached:
             # Mount once per turn. `_mount_before_queued` keeps new messages
             # *above* the spinner, so it stays pinned at the bottom and never
             # needs repositioning (which flickered) as tools stream in.
-            self._loading_widget = LoadingWidget(status, started_at=started_at)
+            self._loading_widget = LoadingWidget(
+                status, started_at=started_at, effort=effort
+            )
             await self._mount_before_queued(messages, self._loading_widget)
         else:
             # A fresh status update means the agent is active again, so
@@ -12343,12 +12346,27 @@ class DeepAgentsApp(App):
             # no-op when the spinner is not paused.
             self._loading_widget.resume()
             self._loading_widget.set_status(status)
+            self._loading_widget.set_effort(effort)
             # Safety fallback: messages now mount above the spinner so it should
             # already be in place, but reposition if something left it stranded.
             if not self._is_spinner_at_correct_position(messages):
                 self._reposition_spinner(messages)
         # NOTE: Don't call anchor() here - it would re-anchor and drag user back
         # to bottom if they've scrolled away during streaming
+
+    def _selected_effort(self) -> str | None:
+        """Return the reasoning effort selected for the active model.
+
+        Returns:
+            The effort set via `/effort`, `--model-params`, or a resumed
+                thread, or `None` when none is set (the model's default is
+                not reported).
+        """
+        from deepagents_code.reasoning_effort import current_effort_from_model_params
+
+        return current_effort_from_model_params(
+            self._effective_model_spec(), self._model_params_override
+        )
 
     def _reposition_spinner(self, container: Container) -> None:
         """Move the spinner to its correct position without resetting state.

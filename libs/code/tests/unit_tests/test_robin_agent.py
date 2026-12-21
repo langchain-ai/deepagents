@@ -808,6 +808,17 @@ async def test_the_deployment_is_told_apart_by_its_host() -> None:
         assert (agent.label, agent.place) == ("Robin", "robin.example.com")
 
 
+async def test_a_look_alike_host_is_shown_as_the_name_it_really_is() -> None:
+    """Cyrillic letters that read as `apple.com` are another host entirely."""
+    api = "https://xn--80ak6aa92e.com/dashboard/api"
+    async with httpx.AsyncClient(
+        base_url=api, transport=httpx.MockTransport(_Robin())
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD, repo=None)
+
+        assert agent.place == "xn--80ak6aa92e.com"
+
+
 async def test_a_new_thread_already_says_which_repository_it_was_opened_for() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None, repo="org/repo") as agent:

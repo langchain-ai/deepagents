@@ -357,8 +357,12 @@ class RobinClient:
 
     @property
     def host(self) -> str:
-        """Host name of the deployment this client talks to."""
-        return self._http.base_url.host
+        """Host name of the deployment this client talks to, as it is looked up.
+
+        In ASCII, so a name written with look-alike letters from another
+        alphabet shows as the `xn--` name it really is.
+        """
+        return self._http.base_url.raw_host.decode("ascii")
 
     async def pages_url(self) -> str | None:
         """Ask the deployment where its web pages live.

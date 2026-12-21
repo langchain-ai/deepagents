@@ -956,33 +956,6 @@ def _coerce_toml(
     return _INVALID
 
 
-def _resolve_theme(toml_data: dict[str, Any], *, source: str) -> tuple[str, str] | None:
-    """Resolve a theme from one TOML layer.
-
-    Returns:
-        Theme and source, or `None` when unset or invalid.
-    """
-    from deepagents_code.configuration.providers import ranked_theme_toml_value
-    from deepagents_code.configuration.types import (
-        Found,
-        Invalid,
-        ProviderHealth,
-        ProviderStatus,
-    )
-
-    provider = ranked_theme_toml_value(
-        toml_data,
-        rank=0,
-        durable=True,
-        status=ProviderStatus(source, None, ProviderHealth.OK),
-    )
-    if isinstance(provider.result, Found) and isinstance(provider.result.value, str):
-        return provider.result.value, provider.status.name
-    if isinstance(provider.result, Invalid):
-        logger.warning("%s", provider.result.reason)
-    return None
-
-
 def _resolver_for_option_sources(
     *,
     toml_data: dict[str, Any] | None = None,

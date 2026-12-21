@@ -113,7 +113,6 @@ from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.configuration.theme_resolution import (
     as_toml_table as _as_toml_table,
     resolve_terminal_mapping as _resolve_terminal_mapping,
-    resolve_theme_name as _resolve_theme_name,
 )
 from deepagents_code.formatting import format_duration, format_message_timestamp
 from deepagents_code.goal_state_limits import (
@@ -1388,11 +1387,16 @@ class _PluginFingerprint(NamedTuple):
 def _load_terminal_default() -> str | None:
     """Return the saved default theme for the current `TERM_PROGRAM`.
 
-    Reads `[ui.terminal_themes][TERM_PROGRAM]` from managed config merged over
-    `config.toml` and resolves the value via `_resolve_theme_name`, so labels
-    and case variants are accepted. A managed mapping still applies when the
-    user file is unusable. Used by `ThemeSelectorScreen` to badge the matching
-    option with `(default)`.
+    Resolves `[ui.terminal_themes]` through the shared config generation, with
+    managed policy merged over `config.toml`, and maps the entry for the
+    running terminal via `resolve_theme_name`, so labels and case variants are
+    accepted. A managed mapping still applies when the user file is unusable.
+    Used by `ThemeSelectorScreen` to badge the matching option with
+    `(default)`.
+
+    The theme picker saves a mapping through the shared writer, which refreshes
+    the generation, so its own choice shows on the next open. A hand edit to
+    `config.toml` needs `/reload`.
 
     Returns:
         The canonical registry key, or `None` if `TERM_PROGRAM` is unset,
@@ -1403,34 +1407,17 @@ def _load_terminal_default() -> str | None:
     if not os.environ.get("TERM_PROGRAM", "").strip():
         return None
 
-    from deepagents_code.configuration.service import get_config_sources
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
 
-    sources = get_config_sources()
-    if not sources.user.status.usable:
-        logger.warning(
-            "Could not read config for terminal theme default: %s",
-            sources.user.status.detail or sources.user.status.health.value,
-        )
-        # Managed policy parsed cleanly and must still apply, so keep
-        # going with the merged data (managed-only when the user file
-        # failed) instead of discarding it with the user's file.
-    dropped = sources.dropped_managed_detail()
-    if dropped is not None:
-        logger.error(
-            "Managed policy from %s is not being applied: %s",
-            sources.managed.status.path,
-            dropped,
-        )
-    data, _ = sources.merged()
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        if ui is not None:
-            logger.warning(
-                "[ui] should be a table; got %s while loading terminal theme default",
-                type(ui).__name__,
-            )
+    option = get_option("display.terminal_themes")
+    if option is None:
         return None
-    return _resolve_terminal_mapping(ui)
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    if resolved.value is None:
+        return None
+    return _resolve_terminal_mapping({"terminal_themes": resolved.value})
 
 
 def _managed_source_health_note(
@@ -1511,31 +1498,23 @@ def _load_theme_preference() -> str:
     3. User `[ui.terminal_themes]` or `[ui].theme` preference.
     4. `theme.DEFAULT_THEME`.
 
+    Resolves through the shared config generation, like `_managed_theme_note`
+    and `dcode config`, so the theme the app applies is the one they report. A
+    `config.toml` that stops parsing therefore keeps the saved theme instead
+    of dropping to the default.
+
     Returns:
         A Textual theme name (e.g., `'langchain'`, `'langchain-light'`).
     """
-    from deepagents_code._env_vars import THEME
-    from deepagents_code.config_manifest import (
-        _resolve_theme,
-        load_config_toml,
-        load_managed_config_toml,
-    )
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
 
-    managed = _resolve_theme(load_managed_config_toml(), source="managed config")
-    if managed is not None:
-        return managed[0]
-    env_name = os.environ.get(THEME)
-    if env_name is not None:
-        resolved = _resolve_theme_name(env_name)
-        if resolved is not None:
-            return resolved
-        logger.warning(
-            "Unknown theme '%s' in %s; falling through to config.toml",
-            env_name,
-            THEME,
-        )
-    user = _resolve_theme(load_config_toml(), source="config.toml")
-    return user[0] if user is not None else theme.DEFAULT_THEME
+    option = get_option("display.theme")
+    if option is None:
+        return theme.DEFAULT_THEME
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    return resolved.value if isinstance(resolved.value, str) else theme.DEFAULT_THEME
 
 
 def _load_bool_display_preference(key: str, *, fallback: bool) -> bool:

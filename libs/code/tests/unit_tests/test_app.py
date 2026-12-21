@@ -23263,6 +23263,32 @@ class TestHostedAgent:
             dict.fromkeys(lookups, looked_up)
         )
 
+    @pytest.mark.parametrize(
+        ("sent", "said"),
+        [
+            (True, "Elsewhere says this thread has cost $0.42 so far."),
+            (False, "Elsewhere has not said what this thread has cost yet."),
+        ],
+    )
+    async def test_the_cost_of_a_hosted_thread_is_what_its_service_counted(
+        self, monkeypatch: pytest.MonkeyPatch, *, sent: bool, said: str
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        notify = MagicMock()
+        breakdown = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        monkeypatch.setattr(
+            "deepagents_code.tui.modals.cost_breakdown.open_cost_breakdown", breakdown
+        )
+        if sent:
+            app._hosted_thread = HostedThread(cost_usd=0.42)
+
+        await app._handle_command("/cost")
+
+        notify.assert_called_once_with(said, markup=False, timeout=6)
+        # What this machine tallied is not the thread's cost.
+        breakdown.assert_not_called()
+
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)

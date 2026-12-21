@@ -29727,6 +29727,19 @@ class DeepAgentsApp(App):
         """Open the session cost breakdown from the footer or `/cost`."""
         from deepagents_code.tui.modals.cost_breakdown import open_cost_breakdown
 
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # The service pays for its model calls and keeps the count, so
+            # there is no breakdown on this machine to open.
+            thread = self._hosted_thread
+            cost = thread.cost_usd if thread is not None else None
+            said = (
+                f"{hosted.label} has not said what this thread has cost yet."
+                if cost is None
+                else f"{hosted.label} says this thread has cost ${cost:,.2f} so far."
+            )
+            self.notify(said, markup=False, timeout=6)
+            return
         open_cost_breakdown(self, self._format_cost_modal)
 
     def _format_cost_modal(self) -> str:

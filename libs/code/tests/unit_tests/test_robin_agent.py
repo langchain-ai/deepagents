@@ -405,7 +405,7 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
         }
 
     assert {"/open", "/local", "/trace", "/help", "/quit", "/theme"} <= offered
-    assert {"/threads", "/clear", "/rename", "/model", "/effort"} <= offered
+    assert {"/threads", "/clear", "/rename", "/model", "/effort", "/cost"} <= offered
     assert not {"/agents", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
 
 

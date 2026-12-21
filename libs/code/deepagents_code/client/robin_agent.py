@@ -44,6 +44,7 @@ _LOCAL_COMMANDS = frozenset(
         "/changelog",
         "/clear",
         "/copy",
+        "/cost",
         "/docs",
         "/editor",
         "/effort",
@@ -72,7 +73,8 @@ _LOCAL_COMMANDS = frozenset(
 
 Most only touch this terminal. `/clear`, `/rename` and `/threads` are answered
 from Robin's own threads instead of the ones saved on this machine, and
-`/model` and `/effort` choose among the models Robin offers. Every other
+`/model` and `/effort` choose among the models Robin offers. `/cost` says
+what Robin counted. Every other
 command reaches for dcode's own server, a local model, or files on this
 machine, none of which a Robin thread has. Listing what is allowed, not what
 is refused, keeps a command added later refused until someone decides.

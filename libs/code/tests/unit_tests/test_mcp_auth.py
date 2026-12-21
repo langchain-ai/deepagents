@@ -2216,6 +2216,28 @@ class TestExpectedReauthLogFilter:
         messages = [record.getMessage() for record in caplog.records]
         assert messages == ["Token refresh failed: 400", "OAuth flow error"]
 
+    def test_suppresses_user_abort_during_interactive_login(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Esc during browser login drops the SDK traceback; real errors stay."""
+        from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
+
+        sdk_logger = logging.getLogger("mcp.client.auth.oauth2")
+        caplog.set_level(logging.WARNING, logger="mcp.client.auth.oauth2")
+        aborted = MCPLoginAbortedError()
+        grouped = ExceptionGroup("tg", [MCPLoginAbortedError()])
+        unexpected = RuntimeError("boom")
+
+        for exc in (aborted, grouped, unexpected):
+            sdk_logger.error(
+                "OAuth flow error", exc_info=(type(exc), exc, exc.__traceback__)
+            )
+
+        assert [record.exc_info for record in caplog.records] == [
+            (RuntimeError, unexpected, None)
+        ]
+
 
 class TestFindReauthRequired:
     """Tests for unwrapping nested re-auth errors."""

@@ -125,12 +125,24 @@ _EXPECTED_REAUTH_REFRESH_STATUS_CODES = frozenset(
 )
 
 
+def _oauth_flow_error(record: logging.LogRecord) -> BaseException | None:
+    """Return the exception on the SDK's `OAuth flow error` record, if any."""
+    if record.getMessage() != "OAuth flow error" or record.exc_info is None:
+        return None
+    return record.exc_info[1]
+
+
 class _ExpectedReauthLogFilter(logging.Filter):
-    """Drop SDK OAuth log records that are replaced by our reauth hint."""
+    """Drop SDK OAuth log records that our own login messages replace."""
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
         """Return whether the SDK OAuth log record should be emitted."""
+        exc = _oauth_flow_error(record)
+        # A user abort is never a fault, so drop it even in interactive login,
+        # where the traceback would otherwise print above "MCP login aborted."
+        if exc is not None and _is_login_aborted(exc):
+            return False
         if not _SUPPRESS_EXPECTED_REAUTH_LOGS.get():
             return True
         message = record.getMessage()
@@ -138,11 +150,7 @@ class _ExpectedReauthLogFilter(logging.Filter):
             status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
             if status in _EXPECTED_REAUTH_REFRESH_STATUSES:
                 return False
-        if message == "OAuth flow error" and record.exc_info is not None:
-            exc = record.exc_info[1]
-            if exc is not None and find_reauth_required(exc) is not None:
-                return False
-        return True
+        return exc is None or find_reauth_required(exc) is None
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_ExpectedReauthLogFilter())
@@ -2092,9 +2100,10 @@ def format_login_failure(
     if slack_setup is not None:
         return slack_setup
 
-    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
     from deepagents_code.mcp_tools import MCPConfigError
 
+    if _is_login_aborted(exc):
+        return "MCP login aborted."
     if isinstance(exc, MCPConfigError):
         # Config-interpolation errors are our own and are raised before the
         # OAuth handshake, so they carry no token material and their
@@ -2113,12 +2122,8 @@ def format_login_failure(
     visited: set[int] = set()
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        if isinstance(current, MCPLoginAbortedError):
-            return "MCP login aborted."
         parts.append(type(current).__name__)
         if isinstance(current, BaseExceptionGroup):
-            if current.subgroup(MCPLoginAbortedError) is not None:
-                return "MCP login aborted."
             parts.append(
                 "[" + ", ".join(type(e).__name__ for e in current.exceptions[:5]) + "]"
             )
@@ -2178,6 +2183,25 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
     Returns:
         The nested `MCPReauthRequiredError`, or `None` if not present.
     """
+    return _find_nested(exc, MCPReauthRequiredError)
+
+
+def _is_login_aborted(exc: BaseException) -> bool:
+    """Return whether `exc`'s tree holds a user abort of browser login."""
+    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
+
+    return _find_nested(exc, MCPLoginAbortedError) is not None
+
+
+def _find_nested[E: BaseException](exc: BaseException, kind: type[E]) -> E | None:
+    """Find an instance of `kind` anywhere inside `exc`'s tree.
+
+    Walks `exceptions` (for `ExceptionGroup`), then `__cause__` and
+    `__context__`, tracking visited nodes to terminate on cyclic chains.
+
+    Returns:
+        The first nested instance of `kind`, or `None` if not present.
+    """
     visited: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -2185,7 +2209,7 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, MCPReauthRequiredError):
+        if isinstance(current, kind):
             return current
         if isinstance(current, BaseExceptionGroup):
             stack.extend(current.exceptions)

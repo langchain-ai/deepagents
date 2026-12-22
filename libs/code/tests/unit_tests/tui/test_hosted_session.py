@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from textual.pilot import Pilot
+
     from deepagents_code.tui.hosted_session import HostedSession
 
 import pytest
@@ -1186,6 +1188,49 @@ class TestMoveBetweenThreadsOfAHostingService:
 
             assert app._lc_thread_id == "s2"
             assert _said_in(app) == ["Said in s2"]
+
+    async def test_the_list_opens_with_the_threads_listed_the_time_before(
+        self,
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        class _SlowTheSecondTime(_HostedWithThreads):
+            answers: asyncio.Event | None = None
+
+            async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+                if self.answers is not None:
+                    await self.answers.wait()
+                return await super().recent_threads(thread_id)
+
+        async def listed(pilot: Pilot[None]) -> ThreadSelectorScreen:
+            """Open the list, and wait for it to show the service's threads."""
+            await app._handle_command("/threads")
+            for _ in range(20):
+                await pilot.pause()
+                screen = app.screen
+                if isinstance(screen, ThreadSelectorScreen) and screen._option_widgets:
+                    return screen
+            pytest.fail("The list of threads never showed any")
+
+        agent = _SlowTheSecondTime()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            first = await listed(pilot)
+            assert not first._has_initial_threads
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # The service takes its time, and the list does not wait for it.
+            agent.answers = asyncio.Event()
+            again = await listed(pilot)
+
+            assert again._has_initial_threads
+            shown = [row.thread["thread_id"] for row in again._option_widgets]
+            assert shown == ["s1", "s2"]
+            agent.answers.set()
+            await pilot.press("escape")
+            await pilot.pause()
 
     @pytest.mark.parametrize("choice", [None, "s1"])
     async def test_closing_the_list_or_choosing_the_open_thread_stays_put(

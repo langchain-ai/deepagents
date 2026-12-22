@@ -1101,6 +1101,17 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         text-overflow: ellipsis;
     }
 
+    /* A name that fills its row is followed by other columns, so the header
+       keeps the room the list keeps for its scrollbar to stay aligned. */
+    ThreadSelectorScreen.-names-fill .thread-cell-thread_name {
+        max-width: 100%;
+    }
+
+    ThreadSelectorScreen.-names-fill .thread-list-header {
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+    }
+
     ThreadSelectorScreen .thread-cell-agent_name {
         width: auto;
         overflow-x: hidden;
@@ -1247,6 +1258,9 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         self._filter_controls: list[Input | Checkbox | Select[str]] | None = None
         self._cell_text: dict[tuple[str, str], str] = {}
 
+        # A thread's first prompt has the room a row can spare. A source with
+        # no prompts to show leaves a name as all a row says, so it gets it.
+        self.set_class("initial_prompt" not in self._source.columns, "-names-fill")
         # What is saved covers every column. A source without values for some
         # shows the rest, and leaves the saved choice for the others alone.
         self._stored_columns = dict(cfg.columns)

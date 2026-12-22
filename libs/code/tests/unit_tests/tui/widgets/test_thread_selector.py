@@ -1762,6 +1762,39 @@ class TestThreadSelectorSource:
         assert saved == [{**every, "cwd": False}]
         assert source.deleted == []
 
+    async def test_a_name_has_the_room_of_the_prompt_a_source_does_not_show(
+        self,
+    ) -> None:
+        class _NamesOnly(_ThreadsKeptElsewhere):
+            columns = frozenset({"thread_name", "updated_at", "cwd"})
+            starts_with = frozenset({"cwd"})
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.threads[0]["thread_name"] = "A name far longer than a saved one"
+                self.threads[0]["cwd"] = "/somewhere"
+
+        widths: dict[str, list[int]] = {}
+        for source in (_NamesOnly(), _ThreadsKeptElsewhere()):
+            app = ThreadSelectorTestApp(current_thread=None)
+            with _patch_columns():
+                async with app.run_test(size=(160, 40)) as pilot:
+                    screen = ThreadSelectorScreen(source=source)
+                    app.push_screen(screen)
+                    await pilot.pause()
+                    await pilot.pause()
+
+                    cells = screen.query(".thread-cell-thread_name")
+                    widths[type(source).__name__] = [c.size.width for c in cells]
+                    if isinstance(source, _NamesOnly):
+                        # The header's columns stay over the rows' columns.
+                        header, row, *_ = screen.query(".thread-cell-updated_at")
+                        assert header.region.x == row.region.x
+
+        # With a prompt column, a name keeps to the width it always had.
+        assert max(widths["_ThreadsKeptElsewhere"]) <= 24
+        assert min(widths["_NamesOnly"]) > 24
+
     async def test_a_source_opens_with_the_columns_its_threads_are_told_apart_by(
         self,
     ) -> None:

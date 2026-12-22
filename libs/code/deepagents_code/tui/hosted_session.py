@@ -828,8 +828,9 @@ def _model_catalog(choice: HostedModelChoice, service: str) -> ModelCatalog:
             credentials.
 
     Returns:
-        The catalog. Each model goes by the name its service gives it, and
-            no provider asks for a key on this machine.
+        The catalog. Each model goes by the name its service gives it, with
+            the context size the service says it has, and no provider asks
+            for a key on this machine.
     """
     from deepagents_code.model_catalog import (
         CatalogProfile,
@@ -845,7 +846,11 @@ def _model_catalog(choice: HostedModelChoice, service: str) -> ModelCatalog:
         models=[model.model for model in choice.models],
         profiles={
             model.model: CatalogProfile(
-                profile={"name": model.label}, overridden_keys=[]
+                profile={
+                    "name": model.label,
+                    "max_input_tokens": model.context_window,
+                },
+                overridden_keys=[],
             )
             for model in choice.models
         },

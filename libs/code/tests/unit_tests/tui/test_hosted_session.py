@@ -1645,7 +1645,13 @@ class TestChooseTheModelOfAHostedThread:
         agent.choice = HostedModelChoice(
             (
                 *_OFFERED,
-                HostedModel("b:plain", "Plain [bold]one[/bold]", ("low",), "low"),
+                HostedModel(
+                    "b:plain",
+                    "Plain [bold]one[/bold]",
+                    ("low",),
+                    "low",
+                    context_window=400_000,
+                ),
             ),
             "a:careful",
             "high",
@@ -1680,6 +1686,15 @@ class TestChooseTheModelOfAHostedThread:
             help_text = str(screen.query_one(".model-selector-help", Static).render())
             assert "Ctrl+R" not in help_text
             assert "Ctrl+S" not in help_text
+            await pilot.press("ctrl+r")
+            await pilot.pause()
+            assert len(screen._filtered_models) == 3
+            # A model's context is as large as its service says it is.
+            await pilot.press("down", "down")
+            await pilot.pause()
+            footer = screen.query_one("#model-detail-footer", Static)
+            assert str(footer.render()).startswith("Context: 400.0K in")
+            await pilot.press("up", "up")
 
             await pilot.press("down", "enter")
             for _ in range(5):

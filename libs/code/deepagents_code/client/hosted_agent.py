@@ -102,6 +102,9 @@ class HostedModel:
     default_effort: str = ""
     """The effort the service suggests for the model."""
 
+    context_window: int | None = None
+    """How many tokens the model holds in its context, when the service says."""
+
 
 @dataclass(frozen=True)
 class HostedModelChoice:

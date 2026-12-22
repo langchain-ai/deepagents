@@ -38,8 +38,10 @@ from deepagents_code.app import (
 )
 from deepagents_code.config import reset_langsmith_url_cache
 from deepagents_code.main import (
+    _REPEAT_SIGNAL_WINDOW,
     _UNPERSISTED_AUTO_UPDATE_FAILURE_NOTE,
     _auto_install_ripgrep_cli,
+    _handle_termination_signal,
     _install_termination_signal_handlers,
     _make_stdio_encoding_safe,
     _print_session_stats,
@@ -85,6 +87,57 @@ class TestTerminationSignalHandling:
         _install_termination_signal_handlers()
 
         install.assert_not_called()
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        """Start with no signal received, and let the test set the time."""
+        clock = SimpleNamespace(now=1000.0)
+        monkeypatch.setattr("deepagents_code.main._termination_signal_at", None)
+        # Replace the module's `time` name, not `time.monotonic` itself, which
+        # the event loop and pytest also read.
+        monkeypatch.setattr(
+            "deepagents_code.main.time", SimpleNamespace(monotonic=lambda: clock.now)
+        )
+        return clock
+
+    @pytest.mark.usefixtures("clock")
+    def test_first_signal_exits_with_the_signal_exit_code(self) -> None:
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_termination_signal(signal.SIGTERM, None)
+
+        assert exit_info.value.code == 128 + signal.SIGTERM
+
+    def test_repeat_right_after_the_first_signal_is_ignored(
+        self, clock: SimpleNamespace
+    ) -> None:
+        """A repeat must not interrupt the unwind that the first one began.
+
+        A second `SystemExit` at that point escapes `asyncio.run` while it
+        cancels tasks, so the app never shuts down.
+        """
+        with pytest.raises(SystemExit):
+            _handle_termination_signal(signal.SIGHUP, None)
+
+        clock.now += 0.001
+        _handle_termination_signal(signal.SIGHUP, None)
+        clock.now += _REPEAT_SIGNAL_WINDOW / 2
+        _handle_termination_signal(signal.SIGTERM, None)
+
+    def test_later_signal_still_interrupts_a_slow_teardown(
+        self, clock: SimpleNamespace
+    ) -> None:
+        with pytest.raises(SystemExit):
+            _handle_termination_signal(signal.SIGTERM, None)
+        clock.now += 0.001
+        _handle_termination_signal(signal.SIGTERM, None)
+
+        # The window is measured from the signal that began the unwind, so an
+        # ignored repeat does not extend it.
+        clock.now += _REPEAT_SIGNAL_WINDOW
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_termination_signal(signal.SIGTERM, None)
+
+        assert exit_info.value.code == 128 + signal.SIGTERM
 
 
 class TestMakeStdioEncodingSafe:

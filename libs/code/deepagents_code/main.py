@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import sys
+import time
 import traceback
 from enum import Enum
 from pathlib import Path
@@ -91,15 +92,34 @@ class _TrustPromptOutcome(Enum):
 _PROJECT_MCP_PICKER_VISIBLE_ROWS = 8
 
 
-def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
+_REPEAT_SIGNAL_WINDOW = 1.0
+"""Seconds in which another terminating signal counts as the same request.
+
+A process manager often signals both a process and its process group, so one
+request to stop can arrive twice within a millisecond.
+"""
+
+_termination_signal_at: float | None = None
+"""`time.monotonic()` of the last terminating signal that began an unwind."""
+
+
+def _handle_termination_signal(signum: int, _frame: object) -> None:
     """Unwind dcode on a terminating signal so owned resources are cleaned up.
+
+    A repeat within `_REPEAT_SIGNAL_WINDOW` of the signal that began the unwind
+    is ignored. A second `SystemExit` that soon would land while `asyncio.run`
+    cancels its tasks. It escapes that step, and the event loop closes before
+    the app has shut down: Textual's input thread is never stopped, and the
+    terminal is never restored. A later signal still interrupts, so a teardown
+    that hangs can be stopped.
 
     Args:
         signum: Received signal number.
         _frame: Interrupted stack frame, unused.
 
     Raises:
-        SystemExit: Always, using the conventional signal-derived exit code.
+        SystemExit: Using the conventional signal-derived exit code, unless
+            the signal repeats one that just began the unwind.
 
     Note:
         The `SystemExit` is raised at an arbitrary point in the main thread, so
@@ -109,6 +129,14 @@ def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
         `BaseException` like `SystemExit`), and the app's cleanup `finally` block
         re-invokes `stop()` as the exception unwinds, resuming the teardown.
     """
+    global _termination_signal_at  # noqa: PLW0603  # Module-level state requires global statement
+    now = time.monotonic()
+    if (
+        _termination_signal_at is not None
+        and now - _termination_signal_at < _REPEAT_SIGNAL_WINDOW
+    ):
+        return
+    _termination_signal_at = now
     raise SystemExit(128 + signum)
 
 

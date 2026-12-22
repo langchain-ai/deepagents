@@ -29,6 +29,7 @@ from deepagents_code.client.remote_client import (
 from deepagents_code.client.robin import (
     RobinError,
     SignInLostError,
+    _https_url,
     message_text,
     person_text,
 )
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
     from langgraph.types import CheckpointMetadata
-    from langgraph_sdk.schema import Config, StreamMode, StreamPart
+    from langgraph_sdk.schema import Command, Config, StreamMode, StreamPart
 
     from deepagents_code.client.robin import RobinClient
 
@@ -633,7 +634,8 @@ class RobinAgent(HostedAgent):
         its first event and sends nothing: Robin already has the message.
 
         Args:
-            input: The app's turn input.
+            input: The app's turn input: a message, or the person's answer to
+                what Robin stopped the run before to ask.
             stream_mode: Stream modes the app asks for. Robin's run streams
                 messages and updates whatever is asked, so any client can join.
             subgraphs: Whether to stream subagent events.
@@ -737,8 +739,11 @@ class RobinAgent(HostedAgent):
         Raises:
             RobinError: Robin could not create the thread.
         """
-        turn = _turn(input)
         thread = self._threads.get(local)
+        answer = _answer(input)
+        if answer is not None:
+            return self._answering(thread, answer, subgraphs=subgraphs)
+        turn = _turn(input)
         if thread is None:
             try:
                 thread = await self._client.create_thread(_title(input), self._repo)
@@ -763,6 +768,37 @@ class RobinAgent(HostedAgent):
             # The thread is shared with the web app and Slack, so a run must
             # outlive this terminal's connection. Esc still stops it, through
             # `acancel_active_runs`.
+            on_disconnect="continue",
+        )
+
+    def _answering(
+        self, thread: str | None, answer: dict[str, Any], *, subgraphs: bool
+    ) -> AsyncIterator[StreamPart]:
+        """Carry on a run Robin stopped to ask about, with the person's answer.
+
+        Args:
+            thread: The Robin thread the stopped run is in.
+            answer: The answer to each thing asked, as Robin's graph resumes
+                with it.
+            subgraphs: Whether to stream subagent events.
+
+        Returns:
+            The event stream of the run that carries on.
+
+        Raises:
+            RobinError: The app's thread has no thread in Robin, so nothing
+                there is waiting for an answer.
+        """
+        if thread is None:
+            msg = "Nothing in Robin is waiting for this answer."
+            raise RobinError(msg)
+        return self._client.sdk.runs.stream(
+            thread,
+            "agent",
+            command=cast("Command", answer),
+            metadata={_STARTED_BY: self._session},
+            stream_mode=_MODES,
+            stream_subgraphs=subgraphs,
             on_disconnect="continue",
         )
 
@@ -877,7 +913,7 @@ class RobinAgent(HostedAgent):
 
         Raises:
             RobinError: The run failed, or Robin stopped to ask something this
-                client cannot answer.
+                app has no way to answer.
         """
         mode, _, rest = part.event.partition("|")
         namespace = tuple(rest.split("|")) if rest else ()
@@ -895,8 +931,11 @@ class RobinAgent(HostedAgent):
                 return (namespace, mode, (said, metadata or {}))
         elif mode == "updates" and isinstance(data, dict):
             if "__interrupt__" in data and not namespace:
-                msg = "Robin is waiting for input. Open the thread in Robin."
-                raise RobinError(msg)
+                return (
+                    namespace,
+                    mode,
+                    {"__interrupt__": _asks(data["__interrupt__"])},
+                )
             if subgraphs or not namespace:
                 return (namespace, mode, data)
         return None
@@ -1727,6 +1766,109 @@ def _before(elsewhere: deque[_Elsewhere], messages: list[Any]) -> list[Any]:
             ):
                 return messages[:index]
     return messages
+
+
+def _answer(input: object) -> dict[str, Any] | None:  # noqa: A002 - mirrors `astream`
+    """Read the app's answer to what Robin stopped a run to ask.
+
+    Args:
+        input: The app's turn input.
+
+    Returns:
+        The answer as Robin's graph resumes with it, or `None` when the input
+            is a message to send.
+    """
+    resume = getattr(input, "resume", None)
+    return None if resume is None else {"resume": resume}
+
+
+def _asks(raw: object) -> list[Any]:
+    """Turn what Robin stopped a run to ask into what the app asks a person.
+
+    Robin's runtime stops for a tool call that needs a yes or no, and for a
+    question to the person, in the shapes dcode's own agent uses. The app asks
+    those the way it does for a thread on this machine.
+
+    Args:
+        raw: The interrupts of the stream's update, as Robin sent them.
+
+    Returns:
+        One `Interrupt` for each thing asked.
+
+    Raises:
+        RobinError: Robin asks for something this app has no way to give, such
+            as connecting an account.
+    """
+    from langgraph.types import Interrupt
+
+    asked: list[Any] = []
+    for ask in raw if isinstance(raw, list) else [raw]:
+        value, ident = (
+            (ask.get("value"), ask.get("id")) if isinstance(ask, dict) else (ask, None)
+        )
+        if not isinstance(ident, str) or not ident or not _answered_here(value):
+            raise RobinError(_asked_elsewhere(value))
+        asked.append(Interrupt(value=value, id=ident))
+    return asked
+
+
+def _answered_here(value: object) -> bool:
+    """Say whether the app has a prompt for what Robin asks.
+
+    Args:
+        value: What Robin stopped the run with.
+
+    Returns:
+        `True` for a tool call to approve or reject and for a question to the
+            person.
+    """
+    if not isinstance(value, dict):
+        return False
+    if value.get("type") == "ask_user":
+        return True
+    return isinstance(value.get("action_requests"), list) and isinstance(
+        value.get("review_configs"), list
+    )
+
+
+def _asked_elsewhere(value: object) -> str:
+    """Say what Robin is waiting for that this app cannot give it.
+
+    Args:
+        value: What Robin stopped the run with.
+
+    Returns:
+        A sentence to show the person.
+    """
+    wanted = value.get("credentials") if isinstance(value, dict) else None
+    links = [
+        f"{name} ({link})" if link else name
+        for name, link in map(_connection, wanted if isinstance(wanted, list) else [])
+        if name
+    ]
+    if links:
+        return (
+            f"Robin needs an account connected before it can go on: "
+            f"{', '.join(links)}. Connect it, then send your message again."
+        )
+    return "Robin is waiting for input. Open the thread in Robin."
+
+
+def _connection(wanted: object) -> tuple[str, str]:
+    """Read one account Robin wants connected.
+
+    Args:
+        wanted: The account, as Robin describes it.
+
+    Returns:
+        What to call the account and where to connect it, each empty when
+            Robin does not say or says it in a way not safe to show.
+    """
+    if not isinstance(wanted, dict):
+        return "", ""
+    name = wanted.get("provider") or wanted.get("slug")
+    link = _https_url(wanted.get("connect_url")) or ""
+    return (_plain(name) if isinstance(name, str) else ""), link
 
 
 def _failure(data: object) -> str:

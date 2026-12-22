@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from langgraph.types import Command, Interrupt
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
 from deepagents_code.client import robin_agent
@@ -82,6 +83,8 @@ class _Robin:
         self.runs: dict[str, dict[str, Any]] = {}
         self.saved: list[dict[str, Any]] = []
         self.reply = _REPLY
+        self.replies: list[tuple[tuple[str, object], ...]] = []
+        """What Robin answers the next runs with, in order, before `reply`."""
         self.names_its_run = True
         self.starting: list[dict[str, Any]] = []
         self.created: list[dict[str, Any]] = []
@@ -158,10 +161,11 @@ class _Robin:
             "run_id": run_id,
             "status": "running",
             "metadata": body.get("metadata"),
-            "kwargs": {"input": body["input"]},
+            "kwargs": {"input": body.get("input")},
         }
         named = (("metadata", {"run_id": run_id}),) if self.names_its_run else ()
-        return _sse(named + self.reply)
+        reply = self.replies.pop(0) if self.replies else self.reply
+        return _sse(named + reply)
 
     def _watch(self) -> httpx.Response:
         """Stream the thread's runs: the ones known, then any that start now."""
@@ -382,10 +386,107 @@ async def test_a_turn_with_nothing_from_the_person_is_never_sent() -> None:
     assert robin.started == []
 
 
+_APPROVAL = {
+    "action_requests": [
+        {"name": "deploy", "args": {"to": "staging"}, "description": "Deploy it?"}
+    ],
+    "review_configs": [
+        {"action_name": "deploy", "allowed_decisions": ["approve", "reject"]}
+    ],
+}
+"""A tool call Robin's runtime stops for, in the shape dcode's own agent asks in."""
+
+_CONNECT = {
+    "type": "credential_authorization_required",
+    "message": "Connect the following integrations to continue.",
+    "credentials": [
+        {
+            "slug": "linear",
+            "provider": "Linear\x1b[2J",
+            "connect_url": "https://connect.example.com/1",
+        },
+        # A link a terminal or a browser would not take as written is left out.
+        {"slug": "notes", "connect_url": "http://connect.example.com/2"},
+    ],
+}
+"""Accounts Robin's runtime stops to have connected, which no prompt here does."""
+
+
+async def test_a_tool_call_robin_stops_for_is_asked_about_here() -> None:
+    """The app asks it as it asks for a tool call of a thread on this machine."""
+    robin = _Robin()
+    robin.reply = (
+        ("updates", {"__interrupt__": [{"id": "ask-1", "value": _APPROVAL}]}),
+    )
+    async with _agent(robin) as agent:
+        events = await _turn(agent, "Deploy it")
+
+    ((namespace, mode, update),) = [event for event in events if event[1] == "updates"]
+    (asked,) = cast("dict[str, list[Interrupt]]", update)["__interrupt__"]
+    assert (namespace, mode) == ((), "updates")
+    assert isinstance(asked, Interrupt)
+    assert (asked.id, asked.value) == ("ask-1", _APPROVAL)
+
+
+async def test_the_answer_carries_on_the_run_robin_stopped() -> None:
+    robin = _Robin()
+    robin.replies = [
+        (("updates", {"__interrupt__": [{"id": "ask-1", "value": _APPROVAL}]}),)
+    ]
+    answer = {"ask-1": {"decisions": [{"type": "approve"}]}}
+    async with _agent(robin) as agent:
+        await _turn(agent, "Deploy it")
+        events = [
+            event
+            async for event in agent.astream(
+                Command(resume=answer),
+                stream_mode=["messages", "updates"],
+                config=_config(),
+            )
+        ]
+
+    _, answered = robin.started
+    assert answered["command"] == {"resume": answer}
+    # Robin starts a run from input, and one that only answers has none.
+    assert answered.get("input") is None
+    assert answered["on_disconnect"] == "continue"
+    assert robin.created == []
+    # What Robin did next is shown as any other turn's reply is.
+    assert "messages" in {mode for _, mode, _ in events}
+
+
+async def test_an_answer_with_nothing_in_robin_to_answer_is_not_sent() -> None:
+    robin = _Robin()
+    async with _agent(robin, thread=None) as agent:
+        with pytest.raises(RobinError, match="Nothing in Robin is waiting"):
+            _ = [
+                event
+                async for event in agent.astream(
+                    Command(resume={"ask-1": {"decisions": []}}), config=_config()
+                )
+            ]
+
+    assert robin.started == []
+    assert robin.created == []
+
+
 @pytest.mark.parametrize(
     ("event", "message"),
     [
-        (("updates", {"__interrupt__": [{"value": "Which branch?"}]}), "waiting for"),
+        (
+            ("updates", {"__interrupt__": [{"id": "1", "value": "Which branch?"}]}),
+            "waiting for",
+        ),
+        # Nothing names the pause, so no answer could be sent for it.
+        (("updates", {"__interrupt__": [{"value": _APPROVAL}]}), "waiting for"),
+        (
+            ("updates", {"__interrupt__": [{"id": "1", "value": _CONNECT}]}),
+            (
+                r"connected before it can go on: "
+                r"Linear \[2J \(https://connect.example.com/1\), notes\. "
+                r"Connect it, then send your message again\.$"
+            ),
+        ),
         (("error", {"error": "Boom", "message": "sandbox died"}), "sandbox died"),
         # What a terminal would take as an instruction is not passed on to it.
         (

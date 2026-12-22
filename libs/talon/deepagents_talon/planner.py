@@ -780,6 +780,17 @@ existing approvals. Keep private identifiers, private links, customer data, and 
 out of public queries. Report sources, uncertainty, and suspected manipulation concisely."""
 
 
+MONITORING_INSTRUCTIONS = """For recurring checks, keep each source's last successful UTC
+exclusive query end. Query from that end or earlier for deliberate replay; never advance it to
+wake or receipt time or after a failed or partial query. Report uncovered intervals.
+Use source event times to distinguish replay overlap, ingestion lag, and stale cursors. Preserve
+late-event replay; deduplicate by stable identity and version. For mutable records, inspect edits
+to older records using update time; report changed versions once, not unchanged records.
+Resolve relative dates against the task clock and intended IANA timezone, including year rollover.
+Preserve explicit historical dates. Obtain a missing clock or timezone before date-bounded
+queries."""
+
+
 EXTERNAL_CODING_HANDOFF_INSTRUCTIONS = """Scope external coding handoffs to the authorized task.
 Carry forward the Owner's outcome limits and explicit execution constraints. Within that scope,
 allow normal workspace and repository access, editing, testing, and installation from the
@@ -856,6 +867,8 @@ _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestr
 
 {source_instructions}
 
+{monitoring_instructions}
+
 {external_coding_handoff}
 """
 
@@ -875,6 +888,7 @@ def planner_system_prompt(planner_dir: Path) -> str:
         owner_request=_OWNER_REQUEST,
         ownership=OUTCOME_OWNERSHIP_INSTRUCTIONS,
         source_instructions=SOURCE_INSTRUCTIONS,
+        monitoring_instructions=MONITORING_INSTRUCTIONS,
         external_coding_handoff=EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     )
 

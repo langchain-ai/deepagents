@@ -300,6 +300,14 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
+        monitoring = " ".join(model.system_prompts[0].split())
+        assert "last successful" in monitoring
+        assert "exclusive query end" in monitoring
+        assert "replay overlap, ingestion lag, and stale cursors" in monitoring
+        assert "edits to older records" in monitoring
+        assert "not unchanged records" in monitoring
+        assert "year rollover" in monitoring
+        assert "Preserve explicit historical dates" in monitoring
         first, followup = model.model_messages
         assert first[-2].text == "[main_agent]\nTrack release"
         assert "<planner_goals" in first[-1].text

@@ -37,7 +37,11 @@ from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import DEFERRED_MCP_TURN, talon_mcp_middleware
 from deepagents_talon.model_selection import ACTIVE_MODEL, _summarization_middleware, _with_effort
-from deepagents_talon.planner import PLANNER_HOME_ONLY_TOOLS, SOURCE_INSTRUCTIONS
+from deepagents_talon.planner import (
+    MONITORING_INSTRUCTIONS,
+    PLANNER_HOME_ONLY_TOOLS,
+    SOURCE_INSTRUCTIONS,
+)
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
@@ -98,6 +102,9 @@ text needed. Verify the Worker can read each artifact with its attached tools.
 Otherwise inline the smallest permitted excerpt. For comparisons provide both
 baseline and current data, or the exact changed identities. Counts alone
 cannot identify changes. If inputs are still missing, pause that task and flag the gap.
+For date-bounded tasks, pass the current task clock, intended IANA timezone,
+and any explicit historical dates. For recurring checks, pass each source's
+last successful UTC exclusive query end and any deliberate replay window.
 
 If private context could leak into a public lookup, prefer a fresh Worker
 with only a non-sensitive question and the lookup tools it needs. If no
@@ -529,7 +536,15 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             model=effective_model,
             tools=[available[name] for name in sorted(available)],
             system_prompt="\n\n".join(
-                filter(None, [spec.get("system_prompt"), SOURCE_INSTRUCTIONS, _WORKER_INSTRUCTIONS])
+                filter(
+                    None,
+                    [
+                        spec.get("system_prompt"),
+                        SOURCE_INSTRUCTIONS,
+                        MONITORING_INSTRUCTIONS,
+                        _WORKER_INSTRUCTIONS,
+                    ],
+                )
             ),
             middleware=layers,
             state_schema=_FreshAgentState,

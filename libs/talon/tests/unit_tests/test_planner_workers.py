@@ -39,7 +39,12 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, SOURCE_INSTRUCTIONS, PlannerEvent
+from deepagents_talon.planner import (
+    MONITORING_INSTRUCTIONS,
+    PLANNER_ARCHIVE_SCOPE,
+    SOURCE_INSTRUCTIONS,
+    PlannerEvent,
+)
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
     TaskTools,
@@ -108,6 +113,8 @@ async def test_task_explains_connector_only_lookups_and_deltas(
         assert "inline the smallest permitted excerpt" in guidance
         assert "baseline and current data, or the exact changed identities" in guidance
         assert "only the tools needed" in guidance
+        assert "current task clock, intended IANA timezone" in guidance
+        assert "last successful UTC exclusive query end" in guidance
         assert "in the background" in model._seen_messages[0][0].text
     finally:
         await runtime.stop()
@@ -187,6 +194,7 @@ async def test_parents_share_worker_instructions_and_model_defaults(
                 )
                 assert ("Explicit instructions." if configured else "Updated.") in planner_prompt
             assert "Private context" not in system.text
+            assert system.text.count(MONITORING_INSTRUCTIONS) == 1
             suffixes.add(system.text.removeprefix(base).strip())
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
@@ -287,7 +295,7 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
     role: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = RecordingToolModel(
-        profile={"max_input_tokens": 4608},
+        profile={"max_input_tokens": 5120},
         responses=[
             AIMessage(content=text)
             for text in ("old reply", "legacy summary", "first reply", "second reply")

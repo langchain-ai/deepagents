@@ -29,7 +29,8 @@ class HostedThreads(ThreadSource):
     A service lists a person's threads wherever they were used, names no agent
     or message count for them, and keeps them until the person removes them in
     the service itself. The selector's directory scope, agent filter and
-    delete are therefore not offered.
+    delete are therefore not offered. A thread works in a repository, shown
+    where a saved thread shows its directory, and the list opens with it.
     """
 
     scopes_to_cwd = False
@@ -38,6 +39,7 @@ class HostedThreads(ThreadSource):
         {"thread_id", "thread_name", "created_at", "updated_at", "git_branch", "cwd"}
     )
     column_labels = MappingProxyType({"cwd": "Repository"})
+    starts_with = frozenset({"cwd"})
 
     def __init__(self, agent: HostedAgent, thread_id: str) -> None:
         """Initialize the source.

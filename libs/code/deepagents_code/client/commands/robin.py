@@ -525,6 +525,28 @@ def _relaunch(arguments: tuple[str, ...]) -> int:
         return 1
 
 
+HOW_TO_TURN_ON = (
+    "Robin in dcode is experimental and off by default. Turn it on with "
+    "DEEPAGENTS_CODE_ROBIN=1, or with `robin = true` under `[features]` in "
+    "~/.deepagents/config.toml."
+)
+"""What to say when Robin is asked for and has not been turned on."""
+
+
+def robin_enabled() -> bool:
+    """Say whether the person turned Robin on.
+
+    Returns:
+        `True` when `features.robin` is set, through `DEEPAGENTS_CODE_ROBIN` or
+            `[features].robin` in config.toml. A project `.env` cannot set it.
+    """
+    from deepagents_code.config_manifest import get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+
+    option = get_option("features.robin")
+    return option is not None and bool(get_config_resolver().get(option).value)
+
+
 def run_robin_command(
     backend: str | None,
     *,
@@ -552,10 +574,15 @@ def run_robin_command(
             from, as `/robin` passed it along.
 
     Returns:
-        The command exit status.
+        The command exit status. `1` without starting anything when Robin has
+            not been turned on.
     """
     from deepagents_code.client.robin_switch import carried
 
+    if not sign_out and not robin_enabled():
+        # Signing out stays possible: it only forgets what an earlier chat left.
+        sys.stderr.write(HOW_TO_TURN_ON + "\n")
+        return 1
     try:
         thread = str(UUID(thread)) if thread is not None else None
         chat = _Chat(

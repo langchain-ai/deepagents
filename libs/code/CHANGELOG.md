@@ -2,6 +2,24 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.29](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.28...deepagents-code==0.2.29) (2026-12-22)
+
+
+### Features
+
+* **code:** allow pre-registered OAuth clients for any MCP server ([#8708](https://github.com/langchain-ai/deepagents/issues/8708)) ([aeea37c](https://github.com/langchain-ai/deepagents/commit/aeea37c3939023f0e5b384c1f188e516a0a5e39d))
+
+
+### Bug Fixes
+
+* **code:** give subagents the same MCP tool search as the main agent ([#8706](https://github.com/langchain-ai/deepagents/issues/8706)) ([d5ae2aa](https://github.com/langchain-ai/deepagents/commit/d5ae2aafbc8b510e24d42aa60e2699277101cc1f))
+* **code:** group preserved server logs on exit ([#8759](https://github.com/langchain-ai/deepagents/issues/8759)) ([b8de3db](https://github.com/langchain-ai/deepagents/commit/b8de3db82814af9fc4f629304f108c0480db0485))
+* **code:** hide the MCP SDK traceback when MCP login is aborted ([#8709](https://github.com/langchain-ai/deepagents/issues/8709)) ([88bcb32](https://github.com/langchain-ai/deepagents/commit/88bcb32f1a8f3959833be1bd1ab49603a664f9ab))
+* **code:** leave searched MCP tools out of the compaction budget ([#8738](https://github.com/langchain-ai/deepagents/issues/8738)) ([bcceac1](https://github.com/langchain-ai/deepagents/commit/bcceac1c6a9ca289b110e0455c8656db7fdfcec8))
+* **code:** only print "Installing ripgrep..." when downloading ([#8756](https://github.com/langchain-ai/deepagents/issues/8756)) ([b6d996a](https://github.com/langchain-ai/deepagents/commit/b6d996a483711deaaaa0f3844f14522feb9938c8))
+* **code:** review resolved MCP tool calls in Auto mode ([#8758](https://github.com/langchain-ai/deepagents/issues/8758)) ([07b5056](https://github.com/langchain-ai/deepagents/commit/07b5056572629ca70a1868276071017fb151b3b2))
+* **code:** stop project `.env` from setting Runloop and Modal sandbox endpoints ([#8688](https://github.com/langchain-ai/deepagents/issues/8688)) ([d452c75](https://github.com/langchain-ai/deepagents/commit/d452c75baaaff45741178b825631781f9934c503))
+
 ## [0.2.28](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.27...deepagents-code==0.2.28) (2026-12-21)
 
 ### Features

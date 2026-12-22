@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -179,6 +180,34 @@ class TestHostedThreads:
         rows = await source.fetch(20, sort_by="created", cwd=None)
         assert [row["thread_id"] for row in rows] == ["s1", "s2"]
         assert len(service.asked) == 2
+
+    async def test_a_refresh_cut_short_is_asked_for_again(self) -> None:
+        """A refresh superseded while the service answers is not lost."""
+        service = _Service()
+        source = _source(service)
+        await source.fetch(20, sort_by="updated", cwd=None)
+        answer = asyncio.Event()
+        listed = service.recent_threads
+
+        async def slow(thread_id: str) -> list[HostedThreadEntry]:
+            entries = await listed(thread_id)
+            await answer.wait()
+            return entries
+
+        service.recent_threads = slow  # ty: ignore[invalid-assignment]
+        source.forget_listing()
+        refresh = asyncio.create_task(source.fetch(20, sort_by="updated", cwd=None))
+        await asyncio.sleep(0)
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+        # The fetch that took its place, as after a change of sort order.
+        answer.set()
+        await source.fetch(20, sort_by="created", cwd=None)
+        await source.fetch(20, sort_by="updated", cwd=None)
+
+        assert len(service.asked) == 3
 
     async def test_only_the_open_thread_has_a_page_to_link_to(self) -> None:
         source = _source(_Service())

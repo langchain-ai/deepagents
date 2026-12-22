@@ -236,3 +236,16 @@ def test_codex_badge_missing_prompts_sign_in() -> None:
         detail="not signed in to ChatGPT",
     )
     assert format_auth_badge(status).plain == "[sign in to chatgpt]"
+
+
+def test_a_provider_that_needs_no_key_and_has_nothing_to_add_gets_no_indicator() -> (
+    None
+):
+    """An empty detail asks for no note, unlike a detail that was never set."""
+    silent = ProviderAuthStatus(
+        state=ProviderAuthState.NOT_REQUIRED, provider="hosted", detail=""
+    )
+    unset = ProviderAuthStatus(state=ProviderAuthState.NOT_REQUIRED, provider="local")
+
+    assert not format_auth_indicator(silent, UNICODE_GLYPHS)
+    assert format_auth_indicator(unset, UNICODE_GLYPHS) == "no API key required"

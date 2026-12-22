@@ -12,6 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
+    from textual.pilot import Pilot
+
+    from deepagents_code.model_config import ModelProfileEntry
     from deepagents_code.tui.hosted_session import HostedSession
 
 import pytest
@@ -1493,6 +1496,60 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert app._lc_thread_id == "s2"
             assert _said_in(app) == ["Said in s2"]
 
+    @pytest.mark.parametrize("listed_ahead", [True, False])
+    async def test_the_list_opens_with_the_threads_the_service_last_listed(
+        self, *, listed_ahead: bool
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        class _Service(_HostedWithThreads):
+            answers: asyncio.Event | None = None
+            asked = 0
+
+            async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+                self.asked += 1
+                if self.asked == 1 and not listed_ahead:
+                    msg = "could not list your threads (HTTP 503)."
+                    raise HostedError(msg)
+                if self.answers is not None:
+                    await self.answers.wait()
+                return await super().recent_threads(thread_id)
+
+        async def listed(pilot: Pilot[None]) -> ThreadSelectorScreen:
+            """Open the list, and wait for it to show the service's threads."""
+            await app._handle_command("/threads")
+            for _ in range(20):
+                await pilot.pause()
+                screen = app.screen
+                if isinstance(screen, ThreadSelectorScreen) and screen._option_widgets:
+                    return screen
+            pytest.fail("The list of threads never showed any")
+
+        agent = _Service()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # The service is asked as the thread opens, before the list is.
+            assert agent.asked == 1
+            if not listed_ahead:
+                # It could not say then, so the first list waits for it.
+                first = await listed(pilot)
+                assert not first._has_initial_threads
+                await pilot.press("escape")
+                await pilot.pause()
+
+            # From then on the service can take its time: the list shows what
+            # it said last, and asks again behind that.
+            agent.answers = asyncio.Event()
+            screen = await listed(pilot)
+
+            assert screen._has_initial_threads
+            shown = [row.thread["thread_id"] for row in screen._option_widgets]
+            assert shown == ["s1", "s2"]
+            agent.answers.set()
+            await pilot.press("escape")
+            await pilot.pause()
+
     @pytest.mark.parametrize("choice", [None, "s1"])
     async def test_closing_the_list_or_choosing_the_open_thread_stays_put(
         self, monkeypatch: pytest.MonkeyPatch, choice: str | None
@@ -1749,6 +1806,9 @@ class TestMoveBetweenThreadsOfAHostingService:
         monkeypatch.setattr(agent, "recent_threads", never_answers)
         async with app.run_test() as pilot:
             await pilot.pause()
+            # The service is asked once as the thread opens, ahead of the list.
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            asked.clear()
             worker = MagicMock()
             app._agent_running = True
             app._agent_worker = worker
@@ -1923,7 +1983,9 @@ class TestChooseTheModelOfAHostedThread:
             app._agent_running = False
             app._agent_worker = None
 
-    async def test_the_services_models_fill_the_apps_own_selector(self) -> None:
+    async def test_the_services_models_fill_the_apps_own_selector(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
         agent = _HostedWithModels()
@@ -1940,6 +2002,15 @@ class TestChooseTheModelOfAHostedThread:
             ),
             "a:careful",
             "high",
+        )
+        # What the provider of one of them publishes about it, on this machine.
+        published: ModelProfileEntry = {
+            "profile": {"max_input_tokens": 200_000, "max_output_tokens": 64_000},
+            "overridden_keys": frozenset(),
+        }
+        monkeypatch.setattr(
+            "deepagents_code.model_config.get_model_profiles",
+            lambda: {"b:plain": published},
         )
         app = _hosted_app(agent)
         async with app.run_test(size=(120, 40)) as pilot:
@@ -1963,9 +2034,10 @@ class TestChooseTheModelOfAHostedThread:
             ]
             assert names == ["Careful", "Fast", "Plain [bold]one[/bold]"]
             assert any("Plain [bold]one[/bold]" in row for row in shown)
-            # The service runs them: no key is asked for on this machine.
-            assert any("run by Elsewhere" in row for row in shown)
-            assert not any("missing credentials" in row for row in shown)
+            # The service runs them: a provider is named and nothing more, as
+            # no key is asked for on this machine.
+            headers = screen.query(".model-provider-header").results(Static)
+            assert [str(header.render()) for header in headers] == ["A", "B"]
             # One list, kept by the service: no shortlist, no default to save.
             assert not screen.query("#model-selector-info")
             help_text = str(screen.query_one(".model-selector-help", Static).render())
@@ -1974,11 +2046,14 @@ class TestChooseTheModelOfAHostedThread:
             await pilot.press("ctrl+r")
             await pilot.pause()
             assert len(screen._filtered_models) == 3
-            # A model's context is as large as its service says it is.
+            # A model's context is as large as its service says it is, and
+            # what the service does not say is as the model's provider has it.
             await pilot.press("down", "down")
             await pilot.pause()
             footer = screen.query_one("#model-detail-footer", Static)
-            assert str(footer.render()).startswith("Context: 400.0K in")
+            details = str(footer.render()).splitlines()[0]
+            assert details.startswith("Context: 400.0K in")
+            assert details.endswith("64.0K out")
             await pilot.press("up", "up")
 
             await pilot.press("down", "enter")
@@ -1987,6 +2062,55 @@ class TestChooseTheModelOfAHostedThread:
 
             assert not isinstance(app.screen, ModelSelectorScreen)
             assert agent.chosen == [("b:fast", "low")]
+
+    def test_what_a_provider_publishes_fills_in_what_the_service_leaves_out(
+        self,
+    ) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        published: ModelProfileEntry = {
+            "profile": {
+                "name": "The provider's name for it",
+                "max_input_tokens": 200_000,
+                "max_output_tokens": 64_000,
+                "image_inputs": False,
+                "tool_calling": True,
+                "reasoning_output": True,
+                # Not something the selector shows of a model.
+                "reasoning_effort_levels": ["low", "high"],
+            },
+            # Changed in this machine's configuration, which says how the
+            # model runs here and nothing of how the service runs it.
+            "overridden_keys": frozenset({"reasoning_output"}),
+        }
+        model = HostedModel(
+            "a:careful",
+            "Careful",
+            ("low", "high"),
+            "high",
+            context_window=1_000_000,
+            profile={"image_inputs": True},
+        )
+
+        described = _model_profile(model, published)
+
+        assert described.profile == {
+            "name": "Careful",
+            "max_input_tokens": 1_000_000,
+            "max_output_tokens": 64_000,
+            "image_inputs": True,
+            "tool_calling": True,
+        }
+        assert described.overridden_keys == []
+
+    def test_a_model_no_provider_describes_shows_what_its_service_says(self) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        model = HostedModel("a:careful", "Careful", ("low",), "low")
+
+        described = _model_profile(model, None)
+
+        assert described.profile == {"name": "Careful", "max_input_tokens": None}
 
     async def test_a_thread_left_to_the_service_says_so(self) -> None:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen

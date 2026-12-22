@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from datetime import datetime
 
     from deepagents_code.event_bus import EventSource
@@ -107,6 +108,11 @@ class HostedModel:
 
     context_window: int | None = None
     """How many tokens the model holds in its context, when the service says."""
+
+    profile: Mapping[str, str | int | bool | None] = field(default_factory=dict)
+    """What else the service says the model can do, by the names a model
+    profile gives its fields, such as `image_inputs`. What the service leaves
+    out is read from the profile its provider publishes, when one is known."""
 
 
 @dataclass(frozen=True)

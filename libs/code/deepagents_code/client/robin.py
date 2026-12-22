@@ -52,6 +52,14 @@ right for a stream and far too long for a rename or a thread list: the app
 waits on some of those with its keys held.
 """
 
+_OPTIONS_HELD = 600.0
+"""Seconds an answer about a deployment's models is reused.
+
+The models change with a release of Robin or a change of its settings, not
+while a person looks through them, and `/model`, `/effort` and the context
+meter all ask.
+"""
+
 
 class RobinError(HostedError):
     """A user-facing error from the Robin client."""
@@ -381,6 +389,7 @@ class RobinClient:
         self.sdk = LangGraphClient(http)
         """LangGraph SDK client for the run protocol the deployment serves."""
         self._pages: tuple[str | None] | None = None
+        self._options: tuple[float, dict[str, object]] | None = None
         """Where the deployment said its pages live, once it has answered."""
 
     @property
@@ -478,6 +487,9 @@ class RobinClient:
     async def options(self) -> dict[str, object]:
         """Read what the deployment lets a person choose for a thread.
 
+        An answer is kept for `_OPTIONS_HELD` seconds, so that looking at the
+        models a second time does not wait on Robin.
+
         Returns:
             Robin's options: the models it offers, whether a person may pick
                 one, and what it runs with by default.
@@ -486,6 +498,9 @@ class RobinClient:
             RobinError: Robin could not be reached, or did not answer with its
                 options.
         """
+        held = self._options
+        if held is not None and monotonic() - held[0] <= _OPTIONS_HELD:
+            return held[1]
         try:
             response = await self._http.get("options", timeout=_ANSWER)
             response.raise_for_status()
@@ -501,6 +516,7 @@ class RobinClient:
         if not isinstance(options, dict):
             msg = "did not answer with its models."
             raise RobinError(msg)
+        self._options = (monotonic(), options)
         return options
 
     async def rename_thread(self, thread: str, title: str) -> None:

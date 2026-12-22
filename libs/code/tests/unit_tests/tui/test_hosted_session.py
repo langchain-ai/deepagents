@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     from textual.pilot import Pilot
 
+    from deepagents_code.model_config import ModelProfileEntry
     from deepagents_code.tui.hosted_session import HostedSession
 
 import pytest
@@ -1695,7 +1696,9 @@ class TestChooseTheModelOfAHostedThread:
             app._agent_running = False
             app._agent_worker = None
 
-    async def test_the_services_models_fill_the_apps_own_selector(self) -> None:
+    async def test_the_services_models_fill_the_apps_own_selector(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
         agent = _HostedWithModels()
@@ -1712,6 +1715,15 @@ class TestChooseTheModelOfAHostedThread:
             ),
             "a:careful",
             "high",
+        )
+        # What the provider of one of them publishes about it, on this machine.
+        published: ModelProfileEntry = {
+            "profile": {"max_input_tokens": 200_000, "max_output_tokens": 64_000},
+            "overridden_keys": frozenset(),
+        }
+        monkeypatch.setattr(
+            "deepagents_code.model_config.get_model_profiles",
+            lambda: {"b:plain": published},
         )
         app = _hosted_app(agent)
         async with app.run_test(size=(120, 40)) as pilot:
@@ -1735,9 +1747,10 @@ class TestChooseTheModelOfAHostedThread:
             ]
             assert names == ["Careful", "Fast", "Plain [bold]one[/bold]"]
             assert any("Plain [bold]one[/bold]" in row for row in shown)
-            # The service runs them: no key is asked for on this machine.
-            assert any("run by Elsewhere" in row for row in shown)
-            assert not any("missing credentials" in row for row in shown)
+            # The service runs them: a provider is named and nothing more, as
+            # no key is asked for on this machine.
+            headers = screen.query(".model-provider-header").results(Static)
+            assert [str(header.render()) for header in headers] == ["A", "B"]
             # One list, kept by the service: no shortlist, no default to save.
             assert not screen.query("#model-selector-info")
             help_text = str(screen.query_one(".model-selector-help", Static).render())
@@ -1746,11 +1759,14 @@ class TestChooseTheModelOfAHostedThread:
             await pilot.press("ctrl+r")
             await pilot.pause()
             assert len(screen._filtered_models) == 3
-            # A model's context is as large as its service says it is.
+            # A model's context is as large as its service says it is, and
+            # what the service does not say is as the model's provider has it.
             await pilot.press("down", "down")
             await pilot.pause()
             footer = screen.query_one("#model-detail-footer", Static)
-            assert str(footer.render()).startswith("Context: 400.0K in")
+            details = str(footer.render()).splitlines()[0]
+            assert details.startswith("Context: 400.0K in")
+            assert details.endswith("64.0K out")
             await pilot.press("up", "up")
 
             await pilot.press("down", "enter")
@@ -1759,6 +1775,55 @@ class TestChooseTheModelOfAHostedThread:
 
             assert not isinstance(app.screen, ModelSelectorScreen)
             assert agent.chosen == [("b:fast", "low")]
+
+    def test_what_a_provider_publishes_fills_in_what_the_service_leaves_out(
+        self,
+    ) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        published: ModelProfileEntry = {
+            "profile": {
+                "name": "The provider's name for it",
+                "max_input_tokens": 200_000,
+                "max_output_tokens": 64_000,
+                "image_inputs": False,
+                "tool_calling": True,
+                "reasoning_output": True,
+                # Not something the selector shows of a model.
+                "reasoning_effort_levels": ["low", "high"],
+            },
+            # Changed in this machine's configuration, which says how the
+            # model runs here and nothing of how the service runs it.
+            "overridden_keys": frozenset({"reasoning_output"}),
+        }
+        model = HostedModel(
+            "a:careful",
+            "Careful",
+            ("low", "high"),
+            "high",
+            context_window=1_000_000,
+            profile={"image_inputs": True},
+        )
+
+        described = _model_profile(model, published)
+
+        assert described.profile == {
+            "name": "Careful",
+            "max_input_tokens": 1_000_000,
+            "max_output_tokens": 64_000,
+            "image_inputs": True,
+            "tool_calling": True,
+        }
+        assert described.overridden_keys == []
+
+    def test_a_model_no_provider_describes_shows_what_its_service_says(self) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        model = HostedModel("a:careful", "Careful", ("low",), "low")
+
+        described = _model_profile(model, None)
+
+        assert described.profile == {"name": "Careful", "max_input_tokens": None}
 
     async def test_a_thread_left_to_the_service_says_so(self) -> None:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen

@@ -29,7 +29,8 @@ if TYPE_CHECKING:
         HostedThread,
         HostedThreadEntry,
     )
-    from deepagents_code.model_catalog import ModelCatalog
+    from deepagents_code.model_catalog import CatalogProfile, ModelCatalog
+    from deepagents_code.model_config import ModelProfileEntry
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -236,13 +237,12 @@ class HostedSession:
         label = self.agent.label
         wanted = wanted.strip()
         if not wanted:
-            catalog = _model_catalog(choice, label)
 
-            async def offered(  # noqa: RUF029 - the selector awaits its loader
+            async def offered(
                 recommended: Sequence[str], current: str | None
             ) -> ModelCatalog:
                 del recommended, current
-                return catalog
+                return await asyncio.to_thread(_model_catalog, choice)
 
             # The app's own model selector, listing what the service offers.
             # The service holds the credentials and keeps no default here, so
@@ -824,43 +824,67 @@ def _with_link(outcome: str, url: str) -> Content:
     )
 
 
-def _model_catalog(choice: HostedModelChoice, service: str) -> ModelCatalog:
+def _model_catalog(choice: HostedModelChoice) -> ModelCatalog:
     """Describe a hosting service's models the way the model selector lists models.
+
+    Reads the profiles of the installed model providers, from disk the first
+    time, so it is called off the event loop.
 
     Args:
         choice: The models the service offers and the one in effect.
-        service: Name of the service, which runs the models with its own
-            credentials.
 
     Returns:
-        The catalog. Each model goes by the name its service gives it, with
-            the context size the service says it has, and no provider asks
-            for a key on this machine.
+        The catalog. Each model goes by the name its service gives it. The
+            service runs the models with its own credentials, so no provider
+            asks for a key on this machine or says where one came from.
     """
-    from deepagents_code.model_catalog import (
-        CatalogProfile,
-        CatalogProvider,
-        ModelCatalog,
-    )
-    from deepagents_code.model_config import ProviderAuthState
+    from deepagents_code.model_catalog import CatalogProvider, ModelCatalog
+    from deepagents_code.model_config import ProviderAuthState, get_model_profiles
 
-    run_by_service = CatalogProvider(
-        state=ProviderAuthState.NOT_REQUIRED, detail=f"run by {service}"
-    )
+    published = get_model_profiles()
+    # An empty detail: nothing is said after a provider's name.
+    held_by_service = CatalogProvider(state=ProviderAuthState.NOT_REQUIRED, detail="")
     return ModelCatalog(
         models=[model.model for model in choice.models],
         profiles={
-            model.model: CatalogProfile(
-                profile={
-                    "name": model.label,
-                    "max_input_tokens": model.context_window,
-                },
-                overridden_keys=[],
-            )
+            model.model: _model_profile(model, published.get(model.model))
             for model in choice.models
         },
         providers={
-            model.model.partition(":")[0]: run_by_service for model in choice.models
+            model.model.partition(":")[0]: held_by_service for model in choice.models
         },
         current_spec=choice.model if choice.running() else None,
     )
+
+
+def _model_profile(
+    model: HostedModel, published: ModelProfileEntry | None
+) -> CatalogProfile:
+    """Describe one of a hosting service's models for the selector's details.
+
+    Args:
+        model: The model as its service offers it.
+        published: The profile the model's provider publishes for a model of
+            that name, as this machine has it, when it has one.
+
+    Returns:
+        What the provider publishes, with what the service says in its place
+            wherever the service says anything: the service is the one running
+            the model. A field changed in this machine's configuration is left
+            out, since that says how the model runs here.
+    """
+    from deepagents_code.model_catalog import CatalogProfile, _profile_entry
+
+    profile: dict[str, str | int | bool | None] = {}
+    if published is not None:
+        shown = _profile_entry(published)
+        profile = {
+            field: value
+            for field, value in shown.profile.items()
+            if field not in shown.overridden_keys
+        }
+    profile.update(model.profile)
+    profile["name"] = model.label
+    if model.context_window is not None or "max_input_tokens" not in profile:
+        profile["max_input_tokens"] = model.context_window
+    return CatalogProfile(profile=profile, overridden_keys=[])

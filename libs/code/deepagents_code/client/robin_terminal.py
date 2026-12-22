@@ -206,6 +206,14 @@ async def run(
             f"(HTTP {exc.response.status_code})."
         )
         raise RobinError(msg) from exc
+    except ImportError as exc:
+        # The client goes through this machine's proxy, and leaves a SOCKS
+        # one to a package that is not always there.
+        msg = (
+            "could not be reached to run the command: this machine's SOCKS "
+            "proxy needs the `python-socks` package, which is not installed."
+        )
+        raise RobinError(msg) from exc
     except (OSError, TimeoutError, WebSocketException) as exc:
         msg = "could not be reached to run the command, or the connection was lost."
         raise RobinError(msg) from exc
@@ -227,37 +235,64 @@ async def _run(socket: ClientConnection, command: str) -> tuple[str, int | None]
         asyncio.CancelledError: The caller gave up on the command, which is
             stopped in the sandbox first.
     """
-    printed: list[str] = []
-    kept = 0
+    from websockets.exceptions import ConnectionClosed
+
     try:
-        async with asyncio.timeout(_OPENING):
-            # Robin starts nothing in the sandbox until it has the command.
-            while _said(await socket.recv()).get("type") != "ready":
-                pass
-        await socket.send(json.dumps({"type": "command", "command": command}))
-        async for frame in socket:
-            said = _said(frame)
-            kind, data = said.get("type"), said.get("data")
-            if kind == "output" and isinstance(data, str) and kept <= _KEPT:
-                printed.append(data)
-                kept += len(data)
-            elif kind == "exit":
-                status = said.get("exitCode")
-                return _shown(printed, kept), status if type(status) is int else None
-            elif kind == "error":
-                detail = said.get("message")
-                why = plain(detail) if isinstance(detail, str) else ""
-                msg = f"could not run the command: {why or 'its terminal failed'}."
-                raise RobinError(msg)
+        # A terminal Robin closes for a reason of its own, such as having no
+        # room for another, ends the same way as one that just closes.
+        with suppress(ConnectionClosed):
+            ended = await _until_it_ends(socket, command)
+            if ended is not None:
+                return ended
     except asyncio.CancelledError:
         # Closing the connection ends the command too; asking first lets it
         # end before the sandbox is used again.
         with suppress(Exception):
             await socket.send(json.dumps({"type": "kill"}))
         raise
-    why = plain(socket.close_reason or "")
+    why = plain(socket.close_reason or "").rstrip(".")
     msg = "closed its terminal before the command ended" + (f": {why}." if why else ".")
     raise RobinError(msg)
+
+
+async def _until_it_ends(
+    socket: ClientConnection, command: str
+) -> tuple[str, int | None] | None:
+    """Send the command and read the terminal until the command ends.
+
+    Args:
+        socket: The open terminal.
+        command: The command to run.
+
+    Returns:
+        What the command printed and its exit status, or `None` when the
+            terminal closed without saying how the command ended.
+
+    Raises:
+        RobinError: The terminal reported a failure.
+    """
+    printed: list[str] = []
+    kept = 0
+    async with asyncio.timeout(_OPENING):
+        # Robin starts nothing in the sandbox until it has the command.
+        while _said(await socket.recv()).get("type") != "ready":
+            pass
+    await socket.send(json.dumps({"type": "command", "command": command}))
+    async for frame in socket:
+        said = _said(frame)
+        kind, data = said.get("type"), said.get("data")
+        if kind == "output" and isinstance(data, str) and kept <= _KEPT:
+            printed.append(data)
+            kept += len(data)
+        elif kind == "exit":
+            status = said.get("exitCode")
+            return _shown(printed, kept), status if type(status) is int else None
+        elif kind == "error":
+            detail = said.get("message")
+            why = plain(detail) if isinstance(detail, str) else ""
+            msg = f"could not run the command: {why or 'its terminal failed'}."
+            raise RobinError(msg)
+    return None
 
 
 def _said(frame: str | bytes) -> dict[str, Any]:

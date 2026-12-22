@@ -42,6 +42,10 @@ class _Sandbox:
         """The status the terminal turns a client away with, if it does."""
         self.hangs = False
         """Whether the command never ends."""
+        self.full: tuple[int, str] | None = None
+        """The code and reason the terminal closes with before it is ready."""
+        self.closes: tuple[int, str] | None = None
+        """The code and reason the terminal closes with once it has printed."""
         self.opened: list[tuple[str, str | None, str | None]] = []
         """The path, offered subprotocols and origin of each connection."""
         self.got: list[dict[str, Any]] = []
@@ -64,11 +68,16 @@ class _Sandbox:
         return _connection.respond(self.refuses, "no")
 
     async def serve(self, socket: ServerConnection) -> None:
+        if self.full is not None:
+            await socket.close(*self.full)
+            return
         await socket.send(json.dumps({"type": "ready"}))
         self.got.append(json.loads(await socket.recv()))
         self.asked.set()
         for said in self.prints:
             await socket.send(json.dumps(said))
+        if self.closes is not None:
+            await socket.close(*self.closes)
         if not self.hangs:
             return
         async for frame in socket:
@@ -163,6 +172,36 @@ async def test_a_command_the_sandbox_did_not_finish_says_why(
             await robin_terminal.run(_TERMINAL, "make test")
 
 
+@pytest.mark.parametrize(
+    ("full", "closes", "message"),
+    [
+        (
+            (1013, "Cloud terminal capacity reached"),
+            None,
+            "Cloud terminal capacity reached",
+        ),
+        (None, (1008, "Command is\x1b[2J not allowed."), "Command is not allowed"),
+    ],
+    ids=["before it is ready", "after the command"],
+)
+async def test_a_terminal_robin_closes_says_why(
+    full: tuple[int, str] | None,
+    closes: tuple[int, str] | None,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Robin closes a terminal it will not serve with a reason, not a message."""
+    sandbox = _Sandbox()
+    sandbox.prints, sandbox.full, sandbox.closes = [], full, closes
+    async with _serving(sandbox, monkeypatch):
+        with pytest.raises(RobinError) as said:
+            await robin_terminal.run(_TERMINAL, "make test")
+
+    assert str(said.value) == (
+        f"closed its terminal before the command ended: {message}."
+    )
+
+
 async def test_giving_up_on_a_command_stops_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -188,6 +227,22 @@ async def test_a_terminal_that_cannot_be_reached_says_so(
     monkeypatch.setattr("websockets.asyncio.client.connect", connect)
 
     with pytest.raises(RobinError, match="could not be reached to run the command"):
+        await robin_terminal.run(_TERMINAL, "ls")
+
+
+async def test_a_proxy_the_client_cannot_use_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client leaves a SOCKS proxy to a package that may not be there."""
+
+    def connect(uri: str, **_options: Any) -> Any:  # noqa: ANN401 - stands in for the library's own
+        del uri
+        msg = "python-socks is required to use a SOCKS proxy"
+        raise ImportError(msg)
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+
+    with pytest.raises(RobinError, match="SOCKS proxy needs the `python-socks`"):
         await robin_terminal.run(_TERMINAL, "ls")
 
 

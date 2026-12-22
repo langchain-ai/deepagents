@@ -2497,6 +2497,14 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         env_var=_env_vars.SHOW_LANGSMITH_REPLICA_TRACING,
     ),
     ConfigOption(
+        key="display.disable_mouse_controls",
+        group="Display",
+        summary="Hide mouse-only chat input controls and the resize tip.",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.DISABLE_MOUSE_CONTROLS,
+    ),
+    ConfigOption(
         key="display.hide_splash_tips",
         group="Display",
         summary="Hide the startup tip shown above the chat input.",

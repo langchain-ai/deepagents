@@ -238,7 +238,7 @@ def same_langsmith(api_url: str | None, other: str | None) -> bool:
 def _same_deployment(api_url: str) -> str:
     """Return `api_url` in a form equal for every spelling of one deployment."""
     cleaned = api_url.strip().rstrip("/").lower()
-    for suffix in _API_PATH_SUFFIXES:
+    for suffix in (_API_VERSION_SUFFIX, _API_MOUNT):
         cleaned = cleaned.removesuffix(suffix)
     return cleaned
 

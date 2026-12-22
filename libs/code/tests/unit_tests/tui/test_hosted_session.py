@@ -1354,6 +1354,12 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert screen.query_one("#thread-scope-select").display is False
             assert screen.query_one("#thread-agent-select").display is False
             assert "delete" not in str(screen.query_one("#thread-help").render())
+            # The repository a thread works in is shown from the start.
+            header = [
+                str(cell.render()).strip()
+                for cell in screen.query("#thread-header Static")
+            ]
+            assert header == ["", "Name", "Created", "Updated", "Repository"]
 
             await pilot.press("down", "enter")
             await pilot.pause()

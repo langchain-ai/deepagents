@@ -1507,6 +1507,7 @@ def _offered(option: object) -> HostedModel | None:
     if not levels:
         return None
     label, suggested = option.get("label"), option.get("default_effort")
+    window = option.get("context_window")
     return HostedModel(
         model=model,
         label=(_plain(label) if isinstance(label, str) else "") or model,
@@ -1516,6 +1517,8 @@ def _offered(option: object) -> HostedModel | None:
             if isinstance(suggested, str) and suggested in levels
             else levels[0]
         ),
+        # `bool` is an `int`, and no context holds `True` tokens.
+        context_window=window if type(window) is int and window > 0 else None,
     )
 
 
@@ -1664,9 +1667,10 @@ def _entry(
         thread=thread,
         title=_named(summary, "title") or "(untitled)",
         repository=_named(summary, "repoFullName"),
-        updated=_changed(summary),
+        branch=_named(summary, "branch"),
+        created=_time(summary, "createdAt"),
+        updated=_time(summary, "updatedAt"),
         working=summary.get("status") == "running",
-        current=thread == current,
     )
 
 
@@ -1689,21 +1693,22 @@ def _set_aside(summary: dict[str, object]) -> bool:
     )
 
 
-def _changed(summary: dict[str, object]) -> datetime | None:
-    """Read when a thread last changed.
+def _time(summary: dict[str, object], key: str) -> datetime | None:
+    """Read one of the times Robin lists for a thread.
 
     Args:
         summary: A thread as Robin lists it.
+        key: `createdAt` or `updatedAt`.
 
     Returns:
         The time, which Robin counts in milliseconds, or `None` when it names
             none that can be read.
     """
-    updated = summary.get("updatedAt")
-    if isinstance(updated, bool) or not isinstance(updated, int | float):
+    stamp = summary.get(key)
+    if isinstance(stamp, bool) or not isinstance(stamp, int | float):
         return None
     try:
-        return datetime.fromtimestamp(updated / 1000, tz=UTC)
+        return datetime.fromtimestamp(stamp / 1000, tz=UTC)
     except OverflowError, OSError, ValueError:
         return None
 

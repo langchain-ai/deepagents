@@ -76,14 +76,17 @@ class HostedThreadEntry:
     repository: str = ""
     """Repository the thread works in, when it has one."""
 
+    branch: str = ""
+    """Branch of that repository the thread works on, when the service says."""
+
+    created: datetime | None = None
+    """When the thread was started, when the service says."""
+
     updated: datetime | None = None
     """When the thread last changed, when the service says."""
 
     working: bool = False
     """Whether the agent is working in the thread right now."""
-
-    current: bool = False
-    """Whether this is the thread the app has open."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,9 @@ class HostedModel:
 
     default_effort: str = ""
     """The effort the service suggests for the model."""
+
+    context_window: int | None = None
+    """How many tokens the model holds in its context, when the service says."""
 
 
 @dataclass(frozen=True)
@@ -312,8 +318,8 @@ class HostedAgent(ABC):
         A `HostedError` says why the service could not list them.
 
         Args:
-            thread_id: The open thread's ID as the app knows it, so its entry
-                can be marked.
+            thread_id: The open thread's ID as the app knows it, so it is
+                listed even when the service would leave it out.
 
         Returns:
             The threads the service lists. Empty when it lists none, or has no

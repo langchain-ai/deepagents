@@ -3494,13 +3494,18 @@ class _ChatScroll(VerticalScroll):
             Widget placement information for the arranged children.
         """
         result = super().arrange(size, optimal=optimal)
-        if not self._follow_bottom_when_scrollable or self._anchor_released:
-            return result
-
         viewport_height = self.container_size.height - self.scrollbar_size_horizontal
-        if result.spatial_map.total_region.bottom > viewport_height:
-            self._anchored = True
-        else:
+        overflows = result.spatial_map.total_region.bottom > viewport_height
+        follows = self._follow_bottom_when_scrollable and not self._anchor_released
+        if overflows:
+            if follows:
+                self._anchored = True
+        elif follows or self._anchored:
+            # The second case is an anchor that outlived its transcript:
+            # scrolling by hand drops the bottom-follow intent but leaves the
+            # base anchor set, and the next scroll to the end re-arms it. A
+            # thread switch can then put a transcript that fits under it, which
+            # the compositor would align to the bottom.
             self._anchored = False
             # Reset the scroll offset without firing `watch_scroll_y`, matching
             # how the compositor mutates scroll state mid-arrange (avoids a

@@ -47,8 +47,11 @@ async def test_recap_renders_without_opening_side_chat(
         }
 
 
-async def test_recap_drops_result_after_a_new_prompt(
-    btw_app: tuple[DeepAgentsApp, MagicMock], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("submission", ["next", "/version"])
+async def test_recap_only_drops_result_after_a_new_agent_prompt(
+    btw_app: tuple[DeepAgentsApp, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    submission: str,
 ) -> None:
     app, remote = btw_app
     started = asyncio.Event()
@@ -60,6 +63,7 @@ async def test_recap_drops_result_after_a_new_prompt(
         return "Stale next action."
 
     remote.abtw.side_effect = delayed_recap
+    monkeypatch.setattr(app, "_handle_version_command", AsyncMock())
     send = AsyncMock()
     monkeypatch.setattr(app, "_send_to_agent", send)
     async with app.run_test(size=(110, 36)) as pilot:
@@ -68,12 +72,15 @@ async def test_recap_drops_result_after_a_new_prompt(
         await pilot.press(*"/recap", "enter")
         await asyncio.wait_for(started.wait(), timeout=5)
         (worker,) = [worker for worker in app.workers if worker.group == "recap"]
-        await pilot.press(*"next", "enter")
-        send.assert_awaited_once_with("next")
+        await pilot.press(*submission, "enter")
+        if submission == "/version":
+            send.assert_not_awaited()
+        else:
+            send.assert_awaited_once_with(submission)
         assert app.query(UserMessage)
         finish.set()
         await worker.wait()
-        assert all(
-            str(message.render()) != "Stale next action."
+        assert any(
+            str(message.render()) == "Stale next action."
             for message in app.query(AppMessage)
-        )
+        ) == (submission == "/version")

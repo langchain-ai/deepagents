@@ -1402,6 +1402,7 @@ class _HostedWithModels(_Hosted):
         )
         """What the service offers, the error it answers with, or nothing."""
         self.chosen: list[tuple[str, str]] = []
+        self.asked_for_models = 0
 
     def unavailable_reason(self, value: str, mode: str) -> str | None:
         del value, mode
@@ -1409,6 +1410,7 @@ class _HostedWithModels(_Hosted):
 
     async def model_choice(self, thread_id: str) -> HostedModelChoice | None:
         del thread_id
+        self.asked_for_models += 1
         if isinstance(self.choice, Exception):
             raise self.choice
         return self.choice
@@ -1842,6 +1844,9 @@ class TestMoveBetweenThreadsOfAHostingService:
         monkeypatch.setattr(agent, "model_choice", never_answers)
         async with app.run_test() as pilot:
             await pilot.pause()
+            # The service is asked once as the thread opens, ahead of anyone.
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            asked.clear()
             worker = MagicMock()
             app._agent_running = True
             app._agent_worker = worker
@@ -2063,6 +2068,32 @@ class TestChooseTheModelOfAHostedThread:
             assert not isinstance(app.screen, ModelSelectorScreen)
             assert agent.chosen == [("b:fast", "low")]
 
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_the_service_is_asked_for_its_models_as_the_thread_opens(
+        self, monkeypatch: pytest.MonkeyPatch, *, answers: bool
+    ) -> None:
+        read: list[HostedModelChoice] = []
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._model_catalog", read.append
+        )
+        agent = _HostedWithModels()
+        if not answers:
+            agent.choice = HostedError("could not list its models (HTTP 503).")
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            for _ in range(20):
+                await pilot.pause()
+                if agent.asked_for_models:
+                    break
+            await pilot.pause()
+
+            # Once, ahead of anyone asking, so that an agent which keeps the
+            # answer has it by the first `/model`. So are the profiles of this
+            # machine's providers. A service that cannot say is asked again
+            # when the person asks, and says why not there.
+            assert agent.asked_for_models == 1
+            assert read == ([agent.choice] if answers else [])
+
     def test_what_a_provider_publishes_fills_in_what_the_service_leaves_out(
         self,
     ) -> None:
@@ -2089,7 +2120,11 @@ class TestChooseTheModelOfAHostedThread:
             ("low", "high"),
             "high",
             context_window=1_000_000,
-            profile={"image_inputs": True},
+            # A service may say more than the selector shows of a model, or
+            # say it in a way the selector cannot show.
+            profile=cast(
+                "Any", {"image_inputs": True, "family": "careful", "tool_calling": []}
+            ),
         )
 
         described = _model_profile(model, published)

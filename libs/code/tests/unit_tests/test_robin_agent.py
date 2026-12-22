@@ -2035,6 +2035,31 @@ async def test_what_robin_says_a_model_takes_goes_with_the_model() -> None:
     assert [model.profile for model in choice.models] == [{"image_inputs": True}, {}]
 
 
+async def test_a_deployment_that_describes_its_models_is_taken_at_its_word() -> None:
+    robin = _Robin()
+    robin.options["models"][0] |= {
+        "supports_images": False,
+        "profile": {
+            "max_output_tokens": 64_000,
+            "tool_calling": True,
+            "image_inputs": True,
+            # Neither a count nor a yes or no, so not something to show.
+            "name": "Careful\x1b[5m",
+            "pdf_inputs": "yes",
+        },
+    }
+    robin.options["models"][1]["profile"] = ["tool_calling"]
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    assert [model.profile for model in choice.models] == [
+        # Whether Robin sends a model images is what its own table says.
+        {"max_output_tokens": 64_000, "tool_calling": True, "image_inputs": False},
+        {},
+    ]
+
+
 async def test_robins_models_are_asked_for_once_while_the_answer_is_fresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

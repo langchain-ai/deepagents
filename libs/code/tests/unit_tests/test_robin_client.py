@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 import pytest
 
-from deepagents_code import app as dcode_app
+from deepagents_code import app as dcode_app, config
 from deepagents_code.client import robin
 from deepagents_code.client.commands import robin as robin_command
 from deepagents_code.config import _PROJECT_DOTENV_DENIED_ENV_KEYS
@@ -173,6 +173,20 @@ def test_robin_is_turned_on_in_config_as_well_as_by_the_environment(
     assert resolve_option_for_test(option, toml_data=in_config)[0] is True
     monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
     assert resolve_option_for_test(option, toml_data={})[0] is True
+
+
+def test_robin_turned_on_in_the_global_env_file_is_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`dcode robin` asks before anything else has loaded that file."""
+    monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
+    monkeypatch.setattr(
+        config,
+        "_ensure_bootstrap",
+        lambda: monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1"),
+    )
+
+    assert robin_command.robin_enabled() is True
 
 
 def test_a_checked_out_repository_cannot_turn_robin_on() -> None:

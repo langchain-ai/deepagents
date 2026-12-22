@@ -540,9 +540,13 @@ def robin_enabled() -> bool:
         `True` when `features.robin` is set, through `DEEPAGENTS_CODE_ROBIN` or
             `[features].robin` in config.toml. A project `.env` cannot set it.
     """
+    from deepagents_code.config import _ensure_bootstrap
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
 
+    # `dcode robin` asks before anything else has loaded `~/.deepagents/.env`,
+    # where the switch may be set.
+    _ensure_bootstrap()
     option = get_option("features.robin")
     return option is not None and bool(get_config_resolver().get(option).value)
 

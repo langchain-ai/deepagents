@@ -16,6 +16,8 @@ from deepagents_code.client.hosted_agent import HostedError
 from deepagents_code.tui.widgets.thread_selector import ThreadSource
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from deepagents_code.client.hosted_agent import HostedAgent, HostedThreadEntry
     from deepagents_code.sessions import ThreadInfo
 
@@ -41,25 +43,57 @@ class HostedThreads(ThreadSource):
     column_labels = MappingProxyType({"cwd": "Repository"})
     starts_with = frozenset({"cwd"})
 
-    def __init__(self, agent: HostedAgent, thread_id: str) -> None:
+    def __init__(
+        self,
+        agent: HostedAgent,
+        thread_id: str,
+        *,
+        known: Sequence[HostedThreadEntry] | None = None,
+    ) -> None:
         """Initialize the source.
 
         Args:
             agent: The hosted agent whose service keeps the threads.
             thread_id: The open thread's ID as the app knows it.
+            known: The threads the service listed the last time it was asked,
+                for the selector to show while it is asked again.
         """
         self.name = agent.label
         self._agent = agent
         self._thread_id = thread_id
+        self._known = known
         self._listed: list[HostedThreadEntry] | None = None
+
+    @property
+    def listed(self) -> list[HostedThreadEntry] | None:
+        """The threads the service listed for this selector, once it has."""
+        return self._listed
+
+    def known_rows(self, limit: int) -> list[ThreadInfo] | None:
+        """Describe the threads listed last time, for the selector to open with.
+
+        Args:
+            limit: The most rows to return.
+
+        Returns:
+            Up to `limit` rows, latest first, which is the order the selector
+                expects of rows it is handed. `None` when the service has not
+                listed its threads yet, so the selector opens empty and asks.
+        """
+        if self._known is None:
+            return None
+        rows = [_row(entry) for entry in self._known]
+        rows.sort(key=lambda row: row.get("updated_at") or "", reverse=True)
+        return rows[:limit]
 
     async def fetch(
         self, limit: int, *, sort_by: str, cwd: str | None
     ) -> list[ThreadInfo]:
         """List the service's newest threads.
 
-        The service is asked once for as long as the selector is open. A
-        change of sort order, or a "Load more", is answered from that list.
+        The service is asked once for as long as the selector is open, also
+        when the selector opened with the threads listed last time. A change of
+        sort order, or a "Load more", is answered from that list.
 
         Args:
             limit: The most threads to return.

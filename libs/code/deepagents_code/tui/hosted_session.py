@@ -20,7 +20,11 @@ from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
     from deepagents_code.app import DeepAgentsApp
-    from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
+    from deepagents_code.client.hosted_agent import (
+        HostedAgent,
+        HostedThread,
+        HostedThreadEntry,
+    )
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,8 @@ class HostedSession:
         """The thread a "Resumed thread" note was shown for, and the note."""
         self._pull_request: tuple[str, str] | None = None
         """The thread last asked about, and the pull request it had then."""
+        self._threads_listed: list[HostedThreadEntry] | None = None
+        """The threads the service last listed, shown while it is asked again."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -100,18 +106,30 @@ class HostedSession:
 
         The app's own thread selector lists them. It opens at once and asks
         the service from inside, so a slow or failed answer shows there, and
-        Esc closes it like any list.
+        Esc closes it like any list. From the second time on it opens with the
+        threads listed the time before, as it does for this machine's threads,
+        and what the service answers replaces them.
         """
+        from deepagents_code.sessions import get_thread_limit
         from deepagents_code.tui.hosted_thread_source import HostedThreads
         from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
         asked = self._app._lc_thread_id or ""
         current = self.agent.service_thread(asked)
-        chosen = await self._app._push_screen_wait(
-            ThreadSelectorScreen(
-                current_thread=current, source=HostedThreads(self.agent, asked)
+        limit = get_thread_limit()
+        source = HostedThreads(self.agent, asked, known=self._threads_listed)
+        try:
+            chosen = await self._app._push_screen_wait(
+                ThreadSelectorScreen(
+                    current_thread=current,
+                    thread_limit=limit,
+                    initial_threads=source.known_rows(limit),
+                    source=source,
+                )
             )
-        )
+        finally:
+            if source.listed is not None:
+                self._threads_listed = source.listed
         if chosen is None:
             return
         if chosen == current:

@@ -1346,7 +1346,7 @@ class TalonHost:
             if create_workspace:
                 ensure_planner_dir(self.config.planner_dir)
             save_planner_state(self.config.planner_state_path, updated)
-        except OSError, TalonConfigError:
+        except (OSError, TalonConfigError):
             logger.warning("Could not save Planner state", exc_info=True)
             return False
         self._planner_state = updated

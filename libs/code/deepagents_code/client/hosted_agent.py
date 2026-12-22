@@ -85,9 +85,6 @@ class HostedThreadEntry:
     working: bool = False
     """Whether the agent is working in the thread right now."""
 
-    current: bool = False
-    """Whether this is the thread the app has open."""
-
 
 @dataclass(frozen=True)
 class HostedModel:
@@ -286,8 +283,8 @@ class HostedAgent(ABC):
         A `HostedError` says why the service could not list them.
 
         Args:
-            thread_id: The open thread's ID as the app knows it, so its entry
-                can be marked.
+            thread_id: The open thread's ID as the app knows it, so it is
+                listed even when the service would leave it out.
 
         Returns:
             The threads the service lists. Empty when it lists none, or has no

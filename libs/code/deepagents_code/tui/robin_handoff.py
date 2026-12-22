@@ -24,7 +24,7 @@ async def handle_robin_command(app: DeepAgentsApp, command: str) -> None:
         app: The app the command was typed in.
         command: The raw command text (displayed as user message).
     """
-    from deepagents_code.client.commands.robin import HOW_TO_TURN_ON, robin_enabled
+    from deepagents_code._robin_feature import HOW_TO_TURN_ON, robin_enabled
 
     if app._hosted_agent() is not None:
         output = "This is already a Robin thread. /local goes back to this machine."

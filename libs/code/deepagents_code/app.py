@@ -5445,7 +5445,7 @@ class DeepAgentsApp(App):
         if skills and self._discovered_skills:
             entries += build_skill_commands(self._discovered_skills)
         if hosted is None:
-            from deepagents_code.client.commands.robin import robin_enabled
+            from deepagents_code._robin_feature import robin_enabled
 
             if robin_enabled():
                 return entries
@@ -15317,28 +15317,9 @@ class DeepAgentsApp(App):
             if stderr_text:
                 output += f"\n[stderr]\n{stderr_text}"
 
-            if output:
-                if output_as_app_message:
-                    await self._mount_message(
-                        AppMessage(f"```text\n{output}\n```", markdown=True),
-                    )
-                else:
-                    msg = AssistantMessage(f"```text\n{output}\n```", local_only=True)
-                    # `_mount_message` returns `False` when the screen was
-                    # torn down mid-command; the row never shows then, so
-                    # log that instead of writing to a detached widget.
-                    if await self._mount_message(msg):
-                        await msg.write_initial_content()
-                    else:
-                        logger.warning(
-                            "Shell output row skipped (screen torn down); "
-                            "output was not shown",
-                        )
-            else:
-                await self._mount_message(AppMessage("Command completed (no output)"))
-
-            if proc.returncode and proc.returncode != 0:
-                await self._mount_message(ErrorMessage(f"Exit code: {proc.returncode}"))
+            await self._show_shell_output(
+                output, proc.returncode, as_app_message=output_as_app_message
+            )
 
             # Non-incognito `!` only; `!!` output never reaches model context.
             # Rendering is identical for both — this is the sole difference.
@@ -15464,6 +15445,37 @@ class DeepAgentsApp(App):
                     severity="warning",
                     markup=False,
                 )
+
+    async def _show_shell_output(
+        self, output: str, status: int | None, *, as_app_message: bool = False
+    ) -> None:
+        """Show what a shell command printed, and its exit status when it failed.
+
+        Args:
+            output: What the command printed, as plain text.
+            status: The command's exit status, when there is one.
+            as_app_message: Show the output as a note from the app, not as a
+                reply in the transcript.
+        """
+        if not output:
+            await self._mount_message(AppMessage("Command completed (no output)"))
+        elif as_app_message:
+            await self._mount_message(
+                AppMessage(f"```text\n{output}\n```", markdown=True),
+            )
+        else:
+            msg = AssistantMessage(f"```text\n{output}\n```", local_only=True)
+            # `_mount_message` returns `False` when the screen was torn down
+            # mid-command; the row never shows then, so log that instead of
+            # writing to a detached widget.
+            if await self._mount_message(msg):
+                await msg.write_initial_content()
+            else:
+                logger.warning(
+                    "Shell output row skipped (screen torn down); output was not shown",
+                )
+        if status:
+            await self._mount_message(ErrorMessage(f"Exit code: {status}"))
 
     async def _cleanup_shell_task(self, *, refresh_git_branch: bool = True) -> None:
         """Clean up after shell command task completes or is cancelled.

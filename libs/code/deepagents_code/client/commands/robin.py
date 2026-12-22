@@ -12,6 +12,7 @@ from uuid import UUID
 
 import httpx
 
+from deepagents_code._robin_feature import HOW_TO_TURN_ON, robin_enabled
 from deepagents_code.client import robin_session
 from deepagents_code.client.robin import (
     RobinClient,
@@ -430,7 +431,7 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
             )
         except TextualAppError as exc:
             raise RobinError(str(exc)) from exc
-        started = agent.robin_thread(result.thread_id)
+        started = agent.service_thread(result.thread_id)
         if started is not None:
             sys.stdout.write(
                 f"Robin thread: {await client.thread_url(started)}\n"
@@ -523,32 +524,6 @@ def _relaunch(arguments: tuple[str, ...]) -> int:
     except (OSError, RuntimeError) as exc:
         sys.stderr.write(f"Could not start the next session: {exc}\n")
         return 1
-
-
-HOW_TO_TURN_ON = (
-    "Robin in dcode is experimental and off by default. Turn it on with "
-    "DEEPAGENTS_CODE_ROBIN=1, or with `robin = true` under `[features]` in "
-    "~/.deepagents/config.toml."
-)
-"""What to say when Robin is asked for and has not been turned on."""
-
-
-def robin_enabled() -> bool:
-    """Say whether the person turned Robin on.
-
-    Returns:
-        `True` when `features.robin` is set, through `DEEPAGENTS_CODE_ROBIN` or
-            `[features].robin` in config.toml. A project `.env` cannot set it.
-    """
-    from deepagents_code.config import _ensure_bootstrap
-    from deepagents_code.config_manifest import get_option
-    from deepagents_code.configuration.resolver import get_config_resolver
-
-    # `dcode robin` asks before anything else has loaded `~/.deepagents/.env`,
-    # where the switch may be set.
-    _ensure_bootstrap()
-    option = get_option("features.robin")
-    return option is not None and bool(get_config_resolver().get(option).value)
 
 
 def run_robin_command(

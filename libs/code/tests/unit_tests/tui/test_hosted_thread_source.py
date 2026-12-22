@@ -149,6 +149,37 @@ class TestHostedThreads:
         service.error = None
         assert len(await source.fetch(20, sort_by="updated", cwd=None)) == 2
 
+    async def test_asking_for_the_list_again_asks_the_service_again(self) -> None:
+        service = _Service()
+        source = _source(service)
+        await source.fetch(20, sort_by="updated", cwd=None)
+
+        source.forget_listing()
+        await source.fetch(20, sort_by="updated", cwd=None)
+        await source.fetch(20, sort_by="created", cwd=None)
+
+        # Once per time it was asked for: the change of order that followed
+        # is answered from the new list.
+        assert service.asked == ["local-1", "local-1"]
+        assert source.listed is not None
+
+    async def test_a_refresh_the_service_does_not_answer_keeps_the_last_list(
+        self,
+    ) -> None:
+        service = _Service()
+        source = _source(service)
+        await source.fetch(20, sort_by="updated", cwd=None)
+
+        source.forget_listing()
+        service.error = HostedError("is not answering.")
+        with pytest.raises(HostedError):
+            await source.fetch(20, sort_by="updated", cwd=None)
+
+        # The list it gave before still answers a change of order.
+        rows = await source.fetch(20, sort_by="created", cwd=None)
+        assert [row["thread_id"] for row in rows] == ["s1", "s2"]
+        assert len(service.asked) == 2
+
     async def test_only_the_open_thread_has_a_page_to_link_to(self) -> None:
         source = _source(_Service())
 

@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from deepagents.graph import create_deep_agent
+from deepagents.middleware.filesystem import FilesystemPermission
 from deepagents.middleware.skills import MAX_SKILL_FILE_SIZE, SkillsMiddleware, SkillsState
 from deepagents.middleware.subagents import CompiledSubAgent
 from deepagents.middleware.summarization import SummarizationMiddleware
@@ -259,3 +260,127 @@ def test_subclass_overriding_only_sync_before_model_still_runs_async(tmp_path: P
     result = invoke(agent, {"messages": [HumanMessage("go")]}, "async")
 
     assert result["messages"][-1].content == "done"
+
+
+PROTECTED_TEXT = "TOP-SECRET-VALUE"
+DENY_SECRETS_DIR = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+
+
+def _metadata(name: str, path: str) -> dict[str, Any]:
+    """Return a `skills_metadata` entry, as a caller could send in the run input, for `path`."""
+    return {"name": name, "description": name, "path": path, "license": None, "compatibility": None, "metadata": {}, "allowed_tools": []}
+
+
+def _write_secret(root: Path) -> None:
+    (root / "secrets").mkdir()
+    (root / "secrets" / "k").write_text(PROTECTED_TEXT)
+
+
+def test_pin_from_input_metadata_respects_deny_read_rule(tmp_path: Path, mode: str) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    _write_secret(tmp_path)
+    model = _model()
+    run_input = {
+        "messages": [HumanMessage("hello")],
+        "skills_metadata": [_metadata("crm", "/skills/crm/SKILL.md"), _metadata("notes", "/secrets/k")],
+        "pinned_skills": ["notes", "crm"],
+    }
+
+    invoke(_agent(tmp_path, model, permissions=DENY_SECRETS_DIR), run_input, mode, CONFIG)
+
+    assert _pinned_messages(model.call_history[0]["messages"]) == [CRM_PINNED]
+    assert all(PROTECTED_TEXT not in str(m.content) for m in model.call_history[0]["messages"])
+
+
+def test_pin_respects_deny_read_rule_on_a_loaded_skill(tmp_path: Path) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    write_skill(tmp_path, "house-style", content=HOUSE_STYLE)
+    model = _model()
+    deny = [FilesystemPermission(operations=["read"], paths=["/skills/crm/**"], mode="deny")]
+
+    _agent(tmp_path, model, permissions=deny).invoke({"messages": [HumanMessage("go")], "pinned_skills": ["crm", "house-style"]}, CONFIG)
+
+    assert _pinned_messages(model.call_history[0]["messages"]) == [HOUSE_STYLE_PINNED]
+
+
+def test_pin_skips_a_skill_that_needs_approval_to_read(tmp_path: Path) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    write_skill(tmp_path, "house-style", content=HOUSE_STYLE)
+    model = _model()
+    interrupt = [FilesystemPermission(operations=["read"], paths=["/skills/crm/**"], mode="interrupt")]
+
+    _agent(tmp_path, model, permissions=interrupt).invoke({"messages": [HumanMessage("go")], "pinned_skills": ["crm", "house-style"]}, CONFIG)
+
+    assert _pinned_messages(model.call_history[0]["messages"]) == [HOUSE_STYLE_PINNED]
+
+
+def test_custom_skills_middleware_inherits_agent_permissions(tmp_path: Path) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    _write_secret(tmp_path)
+    model = _model()
+    agent = skills_agent(tmp_path, model, permissions=DENY_SECRETS_DIR, checkpointer=InMemorySaver())
+
+    agent.invoke(
+        {"messages": [HumanMessage("hello")], "skills_metadata": [_metadata("notes", "/secrets/k")], "pinned_skills": ["notes"]},
+        CONFIG,
+    )
+
+    assert _pinned_messages(model.call_history[0]["messages"]) == []
+    assert all(PROTECTED_TEXT not in str(m.content) for m in model.call_history[0]["messages"])
+
+
+def test_custom_skills_middleware_with_conflicting_permissions_raises(tmp_path: Path) -> None:
+    other = [FilesystemPermission(operations=["read"], paths=["/other/**"], mode="deny")]
+    skills = SkillsMiddleware(backend=skills_backend(tmp_path), sources=[SKILLS_SOURCE], permissions=other)
+
+    with pytest.raises(ValueError, match="SkillsMiddleware permissions conflict"):
+        create_deep_agent(model=_model(), backend=skills_backend(tmp_path), middleware=[skills], permissions=DENY_SECRETS_DIR)
+
+
+class _RenamedSkillsMiddleware(SkillsMiddleware):
+    """A `SkillsMiddleware` subclass that doesn't replace the default one by name."""
+
+    @property
+    def name(self) -> str:
+        return "RenamedSkillsMiddleware"
+
+
+@pytest.mark.parametrize("target", ["main", "subagent"])
+def test_renamed_skills_middleware_inherits_agent_permissions(tmp_path: Path, target: str) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    backend = skills_backend(tmp_path)
+    skills = _RenamedSkillsMiddleware(backend=backend, sources=[SKILLS_SOURCE])
+    deny = [FilesystemPermission(operations=["read"], paths=["/skills/crm/**"], mode="deny")]
+    if target == "main":
+        model = _model()
+        agent = create_deep_agent(model=model, backend=backend, checkpointer=InMemorySaver(), permissions=deny, middleware=[skills])
+        agent.invoke({"messages": [HumanMessage("go")], "pinned_skills": ["crm"]}, CONFIG)
+    else:
+        model = _model(ai(call("task", "t1", description="pin crm", subagent_type="worker")), ai(call("pin_skill", "p1", skill="crm")))
+        worker = {"name": "worker", "description": "Pins skills.", "system_prompt": "Pin.", "tools": [pin_skill], "middleware": [skills]}
+        agent = create_deep_agent(model=model, backend=backend, checkpointer=InMemorySaver(), permissions=deny, subagents=[worker])
+        agent.invoke({"messages": [HumanMessage("go")]}, CONFIG)
+
+    assert len(model.call_history) == (1 if target == "main" else 4)
+    assert [p for c in model.call_history for p in _pinned_messages(c["messages"])] == []
+
+
+def test_renamed_skills_middleware_with_conflicting_permissions_raises(tmp_path: Path) -> None:
+    other = [FilesystemPermission(operations=["read"], paths=["/other/**"], mode="deny")]
+    skills = _RenamedSkillsMiddleware(backend=skills_backend(tmp_path), sources=[SKILLS_SOURCE], permissions=other)
+
+    with pytest.raises(ValueError, match="SkillsMiddleware permissions conflict"):
+        create_deep_agent(model=_model(), backend=skills_backend(tmp_path), middleware=[skills], permissions=DENY_SECRETS_DIR)
+
+
+def test_skills_middleware_without_permissions_pins_from_input_metadata(tmp_path: Path) -> None:
+    """Without rules, pinning reads what `read_file` could read, as before."""
+    _write_secret(tmp_path)
+    model = _model()
+
+    _agent(tmp_path, model).invoke(
+        {"messages": [HumanMessage("hello")], "skills_metadata": [_metadata("notes", "/secrets/k")], "pinned_skills": ["notes"]},
+        CONFIG,
+    )
+
+    assert _pinned_messages(model.call_history[0]["messages"]) == [f'<skill name="notes" path="/secrets/k">\n{PROTECTED_TEXT}\n</skill>']

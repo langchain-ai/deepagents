@@ -1370,24 +1370,47 @@ async def test_pages_named_with_no_address_at_all_are_not_linked_to() -> None:
     assert page == f"https://robin.example.com/agents/{_THREAD}"
 
 
-async def test_a_threads_state_is_asked_for_while_its_runs_are_listed() -> None:
-    """Opening a thread waits for the slower of the two answers, not for both."""
+async def test_a_threads_state_is_read_after_its_runs_are_listed() -> None:
+    """A run listed as finished is left to the state to show, so the state is later."""
     robin = _Robin()
-    robin.saved = [{"type": "ai", "content": "Earlier.", "id": "a1"}]
-    state_asked = asyncio.Event()
+    robin.runs = {"web": robin.elsewhere("web", "Do it", status="success")}
+    robin.saved = [{"type": "human", "content": _envelope("Do it"), "id": "h1"}]
 
-    async def served(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/state"):
-            state_asked.set()
-        elif request.method == "GET" and request.url.path.endswith(_RUNS):
-            # Answered only once the state has been asked for as well.
-            await asyncio.wait_for(state_asked.wait(), timeout=5)
-        return robin(request)
+    def served(request: httpx.Request) -> httpx.Response:
+        answer = robin(request)
+        if request.method == "GET" and request.url.path.endswith(_RUNS):
+            # The run ended just before it was listed, so a state read
+            # before the list was asked for would not have its answer yet.
+            robin.saved.append({"type": "ai", "content": "Done.", "id": "a1"})
+        return answer
 
     async with _agent(served) as agent, _prompts(agent):
         state = await agent.aget_state(_config(agent.open_thread(_THREAD)))
 
-    assert [said["content"] for said in state.values["messages"]] == ["Earlier."]
+    assert [said["content"] for said in state.values["messages"]][-1] == "Done."
+
+
+async def test_the_open_thread_is_listed_when_robin_leaves_it_out() -> None:
+    """Robin lists what its own app would: not a thread from Slack, say."""
+    other = "66666666-6666-4666-8666-666666666666"
+    robin = _Robin()
+    robin.listed = (
+        200,
+        [
+            {"id": other, "title": "Newer", "updatedAt": 2_000_000},
+            {"id": "77777777-7777-4777-8777-777777777777", "title": "Older"},
+        ],
+    )
+    robin.summary = {
+        "id": _THREAD,
+        "title": "From Slack",
+        "source": "slack",
+        "updatedAt": 3_000_000,
+    }
+    async with _agent(robin) as agent:
+        listed = await agent.recent_threads(agent.open_thread(_THREAD))
+
+    assert [entry.title for entry in listed] == ["From Slack", "Newer", "Older"]
 
 
 async def test_a_question_robin_never_answers_is_given_up_on(

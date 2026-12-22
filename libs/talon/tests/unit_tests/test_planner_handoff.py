@@ -417,7 +417,7 @@ _RECEIPT_CALL = AIMessage(
             "planner_delivery",
             [
                 _RECEIPT_CALL.model_copy(update={"content": "Checking CI"}),
-                AIMessage(content="Sent"),
+                AIMessage(content=""),
             ],
             PLANNER_MESSAGE_QUEUED,
             "",

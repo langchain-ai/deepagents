@@ -148,7 +148,6 @@ from deepagents_talon.planner import (
     message_planner,
     planner_system_prompt,
 )
-from deepagents_talon.planner_ledger import planner_check_tool
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
     _MAIN_ONLY_TOOLS,
@@ -196,7 +195,6 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = _MAIN_ONLY_TOOLS | frozenset(
     {
         "delete_conversations",
         "message_main_agent",
-        "record_goal_check",
         "get_agent_tools",
         "reload_subagent_configuration",
     }
@@ -805,11 +803,7 @@ class DeepAgentRuntime:
         return str(self._planner_dir() / "GOALS.md")
 
     def _build_planner_tools(self) -> list[BaseTool | Callable[..., object]]:
-        tools: list[BaseTool | Callable[..., object]] = [
-            current_time,
-            message_main_agent,
-            planner_check_tool(self._planner_dir()),
-        ]
+        tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_planner_home_scope))
         if self.cron_store is not None:
@@ -1758,15 +1752,6 @@ class DeepAgentRuntime:
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
-        # A receipt and an Owner update can share a turn. Drop only a bare acknowledgment.
-        if (
-            request.metadata.get("planner_delivery") is True
-            and not self._pending_results.get()
-            and text.strip().casefold().removesuffix(".")
-            in {"sent", "sent to planner", "receipt sent"}
-            and _sent_planner_receipt(state)
-        ):
-            return ""
         if text or _silence_allowed(request, state):
             return text
 

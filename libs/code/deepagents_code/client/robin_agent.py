@@ -287,6 +287,8 @@ class RobinAgent(HostedAgent):
         """A thread the app is about to show, and what was made of its runs."""
         self._accounting = asyncio.Lock()
         self._chosen: tuple[str, str] | None = None
+        self._listed_with: tuple[str, str, str] | None = None
+        """The thread last described, and the model and effort Robin listed."""
         self._follows = False
         self._answered_at: float | None = None
         """When the watch of the thread now under way last had Robin's answer."""
@@ -508,6 +510,9 @@ class RobinAgent(HostedAgent):
     async def model_choice(self, thread_id: str) -> HostedModelChoice | None:
         """Ask Robin which models a person can run a thread with.
 
+        Robin is not asked again for what it said in the last few minutes, so
+        the models can be looked through again without a wait.
+
         Args:
             thread_id: A thread ID as the app knows it.
 
@@ -519,10 +524,15 @@ class RobinAgent(HostedAgent):
         """
         thread = self.service_thread(thread_id)
         # What Robin lists for the thread is only needed when nothing was
-        # chosen here, and is asked for alongside the models, not after them.
+        # chosen here. A thread's model changes with a message, and the thread
+        # is described after every turn, so the last description says it.
+        # Without one for this thread, Robin is asked alongside the models,
+        # not after them.
+        listed = self._listed_with
+        running = listed[1:] if listed is not None and listed[0] == thread else None
         reading = (
             asyncio.ensure_future(self._client.thread_summary(thread))
-            if thread and self._chosen is None
+            if thread and self._chosen is None and running is None
             else None
         )
         try:
@@ -531,7 +541,9 @@ class RobinAgent(HostedAgent):
             if reading is not None:
                 reading.cancel()
             raise
-        summary = await reading if reading is not None else {}
+        if reading is not None:
+            summary = await reading
+            running = (_named(summary, "model"), _named(summary, "effort"))
         offered = options.get("models")
         # A list names each model once: a second entry could not be told from
         # the first, here or in what is sent to Robin.
@@ -544,9 +556,7 @@ class RobinAgent(HostedAgent):
             return None
         if self._chosen is not None:
             return HostedModelChoice(models, *self._chosen)
-        choice = HostedModelChoice(
-            models, _named(summary, "model"), _named(summary, "effort")
-        )
+        choice = HostedModelChoice(models, *(running or ()))
         return choice if choice.running() else HostedModelChoice(models)
 
     @override
@@ -605,6 +615,11 @@ class RobinAgent(HostedAgent):
         summary = await self._client.thread_summary(thread)
         if not summary:
             return None
+        self._listed_with = (
+            thread,
+            _named(summary, "model"),
+            _named(summary, "effort"),
+        )
         opened = summary.get("pr")
         pull_request: dict[str, object] = (
             {str(field): value for field, value in opened.items()}
@@ -742,6 +757,10 @@ class RobinAgent(HostedAgent):
                     # keeps that from now on, so it is not sent again.
                     if self._chosen == chosen:
                         self._chosen = None
+                    thread = self.service_thread(local)
+                    if thread is not None:
+                        # Nor is Robin asked what the thread runs with now.
+                        self._listed_with = (thread, *chosen)
                     chosen = None
                 if in_history and _message_id(part) in in_history:
                     # The app loaded this message with the thread's history.
@@ -1490,7 +1509,7 @@ def _offered(option: object) -> HostedModel | None:
     if not levels:
         return None
     label, suggested = option.get("label"), option.get("default_effort")
-    window = option.get("context_window")
+    window, images = option.get("context_window"), option.get("supports_images")
     return HostedModel(
         model=model,
         label=(_plain(label) if isinstance(label, str) else "") or model,
@@ -1502,6 +1521,8 @@ def _offered(option: object) -> HostedModel | None:
         ),
         # `bool` is an `int`, and no context holds `True` tokens.
         context_window=window if type(window) is int and window > 0 else None,
+        # The one thing more Robin says of a model than its context's size.
+        profile={"image_inputs": images} if isinstance(images, bool) else {},
     )
 
 

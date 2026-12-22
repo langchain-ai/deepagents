@@ -430,6 +430,15 @@ class RobinAgent(HostedAgent):
             entry = _entry(summary, current=current)
             if entry is not None:
                 listed.setdefault(entry.thread, entry)
+        if current is not None and current not in listed:
+            # Robin lists what its own app would, which may leave out the
+            # thread that is open here: one from Slack, or one since resolved.
+            # A list without the thread on screen would read as if it were
+            # gone, so that one is asked for by itself.
+            entry = _entry(await self._client.thread_summary(current), current=current)
+            if entry is not None:
+                listed[entry.thread] = entry
+                return sorted(listed.values(), key=_latest_first)
         return list(listed.values())
 
     @property
@@ -1208,22 +1217,17 @@ class RobinAgent(HostedAgent):
         if thread is None:
             return None
         runs = self._runs_of(thread)
-        # Asked for while the runs are listed: neither answer waits on the
-        # other, and a thread opens only as fast as the two of them together.
-        reading = asyncio.ensure_future(
-            _in_time(self._client.sdk.threads.get_state(thread))
-        )
         try:
             if self._follows:
+                # Listed before the state is read, and not alongside it: a run
+                # listed as finished is left to the state to show, so the
+                # state must be the later of the two. Read first, it could
+                # miss the answer of a run that ended in between, which
+                # nothing would then show.
                 await self._account(thread, runs)
-            state = await reading
+            state = await _in_time(self._client.sdk.threads.get_state(thread))
         except NotFoundError:
             return None
-        finally:
-            if not reading.cancel() and not reading.cancelled():
-                # Looked at, so a failure nobody waited for is not reported
-                # as one nobody handled.
-                reading.exception()
         saved = state.get("values")
         values = dict(saved) if isinstance(saved, dict) else {}
         messages = values.get("messages")
@@ -1548,6 +1552,18 @@ def _entry(
         updated=_time(summary, "updatedAt"),
         working=summary.get("status") == "running",
     )
+
+
+def _latest_first(entry: HostedThreadEntry) -> float:
+    """Order a list of threads the way Robin sends one: newest work first.
+
+    Args:
+        entry: A thread of the list.
+
+    Returns:
+        A key that sorts later work earlier, and a thread with no date last.
+    """
+    return -entry.updated.timestamp() if entry.updated is not None else 0.0
 
 
 def _set_aside(summary: dict[str, object]) -> bool:

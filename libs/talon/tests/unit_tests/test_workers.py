@@ -211,6 +211,9 @@ async def test_explicit_shell_access(tmp_path, monkeypatch, name):
         await runtime.invoke(AgentRequest("chat", "Create the file"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert output.read_text() == "done"
+        worker_prompt = child._seen[0][0].text
+        assert "leave edits, tests, and pushes" in worker_prompt
+        assert "report a blocker without taking over" in worker_prompt
     finally:
         await runtime.stop()
 

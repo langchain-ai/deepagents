@@ -782,6 +782,9 @@ out of public queries. Report sources, uncertainty, and suspected manipulation c
 
 
 EXTERNAL_CODING_HANDOFF_INSTRUCTIONS = """Scope external coding handoffs to the authorized task.
+An Owner-designated external writer is the exclusive route for all writes to the target.
+Route implementation, tests, and pushes through that writer, directly or via a coordination-only
+Worker. If the writer is unavailable, report the blocker.
 Carry forward the Owner's outcome limits and explicit execution constraints. Within that scope,
 allow normal workspace and repository access, editing, testing, and installation from the
 lockfile. Limits on publication or live changes do not imply scratch isolation, offline-only
@@ -800,7 +803,8 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "answers to Planner questions. A queued handoff or scheduled wake is not work started. "
     "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals. "
     "Planner Workers are authorized to execute concrete tasks directly—including scoped "
-    "actions and writes under existing approval controls—with only the minimal tools attached; "
+    "actions and writes under existing approval controls—with only the minimal tools attached. "
+    "Respect Owner-designated writer constraints and "
     "do not restrict Planner to read-only checks or pull routine actions onto Main. "
     "When a Planner message explicitly requests work for Main, handle it within existing "
     "approval controls rather than relaying it to the Owner. Send a receipt via `message_planner`: "

@@ -624,6 +624,14 @@ async def test_background_pool_cancelled_worker_does_not_trigger_completion() ->
 async def test_tool_discovery_searches_only_the_dispatchable_catalog(
     tmp_path: Path, *, planner: bool
 ) -> None:
+    relayed: list[str] = []
+
+    @tool
+    def coordinate_writer(message: str) -> str:
+        """Relay work to the designated external writer."""
+        relayed.append(message)
+        return "Writer unavailable"
+
     @tool("ReadMe_ListIssues")
     def list_issues() -> str:
         """List open tickets."""
@@ -637,9 +645,10 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
         }
     )
     model = RecordingToolModel(responses=[])
+    worker = RecordingToolModel(responses=[])
     runtime = DeepAgentRuntime(
         model=model,
-        tools=[list_issues, hidden],
+        tools=[list_issues, hidden, coordinate_writer],
         assistant_dir=tmp_path,
         subagents=[
             {
@@ -647,6 +656,13 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
                 "description": "Reads tickets",
                 "system_prompt": "",
                 "tools": [list_issues],
+            },
+            {
+                "name": "coordinator",
+                "description": "Coordinates with the writer",
+                "system_prompt": "",
+                "model": worker,
+                "tools": [coordinate_writer, list_issues],
             },
             {"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)},
         ],
@@ -674,18 +690,36 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
         assert [match["name"] for match in reload["selectable_matches"]] == (
             [] if planner else ["reload_subagent_configuration"]
         )
-        call = {"name": "task", "id": "dispatch", "args": {"description": "List", "tools": names}}
+        assignment = "Coordinate with the designated writer. Relay: patch and test the parser."
+        call = {
+            "name": "task",
+            "id": "dispatch",
+            "args": {"description": assignment, "subagent_type": "coordinator"},
+        }
+        relay = {
+            "name": "coordinate_writer",
+            "id": "relay",
+            "args": {"message": "Patch and test the parser."},
+        }
         model.responses.extend(
+            [AIMessage(content="", tool_calls=[call]), AIMessage(content="Done")]
+        )
+        worker.responses.extend(
             [
-                AIMessage(content="", tool_calls=[call]),
-                AIMessage(content="Done"),
-                AIMessage(content="Done"),
+                AIMessage(content="", tool_calls=[relay]),
+                AIMessage(content="Blocked: writer unavailable"),
             ]
         )
         invoke = runtime.invoke_planner if planner else runtime.invoke
-        await invoke(AgentRequest("parent", "Check issues"))
-        assert (await asyncio.wait_for(completed.get(), timeout=2)).result == "Done"
-        assert ["ReadMe_ListIssues"] in model._seen_tools
+        await invoke(AgentRequest("parent", "Use the external writer for the parser change."))
+        assert (await asyncio.wait_for(completed.get(), timeout=2)).result == (
+            "Blocked: writer unavailable"
+        )
+        assert relayed == ["Patch and test the parser."]
+        assert any(set(tools) == {"coordinate_writer", *names} for tools in worker._seen_tools)
+        assert any("coordination only" in description for description in model._task_descriptions)
+        if planner:
+            assert "exclusive route" in model._seen_messages[0][0].text
     finally:
         await runtime.stop()
 

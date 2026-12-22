@@ -2,6 +2,26 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.29](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.28...deepagents-code==0.2.29) (2026-12-22)
+
+### Features
+
+- Allow pre-registered OAuth clients for any MCP server ([#8708](https://github.com/langchain-ai/deepagents/pull/8708)).
+
+### Bug Fixes
+
+- Prevent project `.env` files from setting Runloop and Modal sandbox endpoints ([#8688](https://github.com/langchain-ai/deepagents/pull/8688)).
+- Review resolved MCP tool calls in Auto mode ([#8758](https://github.com/langchain-ai/deepagents/pull/8758)).
+- Give subagents the same MCP tool search capabilities as the main agent ([#8706](https://github.com/langchain-ai/deepagents/pull/8706)).
+- Exclude searched MCP tools from the compaction budget ([#8738](https://github.com/langchain-ai/deepagents/pull/8738)).
+- Hide the MCP SDK traceback when MCP login is canceled ([#8709](https://github.com/langchain-ai/deepagents/pull/8709)).
+- Group preserved server logs on exit ([#8759](https://github.com/langchain-ai/deepagents/pull/8759)).
+- Show "Installing ripgrep..." only when downloading ripgrep ([#8756](https://github.com/langchain-ai/deepagents/pull/8756)).
+
+### Dependencies
+
+- `langchain-openrouter`: `>=0.3.0,<2.0.0` → `>=0.3.1,<2.0.0` (`openrouter` extra)
+
 ## [0.2.28](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.27...deepagents-code==0.2.28) (2026-12-21)
 
 ### Features

@@ -2,6 +2,16 @@
 
 # Deep Agents Changelog
 
+## [0.7.55](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.54...deepagents==0.7.55) (2026-12-22)
+
+### Performance Improvements
+
+- List skill sources concurrently in `abefore_agent` ([#8784](https://github.com/langchain-ai/deepagents/pull/8784)).
+
+### Dependencies
+
+- `langsmith`: `>=0.18.0` → `>=0.18.2`
+
 ## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-21)
 
 ### Bug Fixes

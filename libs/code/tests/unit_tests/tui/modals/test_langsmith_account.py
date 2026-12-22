@@ -144,6 +144,16 @@ async def _settle(pilot: Pilot[None]) -> None:
         await pilot.pause()
 
 
+async def _signed_out(pilot: Pilot[None]) -> None:
+    """Wait for a sign-out to finish, however long its file work takes.
+
+    Signing out runs in a worker that hands its file work to threads, which a
+    fixed number of pauses does not always outlast on a busy machine.
+    """
+    await pilot.app.workers.wait_for_complete()
+    await _settle(pilot)
+
+
 class TestSignInScreen:
     """The browser sign-in, as the user sees it."""
 
@@ -359,7 +369,7 @@ class TestAccountScreen:
             app.push_screen(LangSmithAccountScreen(), app.results.append)
             await _settle(pilot)
             await pilot.press("s")
-            await _settle(pilot)
+            await _signed_out(pilot)
 
             assert "Not signed in" in _text(app.screen, "#langsmith-account-status")
             assert langsmith_sign_in.get_session() is None
@@ -385,7 +395,7 @@ class TestAccountScreen:
             assert os.environ.get("LANGSMITH_TRACING") == "true"
 
             await pilot.press("s")
-            await _settle(pilot)
+            await _signed_out(pilot)
 
             # No credentials are left, so tracing must not stay switched on.
             assert langsmith_sign_in.get_session() is None

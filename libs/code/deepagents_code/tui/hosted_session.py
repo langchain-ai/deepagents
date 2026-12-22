@@ -928,7 +928,12 @@ def _model_profile(
             for field, value in shown.profile.items()
             if field not in shown.overridden_keys
         }
-    profile.update(model.profile)
+    # Read the way a published profile is: a service may say more than the
+    # selector shows, or say it in a way the selector cannot show.
+    stated = _profile_entry(
+        {"profile": dict(model.profile), "overridden_keys": frozenset()}
+    )
+    profile.update(stated.profile)
     profile["name"] = model.label
     if model.context_window is not None or "max_input_tokens" not in profile:
         profile["max_input_tokens"] = model.context_window

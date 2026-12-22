@@ -1847,7 +1847,11 @@ class TestChooseTheModelOfAHostedThread:
             ("low", "high"),
             "high",
             context_window=1_000_000,
-            profile={"image_inputs": True},
+            # A service may say more than the selector shows of a model, or
+            # say it in a way the selector cannot show.
+            profile=cast(
+                "Any", {"image_inputs": True, "family": "careful", "tool_calling": []}
+            ),
         )
 
         described = _model_profile(model, published)

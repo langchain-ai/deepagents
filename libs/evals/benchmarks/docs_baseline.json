@@ -9,7 +9,9 @@
       "score_se": 0.0196,
       "cost_usd": 1.872,
       "cost_se": 0.142,
-      "n_tasks": 57
+      "n_tasks": 57,
+      "started_at": "2026-11-30T20:36:11Z",
+      "harness_version": "0.7.43"
     },
     {
       "benchmark": "tb4",
@@ -19,7 +21,9 @@
       "score_se": 0.0226,
       "cost_usd": 1.565,
       "cost_se": 0.109,
-      "n_tasks": 57
+      "n_tasks": 57,
+      "started_at": "2026-10-29T14:41:03Z",
+      "harness_version": "2.1.312"
     },
     {
       "benchmark": "tb4",
@@ -29,7 +33,9 @@
       "score_se": 0.0224,
       "cost_usd": 1.301,
       "cost_se": 0.057,
-      "n_tasks": 57
+      "n_tasks": 57,
+      "started_at": "2026-10-29T15:09:38Z",
+      "harness_version": "1.4.0"
     },
     {
       "benchmark": "tb4",
@@ -39,7 +45,9 @@
       "score_se": 0.026,
       "cost_usd": 0.398,
       "cost_se": 0.017,
-      "n_tasks": 58
+      "n_tasks": 58,
+      "started_at": "2026-12-02T15:45:50Z",
+      "harness_version": "0.7.44"
     },
     {
       "benchmark": "tb4",
@@ -49,7 +57,9 @@
       "score_se": 0.0239,
       "cost_usd": 0.451,
       "cost_se": 0.015,
-      "n_tasks": 58
+      "n_tasks": 58,
+      "started_at": "2026-10-29T17:38:00Z",
+      "harness_version": "0.165.0"
     },
     {
       "benchmark": "tb4",
@@ -59,7 +69,9 @@
       "score_se": 0.0243,
       "cost_usd": 0.164,
       "cost_se": 0.005,
-      "n_tasks": 58
+      "n_tasks": 58,
+      "started_at": "2026-10-29T17:42:51Z",
+      "harness_version": "1.4.0"
     },
     {
       "benchmark": "tb4",
@@ -69,7 +81,9 @@
       "score_se": 0.0247,
       "cost_usd": 1.426,
       "cost_se": 0.068,
-      "n_tasks": 56
+      "n_tasks": 56,
+      "started_at": "2026-11-24T18:37:27Z",
+      "harness_version": "0.7.41"
     },
     {
       "benchmark": "tb4",
@@ -79,7 +93,9 @@
       "score_se": 0.0306,
       "cost_usd": 2.447,
       "cost_se": 0.178,
-      "n_tasks": 56
+      "n_tasks": 56,
+      "started_at": "2026-11-23T18:17:24Z",
+      "harness_version": "2.1.330"
     },
     {
       "benchmark": "tb4",
@@ -89,7 +105,9 @@
       "score_se": 0.0295,
       "cost_usd": 1.254,
       "cost_se": 0.034,
-      "n_tasks": 56
+      "n_tasks": 56,
+      "started_at": "2026-11-18T21:38:53Z",
+      "harness_version": "0.170.0"
     },
     {
       "benchmark": "tb4",
@@ -99,7 +117,9 @@
       "score_se": 0.0279,
       "cost_usd": 1.342,
       "cost_se": 0.084,
-      "n_tasks": 56
+      "n_tasks": 56,
+      "started_at": "2026-11-17T21:27:51Z",
+      "harness_version": "1.5.2"
     },
     {
       "benchmark": "tbs",
@@ -109,7 +129,9 @@
       "score_se": 0.0487,
       "cost_usd": 6.698,
       "cost_se": 0.312,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-10-30T17:58:02Z",
+      "harness_version": "0.7.32"
     },
     {
       "benchmark": "tbs",
@@ -119,7 +141,9 @@
       "score_se": 0.0401,
       "cost_usd": 6.767,
       "cost_se": 0.431,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-10-30T14:10:15Z",
+      "harness_version": "2.1.314"
     },
     {
       "benchmark": "tbs",
@@ -129,7 +153,9 @@
       "score_se": 0.0434,
       "cost_usd": 3.35,
       "cost_se": 0.155,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-10-30T17:59:18Z",
+      "harness_version": "1.4.0"
     },
     {
       "benchmark": "tbs",
@@ -139,7 +165,9 @@
       "score_se": 0.0333,
       "cost_usd": 1.024,
       "cost_se": 0.077,
-      "n_tasks": 40
+      "n_tasks": 40,
+      "started_at": "2026-12-02T16:33:15Z",
+      "harness_version": "0.7.44"
     },
     {
       "benchmark": "tbs",
@@ -149,7 +177,9 @@
       "score_se": 0.0312,
       "cost_usd": 1.149,
       "cost_se": 0.058,
-      "n_tasks": 40
+      "n_tasks": 40,
+      "started_at": "2026-10-30T19:16:21Z",
+      "harness_version": "0.166.0"
     },
     {
       "benchmark": "tbs",
@@ -159,7 +189,9 @@
       "score_se": 0.0325,
       "cost_usd": 0.225,
       "cost_se": 0.011,
-      "n_tasks": 40
+      "n_tasks": 40,
+      "started_at": "2026-10-30T19:20:35Z",
+      "harness_version": "1.4.0"
     },
     {
       "benchmark": "tbs",
@@ -169,7 +201,9 @@
       "score_se": 0.0357,
       "cost_usd": 2.847,
       "cost_se": 0.095,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-12-03T01:29:28Z",
+      "harness_version": "0.7.44"
     },
     {
       "benchmark": "tbs",
@@ -179,7 +213,9 @@
       "score_se": 0.034,
       "cost_usd": 7.443,
       "cost_se": 0.631,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-12-04T07:59:16Z",
+      "harness_version": "2.1.336"
     },
     {
       "benchmark": "tbs",
@@ -189,7 +225,9 @@
       "score_se": 0.0369,
       "cost_usd": 3.962,
       "cost_se": 0.279,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-12-03T21:58:21Z",
+      "harness_version": "0.173.0"
     },
     {
       "benchmark": "tbs",
@@ -199,7 +237,9 @@
       "score_se": 0.0353,
       "cost_usd": 3.332,
       "cost_se": 0.229,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-12-03T10:36:36Z",
+      "harness_version": "1.7.0"
     },
     {
       "benchmark": "apex",
@@ -209,7 +249,9 @@
       "score_se": 0.0274,
       "cost_usd": 0.241,
       "cost_se": 0.007,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-11-17T22:52:07Z",
+      "harness_version": "0.7.39"
     },
     {
       "benchmark": "apex",
@@ -219,7 +261,9 @@
       "score_se": 0.0258,
       "cost_usd": 0.253,
       "cost_se": 0.007,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-11-20T14:53:06Z",
+      "harness_version": "2.1.329"
     },
     {
       "benchmark": "apex",
@@ -229,7 +273,9 @@
       "score_se": 0.0196,
       "cost_usd": 0.226,
       "cost_se": 0.005,
-      "n_tasks": 38
+      "n_tasks": 38,
+      "started_at": "2026-11-18T14:21:05Z",
+      "harness_version": "0.85.1"
     },
     {
       "benchmark": "apex",
@@ -239,7 +285,9 @@
       "score_se": 0.014,
       "cost_usd": 0.068,
       "cost_se": 0.004,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-19T01:10:05Z",
+      "harness_version": "0.7.40"
     },
     {
       "benchmark": "apex",
@@ -249,7 +297,9 @@
       "score_se": 0.0217,
       "cost_usd": 0.148,
       "cost_se": 0.005,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-20T14:50:30Z",
+      "harness_version": "0.171.0"
     },
     {
       "benchmark": "apex",
@@ -259,7 +309,9 @@
       "score_se": 0.0173,
       "cost_usd": 0.057,
       "cost_se": 0.002,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-19T07:21:38Z",
+      "harness_version": "0.85.1"
     },
     {
       "benchmark": "apex",
@@ -269,7 +321,9 @@
       "score_se": 0.0299,
       "cost_usd": 0.197,
       "cost_se": 0.012,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-12-01T02:25:16Z",
+      "harness_version": "0.7.43"
     },
     {
       "benchmark": "apex",
@@ -279,7 +333,9 @@
       "score_se": 0.0191,
       "cost_usd": 0.179,
       "cost_se": 0.004,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-26T09:15:16Z",
+      "harness_version": "2.1.332"
     },
     {
       "benchmark": "apex",
@@ -289,7 +345,9 @@
       "score_se": 0.027,
       "cost_usd": 0.193,
       "cost_se": 0.009,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-26T05:19:09Z",
+      "harness_version": "0.172.0"
     },
     {
       "benchmark": "apex",
@@ -299,7 +357,9 @@
       "score_se": 0.0242,
       "cost_usd": 0.153,
       "cost_se": 0.01,
-      "n_tasks": 39
+      "n_tasks": 39,
+      "started_at": "2026-11-25T22:33:06Z",
+      "harness_version": "0.85.1"
     },
     {
       "benchmark": "harvey",
@@ -309,7 +369,9 @@
       "score_se": 0.0136,
       "cost_usd": 2.891,
       "cost_se": 0.15,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-11-30T02:46:51Z",
+      "harness_version": "0.7.43"
     },
     {
       "benchmark": "harvey",
@@ -319,7 +381,9 @@
       "score_se": 0.0125,
       "cost_usd": 2.842,
       "cost_se": 0.186,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-11-30T05:27:42Z",
+      "harness_version": "2.1.332"
     },
     {
       "benchmark": "harvey",
@@ -329,7 +393,9 @@
       "score_se": 0.0131,
       "cost_usd": 2.714,
       "cost_se": 0.179,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-11-30T04:12:07Z",
+      "harness_version": "1.7.0"
     },
     {
       "benchmark": "harvey",
@@ -339,7 +405,9 @@
       "score_se": 0.0145,
       "cost_usd": 0.412,
       "cost_se": 0.019,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-12-02T20:09:52Z",
+      "harness_version": "0.7.44"
     },
     {
       "benchmark": "harvey",
@@ -349,7 +417,9 @@
       "score_se": 0.0154,
       "cost_usd": 0.745,
       "cost_se": 0.049,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-11-30T01:53:01Z",
+      "harness_version": "0.172.0"
     },
     {
       "benchmark": "harvey",
@@ -359,7 +429,9 @@
       "score_se": 0.0149,
       "cost_usd": 0.26,
       "cost_se": 0.021,
-      "n_tasks": 36
+      "n_tasks": 36,
+      "started_at": "2026-11-30T00:07:39Z",
+      "harness_version": "1.7.0"
     },
     {
       "benchmark": "harvey",
@@ -369,7 +441,9 @@
       "score_se": 0.0142,
       "cost_usd": 1.859,
       "cost_se": 0.101,
-      "n_tasks": 33
+      "n_tasks": 33,
+      "started_at": "2026-12-02T19:22:09Z",
+      "harness_version": "0.7.44"
     },
     {
       "benchmark": "harvey",
@@ -379,7 +453,9 @@
       "score_se": 0.0181,
       "cost_usd": 3.829,
       "cost_se": 0.601,
-      "n_tasks": 33
+      "n_tasks": 33,
+      "started_at": "2026-11-30T18:59:13Z",
+      "harness_version": "2.1.332"
     },
     {
       "benchmark": "harvey",
@@ -389,7 +465,9 @@
       "score_se": 0.0154,
       "cost_usd": 2.767,
       "cost_se": 0.234,
-      "n_tasks": 33
+      "n_tasks": 33,
+      "started_at": "2026-11-30T16:52:49Z",
+      "harness_version": "0.172.0"
     },
     {
       "benchmark": "harvey",
@@ -399,7 +477,9 @@
       "score_se": 0.0184,
       "cost_usd": 1.586,
       "cost_se": 0.093,
-      "n_tasks": 33
+      "n_tasks": 33,
+      "started_at": "2026-11-30T15:21:55Z",
+      "harness_version": "1.7.0"
     }
   ],
   "tasks": {

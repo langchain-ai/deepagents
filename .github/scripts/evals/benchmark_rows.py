@@ -10,9 +10,9 @@ list prices (see `resolve_prices`), and writes to `--out-dir`:
   only the attempt it kept has a `result.json`. `langsmith_trace_id` is the id
   the Harbor LangSmith plugin gave the trial's trace.
 - `run.jsonl`: one row describing the run (GitHub run, commit, branch,
-  settings) with a summary of its trials. With `LANGSMITH_API_KEY` set, the
-  LangSmith experiment's ids and URL are looked up so the PR comment can link
-  LangSmith's comparison view.
+  settings, harness version, start time) with a summary of its trials. With
+  `LANGSMITH_API_KEY` set, the LangSmith experiment's ids and URL are looked
+  up so the PR comment can link LangSmith's comparison view.
 
 The workflow uploads them as a `benchmark-rows-*` artifact. The PR comment
 compares the run row with the published results, and `benchmark_publish.py`
@@ -31,13 +31,16 @@ import argparse
 import json
 import os
 import random
+import re
 import statistics
+import subprocess
 import sys
 import tomllib
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +71,16 @@ CACHE_WRITE_PROVIDERS = frozenset({"anthropic"})
 # Resamples of the tasks for the cost's standard error; the seed keeps it
 # the same on every run.
 COST_RESAMPLES = 2000
+# Deep Agents graphs run through Harbor's LangGraph agent, which reports
+# LangGraph's version, so their version is their package's at the run's commit.
+DEEPAGENTS_PACKAGES = {
+    "bare": "libs/deepagents",
+    "tau3": "libs/deepagents",
+    "dcode": "libs/code",
+}
+# What Harbor records when it could not read a trial's agent version.
+UNKNOWN_VERSION = "unknown"
+COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 
 Schema = tuple[tuple[str, str, str], ...]
 
@@ -109,6 +122,12 @@ RUN_SCHEMA: Schema = (
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
     ("published_at", "TIMESTAMP", "NULLABLE"),
+    # Added after the tables were created, so they come last;
+    # `benchmark_publish.yml` adds them to an existing table. When the run's
+    # first trial started, and the version of the harness it ran (see
+    # `harness_version`). Hex flags setups whose latest run is old.
+    ("started_at", "TIMESTAMP", "NULLABLE"),
+    ("harness_version", "STRING", "NULLABLE"),
 )
 
 TRIAL_SCHEMA: Schema = (
@@ -261,14 +280,23 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _instant(stamp: str) -> datetime:
+    """Parse a Harbor ISO timestamp; one without an offset is UTC."""
+    parsed = datetime.fromisoformat(stamp)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _seconds(start: str | None, end: str | None) -> float | None:
     """Return the seconds between two Harbor ISO timestamps, if both are set."""
     if not start or not end:
         return None
-    parse = datetime.fromisoformat
-    return (
-        parse(end.replace("Z", "+00:00")) - parse(start.replace("Z", "+00:00"))
-    ).total_seconds()
+    return (_instant(end) - _instant(start)).total_seconds()
+
+
+def earliest(stamps: list[str | None]) -> str | None:
+    """Return the earliest of some Harbor ISO timestamps, or `None`."""
+    known = [s for s in stamps if s]
+    return min(known, key=_instant) if known else None
 
 
 def trial_row(
@@ -459,6 +487,50 @@ def trial_results(root: Path) -> list[tuple[dict[str, Any], Path]]:
     return found
 
 
+def agent_version(results: list[dict[str, Any]]) -> str | None:
+    """Return the agent version most trials report, or `None`.
+
+    Harbor reads the installed CLI's version in each trial; a few trials can
+    report another version or none.
+    """
+    versions = Counter(
+        version
+        for result in results
+        if (version := (result.get("agent_info") or {}).get("version"))
+        and version != UNKNOWN_VERSION
+    )
+    return versions.most_common(1)[0][0] if versions else None
+
+
+def package_version(commit: str | None, package: str) -> str | None:
+    """Return a package's version at a commit of this repo, or `None`."""
+    if not commit or not COMMIT.match(commit):
+        return None
+    try:
+        pyproject = subprocess.run(  # noqa: S603  # `commit` is a checked hash
+            ["git", "show", f"{commit}:{package}/pyproject.toml"],  # noqa: S607  # git on PATH
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+        ).stdout
+        return tomllib.loads(pyproject)["project"]["version"]
+    except (OSError, subprocess.CalledProcessError, KeyError, tomllib.TOMLDecodeError):
+        return None
+
+
+def harness_version(
+    harness: str | None, commit: str | None, results: list[dict[str, Any]]
+) -> str | None:
+    """Return the version of the harness a run used.
+
+    External CLIs report their own; a Deep Agents graph is its package at the
+    run's commit (see `DEEPAGENTS_PACKAGES`).
+    """
+    package = DEEPAGENTS_PACKAGES.get(harness or "")
+    return package_version(commit, package) if package else agent_version(results)
+
+
 def _columns(schema: Schema, values: dict[str, Any]) -> dict[str, Any]:
     """Return exactly the schema's columns, in its order."""
     return {name: values.get(name) for name, _, _ in schema}
@@ -492,6 +564,7 @@ def run_row(
         "n_trials": len(trials),
         "n_scored": sum(t["score"] is not None for t in trials),
         "n_errors": sum(t["error_type"] is not None for t in trials),
+        "started_at": earliest([t["started_at"] for t in trials]),
         **summarize(trials, tasks, run.get("benchmark")),
     }
     for column in ("input_tokens", "cached_tokens", "output_tokens"):
@@ -604,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
     api_key = os.environ.get("LANGSMITH_API_KEY", "")
     if api_key and args.langsmith_experiment:
         run |= experiment_link(find_experiment(args.langsmith_experiment, api_key))
+    results = [result for result, _ in trial_results(args.results_dir)]
+    run["harness_version"] = harness_version(args.harness, args.commit_sha, results)
     trials = build_rows(args.results_dir, run, prices)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)

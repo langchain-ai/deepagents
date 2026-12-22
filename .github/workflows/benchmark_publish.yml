@@ -68,20 +68,32 @@ jobs:
       - name: "📥 Append published rows to BigQuery"
         if: ${{ steps.collect.outputs.rows == 'true' }}
         # Streaming inserts: append-only, no BigQuery job. Creates a missing
-        # table from the script's schema. Trials go first, so results (what Hex
-        # charts) never point at a run without its trials.
+        # table from the script's schema and adds columns the schema gained to
+        # an existing one. Streaming can take a few minutes to see new columns,
+        # so an insert they reject is retried. Trials go first, so results
+        # (what Hex charts) never point at a run without its trials.
         env:
           BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
         run: |
           bq=(bq --project_id="${BQ_DATASET%%:*}")
           append() {
-            "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1 \
-              || "${bq[@]}" mk --table "$BQ_DATASET.$1" "_publish/$1.schema.json"
+            if "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1; then
+              "${bq[@]}" update "$BQ_DATASET.$1" "_publish/$1.schema.json"
+            else
+              "${bq[@]}" mk --table "$BQ_DATASET.$1" "_publish/$1.schema.json"
+            fi
             [ -s "_publish/$1.jsonl" ] || return 0
-            out="$("${bq[@]}" insert "$BQ_DATASET.$1" "_publish/$1.jsonl" 2>&1)" || { echo "$out"; return 1; }
-            echo "$out"
-            # bq insert reports rejected rows without failing.
-            if grep -qi "error" <<<"$out"; then return 1; fi
+            for attempt in 1 2 3 4 5 6; do
+              # bq insert reports rejected rows without failing, and rejects
+              # the whole request, so a retry can't duplicate rows.
+              out="$("${bq[@]}" insert "$BQ_DATASET.$1" "_publish/$1.jsonl" 2>&1)" \
+                && ! grep -qi "error" <<<"$out" && { echo "$out"; return 0; }
+              echo "$out"
+              grep -qi "no such field" <<<"$out" || return 1
+              echo "Attempt $attempt: BigQuery does not see the new columns yet."
+              sleep 60
+            done
+            return 1
           }
           append trials
           append results

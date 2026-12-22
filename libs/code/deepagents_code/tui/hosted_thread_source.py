@@ -111,21 +111,24 @@ class HostedThreads(ThreadSource):
         """
         del cwd
         if self._listed is None or self._ask_again:
-            # Asked for once per request: a refresh the service does not
-            # answer leaves the last list in place for a change of sort order.
-            self._ask_again = False
+            # A refresh is settled by an answer or a failure, and a failed one
+            # leaves the last list in place for a change of sort order. One cut
+            # short, as by a change of sort order while it ran, is still owed.
             try:
                 self._listed = await self._agent.recent_threads(self._thread_id)
             except HostedError as exc:
+                self._ask_again = False
                 msg = f"{self.name} {str(exc).rstrip('.')}"
                 raise HostedError(msg) from exc
             except Exception as exc:
+                self._ask_again = False
                 logger.warning("Could not list a service's threads", exc_info=True)
                 msg = (
                     f"{self.name} did not list them in a way that could be "
                     "read. See the debug console (ctrl+\\)"
                 )
                 raise HostedError(msg) from exc
+            self._ask_again = False
         rows = [_row(entry) for entry in self._listed]
         key = "created_at" if sort_by == "created" else "updated_at"
         rows.sort(key=lambda row: row.get(key) or "", reverse=True)

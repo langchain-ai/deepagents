@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from textual.content import Content
 from textual.style import Style as TStyle
@@ -103,10 +103,12 @@ class HostedSession:
             # A turn cut short by the app closing still ends, with nothing
             # left to show its thread in.
             return
+        from deepagents_code.app import _log_task_exception
+
         task = asyncio.create_task(self.show_thread())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(_log_failure)
+        task.add_done_callback(_log_task_exception)
 
     async def show_thread(self) -> None:
         """Show the repository, branch and model a hosted thread runs with.
@@ -237,15 +239,3 @@ class HostedSession:
             if value
         )
         return fields
-
-
-def _log_failure(task: asyncio.Task[Any]) -> None:
-    """Log what a lookup nobody waits for failed with.
-
-    Args:
-        task: The finished lookup.
-    """
-    if not task.cancelled() and task.exception() is not None:
-        logger.warning(
-            "Could not show a hosted thread's details", exc_info=task.exception()
-        )

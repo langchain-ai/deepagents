@@ -73,6 +73,12 @@ class HostedThreadEntry:
     repository: str = ""
     """Repository the thread works in, when it has one."""
 
+    branch: str = ""
+    """Branch of that repository the thread works on, when the service says."""
+
+    created: datetime | None = None
+    """When the thread was started, when the service says."""
+
     updated: datetime | None = None
     """When the thread last changed, when the service says."""
 

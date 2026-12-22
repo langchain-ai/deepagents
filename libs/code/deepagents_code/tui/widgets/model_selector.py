@@ -485,6 +485,8 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             curated: Whether to show a short, profile-ranked model subset.
             recommended_models: Optional `provider:model` to display-name mapping
                 that replaces the standard recommendation set for this selector.
+                An empty mapping means the picker has one list and no
+                shortlist of it, so Ctrl+R and its hints are not offered.
             include_recent_models: Whether recent main-model picks should be
                 included in the recommended view.
             title: Optional title override for the selector.
@@ -527,6 +529,9 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         self._catalog: ModelCatalog | None = None
         self._catalog_config: ModelConfig | None = None
         self._recommended_only = not curated
+        # A picker handed an empty recommendation set has one list. There is
+        # nothing for Ctrl+R to switch between, so it is not offered.
+        self._has_shortlist = bool(self._recommended_models)
         # Rows show friendly display names by default; Ctrl+N flips every row
         # to its raw `provider:model` spec (mirrors the `/theme` picker's
         # label/key toggle) so a user can read or copy the canonical id.
@@ -585,7 +590,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
 
     def _update_info_line(self) -> None:
         """Refresh the standard selector info line."""
-        if self._curated:
+        if self._curated or not self._has_shortlist:
             return
         info = self.query_one("#model-selector-info", Static)
         info.update(self._info_line_content())
@@ -627,10 +632,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             names_hint = "Ctrl+N names" if self._show_specs else "Ctrl+N IDs"
             if self._default_scope is not None:
                 parts.append(f"Ctrl+S {self._default_scope.hint}")
-            recommendations_hint = (
-                "Ctrl+R all models" if self._recommended_only else "Ctrl+R recommended"
-            )
-            parts.extend((recommendations_hint, names_hint, "Esc close"))
+            if self._has_shortlist:
+                parts.append(
+                    "Ctrl+R all models"
+                    if self._recommended_only
+                    else "Ctrl+R recommended"
+                )
+            parts.extend((names_hint, "Esc close"))
         sep = f" {glyphs.bullet} "
         return sep.join(parts)
 
@@ -690,7 +698,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
                     classes="model-selector-description",
                 )
 
-            if not self._curated:
+            if not self._curated and self._has_shortlist:
                 yield Static(
                     self._info_line_content(),
                     classes="model-selector-info",
@@ -2405,7 +2413,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Preserves the highlighted model when it survives the toggle and
         falls back to the current/default/first model otherwise.
         """
-        if self._curated or not self._loaded:
+        if self._curated or not self._has_shortlist or not self._loaded:
             return
 
         prev_spec: str | None = None

@@ -75,6 +75,7 @@ _LOCAL_COMMANDS = frozenset(
         "/theme",
         "/threads",
         "/timestamps",
+        "/tokens",
         "/trace",
         "/update",
         "/version",
@@ -84,14 +85,17 @@ _LOCAL_COMMANDS = frozenset(
 
 Most only touch this terminal. `/clear`, `/rename` and `/threads` are answered
 from Robin's own threads instead of the ones saved on this machine, and
-`/model` and `/effort` choose among the models Robin offers. `/cost` says
-what Robin counted. Every other
+`/model` and `/effort` choose among the models Robin offers. `/cost` and
+`/tokens` say what Robin counted. Every other
 command reaches for dcode's own server, a local model, or files on this
 machine, none of which a Robin thread has. Listing what is allowed, not what
 is refused, keeps a command added later refused until someone decides.
 """
 
 _ACTIVE = ("pending", "running")
+
+_CONTEXT_TOKENS = "_context_tokens"
+"""Where the app reads a thread's context size in its saved state."""
 
 _MODES: list[StreamMode] = ["messages-tuple", "updates"]
 """What a run streams: Robin's words and tool calls. Every client can join these."""
@@ -281,6 +285,8 @@ class RobinAgent(HostedAgent):
         """A thread the app is about to show, and what was made of its runs."""
         self._accounting = asyncio.Lock()
         self._chosen: tuple[str, str] | None = None
+        self._windows: dict[str, int] | None = None
+        """How many tokens each model's context holds, once Robin has said."""
         self._follows = False
         self._answered_at: float | None = None
         """When the watch of the thread now under way last had Robin's answer."""
@@ -598,18 +604,46 @@ class RobinAgent(HostedAgent):
         number = pull_request.get("number")
         if shown:
             self._working_in = _named(summary, "repoFullName") or None
+        running = model or _named(summary, "model")
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
-            model=model or _named(summary, "model"),
+            model=running,
             effort=effort if model else _named(summary, "effort"),
+            context_window=await self._window_of(running),
             cost_usd=_spent(summary),
             trace_url=_link(summary, "traceUrl"),
             pull_request_url=_link(pull_request, "url"),
             # `bool` is an `int`, and no pull request is numbered `True`.
             pull_request=f"#{number}" if type(number) is int else "",
         )
+
+    async def _window_of(self, model: str) -> int | None:
+        """Find how many tokens a model's context holds, as Robin lists it.
+
+        Robin's own app sizes its context meter with this figure. The list is
+        asked for once: a deployment's models rarely change while the app is
+        open, and a thread is described after every turn.
+
+        Args:
+            model: The model, as Robin names it.
+
+        Returns:
+            The size, or `None` when Robin lists none for the model or could
+                not be asked. The meter then shows a count without a share.
+        """
+        if not model:
+            return None
+        if self._windows is None:
+            try:
+                options = await self._client.options()
+            except RobinError:
+                return None
+            self._windows = _windows(options.get("models"))
+        # Robin names a thread's model with or without its provider.
+        bare = model.partition(":")[2] or model
+        return self._windows.get(model) or self._windows.get(bare)
 
     @override
     def unavailable_reason(self, value: str, mode: str) -> str | None:
@@ -1255,6 +1289,10 @@ class RobinAgent(HostedAgent):
             runs.elsewhere, _transcript(messages if isinstance(messages, list) else [])
         )
         values["messages"] = shown
+        # The app reads how full the context is from this key, which its own
+        # server keeps in a thread's state. Robin keeps no such count, so it
+        # is worked out here from the answers the app is about to show.
+        values.setdefault(_CONTEXT_TOKENS, _context_used(shown))
         _loaded_as_history(runs, shown)
         return StateSnapshot(
             values=values,
@@ -1479,6 +1517,69 @@ def _offered(option: object) -> HostedModel | None:
             else levels[0]
         ),
     )
+
+
+def _windows(offered: object) -> dict[str, int]:
+    """Read how many tokens each of Robin's models holds in its context.
+
+    Args:
+        offered: The models as Robin's options describe them.
+
+    Returns:
+        Each model's size under the name Robin gives it, and under that name
+            without its provider, which is how a thread may name its model.
+    """
+    sizes: dict[str, int] = {}
+    for option in offered if isinstance(offered, list) else []:
+        if not isinstance(option, dict):
+            continue
+        model, size = option.get("id"), option.get("context_window")
+        # `bool` is an `int`, and no context holds `True` tokens.
+        if not isinstance(model, str) or type(size) is not int or size <= 0:
+            continue
+        sizes.setdefault(model, size)
+        sizes.setdefault(model.partition(":")[2] or model, size)
+    return sizes
+
+
+def _context_used(messages: list[Any]) -> int:
+    """Count the tokens the thread's context held at Robin's latest answer.
+
+    Robin's own app fills its context meter the same way: with what the newest
+    answer that reported any usage read and wrote.
+
+    Args:
+        messages: The thread's saved messages, oldest first.
+
+    Returns:
+        The count, or `0` when no answer has reported its usage.
+    """
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("type") != "ai":
+            continue
+        usage = message.get("usage_metadata")
+        if not isinstance(usage, dict):
+            continue
+        read, wrote = (
+            _count(usage.get("input_tokens")),
+            _count(usage.get("output_tokens")),
+        )
+        used = read + wrote or _count(usage.get("total_tokens"))
+        if used:
+            return used
+    return 0
+
+
+def _count(value: object) -> int:
+    """Read a token count Robin reported.
+
+    Args:
+        value: The count as it arrived.
+
+    Returns:
+        The count, or `0` for anything that is not a positive whole number.
+    """
+    return value if type(value) is int and value > 0 else 0
 
 
 def _running_with(chosen: tuple[str, str] | None) -> Config | None:

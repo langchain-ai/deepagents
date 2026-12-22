@@ -815,7 +815,11 @@ class StatusBar(Vertical):
         label = self.query_one("#model-display", ModelLabel)
         label.provider = runtime_state.model_provider or ""
         label.model = runtime_state.model_name or ""
-        self.set_context_limit(runtime_state.model_context_limit)
+        # A hosted thread's model is its service's, and so is that model's
+        # limit: the one configured on this machine says nothing about it.
+        self.set_context_limit(
+            None if self._hosted else runtime_state.model_context_limit
+        )
         with suppress(NoMatches):
             self.query_one("#rubric-display", Static).display = False
         # Reactives are `init=False`, so the connection watcher never fires on
@@ -1198,9 +1202,9 @@ class StatusBar(Vertical):
         Returns:
             Styled context usage.
         """
-        if self._hosted:
-            # The hosting service runs the model, so this machine never sees
-            # how full its context is.
+        if self._hosted and not self._has_token_count:
+            # The hosting service runs the model, so there is nothing to show
+            # until it has said how much of the context a message used.
             return Content("")
         pending = self._tokens_pending
         suffix = "+" if approximate else ""

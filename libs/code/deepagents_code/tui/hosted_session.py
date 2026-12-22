@@ -649,6 +649,7 @@ class HostedSession:
         self._app._status_bar.set_model(
             provider=provider, model=model, effort=thread.effort
         )
+        self._app._status_bar.set_context_limit(thread.context_window)
         self._app._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
@@ -764,6 +765,19 @@ class HostedSession:
         when the app closes or fails, and the service's work outlives that.
         """
         self.agent.stop_asked()
+
+    def model_and_context_limit(self) -> tuple[str, int | None]:
+        """Name the model a hosted thread runs with, and what its context holds.
+
+        Returns:
+            The model as its service names it and that model's context size.
+                Either is empty until the service has described the thread, or
+                when it did not say.
+        """
+        thread = self.thread
+        if thread is None:
+            return "", None
+        return thread.model.partition(":")[2] or thread.model, thread.context_window
 
     def debug_fields(self) -> list[SnapshotField]:
         """Describe a hosted thread for the debug console header.

@@ -47,6 +47,9 @@ class HostedThread:
     effort: str = ""
     """Reasoning effort the model runs at."""
 
+    context_window: int | None = None
+    """How many tokens that model's context holds, when the service says."""
+
     cost_usd: float | None = None
     """What the thread has cost so far, when the service keeps count."""
 

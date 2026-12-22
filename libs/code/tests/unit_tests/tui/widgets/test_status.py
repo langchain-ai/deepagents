@@ -292,11 +292,10 @@ class TestHostedThread:
         app = HostedStatusBarApp()
         async with app.run_test(size=(120, 24)) as pilot:
             bar = app.query_one("#status-bar", StatusBar)
-            bar.set_tokens(12_000)
             bar.set_cost(0.42)
             await pilot.pause()
 
-            # This machine never sees the context of a model run elsewhere.
+            # Nothing about the context until the service has counted it.
             metrics = app.query_one("#tokens-display", MetricsLine)
             assert str(metrics.render()) == "$0.42"
 
@@ -305,6 +304,29 @@ class TestHostedThread:
             await pilot.click(metrics, offset=(inset, 0))
             await pilot.pause()
             assert app.opened_breakdowns == 0
+
+    async def test_the_context_is_measured_against_the_services_model(self) -> None:
+        app = HostedStatusBarApp()
+        async with app.run_test(size=(120, 24)) as pilot:
+            bar = app.query_one("#status-bar", StatusBar)
+            await pilot.pause()
+            # Whatever model this machine is set up with, its limit is not
+            # the limit of the one running the thread.
+            assert bar.context_limit is None
+
+            bar.set_tokens(12_000)
+            await pilot.pause()
+            metrics = app.query_one("#tokens-display", MetricsLine)
+            assert str(metrics.render()).startswith("Context: -- / Tokens: 12K")
+
+            bar.set_context_limit(200_000)
+            await pilot.pause()
+            assert str(metrics.render()).startswith("Context: 6% / Tokens: 12K")
+
+            # A thread nothing was counted in, such as a new one, shows none.
+            bar.set_tokens(0)
+            await pilot.pause()
+            assert "Context" not in str(metrics.render())
 
     async def test_a_thread_without_a_repository_shows_no_branch(self) -> None:
         async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:

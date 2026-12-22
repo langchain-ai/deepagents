@@ -214,21 +214,21 @@ class ThreadSource:
     questions about them and saying which of the selector's controls apply.
     """
 
-    name: ClassVar[str] = ""
+    name: str = ""
     """What to call the threads in the title, such as the service that keeps
     them. Empty for the threads saved on this machine."""
 
-    scopes_to_cwd: ClassVar[bool] = True
+    scopes_to_cwd: bool = True
     """Whether the threads can be narrowed to the ones used in a directory."""
 
-    deletes: ClassVar[bool] = True
+    deletes: bool = True
     """Whether a thread can be deleted from the selector."""
 
-    columns: ClassVar[frozenset[str]] = frozenset(_COLUMN_ORDER)
+    columns: frozenset[str] = frozenset(_COLUMN_ORDER)
     """The columns the source has values for. The others are not offered, and
     neither is the agent filter without `agent_name`."""
 
-    column_labels: ClassVar[Mapping[str, str]] = MappingProxyType({})
+    column_labels: Mapping[str, str] = MappingProxyType({})
     """What the source calls a column, where the usual name would mislead."""
 
     async def fetch(  # noqa: PLR6301 - a subclass answers from its own state

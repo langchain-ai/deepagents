@@ -28322,6 +28322,37 @@ class TestChatScrollAnchoring:
             assert chat.is_anchored
             assert chat.scroll_y == chat.max_scroll_y
 
+    @pytest.mark.parametrize("scrolled_up", [False, True])
+    async def test_short_transcript_after_a_long_one_stays_at_the_top(
+        self, *, scrolled_up: bool
+    ) -> None:
+        """Leaving an anchored transcript for a short one keeps the banner on top."""
+        app = _ChatScrollTestApp()
+
+        async with app.run_test() as pilot:
+            chat = app.query_one("#chat", _ChatScroll)
+            long = Static("\n".join(f"line {i}" for i in range(20)))
+            await chat.mount(long)
+            await pilot.pause()
+            chat.anchor()
+            await pilot.pause()
+            assert chat.is_anchored
+            if scrolled_up:
+                chat.scroll_up(animate=False)
+                await pilot.pause()
+
+            # A thread switch: the transcript is replaced by one that fits, and
+            # the history load scrolls to its end once.
+            await long.remove()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.max_scroll_y == 0
+            assert chat.scroll_y == 0
+            assert not chat.is_anchored
+            assert app.query_one("#welcome").region.y == 0
+
 
 class TestThreadSwitchPaint:
     """Thread switches and resumes change the screen in as few frames as possible."""

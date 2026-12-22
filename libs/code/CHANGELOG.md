@@ -20,6 +20,10 @@
 * **code:** review resolved MCP tool calls in Auto mode ([#8758](https://github.com/langchain-ai/deepagents/issues/8758)) ([07b5056](https://github.com/langchain-ai/deepagents/commit/07b5056572629ca70a1868276071017fb151b3b2))
 * **code:** stop project `.env` from setting Runloop and Modal sandbox endpoints ([#8688](https://github.com/langchain-ai/deepagents/issues/8688)) ([d452c75](https://github.com/langchain-ai/deepagents/commit/d452c75baaaff45741178b825631781f9934c503))
 
+### Dependencies
+
+- `langchain-openrouter`: `>=0.3.0,<2.0.0` → `>=0.3.1,<2.0.0` (`openrouter` extra)
+
 ## [0.2.28](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.27...deepagents-code==0.2.28) (2026-12-21)
 
 ### Features

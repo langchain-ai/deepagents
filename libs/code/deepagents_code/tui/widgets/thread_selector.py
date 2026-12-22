@@ -2235,11 +2235,6 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         )
 
         old_threads = list(self._threads)
-        selected_id = self._selected_thread_id()
-        selected_index = self._selected_index
-        # A highlight off the row the list opens on was moved there, so a
-        # reload that lands afterwards must not take it back.
-        moved = selected_index != self._opening_index()
 
         self._loaded_limit = limit
         self._has_more = len(threads) > limit
@@ -2248,6 +2243,12 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         apply_cached_thread_message_counts(self._threads)
         apply_cached_thread_initial_prompts(self._threads)
         await self._preload_window_details(load_more=load_more)
+        # Read after the wait above: the shown rows take keys until here, and
+        # the filtered rows still describe them. A highlight off the row the
+        # list opens on was moved there, so a reload must not take it back.
+        selected_id = self._selected_thread_id()
+        selected_index = self._selected_index
+        moved = selected_index != self._opening_index()
         self._update_filtered_list()
         self._sync_selected_index()
         if self._refresh_agent_select_options():

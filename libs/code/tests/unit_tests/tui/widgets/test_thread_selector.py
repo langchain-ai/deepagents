@@ -1484,6 +1484,37 @@ class TestThreadSelectorPrefetchedRows:
                 ]
                 assert highlighted == ["ghi11111"]
 
+    async def test_a_highlight_moved_while_a_reload_finishes_stays_put(self) -> None:
+        """A move made once the rows arrived, before they are shown, is kept."""
+        arrived = asyncio.Event()
+        show = asyncio.Event()
+
+        async def names() -> None:
+            arrived.set()
+            await show.wait()
+
+        with _patch_list_threads():
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="abc12345",
+                    filter_cwd=None,
+                    initial_threads=list(MOCK_THREADS),
+                )
+                with patch.object(
+                    screen, "_load_available_agent_names", side_effect=names
+                ):
+                    app.push_screen(screen)
+                    await asyncio.wait_for(arrived.wait(), timeout=5)
+                    await pilot.press("down")
+                    assert screen._selected_thread_id() == "def67890"
+
+                    show.set()
+                    await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert screen._selected_thread_id() == "def67890"
+
     async def test_a_reload_moves_an_untouched_highlight_to_the_open_thread(
         self,
     ) -> None:

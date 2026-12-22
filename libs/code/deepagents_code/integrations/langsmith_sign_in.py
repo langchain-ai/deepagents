@@ -27,10 +27,14 @@ import webbrowser
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
+from time import monotonic
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +66,18 @@ _PROFILE_KEY_SETTINGS = ("api_key", "api_key_env", "api_key_cmd", "secret_store"
 """Profile settings that make LangSmith's tools use an API key, not a sign-in."""
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_API_PATH_SUFFIXES = ("/api/v1", "/api")
-"""Path endings a LangSmith API URL may carry that the sign-in service lacks."""
+_API_VERSION_SUFFIX = "/api/v1"
+"""Path ending a LangSmith API URL may carry that the sign-in service lacks."""
+
+_API_MOUNT = "/api"
+"""Where a self-hosted LangSmith serves its API, sign-in service included."""
+
+_LOCK_WAIT = 20.0
+"""Seconds to wait for another program to finish renewing a session.
+
+Longer than the LangSmith SDKs let a renewal hold their lock before treating
+it as abandoned.
+"""
 
 
 class LangSmithSignInError(RuntimeError):
@@ -295,17 +309,40 @@ async def _discover(http: httpx2.AsyncClient, api_url: str) -> _Endpoints:
     Asks the deployment where they are and falls back to LangSmith's standard
     paths when it does not say, or names another host.
 
+    Looks where the LangSmith SDK looks when it renews the session, and in its
+    order, so the two settle on the same endpoints: a session signed in at one
+    place and renewed at another would stop working when its first token ran
+    out.
+
     Returns:
         The endpoints to use for this deployment.
     """
-    root = api_url
-    for suffix in _API_PATH_SUFFIXES:
-        root = root.removesuffix(suffix)
-    for base in (root, f"{root}/api"):
-        advertised = await _advertised(http, base)
-        if advertised is not None:
-            return advertised
-    return _standard_endpoints(root)
+    given = api_url.removesuffix(_API_VERSION_SUFFIX)
+    origin = given.removesuffix(_API_MOUNT)
+    for base in dict.fromkeys((given, f"{origin}{_API_MOUNT}", origin)):
+        for url in _metadata_urls(base):
+            advertised = await _advertised(http, url, base)
+            if advertised is not None:
+                return advertised
+    # A self-hosted LangSmith serves its sign-in under `/api`, so an address
+    # that names that mount keeps it.
+    return _standard_endpoints(given)
+
+
+def _metadata_urls(base: str) -> list[str]:
+    """List where a deployment at `base` may describe its sign-in.
+
+    Returns:
+        The address the standard gives (RFC 8414 puts the well-known part
+            before the deployment's path), then the one with it after the
+            path, which deployments commonly serve too. One address when
+            `base` has no path.
+    """
+    parts = urlsplit(base)
+    inserted = urlunsplit(
+        (parts.scheme, parts.netloc, f"{_METADATA_PATH}{parts.path}", "", "")
+    )
+    return list(dict.fromkeys((inserted, f"{base}{_METADATA_PATH}")))
 
 
 def _standard_endpoints(issuer: str) -> _Endpoints:
@@ -318,15 +355,18 @@ def _standard_endpoints(issuer: str) -> _Endpoints:
     )
 
 
-async def _advertised(http: httpx2.AsyncClient, base: str) -> _Endpoints | None:
-    """Return the endpoints `base` advertises, if it describes itself.
+async def _advertised(
+    http: httpx2.AsyncClient, url: str, base: str
+) -> _Endpoints | None:
+    """Return the endpoints `base` advertises at `url`, if it describes itself.
 
     Returns:
-        The advertised endpoints, or `None` when `base` does not publish them,
-            publishes them for a different issuer, or points off its own host.
+        The advertised endpoints, or `None` when `base` does not publish them
+            there, publishes them for a different issuer, or points off its
+            own host.
     """
     try:
-        response = await http.get(f"{base}{_METADATA_PATH}")
+        response = await http.get(url)
         document = response.json() if response.is_success else None
     except httpx2.HTTPError, ValueError:
         return None
@@ -508,20 +548,21 @@ def _remember(api_url: str, issuer: str, token: dict[str, Any]) -> LangSmithSess
     Returns:
         The session that was stored.
     """
-    config = _read_profiles()
-    name = _active_profile(config)
-    profile = _profile(config, name)
-    profile["api_url"] = api_url
-    profile["oauth"] = _stored_tokens(issuer, token)
-    workspace = _text(token, "workspace_id")
-    if workspace:
-        profile["workspace_id"] = workspace
-    profiles = config.get("profiles")
-    if not isinstance(profiles, dict):
-        profiles = config["profiles"] = {}
-    profiles[name] = profile
-    config.setdefault("current_profile", name)
-    _write_profiles(config)
+    with _renewals_held_off():
+        config = _read_profiles()
+        name = _active_profile(config)
+        profile = _profile(config, name)
+        profile["api_url"] = api_url
+        profile["oauth"] = _stored_tokens(issuer, token)
+        workspace = _text(token, "workspace_id")
+        if workspace:
+            profile["workspace_id"] = workspace
+        profiles = config.get("profiles")
+        if not isinstance(profiles, dict):
+            profiles = config["profiles"] = {}
+        profiles[name] = profile
+        config.setdefault("current_profile", name)
+        _write_profiles(config)
     return LangSmithSession(
         profile=name,
         api_url=api_url,
@@ -552,13 +593,50 @@ def _forget(name: str) -> bool:
     Returns:
         Whether there was a session to drop.
     """
-    config = _read_profiles()
-    profile = _profile(config, name)
-    if profile.pop("oauth", None) is None:
-        return False
-    config["profiles"][name] = profile
-    _write_profiles(config)
+    with _renewals_held_off():
+        config = _read_profiles()
+        profile = _profile(config, name)
+        if profile.pop("oauth", None) is None:
+            return False
+        config["profiles"][name] = profile
+        _write_profiles(config)
     return True
+
+
+@contextlib.contextmanager
+def _renewals_held_off() -> Iterator[None]:
+    """Change the profile file while no LangSmith SDK is renewing a session in it.
+
+    A renewal reads the file, asks LangSmith for new tokens, and writes the
+    whole file back. A sign-in or sign-out saved in the middle of one would be
+    undone by that write: a session just dropped would come back, renewed. The
+    SDKs keep each other out with a lock beside the file, and this takes the
+    same one.
+
+    Raises:
+        LangSmithSignInError: If another program holds the lock for too long.
+    """
+    try:
+        from langsmith._internal._oauth_refresh_lock import (  # noqa: PLC2701 - the lock the SDKs share has no public name
+            oauth_refresh_lock,
+        )
+    except ImportError:
+        # An SDK that keeps its lock somewhere else. The change is still made.
+        logger.debug("The LangSmith SDK's renewal lock was not found")
+        yield
+        return
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(
+                oauth_refresh_lock(profile_path(), deadline=monotonic() + _LOCK_WAIT)
+            )
+        except OSError as exc:
+            msg = (
+                "Could not change the LangSmith profile file at "
+                f"{profile_path()}: another program is using it. Try again."
+            )
+            raise LangSmithSignInError(msg) from exc
+        yield
 
 
 def _read_profiles() -> dict[str, Any]:

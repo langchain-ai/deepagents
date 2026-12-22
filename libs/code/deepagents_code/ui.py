@@ -1019,10 +1019,10 @@ def show_auth_help() -> None:
     console.print("  set <provider>        Store an API key (read from stdin)")
     console.print("  remove <provider>     Remove a stored credential (rm|delete)")
     console.print(
-        "  login                 Sign in to LangSmith through the browser "
+        "  login [langsmith]     Sign in to LangSmith through the browser "
         "(turns on tracing)"
     )
-    console.print("  logout                Sign out of LangSmith")
+    console.print("  logout [langsmith]    Sign out of LangSmith")
     console.print("  status <provider>     Show resolution source for one provider")
     console.print("  path                  Print the resolved auth.json path")
     console.print()

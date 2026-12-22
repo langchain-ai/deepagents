@@ -231,6 +231,11 @@ class ThreadSource:
     column_labels: Mapping[str, str] = MappingProxyType({})
     """What the source calls a column, where the usual name would mislead."""
 
+    starts_with: frozenset[str] = frozenset()
+    """Columns the list opens with whatever is saved, because the source's
+    threads are hard to tell apart without them. Hiding one lasts for as long
+    as the list is open: the saved choice is about this machine's threads."""
+
     async def fetch(  # noqa: PLR6301 - a subclass answers from its own state
         self, limit: int, *, sort_by: str, cwd: str | None
     ) -> list[ThreadInfo]:
@@ -1246,7 +1251,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         # shows the rest, and leaves the saved choice for the others alone.
         self._stored_columns = dict(cfg.columns)
         self._columns = {
-            key: shown and key in self._source.columns
+            key: (shown or key in self._source.starts_with)
+            and key in self._source.columns
             for key, shown in cfg.columns.items()
         }
         self._relative_time = cfg.relative_time
@@ -1913,14 +1919,16 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         if event.value and column_key in {"messages", "initial_prompt"}:
             self._schedule_checkpoint_enrichment()
 
-        from deepagents_code.model_config import save_thread_columns
+        # A column the source opens with is its own choice, not a saved one.
+        if column_key not in self._source.starts_with:
+            from deepagents_code.model_config import save_thread_columns
 
-        self._stored_columns[column_key] = event.value
-        snapshot = dict(self._stored_columns)
-        self.run_worker(
-            asyncio.to_thread(save_thread_columns, snapshot),
-            group="thread-selector-save",
-        )
+            self._stored_columns[column_key] = event.value
+            snapshot = dict(self._stored_columns)
+            self.run_worker(
+                asyncio.to_thread(save_thread_columns, snapshot),
+                group="thread-selector-save",
+            )
         self._schedule_list_rebuild()
 
     def _agent_filtered_threads(self) -> list[ThreadInfo]:

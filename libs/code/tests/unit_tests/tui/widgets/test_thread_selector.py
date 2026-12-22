@@ -1762,6 +1762,45 @@ class TestThreadSelectorSource:
         assert saved == [{**every, "cwd": False}]
         assert source.deleted == []
 
+    async def test_a_source_opens_with_the_columns_its_threads_are_told_apart_by(
+        self,
+    ) -> None:
+        class _ToldApartByDirectory(_ThreadsKeptElsewhere):
+            starts_with = frozenset({"cwd"})
+
+        saved: list[dict[str, bool]] = []
+        app = ThreadSelectorTestApp(current_thread=None)
+        with (
+            _patch_columns(),
+            patch(
+                "deepagents_code.model_config.save_thread_columns",
+                side_effect=lambda columns: saved.append(dict(columns)),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                screen = ThreadSelectorScreen(source=_ToldApartByDirectory())
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.pause()
+
+                # Saved as hidden, and shown for this source all the same.
+                toggle = screen.query_one("#thread-column-cwd", Checkbox)
+                assert toggle.value is True
+                assert screen._columns["cwd"] is True
+
+                # Hiding it lasts while the list is open, and saves nothing.
+                toggle.value = False
+                await pilot.pause()
+                await pilot.pause()
+                assert screen._columns["cwd"] is False
+
+                # Another column's choice is saved as before, without it.
+                screen.query_one("#thread-column-git_branch", Checkbox).value = True
+                await pilot.pause()
+                await pilot.pause()
+
+        assert [(c["cwd"], c["git_branch"]) for c in saved] == [(False, True)]
+
 
 class TestThreadSelectorColumnConfig:
     """Tests for column visibility configuration."""

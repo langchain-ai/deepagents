@@ -5208,6 +5208,27 @@ class TestCreateCliAgentInterpreterWiring:
         }
         return tools, repo
 
+    def test_rubric_grader_grep_forwards_ignore_case(self, tmp_path: Path) -> None:
+        from deepagents.backends import CompositeBackend
+        from deepagents.backends.filesystem import FilesystemBackend
+
+        (tmp_path / "app.py").write_text("print('hello world')\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+        tools = _create_rubric_grader_tools(
+            CompositeBackend(default=backend, routes={}),
+            repository_backend=backend,
+            repository_root="/",
+        )
+        grep = cast("Any", next(tool for tool in tools if tool.name == "grep"))
+        runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
+
+        assert "ignore_case" in grep.args_schema.model_fields
+        default = grep.func(pattern="HELLO WORLD", runtime=runtime)
+        folded = grep.func(pattern="HELLO WORLD", ignore_case=True, runtime=runtime)
+
+        assert "app.py" not in default.content
+        assert "app.py" in folded.content
+
     def test_rubric_grader_rejects_paths_outside_working_root(
         self, tmp_path: Path
     ) -> None:

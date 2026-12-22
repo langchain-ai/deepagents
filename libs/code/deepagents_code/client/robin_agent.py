@@ -530,6 +530,8 @@ class RobinAgent(HostedAgent):
             raise
         summary = await reading if reading is not None else {}
         offered = options.get("models")
+        # The same answer sizes the context meter, so it is kept for that.
+        self._windows = _windows(offered)
         # A list names each model once: a second entry could not be told from
         # the first, here or in what is sent to Robin.
         named: dict[str, HostedModel] = {}
@@ -1524,7 +1526,6 @@ def _offered(option: object) -> HostedModel | None:
     if not levels:
         return None
     label, suggested = option.get("label"), option.get("default_effort")
-    window = option.get("context_window")
     return HostedModel(
         model=model,
         label=(_plain(label) if isinstance(label, str) else "") or model,
@@ -1534,9 +1535,22 @@ def _offered(option: object) -> HostedModel | None:
             if isinstance(suggested, str) and suggested in levels
             else levels[0]
         ),
-        # `bool` is an `int`, and no context holds `True` tokens.
-        context_window=window if type(window) is int and window > 0 else None,
+        context_window=_window(option),
     )
+
+
+def _window(option: dict[Any, Any]) -> int | None:
+    """Read how many tokens one of Robin's models holds in its context.
+
+    Args:
+        option: A model as Robin's options describe it.
+
+    Returns:
+        The size, or `None` when Robin gives none that could be one.
+    """
+    size = option.get("context_window")
+    # `bool` is an `int`, and no context holds `True` tokens.
+    return size if type(size) is int and size > 0 else None
 
 
 def _windows(offered: object) -> dict[str, int]:
@@ -1553,9 +1567,8 @@ def _windows(offered: object) -> dict[str, int]:
     for option in offered if isinstance(offered, list) else []:
         if not isinstance(option, dict):
             continue
-        model, size = option.get("id"), option.get("context_window")
-        # `bool` is an `int`, and no context holds `True` tokens.
-        if not isinstance(model, str) or type(size) is not int or size <= 0:
+        model, size = option.get("id"), _window(option)
+        if not isinstance(model, str) or size is None:
             continue
         sizes.setdefault(model, size)
         sizes.setdefault(model.partition(":")[2] or model, size)

@@ -243,6 +243,33 @@ def _editable_exact_pin_version_report(cli_metadata: str = "0.1.40") -> VersionR
     )
 
 
+def test_build_version_text_does_not_offer_a_release_to_a_git_install() -> None:
+    """`--version` names the git source instead of a release to install.
+
+    A cached release can come from a released dcode sharing the state
+    directory; its upgrade command would replace the git source.
+    """
+    from deepagents_code.main import build_version_text
+
+    source = "git+https://github.com/langchain-ai/deepagents@main"
+    with (
+        patch("deepagents_code.config._is_editable_install", return_value=False),
+        patch("deepagents_code.config._get_vcs_install_source", return_value=source),
+        patch(
+            "deepagents_code.update_check.is_update_check_enabled", return_value=True
+        ),
+        patch(
+            "deepagents_code.update_check.get_cached_update_available",
+            return_value=(True, "99.99.99"),
+        ) as cached_mock,
+    ):
+        text = build_version_text()
+
+    assert f"Installed from {source}" in text
+    assert "Update available" not in text
+    cached_mock.assert_not_called()
+
+
 def test_build_version_text_reports_editable_drift_and_newer_sdk_pin() -> None:
     """`--version` surfaces CLI stale metadata and the effective SDK pin."""
     from deepagents_code.main import build_version_text

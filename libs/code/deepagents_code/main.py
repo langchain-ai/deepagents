@@ -209,9 +209,11 @@ def build_version_text() -> str:
     )
 
     editable = False
+    vcs_source: str | None = None
     try:
         from deepagents_code.config import (
             _get_editable_install_path,
+            _get_vcs_install_source,
             _is_editable_install,
         )
 
@@ -219,6 +221,10 @@ def build_version_text() -> str:
         if editable:
             path = _get_editable_install_path()
             text += f"\nEditable install: {path}" if path else "\nEditable install"
+        else:
+            vcs_source = _get_vcs_install_source()
+            if vcs_source is not None:
+                text += f"\nInstalled from {vcs_source}"
     except Exception:
         logger.warning("Unexpected error detecting editable install", exc_info=True)
 
@@ -230,7 +236,9 @@ def build_version_text() -> str:
             upgrade_command,
         )
 
-        if not editable and is_update_check_enabled():
+        # A release cannot be installed over a version-control install, so the
+        # cached release is not offered: its command would replace the source.
+        if not editable and vcs_source is None and is_update_check_enabled():
             available, latest = get_cached_update_available()
             if available and latest:
                 needs_prereleases = cached_release_requires_prereleases(latest)

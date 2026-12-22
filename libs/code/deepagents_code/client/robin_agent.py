@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from importlib.util import find_spec
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -110,6 +109,13 @@ _RETRY_LONGEST = 30.0
 
 _STOP_WAIT = 15.0
 """Seconds a new message waits for a stop of the turn before it to reach Robin."""
+
+_QUESTION_WAIT = 15.0
+"""Seconds Robin has to answer a question asked through the SDK's client.
+
+That client waits minutes between a run's events, and would wait as long for
+a list of runs or a thread's state from a deployment that stopped answering.
+"""
 
 _ANSWER_WAIT = 30.0
 """Seconds to keep waiting for Robin to answer a message the person took back.
@@ -298,17 +304,6 @@ class RobinAgent(HostedAgent):
         self._turn_thread: str | None = None
         """The app's thread ID of the turn in progress, or of the last one."""
 
-    def robin_thread(self, thread_id: str | None) -> str | None:
-        """Look up the Robin thread behind one of the app's thread IDs.
-
-        Args:
-            thread_id: A thread ID as the app knows it.
-
-        Returns:
-            The Robin thread ID, or `None` before the first message creates it.
-        """
-        return self._threads.get(thread_id) if thread_id else None
-
     @override
     def service_thread(self, thread_id: str | None) -> str | None:
         """Look up the Robin thread behind one of the app's thread IDs.
@@ -319,7 +314,7 @@ class RobinAgent(HostedAgent):
         Returns:
             The Robin thread ID, or `None` before the first message creates it.
         """
-        return self.robin_thread(thread_id)
+        return self._threads.get(thread_id) if thread_id else None
 
     @property
     @override
@@ -441,7 +436,7 @@ class RobinAgent(HostedAgent):
         Returns:
             The threads Robin's own app would list for the person.
         """
-        current = self.robin_thread(thread_id)
+        current = self.service_thread(thread_id)
         # A list names each thread once: a second entry could not be told from
         # the first.
         listed: dict[str, HostedThreadEntry] = {}
@@ -469,7 +464,7 @@ class RobinAgent(HostedAgent):
             RobinError: Robin does not have the thread yet, or did not take
                 the title.
         """
-        thread = self.robin_thread(thread_id)
+        thread = self.service_thread(thread_id)
         if thread is None:
             msg = "does not have this thread yet. Send a message first."
             raise RobinError(msg)
@@ -513,7 +508,21 @@ class RobinAgent(HostedAgent):
                 A thread left on the deployment's default has no model named:
                 Robin then picks one for each message.
         """
-        options = await self._client.options()
+        thread = self.service_thread(thread_id)
+        # What Robin lists for the thread is only needed when nothing was
+        # chosen here, and is asked for alongside the models, not after them.
+        reading = (
+            asyncio.ensure_future(self._client.thread_summary(thread))
+            if thread and self._chosen is None
+            else None
+        )
+        try:
+            options = await self._client.options()
+        except BaseException:
+            if reading is not None:
+                reading.cancel()
+            raise
+        summary = await reading if reading is not None else {}
         offered = options.get("models")
         # A list names each model once: a second entry could not be told from
         # the first, here or in what is sent to Robin.
@@ -526,8 +535,6 @@ class RobinAgent(HostedAgent):
             return None
         if self._chosen is not None:
             return HostedModelChoice(models, *self._chosen)
-        thread = self.robin_thread(thread_id)
-        summary = await self._client.thread_summary(thread) if thread else {}
         choice = HostedModelChoice(
             models, _named(summary, "model"), _named(summary, "effort")
         )
@@ -557,7 +564,7 @@ class RobinAgent(HostedAgent):
             The page's URL, or `None` before the first message creates the
                 thread in Robin.
         """
-        thread = self.robin_thread(thread_id)
+        thread = self.service_thread(thread_id)
         return await self._client.thread_url(thread) if thread else None
 
     @override
@@ -572,7 +579,7 @@ class RobinAgent(HostedAgent):
                 it, only what the person already chose for it: a repository, a
                 model. `None` when Robin could not be reached.
         """
-        thread = self.robin_thread(thread_id)
+        thread = self.service_thread(thread_id)
         shown = thread == self._followed
         # A model chosen here is what the next message runs with, whatever
         # Robin still lists for the thread.
@@ -1022,7 +1029,7 @@ class RobinAgent(HostedAgent):
             runs: What was made of the thread's runs so far.
         """
         async with self._accounting:
-            latest = await self._client.sdk.runs.list(thread, limit=_RECENT)
+            latest = await _in_time(self._client.sdk.runs.list(thread, limit=_RECENT))
             history = not runs.listed
             runs.listed = True
             for run in reversed(latest):
@@ -1216,7 +1223,7 @@ class RobinAgent(HostedAgent):
         run_id = data.get("run_id") if isinstance(data, dict) else None
         if not isinstance(run_id, str) or run_id in runs.accounted:
             return
-        run = await self._client.sdk.runs.get(thread, run_id)
+        run = await _in_time(self._client.sdk.runs.get(thread, run_id))
         async with self._accounting:
             self._note(thread, runs, run, replay=True)
 
@@ -1242,12 +1249,22 @@ class RobinAgent(HostedAgent):
         if thread is None:
             return None
         runs = self._runs_of(thread)
+        # Asked for while the runs are listed: neither answer waits on the
+        # other, and a thread opens only as fast as the two of them together.
+        reading = asyncio.ensure_future(
+            _in_time(self._client.sdk.threads.get_state(thread))
+        )
         try:
             if self._follows:
                 await self._account(thread, runs)
-            state = await self._client.sdk.threads.get_state(thread)
+            state = await reading
         except NotFoundError:
             return None
+        finally:
+            if not reading.cancel() and not reading.cancelled():
+                # Looked at, so a failure nobody waited for is not reported
+                # as one nobody handled.
+                reading.exception()
         saved = state.get("values")
         values = dict(saved) if isinstance(saved, dict) else {}
         messages = values.get("messages")
@@ -1518,12 +1535,13 @@ def _plain(text: str) -> str:
         text: The name as Robin sent it.
 
     Returns:
-        The name with every run of control characters and whitespace as one
-            space, and none at either end.
+        The name as the app shows any text it did not write: every run of
+            control characters and whitespace as one space, none at either
+            end, and no invisible or direction-changing characters.
     """
-    return " ".join(
-        "".join(char if char.isprintable() else " " for char in text).split()
-    )
+    from deepagents_code.unicode_security import sanitize_control_chars
+
+    return sanitize_control_chars(text)
 
 
 def _named(summary: dict[str, object], field: str) -> str:
@@ -1641,23 +1659,7 @@ def _link(summary: dict[str, object], field: str) -> str:
     # Read as sent, not as a name: a name has its control characters made
     # plain, and a link carrying any is one to drop, not one to repair.
     value = summary.get(field)
-    link = value.strip() if isinstance(value, str) else ""
-    try:
-        parts = urlsplit(link)
-        safe = (
-            parts.scheme == "https"
-            and parts.hostname
-            # `https://github.com@other.example/` reads as GitHub and is not.
-            # Any `@` at all: an empty user name is not a missing one.
-            and "@" not in parts.netloc
-            and link.isprintable()
-            # A browser would tidy a space away; what shows the link would not.
-            and not any(character.isspace() for character in link)
-        )
-    except ValueError:
-        # Not an address at all, such as one with half a bracketed host.
-        return ""
-    return link if safe else ""
+    return _https_url(value.strip() if isinstance(value, str) else None) or ""
 
 
 def _message_id(part: StreamPart) -> str | None:
@@ -1728,6 +1730,26 @@ async def _read(
         parts.put_nowait(exc)
     else:
         parts.put_nowait(None)
+
+
+async def _in_time[T](answer: Awaitable[T]) -> T:
+    """Wait for an answer from Robin, but not as long as for a run's next event.
+
+    Args:
+        answer: A question asked through the SDK's client.
+
+    Returns:
+        Robin's answer.
+
+    Raises:
+        httpx.ReadTimeout: Robin did not answer in time.
+    """
+    try:
+        async with asyncio.timeout(_QUESTION_WAIT):
+            return await answer
+    except TimeoutError as exc:
+        msg = "Robin did not answer in time."
+        raise httpx.ReadTimeout(msg) from exc
 
 
 def _typed(input: object) -> str:  # noqa: A002 - mirrors `astream`

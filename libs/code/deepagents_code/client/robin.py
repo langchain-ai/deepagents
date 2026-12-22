@@ -34,6 +34,16 @@ for less than that is never sent expired.
 """
 
 
+_LISTED: dict[str, str | list[str]] = {
+    "owned": "true",
+    "resolved": "false",
+    "scope": "interactive",
+    "exclude_source": ["slack", "schedule"],
+    "sort_by": "updated_at",
+    "limit": "50",
+}
+"""What a list of threads is asked for with: the filters Robin's own app starts with."""
+
 _ANSWER = httpx.Timeout(15.0)
 """How long Robin has to answer a question that is not a run's stream.
 
@@ -120,7 +130,11 @@ def _https_url(value: object) -> str | None:
         # A browser would tidy the space away, and so would the lookup of the
         # host, but not everything that shows the URL to the person.
         return None
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # Not an address at all, such as one with half a bracketed host.
+        return None
     if parts.scheme != "https" or not parts.hostname or parts.username is not None:
         return None
     return value.rstrip("/")
@@ -211,8 +225,11 @@ class SignInAuth(httpx.Auth):
         Yields:
             The request to send.
         """
-        request.headers["Authorization"] = await asyncio.to_thread(
-            self._current, request
+        # Asked off the event loop only when there is something to ask: a
+        # credential still fresh is sent as it is held.
+        fresh = self._value and monotonic() - self._asked <= _HELD
+        request.headers["Authorization"] = (
+            self._value if fresh else await asyncio.to_thread(self._current, request)
         )
         response = yield request
         if response.status_code == httpx.codes.UNAUTHORIZED:
@@ -363,6 +380,8 @@ class RobinClient:
         self._http = http
         self.sdk = LangGraphClient(http)
         """LangGraph SDK client for the run protocol the deployment serves."""
+        self._pages: tuple[str | None] | None = None
+        """Where the deployment said its pages live, once it has answered."""
 
     @property
     def host(self) -> str:
@@ -380,9 +399,14 @@ class RobinClient:
         LangSmith serves them under a LangSmith workspace, and the API's own
         origin then serves no page a thread link could open.
 
+        Asked once: where a deployment serves its pages does not change while
+        the app runs, and every link to a thread is built on the answer.
+
         Returns:
             The base URL of the deployment's pages, or `None` when it names none.
         """
+        if self._pages is not None:
+            return self._pages[0]
         try:
             response = await self._http.get("desktop/environments", timeout=_ANSWER)
             response.raise_for_status()
@@ -394,7 +418,9 @@ class RobinClient:
             if isinstance(payload, dict)
             else None
         )
-        return _https_url(base)
+        # Only an answer is kept. A deployment out of reach is asked again.
+        self._pages = (_https_url(base),)
+        return self._pages[0]
 
     async def thread_summary(self, thread: str) -> dict[str, object]:
         """Read what Robin lists about a thread: its repository, model and more.
@@ -416,6 +442,12 @@ class RobinClient:
     async def threads(self) -> list[dict[str, object]]:
         """Read the person's latest threads, as Robin's own app lists them.
 
+        Robin does the choosing, with the filters its own app's list starts
+        with: the person's own threads, still open, started by a person and
+        not from Slack or on a schedule. Asking for its latest threads of any
+        kind and choosing here would leave little to show somebody whose
+        latest are mostly the other kinds.
+
         Returns:
             A summary of each thread, newest first.
 
@@ -424,9 +456,11 @@ class RobinClient:
                 list.
         """
         try:
-            response = await self._http.get("threads", timeout=_ANSWER)
+            response = await self._http.get(
+                "threads/page", params=_LISTED, timeout=_ANSWER
+            )
             response.raise_for_status()
-            listed = response.json()
+            page = response.json()
         except httpx.HTTPStatusError as exc:
             msg = f"could not list your threads (HTTP {exc.response.status_code})."
             raise RobinError(msg) from exc
@@ -435,6 +469,7 @@ class RobinClient:
         except (httpx.HTTPError, ValueError) as exc:
             msg = "could not be reached to list your threads."
             raise RobinError(msg) from exc
+        listed = page.get("items") if isinstance(page, dict) else None
         if not isinstance(listed, list):
             msg = "did not answer with a list of threads."
             raise RobinError(msg)

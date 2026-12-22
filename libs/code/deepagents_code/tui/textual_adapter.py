@@ -4621,7 +4621,13 @@ async def _handle_interrupt_cleanup(
 
     persisted_tool_call_ids: set[str] = set()
     persisted_text = ""
-    get_state = getattr(agent, "aget_state", None)
+    # A hosting service keeps its own record of a turn it was told to stop
+    # and takes no state write, so its state is not read back to make one.
+    from deepagents_code.client.hosted_agent import HostedAgent
+
+    get_state = (
+        None if isinstance(agent, HostedAgent) else getattr(agent, "aget_state", None)
+    )
     if recover_interrupted_turn and get_state is not None:
         try:
             state = await get_state(config)

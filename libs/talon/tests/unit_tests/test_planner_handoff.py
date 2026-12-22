@@ -902,7 +902,7 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
@@ -958,7 +958,7 @@ async def test_host_planner_off_cancels_in_flight_and_reset_vs_new_are_isolated(
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
@@ -1070,7 +1070,10 @@ async def test_planner_delivery_survives_busy_home(tmp_path: Path, *, blocked: b
     agent.on_main = handle_main
     agent.on_planner = _queue_planner_delivery
     host = TalonHost(
-        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+        config=TalonConfig.from_env({}, base_home=tmp_path),
+        agent=agent,
+        channels=[channel],
+        planner_debounce_seconds=0,
     )
     await host.start()
     try:
@@ -1282,7 +1285,7 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item

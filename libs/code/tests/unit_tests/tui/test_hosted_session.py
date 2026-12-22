@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -17,6 +18,7 @@ import pytest
 from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList
+from textual.worker import WorkerCancelled
 
 from deepagents_code.app import (
     DeepAgentsApp,
@@ -835,6 +837,147 @@ class TestAHostedTurnStopsToAsk:
             await asyncio.wait_for(turn, timeout=5)
 
         assert agent.answers == [{"ask-1": {"decisions": [{"type": "approve"}]}}]
+
+
+class _HostedRunsShell(_Hosted):
+    """A hosted agent that runs a shell command where it works."""
+
+    def __init__(self, ran: tuple[str, int | None] | Exception) -> None:
+        super().__init__()
+        self.ran = ran
+        """What a command prints and exits with, or why it could not be run."""
+        self.asked: list[tuple[str, str]] = []
+        """The thread and command of each one asked for, in order."""
+
+    async def run_shell(self, thread_id: str, command: str) -> tuple[str, int | None]:
+        self.asked.append((thread_id, command))
+        if isinstance(self.ran, Exception):
+            raise self.ran
+        return self.ran
+
+
+class TestShellInAHostedThread:
+    """A `!` command runs where the agent works, never on this machine."""
+
+    @staticmethod
+    async def _shown(
+        agent: _HostedRunsShell, monkeypatch: pytest.MonkeyPatch, typed: str = "ls"
+    ) -> list[tuple[str, str]]:
+        """Run a `!` command to its end and say what the app showed for it."""
+        shown: list[tuple[str, str]] = []
+
+        async def mount(message: object) -> bool:  # noqa: RUF029 - replaces an async method
+            said = getattr(message, "_content", "")
+            shown.append((type(message).__name__, str(said)))
+            return False
+
+        local = AsyncMock(side_effect=AssertionError("ran on this machine"))
+        monkeypatch.setattr("asyncio.create_subprocess_shell", local)
+        app = DeepAgentsApp(agent=cast("Any", agent), thread_id="t1")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_mount_message", mount)
+            await app._process_message(typed, "shell")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not app._shell_running
+        local.assert_not_called()
+        return shown
+
+    async def test_what_the_command_printed_is_shown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedRunsShell(("On branch main", 0))
+
+        shown = await self._shown(agent, monkeypatch, "git status")
+
+        assert agent.asked == [("t1", "git status")]
+        assert shown == [
+            ("UserMessage", "!git status"),
+            ("AssistantMessage", "```text\nOn branch main\n```"),
+        ]
+
+    async def test_a_failed_command_says_how_it_ended(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shown = await self._shown(_HostedRunsShell(("", 2)), monkeypatch)
+
+        assert shown[1:] == [
+            ("AppMessage", "Command completed (no output)"),
+            ("ErrorMessage", "Exit code: 2"),
+        ]
+
+    async def test_a_command_the_service_could_not_run_says_why(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refused = HostedError("has no sandbox for this thread yet.")
+
+        shown = await self._shown(_HostedRunsShell(refused), monkeypatch)
+
+        said = "Elsewhere: has no sandbox for this thread yet."
+        assert shown[1:] == [("ErrorMessage", said)]
+
+    @pytest.mark.parametrize(
+        ("limit", "said"),
+        [
+            (0.01, ("ErrorMessage", "Command timed out (0.01s limit)")),
+            (60, ("AppMessage", "Command interrupted")),
+        ],
+        ids=["too long", "interrupted"],
+    )
+    async def test_a_command_given_up_on_is_stopped(
+        self, limit: float, said: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Cancelling the agent's call is what stops the command where it runs."""
+        from deepagents_code.tui import hosted_session
+
+        monkeypatch.setattr(hosted_session, "_SHELL_LIMIT_SECONDS", limit)
+        agent = _HostedRunsShell(("", 0))
+        stopped = asyncio.Event()
+        shown: list[tuple[str, str]] = []
+
+        async def run_shell(thread_id: str, command: str) -> tuple[str, int | None]:
+            del thread_id, command
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+            return "", 0
+
+        async def mount(message: object) -> bool:  # noqa: RUF029 - replaces an async method
+            shown.append(
+                (type(message).__name__, str(getattr(message, "_content", "")))
+            )
+            return False
+
+        monkeypatch.setattr(agent, "run_shell", run_shell)
+        app = DeepAgentsApp(agent=cast("Any", agent), thread_id="t1")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_mount_message", mount)
+            await app._process_message("sleep 600", "shell")
+            await pilot.pause()
+            if limit == 60:
+                assert app._shell_worker is not None
+                app._shell_worker.cancel()
+            await asyncio.wait_for(stopped.wait(), timeout=5)
+            with contextlib.suppress(WorkerCancelled):
+                await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not app._shell_running
+
+        assert shown[1:] == [said]
+
+    async def test_a_service_that_runs_no_commands_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The seam's own answer, for an agent that lets a command through."""
+        agent = _HostedRunsShell(("", 0))
+        monkeypatch.setattr(_HostedRunsShell, "run_shell", HostedAgent.run_shell)
+
+        shown = await self._shown(agent, monkeypatch)
+
+        assert shown[1:] == [("ErrorMessage", "Elsewhere: runs no shell commands.")]
 
 
 class TestOpenHostedThread:

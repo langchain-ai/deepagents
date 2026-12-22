@@ -17,7 +17,11 @@ from textual.content import Content
 from textual.style import Style as TStyle
 
 from deepagents_code._session_stats import format_cost
-from deepagents_code.tui.widgets.messages import AppMessage
+from deepagents_code.tui.widgets.messages import (
+    AppMessage,
+    AssistantMessage,
+    ErrorMessage,
+)
 
 if TYPE_CHECKING:
     from deepagents_code.app import DeepAgentsApp
@@ -30,6 +34,9 @@ if TYPE_CHECKING:
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
+
+_SHELL_LIMIT_SECONDS = 60
+"""How long a `!` command may run where the agent works, as on this machine."""
 
 _THREAD_ASK_WAIT_SECONDS = 3.0
 """Longest wait for a hosting service to answer about a thread, when a person
@@ -307,6 +314,60 @@ class HostedSession:
             await self._app._show_command_output(command, output)
             return None
         return model, wanted
+
+    async def run_shell(self, command: str) -> None:
+        """Run a `!` command where the agent works and show what it printed.
+
+        The app's worker for a shell command in a hosted thread: Esc and
+        Ctrl+C cancel it as they cancel one run on this machine, which stops
+        the command. What it prints is shown the same way, and is not passed
+        on to the service's model.
+
+        Args:
+            command: The command, without its `!`.
+
+        Raises:
+            CancelledError: The person interrupted the command.
+        """
+        from deepagents_code.client.hosted_agent import HostedError
+
+        app = self._app
+        try:
+            async with asyncio.timeout(_SHELL_LIMIT_SECONDS):
+                output, status = await self.agent.run_shell(
+                    app._lc_thread_id or "", command
+                )
+        except TimeoutError:
+            limit = f"Command timed out ({_SHELL_LIMIT_SECONDS}s limit)"
+            await app._mount_message(ErrorMessage(limit))
+        except HostedError as exc:
+            await app._mount_message(ErrorMessage(f"{self.agent.label}: {exc}"))
+        except asyncio.CancelledError:
+            await app._mount_message(AppMessage("Command interrupted"))
+            raise
+        else:
+            await self._show_shell_output(output, status)
+        finally:
+            # Nothing on this machine changed, so its branch is not re-read.
+            await app._cleanup_shell_task(refresh_git_branch=False)
+
+    async def _show_shell_output(self, output: str, status: int | None) -> None:
+        """Show what a command run where the agent works printed.
+
+        Args:
+            output: What the command printed, as plain text.
+            status: The command's exit status, when the service gave one.
+        """
+        app = self._app
+        if output:
+            shown = AssistantMessage(f"```text\n{output}\n```", local_only=True)
+            # The row never shows when the screen was torn down meanwhile.
+            if await app._mount_message(shown):
+                await shown.write_initial_content()
+        else:
+            await app._mount_message(AppMessage("Command completed (no output)"))
+        if status:
+            await app._mount_message(ErrorMessage(f"Exit code: {status}"))
 
     async def switch_thread(self, thread: str) -> None:
         """Show another thread of the hosting service in place of the open one.

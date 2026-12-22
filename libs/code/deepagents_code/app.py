@@ -15223,10 +15223,14 @@ class DeepAgentsApp(App):
         if self._chat_input:
             self._chat_input.set_cursor_active(active=False)
 
-        self._shell_worker = self.run_worker(
-            self._run_shell_task(command, incognito=incognito),
-            exclusive=False,
+        hosted = self._hosted_session()
+        # A hosted thread's agent works elsewhere, and so does its shell.
+        task = (
+            self._run_shell_task(command, incognito=incognito)
+            if hosted is None
+            else hosted.run_shell(command)
         )
+        self._shell_worker = self.run_worker(task, exclusive=False)
 
     async def _run_shell_task(
         self,

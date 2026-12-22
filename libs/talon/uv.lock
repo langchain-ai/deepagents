@@ -884,8 +884,9 @@ requires-dist = [
     { name = "textual-speedups", specifier = ">=0.2.1" },
     { name = "tomli-w", specifier = ">=1.2.0" },
     { name = "uuid-utils", specifier = ">=0.17.0" },
+    { name = "websockets", marker = "extra == 'robin'", specifier = ">=15.0.1" },
 ]
-provides-extras = ["anthropic", "baseten", "bedrock", "cohere", "deepseek", "fireworks", "google-genai", "groq", "huggingface", "ibm", "litellm", "meta", "mistralai", "nvidia", "ollama", "openai", "openrouter", "perplexity", "together", "vertex", "xai", "all-providers", "agentcore", "daytona", "modal", "openshell", "runloop", "vercel", "all-sandboxes", "media", "quickjs"]
+provides-extras = ["anthropic", "baseten", "bedrock", "cohere", "deepseek", "fireworks", "google-genai", "groq", "huggingface", "ibm", "litellm", "meta", "mistralai", "nvidia", "ollama", "openai", "openrouter", "perplexity", "together", "vertex", "xai", "all-providers", "agentcore", "daytona", "modal", "openshell", "runloop", "vercel", "all-sandboxes", "media", "quickjs", "robin"]
 
 [package.metadata.requires-dev]
 test = [

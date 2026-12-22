@@ -7,6 +7,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code.client import robin_terminal
 from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedModel,
@@ -477,6 +479,31 @@ class RobinAgent(HostedAgent):
         await self._client.rename_thread(thread, title)
 
     @override
+    async def run_shell(self, thread_id: str, command: str) -> tuple[str, int | None]:
+        """Run a shell command in the sandbox Robin works in for a thread.
+
+        Each command gets a shell of its own in the thread's checkout, as a
+        command run on this machine does. Robin's model is not told of it.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+            command: The command, as typed after `!`.
+
+        Returns:
+            What the command printed and its exit status.
+
+        Raises:
+            RobinError: Robin does not have the thread yet, has no sandbox
+                ready for it, or its terminal failed.
+        """
+        thread = self.robin_thread(thread_id)
+        if thread is None:
+            msg = "has no sandbox for this thread yet. Send a message first."
+            raise RobinError(msg)
+        terminal = robin_terminal.terminal_from(await self._client.terminal(thread))
+        return await robin_terminal.run(terminal, command, origin=self._client.origin)
+
+    @override
     async def model_choice(self, thread_id: str) -> HostedModelChoice | None:
         """Ask Robin which models a person can run a thread with.
 
@@ -599,10 +626,12 @@ class RobinAgent(HostedAgent):
             A sentence to show the person, or `None` when the input is fine.
         """
         if mode in {"shell", "shell_incognito"}:
-            return (
-                "Shell commands run on this machine, not in Robin's sandbox, "
-                "so they are off in a Robin thread. Ask Robin to run the command."
-            )
+            # These run in Robin's sandbox. What its terminal would not take
+            # is turned down here, before anything is asked of Robin.
+            if find_spec("websockets") is None:
+                return f"Robin {robin_terminal.needs_extra()}"
+            prefix = "!!" if mode == "shell_incognito" else "!"
+            return robin_terminal.takes(value.removeprefix(prefix))
         words = value.strip().lower().split()
         if mode != "command" or not words or words[0] in _LOCAL_COMMANDS:
             return None

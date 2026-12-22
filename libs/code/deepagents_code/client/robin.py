@@ -492,6 +492,47 @@ class RobinClient:
             msg = "could not be reached to rename the thread."
             raise RobinError(msg) from exc
 
+    async def terminal(self, thread: str) -> object:
+        """Ask for a ticket to the terminal of a thread's sandbox.
+
+        Args:
+            thread: A Robin thread ID.
+
+        Returns:
+            Robin's answer: where the terminal is and a short-lived ticket to
+                it, which is a credential and must not be shown or logged.
+
+        Raises:
+            RobinError: Robin could not be reached, or has no sandbox ready
+                for the thread.
+        """
+        try:
+            response = await self._http.post(
+                f"threads/{thread}/terminal/connect", timeout=_ANSWER
+            )
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status == httpx.codes.NOT_FOUND:
+                msg = (
+                    "has no sandbox ready for this thread yet. Send a message "
+                    "first, or wait for the one it is starting."
+                )
+            else:
+                msg = f"would not open a terminal for this thread (HTTP {status})."
+            raise RobinError(msg) from exc
+        except SignInLostError as exc:
+            raise RobinError(str(exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            msg = "could not be reached to open a terminal."
+            raise RobinError(msg) from exc
+
+    @property
+    def origin(self) -> str:
+        """The deployment's origin, as a browser on its own app would send it."""
+        return f"https://{self._http.base_url.netloc.decode('ascii')}"
+
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.
 

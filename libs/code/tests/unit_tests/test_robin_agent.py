@@ -443,6 +443,22 @@ async def test_a_tool_call_robin_stops_for_is_asked_about_here() -> None:
     assert (asked.id, asked.value) == ("ask-1", _APPROVAL)
 
 
+async def test_a_tool_call_a_subagent_stops_for_is_asked_about_here() -> None:
+    """Robin streams a subagent's stop under its name, then the main agent's."""
+    robin = _Robin()
+    stopped = {"__interrupt__": [{"id": "ask-1", "value": _APPROVAL}]}
+    robin.reply = (("updates|tools:call-1", stopped), ("updates", stopped))
+    async with _agent(robin) as agent:
+        events = await _turn(agent, "Deploy it")
+
+    updates = [event for event in events if event[1] == "updates"]
+    assert [namespace for namespace, _, _ in updates] == [("tools:call-1",), ()]
+    for _, _, update in updates:
+        (asked,) = cast("dict[str, list[Interrupt]]", update)["__interrupt__"]
+        assert isinstance(asked, Interrupt)
+        assert (asked.id, asked.value) == ("ask-1", _APPROVAL)
+
+
 async def test_the_answer_carries_on_the_run_robin_stopped() -> None:
     robin = _Robin()
     robin.replies = [
@@ -468,6 +484,32 @@ async def test_the_answer_carries_on_the_run_robin_stopped() -> None:
     assert robin.created == []
     # What Robin did next is shown as any other turn's reply is.
     assert "messages" in {mode for _, mode, _ in events}
+
+
+async def test_a_model_chosen_while_robin_waits_goes_with_the_next_message() -> None:
+    """An answer carries on a run Robin has, which takes no model with it."""
+    robin = _Robin()
+    robin.replies = [
+        (("updates", {"__interrupt__": [{"id": "ask-1", "value": _APPROVAL}]}),)
+    ]
+    async with _agent(robin) as agent:
+        await _turn(agent, "Deploy it")
+        agent.choose_model("b:fast", "medium")
+        answering = agent.astream(
+            Command(resume={"ask-1": {"decisions": [{"type": "approve"}]}}),
+            stream_mode=["messages", "updates"],
+            config=_config(),
+        )
+        async for _ in answering:
+            pass
+        waiting = await agent.model_choice(_THREAD)
+        await _turn(agent, "And the docs")
+
+    assert waiting is not None
+    assert (waiting.model, waiting.effort) == ("b:fast", "medium")
+    asked, answered, said = robin.started
+    assert (asked.get("config"), answered.get("config")) == (None, None)
+    assert said["config"]["configurable"]["agent_model_id"] == "b:fast"
 
 
 async def test_an_answer_with_nothing_in_robin_to_answer_is_not_sent() -> None:

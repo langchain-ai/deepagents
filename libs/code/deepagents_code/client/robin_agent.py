@@ -707,7 +707,9 @@ class RobinAgent(HostedAgent):
         sent = None if elsewhere is None else True
         try:
             if elsewhere is None:
-                chosen = self._chosen
+                # An answer carries on a run Robin already has, so a model
+                # chosen meanwhile waits for the next message.
+                chosen = self._chosen if _answer(input) is None else None
                 events = self._answered(
                     local,
                     await self._send(local, input, subgraphs=subgraphs, chosen=chosen),
@@ -959,14 +961,13 @@ class RobinAgent(HostedAgent):
                 metadata = data[1] if len(data) > 1 else None
                 return (namespace, mode, (said, metadata or {}))
         elif mode == "updates" and isinstance(data, dict):
-            if "__interrupt__" in data and not namespace:
-                return (
-                    namespace,
-                    mode,
-                    {"__interrupt__": _asks(data["__interrupt__"])},
-                )
-            if subgraphs or not namespace:
-                return (namespace, mode, data)
+            if not (subgraphs or not namespace):
+                return None
+            if "__interrupt__" in data:
+                # A subagent's stop is streamed under its own name and then
+                # the main agent's. The app tells the two apart by their ID.
+                data = {**data, "__interrupt__": _asks(data["__interrupt__"])}
+            return (namespace, mode, data)
         return None
 
     @override

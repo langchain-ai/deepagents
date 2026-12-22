@@ -1160,13 +1160,16 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             return None
         return switch_id.removeprefix(_SWITCH_ID_PREFIX)
 
-    def _sync_selected_index(self) -> None:
-        """Select the current thread when it exists in the loaded rows."""
-        self._selected_index = 0
+    def _opening_index(self) -> int:
+        """Return the row the list opens on: the current thread's, else the first."""
         for i, thread in enumerate(self._filtered_threads):
             if thread["thread_id"] == self._current_thread:
-                self._selected_index = i
-                break
+                return i
+        return 0
+
+    def _sync_selected_index(self) -> None:
+        """Select the current thread when it exists in the loaded rows."""
+        self._selected_index = self._opening_index()
 
     def _build_title(self, thread_url: str | None = None) -> str | Content:
         """Build the title, optionally with a clickable thread ID link.
@@ -2223,7 +2226,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             limit: Number of rows in the loaded window.
             load_more: Whether this extends the shown rows. Keeps the
                 highlighted row and skips lookups that do not change between
-                batches.
+                batches. A reload keeps the highlight too once it has been
+                moved off the row the list opens on.
         """
         from deepagents_code.sessions import (
             apply_cached_thread_initial_prompts,
@@ -2231,8 +2235,6 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         )
 
         old_threads = list(self._threads)
-        selected_id = self._selected_thread_id()
-        selected_index = self._selected_index
 
         self._loaded_limit = limit
         self._has_more = len(threads) > limit
@@ -2241,12 +2243,18 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         apply_cached_thread_message_counts(self._threads)
         apply_cached_thread_initial_prompts(self._threads)
         await self._preload_window_details(load_more=load_more)
+        # Read after the wait above: the shown rows take keys until here, and
+        # the filtered rows still describe them. A highlight off the row the
+        # list opens on was moved there, so a reload must not take it back.
+        selected_id = self._selected_thread_id()
+        selected_index = self._selected_index
+        moved = selected_index != self._opening_index()
         self._update_filtered_list()
         self._sync_selected_index()
         if self._refresh_agent_select_options():
             self._update_filtered_list()
             self._sync_selected_index()
-        if load_more:
+        if load_more or moved:
             self._select_thread_id(selected_id, selected_index)
         await self._render_window(old_threads)
 

@@ -798,7 +798,9 @@ def _create_rubric_grader_tools(
     if "grep" in repository_tools:
         fs_grep = cast("StructuredTool", repository_tools["grep"])
         fs_grep_func = _fs_func(repository_tools, "grep")
-        accepts_ignore_case = "ignore_case" in inspect.signature(fs_grep_func).parameters
+        accepts_ignore_case = (
+            "ignore_case" in inspect.signature(fs_grep_func).parameters
+        )
 
         @tool(
             description=fs_grep.description,

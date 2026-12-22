@@ -68,7 +68,11 @@ from deepagents_talon.codex_sessions import (
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
-from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
+from deepagents_talon.cron.errors import (
+    CronOwnerActionRequiredError,
+    SafeCronModelError,
+    status_code as _status_code,
+)
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -1761,6 +1765,11 @@ class DeepAgentRuntime:
         pinned_skills: Sequence[str] = (),
     ) -> object:
         conversation_id = request.conversation_id
+        wakes = (
+            request.metadata.get("planner_wake_messages") if opener_source == "planner" else None
+        )
+        if wakes and isinstance(non_wake := request.metadata.get("planner_non_wake_text"), str):
+            content = non_wake
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1772,12 +1781,29 @@ class DeepAgentRuntime:
                     }
                     for task_id, result in (self._pending_results.get() or {}).items()
                 ],
-                {
-                    "role": "user",
-                    "content": content,
-                    "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
-                },
+                *[
+                    {
+                        "role": "user",
+                        "id": key,
+                        "content": text,
+                        "additional_kwargs": {"talon_history_source": "planner"},
+                    }
+                    for key, text in (wakes.items() if isinstance(wakes, dict) else ())
+                ],
+                *(
+                    [
+                        {
+                            "role": "user",
+                            "content": content,
+                            "id": str(uuid4()),
+                            "additional_kwargs": {
+                                "talon_history_source": opener_source or "internal"
+                            },
+                        }
+                    ]
+                    if content or not wakes
+                    else []
+                ),
             ]
         }
         if self._skills_changed(conversation_id):
@@ -2555,22 +2581,6 @@ def _prepare_memory_path(raw: str) -> str | None:
     except OSError:
         logger.warning("Could not prepare Talon memory file %s", path, exc_info=True)
         return None
-
-
-def _status_code(exc: BaseException) -> int | None:
-    for source in (exc, getattr(exc, "response", None)):
-        if source is None:
-            continue
-        for attr in ("status_code", "status"):
-            value = getattr(source, attr, None)
-            if isinstance(value, int):
-                return value
-    if isinstance(exc, BaseExceptionGroup):
-        for item in exc.exceptions:
-            value = _status_code(item)
-            if value is not None:
-                return value
-    return None
 
 
 def _skills_fingerprint(sources: Sequence[str]) -> SkillsFingerprint:

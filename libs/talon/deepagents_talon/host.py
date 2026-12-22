@@ -45,7 +45,11 @@ from deepagents_talon.channels.discord import DiscordChannel
 from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.cron.errors import CronJobError
+from deepagents_talon.cron.errors import (
+    GATEWAY_BILLING_NOTICE,
+    CronJobError,
+    is_gateway_billing_error,
+)
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
@@ -418,6 +422,23 @@ class _ReactionAudit:
     resolution: str
 
 
+def _planner_wake_input(events: Sequence[PlannerEvent]) -> dict[str, object]:
+    # The message reducer replaces an existing message with the same occurrence ID.
+    wakes = {
+        f"planner-wake:{wake.id}:{wake.next_run_at}": format_planner_events([event])
+        for event in events
+        if (wake := event.wake) is not None
+    }
+    if not wakes:
+        return {}
+    return {
+        "planner_wake_messages": wakes,
+        "planner_non_wake_text": format_planner_events(
+            [event for event in events if event.wake is None]
+        ),
+    }
+
+
 class TalonHost:
     """Long-running process host for one Talon assistant.
 
@@ -455,6 +476,7 @@ class TalonHost:
         self._conversation_resets = _load_conversation_resets(config.conversation_state_path)
         self._model_selections = _load_model_selections(config.model_state_path)
         self._effort_selections = _load_model_selections(config.effort_state_path)
+        self._planner_billing_notified: _PlannerBinding | None = None
         self._planner_state = load_planner_state(config.planner_state_path)
         self._planner_epoch = 0
         self._planner_transitioning = False
@@ -1620,7 +1642,7 @@ class TalonHost:
                     AgentRequest(
                         conversation_id=thread_id,
                         text=format_planner_events(events),
-                        metadata=planner_metadata,
+                        metadata={**planner_metadata, **_planner_wake_input(events)},
                         approval_handler=partial(
                             self._request_planner_tool_approval, binding=binding
                         ),
@@ -1638,17 +1660,37 @@ class TalonHost:
                     now=self._planner_wake_now(),
                     error=f"Planner turn failed ({type(exc).__name__})",
                 )
+            await self._notify_planner_billing_failure(binding, exc)
             raise
         finally:
             self._planner_worker_binding.reset(token)
 
         task = asyncio.current_task()
+        if self._planner_binding_is_current(binding) and not (task and task.cancelling()):
+            self._planner_billing_notified = None
+            if store is not None:
+                self._acknowledge_planner_wakes(events, store)
+
+    async def _notify_planner_billing_failure(
+        self, binding: _PlannerBinding, exc: Exception
+    ) -> None:
+        home = binding.home
         if (
-            store is not None
-            and self._planner_binding_is_current(binding)
-            and not (task and task.cancelling())
+            home is None
+            or self._planner_billing_notified == binding
+            or not is_gateway_billing_error(exc)
         ):
-            self._acknowledge_planner_wakes(events, store)
+            return
+        try:
+            resolved = await self._home_channel(home)
+            if resolved is None or not self._planner_binding_is_current(binding):
+                return
+            channel, _ = resolved
+            result = await channel.send_message(home.conversation_id, GATEWAY_BILLING_NOTICE)
+            if result.success:
+                self._planner_billing_notified = binding
+        except Exception:
+            logger.exception("Could not deliver Planner billing notice")
 
     def _acknowledge_planner_wakes(
         self, events: Sequence[PlannerEvent], store: CronJobStore

@@ -110,6 +110,61 @@ async def _wait_for_host_turns(host: TalonHost) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def test_planner_wake_retry_keeps_one_message_per_occurrence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observed: list[list[str]] = []
+
+    def planner_factory(**kwargs: object):
+        async def reply(state: MessagesState):
+            observed.append([message.text for message in state["messages"]])
+            if len(observed) == 1:
+                msg = "Provider blocked the request"
+                raise RuntimeError(msg)
+            return {"messages": [AIMessage("ack")]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("reply", reply)
+        graph.add_edge(START, "reply")
+        graph.add_edge("reply", END)
+        return graph.compile(checkpointer=kwargs["checkpointer"])
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_agent", planner_factory)
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", planner_factory)
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        runtime = make_runtime(saver, tmp_path)
+        runtime.env = {}
+        await runtime.start()
+        try:
+            thread = planner_thread_id(PlannerState(enabled=True))
+            wake_text = "[wake] Check status"
+            first = AgentRequest(
+                thread,
+                wake_text,
+                metadata={
+                    "planner_wake_messages": {"wake:1": wake_text},
+                    "planner_non_wake_text": "",
+                },
+            )
+            with pytest.raises(RuntimeError, match="Provider blocked"):
+                await runtime.invoke_planner(first)
+            await runtime.invoke_planner(first)
+            await runtime.invoke_planner(
+                AgentRequest(
+                    thread,
+                    wake_text,
+                    metadata={
+                        "planner_wake_messages": {"wake:2": wake_text},
+                        "planner_non_wake_text": "",
+                    },
+                )
+            )
+        finally:
+            await runtime.stop()
+
+    assert [messages.count(wake_text) for messages in observed] == [1, 1, 2]
+
+
 async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

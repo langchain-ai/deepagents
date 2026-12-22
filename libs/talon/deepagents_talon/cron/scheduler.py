@@ -15,7 +15,12 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003
 
-from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
+from deepagents_talon.cron.errors import (
+    GATEWAY_BILLING_NOTICE,
+    CronOwnerActionRequiredError,
+    SafeCronModelError,
+    is_gateway_billing_error,
+)
 from deepagents_talon.cron.jobs import CronJob, CronJobStore
 from deepagents_talon.observability import log_event
 
@@ -56,6 +61,7 @@ class PersistentCronScheduler:
         if tick_seconds <= 0:
             msg = "tick_seconds must be positive"
             raise ValueError(msg)
+        self._billing_notified: set[str] = set()
         self.store = store
         self.run_job = run_job
         self.deliver_result = deliver_result
@@ -212,10 +218,21 @@ class PersistentCronScheduler:
                     error=str(exc),
                     now=self.now(),
                 )
+                if is_gateway_billing_error(exc) and claimed.id not in self._billing_notified:
+                    await self._report_billing_failure(claimed)
             return
 
+        self._billing_notified.discard(claimed.id)
         if not claimed.planner_wake:
             await self._complete_job(claimed, text)
+
+    async def _report_billing_failure(self, job: CronJob) -> None:
+        try:
+            await self.deliver_result(replace(job, deliver_to="thread"), GATEWAY_BILLING_NOTICE)
+        except Exception:
+            logger.exception("Could not deliver billing notice for cron job %s", job.id)
+        else:
+            self._billing_notified.add(job.id)
 
     async def _complete_job(self, job: CronJob, text: str) -> None:
         if job.recoverable_one_shot:

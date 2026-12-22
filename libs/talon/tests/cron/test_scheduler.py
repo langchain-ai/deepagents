@@ -153,6 +153,39 @@ async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
     assert updated.next_run_at == now + timedelta(minutes=10)
 
 
+async def test_recurring_billing_notice_resets_after_success(tmp_path) -> None:
+    class BillingError(RuntimeError):
+        status_code = 402
+
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    store = _store(tmp_path)
+    store.create_job(
+        prompt="check status",
+        schedule=CronSchedule.parse("every 5m"),
+        origin=CronOrigin(conversation_id="chat"),
+        now=now,
+    )
+    outcomes = iter((False, False, True, False))
+    deliveries: list[tuple[str, str]] = []
+
+    async def run_job(_: CronJob) -> str:
+        if next(outcomes):
+            return "[SILENT]"
+        msg = "private policy identifier"
+        raise BillingError(msg)
+
+    async def deliver(job: CronJob, text: str) -> None:
+        deliveries.append((job.origin.conversation_id, text))
+
+    scheduler = PersistentCronScheduler(store=store, run_job=run_job, deliver_result=deliver)
+    expected = ("chat", "HTTP 402 blocked this model request. Check the gateway billing or policy.")
+    for count in (1, 1, 1, 2):
+        now += timedelta(minutes=5)
+        scheduler.now = lambda current=now: current
+        await scheduler.tick_once()
+        assert deliveries == [expected] * count
+
+
 async def test_scheduler_records_delivery_error(tmp_path) -> None:
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     store = _store(tmp_path)

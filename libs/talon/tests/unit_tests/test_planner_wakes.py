@@ -881,6 +881,37 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert updated.next_run_at > completed
 
 
+def test_wake_backoff_caps_and_resets_on_acknowledgment(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
+    wake = store.create_planner_wake(
+        prompt="Check goal",
+        schedule=CronSchedule.parse("every 5m"),
+        goal="release",
+        name="checks",
+        now=start,
+    )
+    due = start + timedelta(minutes=5)
+    for delay in (15, 30, 60, 120, 120):
+        claim = store.advance_next_run(wake.id, now=due)
+        assert claim is not None
+        store.record_planner_wake_failure([claim], now=due, error="Model unavailable")
+        due += timedelta(minutes=delay)
+        store = _store(tmp_path)
+        assert not store.due_jobs(now=due - timedelta(seconds=1))
+        assert [job.id for job in store.due_jobs(now=due)] == [wake.id]
+
+    assert store.acknowledge_planner_wakes([claim], now=due)
+    updated = store.get_job(wake.id)
+    assert updated is not None
+    assert updated.next_run_at is not None
+    due = updated.next_run_at
+    claim = store.advance_next_run(wake.id, now=due)
+    assert claim is not None
+    store.record_planner_wake_failure([claim], now=due, error="Model unavailable")
+    assert [job.id for job in store.due_jobs(now=due + timedelta(minutes=15))] == [wake.id]
+
+
 async def test_failed_wake_waits_before_retrying(tmp_path: Path) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)

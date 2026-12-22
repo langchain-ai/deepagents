@@ -712,7 +712,7 @@ class CronJob:
         planner_wake: Whether this record is a direct Planner Wake rather than a user cron.
         goal: Optional Goal label associated with a Planner Wake.
         occurrence_id: Stable identifier shared by attempts of a Main one-shot.
-        attempt: Number of attempts claimed for that occurrence.
+        attempt: One-shot claims or Planner wake failures for the current occurrence.
         paused_by_planner_off: Whether `/planner off` paused this Planner Wake so
             `/planner on` can resume it without overriding Planner-paused wakes.
     """
@@ -755,7 +755,9 @@ class CronJob:
             and self.last_run_at is not None
             and self.last_run_at >= self.claimed_at
         ):
-            return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
+            return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY * (
+                2 ** min(max(self.attempt - 1, 0), 3)
+            )
         return None
 
     def next_wake_at(self, *, now: datetime) -> datetime | None:
@@ -828,6 +830,7 @@ class CronJob:
                 if self.occurrence_id
                 else {}
             ),
+            **({"attempt": self.attempt} if self.planner_wake and self.attempt else {}),
             **({"planner_wake": True} if self.planner_wake else {}),
             **({"goal": self.goal} if self.goal is not None else {}),
             **({"paused_by_planner_off": True} if self.paused_by_planner_off else {}),
@@ -1545,6 +1548,7 @@ class CronJobStore:
                     last_run_at=now,
                     last_status="ok",
                     last_error=None,
+                    attempt=0,
                 )
                 if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
                 else job
@@ -1565,7 +1569,13 @@ class CronJobStore:
         with self._lock:
             jobs = self.list_jobs()
             updated = [
-                replace(job, last_run_at=now, last_status="error", last_error=error)
+                replace(
+                    job,
+                    last_run_at=now,
+                    last_status="error",
+                    last_error=error,
+                    attempt=job.attempt + 1,
+                )
                 if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
                 else job
                 for job in jobs

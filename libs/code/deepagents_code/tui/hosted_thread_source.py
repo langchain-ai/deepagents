@@ -63,6 +63,7 @@ class HostedThreads(ThreadSource):
         self._thread_id = thread_id
         self._known = known
         self._listed: list[HostedThreadEntry] | None = None
+        self._ask_again = False
 
     @property
     def listed(self) -> list[HostedThreadEntry] | None:
@@ -92,8 +93,9 @@ class HostedThreads(ThreadSource):
         """List the service's newest threads.
 
         The service is asked once for as long as the selector is open, also
-        when the selector opened with the threads listed last time. A change of
-        sort order, or a "Load more", is answered from that list.
+        when the selector opened with the threads listed last time, and again
+        each time the person asks for the list again. A change of sort order,
+        or a "Load more", is answered from the last list it gave.
 
         Args:
             limit: The most threads to return.
@@ -108,7 +110,10 @@ class HostedThreads(ThreadSource):
                 follow "Failed to load threads:".
         """
         del cwd
-        if self._listed is None:
+        if self._listed is None or self._ask_again:
+            # Asked for once per request: a refresh the service does not
+            # answer leaves the last list in place for a change of sort order.
+            self._ask_again = False
             try:
                 self._listed = await self._agent.recent_threads(self._thread_id)
             except HostedError as exc:
@@ -125,6 +130,10 @@ class HostedThreads(ThreadSource):
         key = "created_at" if sort_by == "created" else "updated_at"
         rows.sort(key=lambda row: row.get(key) or "", reverse=True)
         return rows[:limit]
+
+    def forget_listing(self) -> None:
+        """Ask the service again on the next fetch, as the person asked to."""
+        self._ask_again = True
 
     def apply_known_details(self, threads: list[ThreadInfo]) -> None:
         """Leave the rows as the service described them.

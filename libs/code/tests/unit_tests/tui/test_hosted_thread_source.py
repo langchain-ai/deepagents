@@ -41,7 +41,6 @@ class _Service:
                 created=_at(9),
                 updated=_at(10),
                 working=True,
-                current=True,
             ),
             HostedThreadEntry(
                 thread="s2", title="Add a changelog", created=_at(8), updated=_at(11)

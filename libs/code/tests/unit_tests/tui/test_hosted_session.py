@@ -1094,7 +1094,7 @@ class _HostedWithThreads(_Hosted):
         if isinstance(self.listed, Exception):
             raise self.listed
         return [
-            HostedThreadEntry(thread="s1", title="Open here", current=True),
+            HostedThreadEntry(thread="s1", title="Open here"),
             HostedThreadEntry(thread="s2", title="Another"),
         ]
 

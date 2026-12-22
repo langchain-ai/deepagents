@@ -8,7 +8,11 @@ from typing import Any
 from textual.content import Content
 from textual.widgets import Static
 
-from deepagents_code._env_vars import HIDE_SPLASH_TIPS, is_env_truthy
+from deepagents_code._env_vars import (
+    DISABLE_MOUSE_CONTROLS,
+    HIDE_SPLASH_TIPS,
+    is_env_truthy,
+)
 from deepagents_code.editor import editor_display_name
 
 _TIP_EXTERNAL_EDITOR = "Press ctrl+g to compose prompts in your external editor"
@@ -19,6 +23,8 @@ _TIP_SHIFT_TAB_WITH_YOLO = "Press Shift+Tab to cycle Manual, Auto, and YOLO mode
 
 _TIP_SHIFT_TAB_WITHOUT_YOLO = "Press Shift+Tab to toggle Manual and Auto modes"
 """Tip used when orgs/users disable YOLO entry via the approval switcher."""
+
+_TIP_RESIZE = "Drag the chat input's top border to resize it"
 
 _TIPS: dict[str, int] = {
     "Use @@ to reference a recent conversation": 2,
@@ -35,7 +41,7 @@ _TIPS: dict[str, int] = {
     "Use /theme to customize the TUI's colors": 1,
     "Use /skill-creator to build reusable agent skills": 1,
     "Ask for a workflow to fan work out to subagents in parallel": 3,
-    "Drag the chat input's top border to resize it": 1,
+    _TIP_RESIZE: 1,
     "Use /agents to browse and switch between your available agents": 2,
     _TIP_SHIFT_TAB_WITH_YOLO: 2,
     "Use !! for incognito shell commands that stay out of model context": 1,
@@ -76,6 +82,8 @@ def _active_tips(*, yolo_switcher_enabled: bool | None = None) -> dict[str, int]
         yolo_switcher_enabled = is_yolo_switcher_enabled()
 
     tips = dict(_TIPS)
+    if is_env_truthy(DISABLE_MOUSE_CONTROLS):
+        tips.pop(_TIP_RESIZE)
     editor = editor_display_name()
     if editor is not None:
         weight = tips.pop(_TIP_EXTERNAL_EDITOR)

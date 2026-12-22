@@ -27,6 +27,7 @@ from textual.strip import Strip
 from textual.widgets import Input, Static, TextArea
 
 from deepagents_code import theme
+from deepagents_code._env_vars import DISABLE_MOUSE_CONTROLS, is_env_truthy
 from deepagents_code.command_registry import (
     ALWAYS_IMMEDIATE,
     HIDDEN_COMMANDS,
@@ -2493,7 +2494,9 @@ class ChatInput(Vertical):
             yield CompletionPopup(id="completion-popup")
             yield PromptSearchPanel(id="prompt-search-panel")
 
-        yield ChatInputResizeHandle(id="input-resize-handle")
+        mouse_controls = not is_env_truthy(DISABLE_MOUSE_CONTROLS)
+        if mouse_controls:
+            yield ChatInputResizeHandle(id="input-resize-handle")
 
         # Action buttons float on their own z-layer over the top border line so
         # they cost no content row and never overlap the draft text.
@@ -2501,24 +2504,25 @@ class ChatInput(Vertical):
             yield Static(
                 "[ ctrl+r browse threads ]", id="thread-picker-hint", markup=False
             )
-            yield InputActionButton(
-                "[ X ]",
-                "clear",
-                id="clear-button",
-                classes="input-action input-action-clear",
-            )
-            yield InputActionButton(
-                "[ COPY ]",
-                "copy",
-                id="copy-button",
-                classes="input-action input-action-copy",
-            )
+            if mouse_controls:
+                yield InputActionButton(
+                    "[ X ]",
+                    "clear",
+                    id="clear-button",
+                    classes="input-action input-action-clear",
+                )
+                yield InputActionButton(
+                    "[ COPY ]",
+                    "copy",
+                    id="copy-button",
+                    classes="input-action input-action-copy",
+                )
 
     def on_mount(self) -> None:
         """Initialize components after mount."""
         self._input_box = self.query_one("#input-box", ChatInputBox)
-        self._resize_handle = self.query_one(
-            "#input-resize-handle", ChatInputResizeHandle
+        self._resize_handle = next(
+            iter(self.query_children(ChatInputResizeHandle)), None
         )
         self._action_buttons = self.query_one("#input-actions", Horizontal)
         if is_ascii_mode():

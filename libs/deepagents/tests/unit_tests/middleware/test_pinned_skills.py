@@ -337,6 +337,42 @@ def test_custom_skills_middleware_with_conflicting_permissions_raises(tmp_path: 
         create_deep_agent(model=_model(), backend=skills_backend(tmp_path), middleware=[skills], permissions=DENY_SECRETS_DIR)
 
 
+class _RenamedSkillsMiddleware(SkillsMiddleware):
+    """A `SkillsMiddleware` subclass that doesn't replace the default one by name."""
+
+    @property
+    def name(self) -> str:
+        return "RenamedSkillsMiddleware"
+
+
+@pytest.mark.parametrize("target", ["main", "subagent"])
+def test_renamed_skills_middleware_inherits_agent_permissions(tmp_path: Path, target: str) -> None:
+    write_skill(tmp_path, "crm", content=CRM)
+    backend = skills_backend(tmp_path)
+    skills = _RenamedSkillsMiddleware(backend=backend, sources=[SKILLS_SOURCE])
+    deny = [FilesystemPermission(operations=["read"], paths=["/skills/crm/**"], mode="deny")]
+    if target == "main":
+        model = _model()
+        agent = create_deep_agent(model=model, backend=backend, checkpointer=InMemorySaver(), permissions=deny, middleware=[skills])
+        agent.invoke({"messages": [HumanMessage("go")], "pinned_skills": ["crm"]}, CONFIG)
+    else:
+        model = _model(ai(call("task", "t1", description="pin crm", subagent_type="worker")), ai(call("pin_skill", "p1", skill="crm")))
+        worker = {"name": "worker", "description": "Pins skills.", "system_prompt": "Pin.", "tools": [pin_skill], "middleware": [skills]}
+        agent = create_deep_agent(model=model, backend=backend, checkpointer=InMemorySaver(), permissions=deny, subagents=[worker])
+        agent.invoke({"messages": [HumanMessage("go")]}, CONFIG)
+
+    assert len(model.call_history) == (1 if target == "main" else 4)
+    assert [p for c in model.call_history for p in _pinned_messages(c["messages"])] == []
+
+
+def test_renamed_skills_middleware_with_conflicting_permissions_raises(tmp_path: Path) -> None:
+    other = [FilesystemPermission(operations=["read"], paths=["/other/**"], mode="deny")]
+    skills = _RenamedSkillsMiddleware(backend=skills_backend(tmp_path), sources=[SKILLS_SOURCE], permissions=other)
+
+    with pytest.raises(ValueError, match="SkillsMiddleware permissions conflict"):
+        create_deep_agent(model=_model(), backend=skills_backend(tmp_path), middleware=[skills], permissions=DENY_SECRETS_DIR)
+
+
 def test_skills_middleware_without_permissions_pins_from_input_metadata(tmp_path: Path) -> None:
     """Without rules, pinning reads what `read_file` could read, as before."""
     _write_secret(tmp_path)

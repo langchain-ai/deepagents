@@ -237,15 +237,18 @@ def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend:
             m.bind_backend(backend)
 
 
-def _inherit_permissions(default: AgentMiddleware[Any, Any, Any], replacement: AgentMiddleware[Any, Any, Any]) -> AgentMiddleware[Any, Any, Any]:
-    """Give `replacement` the agent's permission rules from the `default` it replaces, if it has none."""
+def _inherit_permissions(
+    permissions: Sequence[FilesystemPermission],
+    middleware: AgentMiddleware[Any, Any, Any],
+) -> AgentMiddleware[Any, Any, Any]:
+    """Give `middleware` the agent's permission rules if it takes them and has none."""
     for cls in (FilesystemMiddleware, SkillsMiddleware):
-        if isinstance(default, cls) and default._permissions and isinstance(replacement, cls):
-            if replacement._permissions and replacement._permissions != default._permissions:
+        if isinstance(middleware, cls) and permissions:
+            if middleware._permissions and middleware._permissions != list(permissions):
                 msg = f"{cls.__name__} permissions conflict with the agent permissions; use the same rules or omit middleware permissions."
                 raise ValueError(msg)
-            return replacement._with_permissions(default._permissions)
-    return replacement
+            return middleware._with_permissions(list(permissions))
+    return middleware
 
 
 def _apply_custom_middleware(
@@ -272,10 +275,14 @@ def _apply_custom_middleware(
             replacements[m.name] = m
         else:
             to_append.append(m)
+    # Every custom `FilesystemMiddleware` or `SkillsMiddleware` gets the stack's
+    # rules, whether it replaces a default by name or lands as a new entry.
+    agent_permissions = next((m._permissions for m in base if isinstance(m, FilesystemMiddleware) and m._permissions), [])
     result = list(base)
     for i, m in enumerate(result):
         if m.name in replacements:
-            result[i] = _inherit_permissions(m, replacements[m.name])
+            result[i] = _inherit_permissions(agent_permissions, replacements[m.name])
+    to_append = [_inherit_permissions(agent_permissions, m) for m in to_append]
     if to_append and core_names is not None:
         # Land new middleware after the last core entry, ahead of the tail.
         pos = max((i for i, m in enumerate(result) if m.name in core_names), default=len(result) - 1) + 1
@@ -410,9 +417,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             See [Prompt assembly](https://docs.langchain.com/oss/deepagents/customization#prompt-assembly)
             for the full case-by-case breakdown.
         middleware: Additional middleware to apply after the base stack
-            but before the tail middleware. Replacement `FilesystemMiddleware`
-            and `SkillsMiddleware` inherit agent permissions when unconfigured;
-            conflicting non-empty rules raise `ValueError`. The full ordering is:
+            but before the tail middleware. A custom `FilesystemMiddleware` or
+            `SkillsMiddleware`, including a subclass under another name, inherits
+            agent permissions when unconfigured; conflicting non-empty rules raise
+            `ValueError`. The full ordering is:
 
             Base stack:
 

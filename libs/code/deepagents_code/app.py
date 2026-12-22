@@ -25290,12 +25290,6 @@ class DeepAgentsApp(App):
             if self._chat_input.exit_mode():
                 return
 
-        # A list a hosting service is still being asked for is what the person
-        # is waiting on, and so what they mean to stop: not the turn behind it.
-        session = self._hosted_session()
-        if session is not None and session.cancel_lookup():
-            return
-
         # If shell command is running, cancel the worker
         if self._shell_running and self._shell_worker:
             self._cancel_worker(self._shell_worker)

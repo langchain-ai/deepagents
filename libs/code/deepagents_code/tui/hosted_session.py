@@ -49,8 +49,6 @@ class HostedSession:
         """The thread a "Resumed thread" note was shown for, and the note."""
         self._pull_request: tuple[str, str] | None = None
         """The thread last asked about, and the pull request it had then."""
-        self._lookups: set[str] = set()
-        """The lists (`/threads`) the service is being asked for."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -94,42 +92,29 @@ class HostedSession:
             return
         # The list is a modal, which cannot be awaited on the message pump.
         self._app._schedule_off_message_pump(
-            self.pick_thread(command), context="hosted-threads"
+            self.pick_thread(), context="hosted-threads"
         )
 
-    async def pick_thread(self, command: str) -> None:
+    async def pick_thread(self) -> None:
         """Show a hosting service's threads, and move to the one chosen.
 
-        Args:
-            command: The raw command text (displayed as user message).
+        The app's own thread selector lists them. It opens at once and asks
+        the service from inside, so a slow or failed answer shows there, and
+        Esc closes it like any list.
         """
-        from deepagents_code.client.hosted_agent import HostedError
-        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+        from deepagents_code.tui.hosted_thread_source import HostedThreads
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
-        self._app._update_status(f"Listing {self.agent.label} threads")
-        self._lookups.add("hosted-threads")
-        try:
-            entries = await self.agent.recent_threads(self._app._lc_thread_id or "")
-        except HostedError as exc:
-            await self._app._show_command_output(command, f"{self.agent.label}: {exc}")
-            return
-        except Exception:
-            logger.warning("Could not list a hosting service's threads", exc_info=True)
-            output = (
-                f"Could not list your {self.agent.label} threads. See the debug "
-                "console (ctrl+\\)."
-            )
-            await self._app._show_command_output(command, output)
-            return
-        finally:
-            self._lookups.discard("hosted-threads")
-            self._app._update_status("")
+        asked = self._app._lc_thread_id or ""
+        current = self.agent.service_thread(asked)
         chosen = await self._app._push_screen_wait(
-            HostedThreadsScreen(entries, service=self.agent.label)
+            ThreadSelectorScreen(
+                current_thread=current, source=HostedThreads(self.agent, asked)
+            )
         )
         if chosen is None:
             return
-        if any(entry.current and entry.thread == chosen for entry in entries):
+        if chosen == current:
             self._app.notify("That thread is already open.", timeout=3)
             return
         await self.switch_thread(chosen)
@@ -517,27 +502,6 @@ class HostedSession:
         await self._app._mount_message(
             AppMessage(_with_link(note, thread.pull_request_url))
         )
-
-    def cancel_lookup(self) -> bool:
-        """Give up on a list a hosting service is still being asked for.
-
-        `/threads` asks the service before it shows anything. Only that wait
-        is given up on. Once the list is on screen, Esc closes it as it does
-        any modal, and what follows a choice (leaving for the thread) is no
-        longer a question to withdraw.
-
-        Returns:
-            Whether there was one to give up on.
-        """
-        waiting = [
-            task
-            for context in sorted(self._lookups)
-            if (task := self._app._modal_command_tasks.get(context)) is not None
-            and not task.done()
-        ]
-        for task in waiting:
-            task.cancel()
-        return bool(waiting)
 
     def tell_to_stop(self) -> None:
         """Tell a hosting service the person asked for its turn to stop.

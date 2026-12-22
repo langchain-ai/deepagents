@@ -23,6 +23,7 @@ from langgraph.types import Command
 from langgraph_sdk import get_client
 
 from deepagents_talon.authorization import set_authorization_handler
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL
 from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalHandler,
@@ -158,7 +159,9 @@ _INSTRUCTIONS = (
 _SCHEDULED_INSTRUCTIONS = (
     "This is a scheduled run with nobody to talk to while it works. Delegating to a subagent "
     "runs it to completion and returns its result to you "
-    "directly, so act on that result in this same turn -- no later turn will."
+    "directly, so act on that result in this same turn -- no later turn will. "
+    "Your final answer is delivered to chat. If there is nothing new for the owner, "
+    f"reply with only {SILENT_SENTINEL} to skip delivery."
 )
 
 

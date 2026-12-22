@@ -5,6 +5,8 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from deepagents_talon.cron import CronJob, CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.cron.scheduler import PersistentCronScheduler
 
@@ -75,7 +77,8 @@ async def test_scheduler_logs_structured_lifecycle_events(tmp_path, caplog) -> N
     assert events == ["cron.tick", "cron.dispatch", "cron.success", "cron.delivery"]
 
 
-async def test_scheduler_suppresses_silent_result(tmp_path) -> None:
+@pytest.mark.parametrize("result", ["[SILENT]", "[SILENT] nothing changed"])
+async def test_scheduler_suppresses_silent_result(tmp_path, result: str) -> None:
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     store = _store(tmp_path)
     store.create_job(
@@ -88,7 +91,7 @@ async def test_scheduler_suppresses_silent_result(tmp_path) -> None:
 
     scheduler = PersistentCronScheduler(
         store=store,
-        run_job=lambda _: _return("[SILENT] nothing changed"),
+        run_job=lambda _: _return(result),
         deliver_result=lambda _, text: _append(delivered, text),
         now=lambda: now + timedelta(minutes=1),
     )

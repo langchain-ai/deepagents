@@ -961,7 +961,9 @@ async def test_cron_tools_use_current_request_origin(
     assert job.origin.conversation_id == "chat"
     assert job.origin.channel == "whatsapp"
     assert job.origin.message_id == "msg-1"
-    assert any(_tool_name(tool) == "create_job" for tool in captured["tools"])
+    create_job = next(tool for tool in captured["tools"] if _tool_name(tool) == "create_job")
+    assert "The final answer is posted to chat." in create_job.description
+    assert "return only [SILENT]." in create_job.description
 
 
 @pytest.mark.parametrize(

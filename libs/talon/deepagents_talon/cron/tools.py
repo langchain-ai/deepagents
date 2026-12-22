@@ -18,6 +18,7 @@ from deepagents_talon.cron.jobs import (
     DeliverTo,
     parse_until,
 )
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL
 
 OriginFactory = Callable[[], CronOrigin]
 _PAIRED_QUOTE_LENGTH = 2
@@ -44,6 +45,8 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+The final answer is posted to chat. To skip posting when there is nothing new for the owner,
+return only {SILENT_SENTINEL}.
 Only jobs from the active Planner Home conversation can send one outcome or blocker
 receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""

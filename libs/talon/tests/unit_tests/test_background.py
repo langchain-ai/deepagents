@@ -1162,6 +1162,7 @@ async def test_scheduled_prompt_replaces_the_background_instructions():
         _SCHEDULED_TURN.reset(token)
 
     assert _SCHEDULED_INSTRUCTIONS in captured["system"]
+    assert "If there is nothing new for the owner, reply with only [SILENT]" in captured["system"]
     assert _INSTRUCTIONS not in captured["system"]
     # Both could only ever report nothing on a run that owns no jobs.
     assert captured["tools"] == ["researcher_tool"]

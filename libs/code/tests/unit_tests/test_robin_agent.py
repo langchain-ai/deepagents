@@ -93,8 +93,10 @@ class _Robin:
         self.started: list[dict[str, Any]] = []
         self.joined: list[tuple[str, str | None]] = []
         self.cancelled: list[str] = []
-        self.wont_stop: dict[str, int] = {}
-        """The status Robin answers a request to stop each of these runs with."""
+        self.stops: list[str] = []
+        """Threads Robin was asked to stop, the way its own stop button asks."""
+        self.wont_stop_thread: int | None = None
+        """The status Robin answers a request to stop the thread with."""
         self.unreachable = False
         """Whether no request reaches Robin at all."""
         self.pages: str | None = _PAGES
@@ -196,6 +198,16 @@ class _Robin:
             json=[run for run in latest if status in {None, run["status"]}],
         )
 
+    def _stop_thread(self) -> httpx.Response:
+        """Stop the thread as Robin does: every run under way, found by Robin."""
+        self.stops.append(_THREAD)
+        if self.wont_stop_thread is not None:
+            return httpx.Response(self.wont_stop_thread)
+        for run_id, run in self.runs.items():
+            if run["status"] in {"pending", "running"}:
+                self.cancelled.append(run_id)
+        return httpx.Response(200, json={"id": _THREAD, "status": "interrupted"})
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.unreachable:
             msg = "No route to host"
@@ -240,9 +252,9 @@ class _Robin:
             case "GET", route if route == f"{_RUNS}/{run_id}/stream":
                 self.joined.append((run_id, request.headers.get("last-event-id")))
                 return _sse(self.reply)
+            case "POST", route if route == f"threads/{_THREAD}/cancel":
+                return self._stop_thread()
             case "POST", route if route == f"{_RUNS}/{run_id}/cancel":
-                if run_id in self.wont_stop:
-                    return httpx.Response(self.wont_stop[run_id])
                 self.cancelled.append(run_id)
                 return httpx.Response(204)
             case "GET", route if route == f"{_RUNS}/{run_id}":
@@ -769,7 +781,7 @@ async def test_history_is_what_people_typed_and_what_robin_did() -> None:
     ]
 
 
-async def test_interrupting_stops_every_run_in_progress() -> None:
+async def test_interrupting_stops_the_thread_the_way_robins_stop_button_does() -> None:
     robin = _Robin()
     robin.runs = {
         "done": robin.elsewhere("done", "Earlier", status="success"),
@@ -779,49 +791,46 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
     async with _agent(robin) as agent:
         await _cut_short(agent, asked=True)
 
-    # The run this turn started, and the ones other clients had going.
+    # One request naming the thread. Robin finds the runs under way itself:
+    # the one this turn started, and the ones other clients had going.
+    assert robin.stops == [_THREAD]
     assert sorted(robin.cancelled) == ["going", "queued", "typed-1"]
 
 
 @pytest.mark.parametrize(
     ("answer", "said"),
     [
-        (500, "Robin could not be told to stop (HTTP 500)."),
+        (502, "Robin could not be told to stop (HTTP 502)."),
         (401, "Robin did not accept your sign-in (HTTP 401), so it was not told"),
         (403, "Robin could not be told to stop (HTTP 403)."),
+        (404, "Robin could not be told to stop (HTTP 404)."),
     ],
 )
-async def test_a_stop_robin_did_not_take_is_said_and_the_other_runs_are_stopped(
-    answer: int, said: str
-) -> None:
+async def test_a_stop_robin_did_not_take_is_said(answer: int, said: str) -> None:
     """The app shows the turn as interrupted whatever became of the request."""
     robin = _Robin()
-    robin.runs = {
-        "queued": robin.elsewhere("queued", "Next", status="pending"),
-        "going": robin.elsewhere("going", "Now", status="running"),
-    }
-    robin.wont_stop = {"queued": answer}
+    robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
+    robin.wont_stop_thread = answer
     async with _agent(robin) as agent:
         with pytest.raises(RobinError, match=re.escape(said)) as refused:
             await _cut_short(agent, asked=True)
 
     assert "Robin may still be working in this thread" in str(refused.value)
-    assert sorted(robin.cancelled) == ["going", "typed-1"]
+    assert robin.cancelled == []
 
 
-async def test_a_run_that_ended_before_it_could_be_stopped_is_not_a_failed_stop() -> (
-    None
-):
+async def test_a_thread_with_nothing_left_to_stop_is_not_a_failed_stop() -> None:
     robin = _Robin()
-    robin.runs = {
-        "gone": robin.elsewhere("gone", "Next", status="pending"),
-        "going": robin.elsewhere("going", "Now", status="running"),
-    }
-    robin.wont_stop = {"gone": 404, "typed-1": 409}
     async with _agent(robin) as agent:
-        await _cut_short(agent, asked=True)
+        turn = await _started(agent)
+        agent.stop_asked()
+        await turn.aclose()
+        # The run ended on its own before Robin heard the request.
+        robin.runs["typed-1"]["status"] = "success"
+        await agent.acancel_active_runs(_config())
 
-    assert robin.cancelled == ["going"]
+    assert robin.stops == [_THREAD]
+    assert robin.cancelled == []
 
 
 async def test_a_stop_that_cannot_reach_robin_is_said() -> None:
@@ -892,27 +901,6 @@ async def test_esc_before_robin_answers_still_stops_what_the_message_started(
     assert robin.cancelled == ["typed-1"]
 
 
-@pytest.mark.parametrize("answered_with", ["a page", "another shape"])
-async def test_a_stop_whose_answer_cannot_be_read_is_said(answered_with: str) -> None:
-    """The turn already shows as interrupted, so silence would say Robin stopped."""
-
-    class _AnswersOddly(_Robin):
-        def _listed(self, request: httpx.Request) -> httpx.Response:  # noqa: ARG002 - answers the same whatever is asked
-            if answered_with == "a page":
-                return httpx.Response(200, text="<html>Sign in to continue</html>")
-            return httpx.Response(200, json={"detail": "not a list of runs"})
-
-    robin = _AnswersOddly()
-    async with _agent(robin) as agent:
-        turn = await _started(agent)
-        agent.stop_asked()
-        await turn.aclose()
-        with pytest.raises(RobinError, match="Robin's answer could not be read"):
-            await agent.acancel_active_runs(_config())
-
-    assert robin.cancelled == []
-
-
 async def test_esc_pressed_again_while_the_first_is_seen_to_still_stops_robin() -> None:
     """The turn has ended by the second press, and the app is still clearing up."""
     robin = _Robin()
@@ -948,12 +936,12 @@ async def test_esc_pressed_again_stops_robin_even_if_the_app_never_gets_to_ask()
 async def test_a_stop_the_app_gives_up_waiting_for_still_reaches_robin() -> None:
     """And the next message waits for it, so the stop cannot catch that one."""
     robin = _Robin()
-    listing = asyncio.Event()
+    stopping = asyncio.Event()
     answer = asyncio.Event()
 
     async def held(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path.endswith("/runs"):
-            listing.set()
+        if request.method == "POST" and request.url.path.endswith("/cancel"):
+            stopping.set()
             await answer.wait()
         return robin(request)
 
@@ -965,7 +953,7 @@ async def test_a_stop_the_app_gives_up_waiting_for_still_reaches_robin() -> None
         agent.stop_asked()
         await turn.aclose()
         asking = asyncio.create_task(agent.acancel_active_runs(_config()))
-        await asyncio.wait_for(listing.wait(), timeout=5)
+        await asyncio.wait_for(stopping.wait(), timeout=5)
         asking.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await asking

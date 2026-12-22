@@ -93,9 +93,6 @@ is refused, keeps a command added later refused until someone decides.
 
 _ACTIVE = ("pending", "running")
 
-_ALREADY_ENDED = frozenset({404, 409})
-"""Answers to stopping a run that say it is no longer one to stop."""
-
 _MODES: list[StreamMode] = ["messages-tuple", "updates"]
 """What a run streams: Robin's words and tool calls. Every client can join these."""
 
@@ -1376,7 +1373,11 @@ class RobinAgent(HostedAgent):
             logger.warning("Robin was not told to stop: %s", failed)
 
     async def _stop(self, thread: str) -> None:
-        """Stop the runs under way in a Robin thread.
+        """Stop what Robin is doing in a thread, as its own stop button does.
+
+        The request names the thread and not its runs: Robin finds the runs
+        under way itself, which covers one another client started and one
+        still starting, and records that the thread was stopped.
 
         Args:
             thread: The Robin thread.
@@ -1384,24 +1385,12 @@ class RobinAgent(HostedAgent):
         Raises:
             RobinError: Robin could not be told to stop.
         """
-        runs = self._client.sdk.runs
-        failed: Exception | None = None
         try:
-            for status in _ACTIVE:
-                for run in await runs.list(thread, status=status, limit=10):
-                    try:
-                        await runs.cancel(thread, run["run_id"])
-                    except httpx.HTTPStatusError as exc:
-                        # A run that ended on its own is not one left going,
-                        # and the others are still to be stopped.
-                        if exc.response.status_code not in _ALREADY_ENDED:
-                            failed = failed or exc
-        except (httpx.HTTPError, *_UNREADABLE) as exc:
-            # The turn has ended on screen either way, so a list of runs that
-            # cannot be read has to be said as loudly as one never received.
-            failed = failed or exc
-        if failed is not None:
-            raise RobinError(_not_stopped(failed)) from failed
+            await self._client.stop_thread(thread)
+        except httpx.HTTPError as exc:
+            # The turn has ended on screen either way, so a stop that did not
+            # get through has to be said.
+            raise RobinError(_not_stopped(exc)) from exc
 
 
 def _loaded_as_history(runs: _Runs, messages: list[Any]) -> None:
@@ -1982,7 +1971,7 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None, new: bool = False) -> s
     )
 
 
-def _not_stopped(exc: Exception) -> str:
+def _not_stopped(exc: httpx.HTTPError) -> str:
     """Say that a request to stop Robin did not get through.
 
     Args:
@@ -1995,11 +1984,6 @@ def _not_stopped(exc: Exception) -> str:
         "Robin may still be working in this thread: /open web shows it, and "
         "it can be stopped there."
     )
-    if not isinstance(exc, httpx.HTTPError):
-        return (
-            "Robin's answer could not be read, so it may not have been told "
-            f"to stop. {still}"
-        )
     cause: BaseException | None = exc
     while cause is not None:
         if isinstance(cause, SignInLostError):

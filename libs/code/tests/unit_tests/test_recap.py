@@ -1,11 +1,13 @@
 """Tests for the on-demand session recap."""
 
+import asyncio
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
 from deepagents_code.recap import limit_recap
-from deepagents_code.tui.widgets.messages import AppMessage
+from deepagents_code.tui.widgets.messages import AppMessage, UserMessage
 
 if TYPE_CHECKING:
     from unittest.mock import MagicMock
@@ -43,3 +45,35 @@ async def test_recap_renders_without_opening_side_chat(
         assert remote.abtw.await_args.kwargs == {
             "config": {"configurable": {"thread_id": "btw-test"}}
         }
+
+
+async def test_recap_drops_result_after_a_new_prompt(
+    btw_app: tuple[DeepAgentsApp, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, remote = btw_app
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def delayed_recap(*_args: object, **_kwargs: object) -> str:
+        started.set()
+        await finish.wait()
+        return "Stale next action."
+
+    remote.abtw.side_effect = delayed_recap
+    send = AsyncMock()
+    monkeypatch.setattr(app, "_send_to_agent", send)
+    async with app.run_test(size=(110, 36)) as pilot:
+        await pilot.pause()
+        app._connecting = False
+        await pilot.press(*"/recap", "enter")
+        await asyncio.wait_for(started.wait(), timeout=5)
+        (worker,) = [worker for worker in app.workers if worker.group == "recap"]
+        await pilot.press(*"next", "enter")
+        send.assert_awaited_once_with("next")
+        assert app.query(UserMessage)
+        finish.set()
+        await worker.wait()
+        assert all(
+            str(message.render()) != "Stale next action."
+            for message in app.query(AppMessage)
+        )

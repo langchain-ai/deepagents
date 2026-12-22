@@ -198,6 +198,7 @@ async def test_scheduled_job_does_not_block_sibling_thread(tmp_path: Path) -> No
         ("discord", "thread-1", "100", "channel"),
         ("discord", "thread-1", "100", "thread"),
         ("slack", "C1:1700000000.000100", "C1", "channel"),
+        ("slack", "C1:1700000000.000100", "C1", "thread"),
     ],
 )
 async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PLR0913  # Shared provider fixture.
@@ -205,6 +206,7 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
 ):
     origins = []
     scopes = []
+    replies = []
 
     def factory(**kwargs: object):
         tools = {tool.name: tool for tool in kwargs["tools"]}
@@ -213,6 +215,10 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
             origins.append(_current_cron_origin())
             if state["messages"][-1].text == "recall":
                 scopes.extend(await tools["list_conversations"].ainvoke({"limit": 20}))
+            if state["messages"][-1].text == "remove that":
+                replies.extend(
+                    message.text for message in state["messages"] if isinstance(message, AIMessage)
+                )
             return {"messages": [AIMessage("noted")]}
 
         graph = StateGraph(MessagesState)
@@ -241,6 +247,7 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
             store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron")
             job = store.create_job(
                 prompt="recall",
+                name="Tracker",
                 schedule=CronSchedule.parse("in 5m"),
                 origin=origins[0],
                 deliver_to=deliver_to,
@@ -251,6 +258,7 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
             assert saved.origin.history_chat == parent
             result = await host.run_scheduled_job(saved)
             assert [entry["preview"] for entry in scopes] == ["hello"]
+            await host.receive_message(channel, ChannelMessage(conversation, "/new"))
             await host.deliver_scheduled_result(channel, saved, result)
             assert channel.sent[-1] == (
                 parent if deliver_to == "channel" else conversation,
@@ -261,6 +269,14 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
                 session_id=f"{job.id}:talon-cron",
             )
             assert [entry["text"] for entry in entries] == ["noted"]
+            await host.receive_message(
+                channel,
+                ChannelMessage(conversation, "remove that", metadata={"history_chat": parent}),
+            )
+            await asyncio.gather(*host._tasks.values())
+            assert replies == (
+                [f"[Scheduled post: Tracker ({job.id})]\nnoted"] if deliver_to == "thread" else []
+            )
         finally:
             await host.stop()
 

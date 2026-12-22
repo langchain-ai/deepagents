@@ -454,6 +454,14 @@ class ConversationDeliveryRuntime(Protocol):
 
 
 @runtime_checkable
+class ScheduledPostRuntime(Protocol):
+    """Optional runtime support for adding scheduled posts to chat context."""
+
+    async def add_scheduled_post(self, conversation_id: str, text: str) -> None:
+        """Append a delivered scheduled post to the conversation."""
+
+
+@runtime_checkable
 class ConversationHistoryRuntime(Protocol):
     """Optional runtime support for erasing conversation history."""
 

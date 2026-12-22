@@ -32,10 +32,11 @@ from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddlewar
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackManager
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START
 from langgraph.prebuilt import ToolNode
 from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_context
 
@@ -1476,6 +1477,18 @@ class DeepAgentRuntime:
         """Whether this runtime uses the persistent conversation archive."""
         return isinstance(self.checkpointer, ConversationSaver)
 
+    async def add_scheduled_post(self, conversation_id: str, text: str) -> None:
+        """Append a delivered scheduled post to the conversation."""
+        update_state = getattr(self._graph, "aupdate_state", None)
+        if not callable(update_state):
+            msg = "Deep Agents graph does not expose async state updates"
+            raise TypeError(msg)
+        await update_state(
+            {"configurable": {"thread_id": conversation_id}},
+            {"messages": [AIMessage(content=text)]},
+            as_node=START,
+        )
+
     async def record_delivered_reply(
         self, conversation_id: str, channel: str, chat: str, text: str
     ) -> None:
@@ -2012,6 +2025,9 @@ class DeepAgentRuntime:
             "verified links, without waiting for unrelated checks. Distinguish what is delivered "
             "from what remains pending.",
             SOURCE_INSTRUCTIONS,
+            "Resolve indirect references using recent thread context, including scheduled posts. "
+            "Ask for clarification if the item remains ambiguous. Report tracker changes only "
+            "after confirming they were applied.",
             progress,
             EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
         ]

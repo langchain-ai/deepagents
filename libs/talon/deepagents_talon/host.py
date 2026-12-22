@@ -73,6 +73,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
+    ScheduledPostRuntime,
     SendResult,
     ThreadedChannelAdapter,
     ToolApprovalDecision,
@@ -2392,6 +2393,36 @@ class TalonHost:
             return
         target = _scheduled_target(channel, job)
         text = redact_credentials(text)
+        if (
+            job.deliver_to == "thread"
+            and not is_silent(text)
+            and isinstance(self.agent, ScheduledPostRuntime)
+        ):
+            provider = await _channel_provider(channel)
+            root = self._conversation_root(_channel_key(channel, provider), target)
+            async with self._conversation_lock(root):
+                result = await self._deliver_scheduled_to_chat(channel, job, target, text)
+                if result.success:
+                    label = redact_credentials(
+                        f"[Scheduled post: {job.name or 'Unnamed job'} ({job.id})]"
+                    )
+                    try:
+                        await self.agent.add_scheduled_post(
+                            self._agent_conversation_id(root), f"{label}\n{text}"
+                        )
+                    except Exception:
+                        logger.exception("Could not add scheduled post to chat history")
+        else:
+            result = await self._deliver_scheduled_to_chat(channel, job, target, text)
+        if result.success and not is_silent(text):
+            provider = _channel_key(channel, job.origin.channel)
+            chat = job.origin.history_chat or job.origin.conversation_id
+            async with self._history_lock((provider, chat)):
+                await self._record_delivery(f"{job.id}{_CRON_THREAD_SUFFIX}", provider, chat, text)
+
+    async def _deliver_scheduled_to_chat(
+        self, channel: ChannelAdapter, job: CronJob, target: str, text: str
+    ) -> SendResult:
         result = await send_with_retry(
             lambda: self._send_scheduled_result(channel, job.origin, target, text)
         )
@@ -2400,11 +2431,7 @@ class TalonHost:
         if not result.success and job.recoverable_one_shot:
             msg = "Origin channel did not confirm delivery"
             raise RuntimeError(msg)
-        if result.success and not is_silent(text):
-            provider = _channel_key(channel, job.origin.channel)
-            chat = job.origin.history_chat or job.origin.conversation_id
-            async with self._history_lock((provider, chat)):
-                await self._record_delivery(f"{job.id}{_CRON_THREAD_SUFFIX}", provider, chat, text)
+        return result
 
     async def _send_scheduled_result(
         self, channel: ChannelAdapter, origin: CronOrigin, target: str, text: str

@@ -1251,8 +1251,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         (from a prior turn or checkpointed session, even if empty), the load
         is skipped and `None` is returned.
 
-        Skills are loaded in source order with later sources overriding
-        earlier ones if they contain skills with the same name (last one wins).
+        Sources are listed concurrently and merged in source order, with later
+        sources overriding earlier ones if they contain skills with the same
+        name (last one wins).
 
         Args:
             state: Current agent state.
@@ -1271,10 +1272,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         all_skills: dict[str, SkillMetadata] = {}
         skills_load_errors: list[str] = []
 
-        # Load skills from each source in order
+        # Sources are independent, so list them together: a backend that makes a
+        # round trip per call then costs the slowest source, not their sum.
+        listed = await asyncio.gather(
+            *(_alist_skills_with_errors(backend, source_path) for source_path in self.sources),
+            return_exceptions=True,
+        )
+
+        # Merge in source order
         # Later sources override earlier ones (last one wins)
-        for source_path in self.sources:
-            source_skills, source_error = await _alist_skills_with_errors(backend, source_path)
+        for outcome in listed:
+            if isinstance(outcome, BaseException):
+                # The failure a source-by-source load would have raised first
+                raise outcome
+            source_skills, source_error = outcome
             if source_error is not None:
                 skills_load_errors.append(source_error)
             for skill in source_skills:

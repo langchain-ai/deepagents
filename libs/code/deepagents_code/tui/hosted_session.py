@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import webbrowser
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from textual.content import Content
 from textual.style import Style as TStyle
@@ -226,8 +225,23 @@ class HostedSession:
         if desktop:
             outcome = await self._open_in_desktop_app(url)
         else:
-            outcome = await _open_in_browser(url)
+            outcome = await self._open_in_browser(url)
         return _with_link(outcome, url)
+
+    async def _open_in_browser(self, url: str) -> str:
+        """Open a link in the default browser, the way the app opens any link.
+
+        Args:
+            url: The link to open.
+
+        Returns:
+            What happened, phrased to sit in front of the link.
+        """
+        from deepagents_code.tui.widgets._links import open_url_async
+
+        if await open_url_async(url, app=self._app):
+            return "Opened in the browser:"
+        return "Could not start a browser. Open it yourself:"
 
     async def _thread_now(self) -> HostedThread | None:
         """Ask the hosting service about the current thread, for a link to open.
@@ -265,7 +279,7 @@ class HostedSession:
         thread = await self._thread_now()
         if thread is None or not thread.trace_url:
             return f"{self.agent.label} has no trace of this thread yet."
-        outcome = await _open_in_browser(thread.trace_url)
+        outcome = await self._open_in_browser(thread.trace_url)
         return _with_link(outcome, thread.trace_url)
 
     async def _open_pull_request(self) -> str | Content:
@@ -277,7 +291,7 @@ class HostedSession:
         thread = await self._thread_now()
         if thread is None or not thread.pull_request_url:
             return f"{self.agent.label} has not opened a pull request in this thread."
-        outcome = await _open_in_browser(thread.pull_request_url)
+        outcome = await self._open_in_browser(thread.pull_request_url)
         if thread.pull_request:
             outcome = f"Pull request {thread.pull_request}. {outcome}"
         return _with_link(outcome, thread.pull_request_url)
@@ -354,10 +368,12 @@ class HostedSession:
             # A turn cut short by the app closing still ends, with nothing
             # left to show its thread in.
             return
+        from deepagents_code.app import _log_task_exception
+
         task = asyncio.create_task(self.show_thread(turn_ended=turn_ended))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(_log_failure)
+        task.add_done_callback(_log_task_exception)
 
     async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.
@@ -549,32 +565,6 @@ class HostedSession:
             if value
         )
         return fields
-
-
-def _log_failure(task: asyncio.Task[Any]) -> None:
-    """Log what a lookup nobody waits for failed with.
-
-    Args:
-        task: The finished lookup.
-    """
-    if not task.cancelled() and task.exception() is not None:
-        logger.warning(
-            "Could not show a hosted thread's details", exc_info=task.exception()
-        )
-
-
-async def _open_in_browser(url: str) -> str:
-    """Open a link in the default browser.
-
-    Args:
-        url: The link to open.
-
-    Returns:
-        What happened, phrased to sit in front of the link.
-    """
-    if await asyncio.to_thread(webbrowser.open, url):
-        return "Opened in the browser:"
-    return "Could not start a browser. Open it yourself:"
 
 
 def _with_link(outcome: str, url: str) -> Content:

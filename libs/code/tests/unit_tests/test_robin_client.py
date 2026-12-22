@@ -104,7 +104,7 @@ async def test_a_question_is_not_given_as_long_as_a_run_to_answer() -> None:
         waits[request.method, path] = request.extensions["timeout"]["read"]
         if (request.method, path) == ("POST", "threads"):
             return httpx.Response(201, json={"thread_id": _TEST_THREAD})
-        return httpx.Response(200, json=[] if path == "threads" else {})
+        return httpx.Response(200, json={"items": []})
 
     async with httpx.AsyncClient(
         base_url=_API,
@@ -122,7 +122,7 @@ async def test_a_question_is_not_given_as_long_as_a_run_to_answer() -> None:
     assert waits == {
         ("GET", "desktop/environments"): 15,
         ("GET", f"threads/{_TEST_THREAD}"): 15,
-        ("GET", "threads"): 15,
+        ("GET", "threads/page"): 15,
         ("GET", "options"): 15,
         ("PATCH", f"threads/{_TEST_THREAD}"): 15,
         ("POST", "threads"): 15,

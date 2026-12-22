@@ -147,6 +147,7 @@ from deepagents_code.plugins.adapters.skills_middleware import PluginSkillsMiddl
 from deepagents_code.project_utils import ProjectContext, get_server_project_context
 from deepagents_code.reliable_rubric import ReliableRubricMiddleware
 from deepagents_code.subagents import list_subagents
+from deepagents_code.thread_id_notice import ThreadIdNoticeMiddleware
 from deepagents_code.unicode_security import (
     check_url_safety,
     detect_dangerous_unicode,
@@ -1069,14 +1070,13 @@ def _resolve_ptc_option(
                     "interpreter_ptc='all' exposes every host tool to PTC "
                     "calls that bypass HITL approval. Set "
                     "interpreter_ptc_acknowledge_unsafe=True (or use "
-                    "auto_approve=True) to opt in."
+                    "auto_approve=True) to opt in, or migrate to an explicit list."
                 )
                 raise ValueError(msg)
-            # `all` can only enumerate the tools passed to `create_cli_agent`;
-            # SDK runtime built-ins (filesystem, `task`, …) are injected later
-            # and are not enumerable here. Exposing them under `all` needs an
-            # "expose everything" sentinel in `CodeInterpreterMiddleware`
-            # (tracked in langchain-ai/deepagents#3847).
+            logger.warning(
+                "interpreter.ptc='all' is deprecated; use an explicit tool list "
+                "with the optional 'safe' preset and mcp:<server> selectors."
+            )
             included = sorted(live_set)
             write_included = sorted(_INTERPRETER_WRITE_TOOLS & live_set)
             if write_included:
@@ -1484,89 +1484,22 @@ MODEL_IDENTITY_RE = re.compile(r"### Model Identity\n\n.*?(?=###|\Z)", re.DOTALL
 """Matches the `### Model Identity` section in the system prompt, up to the
 next heading or end of string."""
 
-_FS_TOOL_USAGE_INSTRUCTIONS: tuple[tuple[FsToolName, str], ...] = (
-    ("edit_file", "- `edit_file` over `sed`/`awk`"),
-    ("write_file", "- `write_file` over `echo`/heredoc"),
-)
-"""dcode filesystem-tool preferences included in the generated prompt."""
-
 _WEB_SEARCH_TOOL_GUIDANCE = (
     "\n\n### Web Search Tool Usage\n\n"
-    "When you use the web_search tool:\n\n"
-    "1. The tool will return search results with titles, URLs, and content excerpts\n"
-    "2. You MUST read and process these results, then respond naturally to the user\n"
-    "3. NEVER show raw JSON or tool results directly to the user\n"
-    "4. Synthesize the information from multiple sources into a coherent answer\n"
-    "5. Cite your sources by mentioning page titles or URLs when relevant\n"
-    "6. If the search doesn't find what you need, explain what you found"
-    "{clarifying_followup}\n\n"
-    "Always provide a complete, natural language answer after using web_search."
+    "Summarize relevant findings in your own words and cite the sources used."
 )
-"""Usage guidance included only when the Tavily-backed tool is available."""
-
 
 _INTERACTIVE_TOOL_APPROVAL_GUIDANCE = (
     "### Human-in-the-Loop Tool Approval\n\n"
-    "Some tool calls require user approval before execution. When a tool call is "
-    "rejected by the user:\n\n"
-    "1. Accept their decision immediately - do NOT retry the same command\n"
-    "2. Explain that you understand they rejected the action\n"
-    "3. Suggest an alternative approach or ask for clarification\n"
-    "4. Never attempt the exact same rejected command again\n\n"
-    "Respect the user's decisions and work with them collaboratively."
+    "Some actions require user approval. If the user rejects an action, respect "
+    "their decision: don't retry it or bypass the approval through another tool."
 )
-"""Tool-approval guidance for sessions with a user available."""
 
 _HEADLESS_TOOL_APPROVAL_GUIDANCE = (
     "### Tool Approval\n\n"
-    "In non-interactive mode, shell commands may be rejected by the configured "
-    "allow-list policy. If a command is rejected:\n\n"
-    "1. Read the reason in the tool message\n"
-    "2. Do not retry the rejected command\n"
-    "3. Use an allowed command or another approach"
+    "Shell commands may be rejected by the configured allow-list policy. Respect "
+    "the rejection and choose an allowed approach without bypassing the policy."
 )
-"""Tool-approval guidance for sessions using programmatic policy decisions."""
-
-
-_INTERACTIVE_CLARIFICATION_GUIDANCE = (
-    "## Clarifying Requests\n"
-    "\n"
-    "- Do not ask for details the user already supplied.\n"
-    "- Use reasonable defaults when the request clearly implies them.\n"
-    "- Prioritize missing semantics like content, delivery, detail level, or "
-    "alert criteria.\n"
-    "- Avoid opening with a long explanation of tool, scheduling, or "
-    "integration limitations when a concise blocking followup question would "
-    "move the task forward.\n"
-    "- Ask domain-defining questions before implementation questions.\n"
-    "- For monitoring or alerting requests, ask what signals, thresholds, or "
-    "conditions should trigger an alert.\n"
-    "\n"
-)
-
-
-def _build_fs_tool_prompt_guidance(fs_tools: list[FsToolName] | None) -> str:
-    """Build dcode prompt guidance for the enabled filesystem tools.
-
-    Args:
-        fs_tools: Filesystem tool allowlist, or `None` for all tools.
-
-    Returns:
-        Filesystem preference guidance, or an empty string when neither
-        applicable tool is enabled.
-    """
-    enabled = None if fs_tools is None else frozenset(fs_tools)
-    instructions = [
-        instruction
-        for name, instruction in _FS_TOOL_USAGE_INSTRUCTIONS
-        if enabled is None or name in enabled
-    ]
-    if not instructions:
-        return ""
-    return (
-        "IMPORTANT: Use specialized tools instead of shell commands:\n\n"
-        + "\n".join(instructions)
-    )
 
 
 def build_model_identity_section(
@@ -1613,12 +1546,10 @@ def build_model_identity_section(
 
 
 def get_system_prompt(
-    assistant_id: str,
     sandbox_type: str | None = None,
     *,
     interactive: bool = True,
     cwd: str | Path | None = None,
-    fs_tools: list[FsToolName] | None = None,
     has_tavily: bool | None = None,
     model_result: ModelResult | None = None,
 ) -> str:
@@ -1626,10 +1557,9 @@ def get_system_prompt(
 
     Loads the base system prompt template from `system_prompt.md` and
     interpolates dynamic sections (model identity, working directory,
-    skills path, and execution mode for interactive vs headless).
+    and execution mode for interactive vs headless).
 
     Args:
-        assistant_id: The agent identifier for path references
         sandbox_type: Type of sandbox provider
             (`'agentcore'`, `'daytona'`, `'langsmith'`, `'modal'`, `'runloop'`).
 
@@ -1637,8 +1567,6 @@ def get_system_prompt(
         interactive: When `False`, the prompt is tailored for headless
             non-interactive execution (no human in the loop).
         cwd: Override the working directory shown in the prompt.
-        fs_tools: Filesystem tool allowlist. Restricted prompts omit guidance
-            for unavailable tools; `None` retains all guidance.
         has_tavily: Workspace credential availability override.
         model_result: Workspace model metadata override.
 
@@ -1657,59 +1585,24 @@ def get_system_prompt(
     prompt_dir = Path(__file__).parent
     template = (prompt_dir / "system_prompt.md").read_text(encoding="utf-8")
 
-    skills_path = PATHS.display(PATHS.profile.agent_skills_dir(assistant_id))
-
     if interactive:
         mode_description = "an interactive TUI on the user's computer"
         interactive_preamble = (
-            "The user sends you messages and you respond with text and tool "
-            "calls. The user can see your responses and tool outputs in real "
-            "time, so keep them informed — but don't over-explain."
-        )
-        ambiguity_guidance = (
-            "- If the request is ambiguous, ask questions before acting.\n"
-            "- If asked how to approach something, explain first, then act."
-        )
-        blocked_task_guidance = "Only ask when genuinely blocked."
-        substitution_guidance = "Don't substitute without asking."
-        failure_recovery_guidance = (
-            "- On the third attempt, stop and ask the user what to do\n"
-            "- If you notice yourself going in circles, stop and ask the user for help"
-        )
-    else:
-        mode_description = (
-            "non-interactive (headless) mode — there is no human operator "
-            "monitoring your output in real time"
-        )
-        interactive_preamble = (
-            "You received a single task and must complete it fully and "
-            "autonomously. There is no human available to answer follow-up "
-            "questions, so do NOT ask for clarification — make reasonable "
-            "assumptions and proceed."
-        )
-        ambiguity_guidance = (
-            "- Do NOT ask clarifying questions — there is no human to answer "
-            "them. Make reasonable assumptions and proceed.\n"
-            "- If you encounter ambiguity, choose the most reasonable "
-            "interpretation and note your assumption briefly.\n"
-            "- Always use non-interactive command variants — no human is "
-            "available to respond to prompts. Examples: `npm init -y` not "
-            "`npm init`, `apt-get install -y` not `apt-get install`, "
-            "`yes |` or `--no-input`/`--non-interactive` flags where "
-            "available. Never run commands that block waiting for stdin."
+            "The user can see your replies and tool output as you work."
         )
         blocked_task_guidance = (
-            "If essential information cannot be obtained from available sources, "
-            "report the blocker and any completed work. Do not invent required "
-            "identifiers or permissions."
+            "Ask a focused question when a missing decision prevents useful progress."
         )
-        substitution_guidance = (
-            "If a required tool or dependency is unavailable, report the blocker "
-            "instead of silently substituting another."
+    else:
+        mode_description = "non-interactive (headless) mode"
+        interactive_preamble = (
+            "No human is available to answer follow-up questions. Make reasonable "
+            "assumptions, use non-interactive commands that don't wait for stdin, "
+            "and note material assumptions in the result."
         )
-        failure_recovery_guidance = (
-            "- After repeated failures, use a different permitted approach. "
-            "If none is available, report the blocker and any completed work."
+        blocked_task_guidance = (
+            "If blocked, report the blocker and any completed work. "
+            "Do not invent required identifiers or permissions."
         )
 
     if model_result is not None:
@@ -1726,15 +1619,8 @@ def get_system_prompt(
             context_limit=runtime_state.model_context_limit,
             unsupported_modalities=runtime_state.model_unsupported_modalities,
         )
-    filesystem_tool_guidance = _build_fs_tool_prompt_guidance(fs_tools)
     tavily_available = credentials.has_tavily if has_tavily is None else has_tavily
-    web_search_tool_guidance = (
-        _WEB_SEARCH_TOOL_GUIDANCE.format(
-            clarifying_followup=(" and ask clarifying questions" if interactive else "")
-        )
-        if tavily_available
-        else ""
-    )
+    web_search_tool_guidance = _WEB_SEARCH_TOOL_GUIDANCE if tavily_available else ""
     tool_approval_guidance = (
         _INTERACTIVE_TOOL_APPROVAL_GUIDANCE
         if interactive
@@ -1746,19 +1632,9 @@ def get_system_prompt(
         working_dir = get_default_working_dir(sandbox_type)
         working_dir_section = (
             f"### Current Working Directory\n\n"
-            f"You are operating in a **remote Linux sandbox** at `{working_dir}`.\n\n"
-            f"All code execution and file operations happen in this sandbox "
-            f"environment.\n\n"
-            f"**Important:**\n"
-            f"- The application is running locally on the user's machine, but you "
-            f"execute code remotely\n"
-            f"- Use `{working_dir}` as your working directory for all operations\n"
-            f"- **You do NOT have access to the user's local filesystem.** Paths "
-            f"like `/Users/...`, `/home/<local-user>/...`, `C:\\...`, etc. do not "
-            f"exist in this sandbox. Never reference or attempt to read/write local "
-            f"paths — all files must be within the sandbox at `{working_dir}`\n"
-            f"- When delegating to subagents, ensure they also use sandbox paths "
-            f"(`{working_dir}/...`), not local paths\n\n"
+            f"Tools run in a remote Linux sandbox at `{working_dir}` and cannot "
+            f"access the user's local filesystem. Use sandbox paths, including "
+            f"when delegating to subagents.\n\n"
         )
     else:
         if cwd is not None:
@@ -1775,32 +1651,16 @@ def get_system_prompt(
         cwd = resolved_cwd
         working_dir_section = (
             f"### Current Working Directory\n\n"
-            f"The filesystem backend is currently operating in: `{cwd}`\n\n"
-            f"### File System and Paths\n\n"
-            f"**IMPORTANT - Path Handling:**\n"
-            f"- All file paths must be absolute paths (e.g., `{cwd}/file.txt`)\n"
-            f"- Use the working directory to construct absolute paths\n"
-            f"- Example: To create a file in your working directory, "
-            f"use `{cwd}/research_project/file.md`\n"
-            f"- Never use relative paths - always construct full absolute paths\n\n"
+            f"The filesystem backend operates in `{cwd}`.\n\n"
         )
 
     result = (
         template.replace("{mode_description}", mode_description)
         .replace("{interactive_preamble}", interactive_preamble)
-        .replace("{ambiguity_guidance}", ambiguity_guidance)
         .replace("{blocked_task_guidance}", blocked_task_guidance)
-        .replace("{substitution_guidance}", substitution_guidance)
-        .replace("{failure_recovery_guidance}", failure_recovery_guidance)
-        .replace(
-            "{clarification_guidance}",
-            _INTERACTIVE_CLARIFICATION_GUIDANCE if interactive else "",
-        )
         .replace("{model_identity_section}", model_identity_section)
         .replace("{working_dir_section}", working_dir_section)
-        .replace("{skills_path}", skills_path)
         .replace("{cli_name}", invoked_name())
-        .replace("{filesystem_tool_guidance}", filesystem_tool_guidance)
         .replace("{tool_approval_guidance}", tool_approval_guidance)
         .replace("{web_search_tool_guidance}", web_search_tool_guidance)
     )
@@ -2782,7 +2642,10 @@ def create_cli_agent(
     mcp_tools = tuple(mcp_tools or ())
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
-    from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
+    from deepagents_code.provider_tool_search import mcp_dispatch_middleware
+
+    if mcp_tools:
+        from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
 
     search_option = get_option("models.provider_tool_search")
     provider_tool_search = bool(
@@ -2791,6 +2654,45 @@ def create_cli_agent(
         .resolve_options((search_option,))[search_option.key]
         .value
     )
+    dispatch_option = get_option("models.mcp_tool_search_dispatch")
+    mcp_tool_search_dispatch = bool(
+        dispatch_option
+        and get_config_resolver()
+        .resolve_options((dispatch_option,))[dispatch_option.key]
+        .value
+    )
+
+    def _searched_mcp_tools() -> list[BaseTool]:
+        """Return the registered MCP tools that tool search keeps out of the prompt.
+
+        Native search defers them and dispatch drops them, so the model never
+        receives their schemas.
+
+        Returns:
+            The searched MCP tools, or none when tool search is off.
+        """
+        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
+            return []
+        registered = {id(tool) for tool in tools}
+        return [tool for tool in mcp_tools if id(tool) in registered]
+
+    def _mcp_tool_search_middleware() -> list[AgentMiddleware[Any, Any]]:
+        """Build MCP tool search for one agent; the main agent and subagents match.
+
+        By default each request picks: Anthropic's native search where the model
+        supports it, client-side dispatch everywhere else. The dispatch option
+        forces dispatch on every model. Subagents inherit the main agent's tools,
+        so they search the same MCP tools.
+
+        Returns:
+            The middleware to add, or none when tool search is off or no MCP tool
+            is registered.
+        """
+        searchable = _searched_mcp_tools()
+        if not searchable:
+            return []
+        return mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
+
     skill_tools = tuple(
         item
         for item in mcp_tools
@@ -2898,6 +2800,10 @@ def create_cli_agent(
 
         headless_mcp_names = gated_mcp_tool_names(mcp_tools)
 
+    # Skills load from the host filesystem, which only a local shell can reach;
+    # a remote sandbox runs commands where those paths don't exist.
+    can_execute_skill_scripts = sandbox is None and enable_shell
+
     def _subagent_cli_middleware(
         *,
         has_explicit_model: bool,
@@ -2923,7 +2829,11 @@ def create_cli_agent(
         # the completed delta back through owner-scoped state for the parent
         # graph to add to its durable total.
         middleware.extend(
-            [CostTrackingMiddleware(nested=True), SubagentTruncatedReplyMiddleware()]
+            [
+                CostTrackingMiddleware(nested=True),
+                SubagentTruncatedReplyMiddleware(),
+                ThreadIdNoticeMiddleware(),
+            ]
         )
         # Interactive turns may legitimately be tool-free, so terminal-stall
         # recovery is installed only on headless stacks. The middleware itself
@@ -2974,10 +2884,12 @@ def create_cli_agent(
                     sources=skill_sources,
                     path_base=effective_cwd,
                     tools=skill_tools,
+                    can_execute_scripts=can_execute_skill_scripts,
                 ),
             )
-        if provider_tool_search and mcp_tools:
-            middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        middleware.extend(_mcp_tool_search_middleware())
+        if mcp_tools:
+            middleware.append(MCPToolChangesMiddleware())
         return middleware
 
     from deepagents_code._cli_context import INHERIT_CLASSIFIER_MODEL
@@ -3110,10 +3022,10 @@ def create_cli_agent(
 
         agent_middleware.append(HeadlessMCPGuardMiddleware(headless_mcp_names))
 
-    # Resume state: declares private checkpoint channels used on resume.
-    # `ResumeStateMiddleware.after_model` writes `_context_tokens`; model metadata
-    # is written by `ConfigurableModelMiddleware` from the actual completed model
-    # request. `CostTrackingMiddleware` is the sole writer of the cumulative
+    # Resume state: `CostState` declares the private checkpoint channels used on
+    # resume. `ConfigurableModelMiddleware` writes `_context_tokens` and model
+    # metadata from the actual completed model request.
+    # `CostTrackingMiddleware` is the sole writer of the cumulative
     # thread cost, pricing every model request recorded for this thread —
     # including subagent, offload, and Auto classifier calls that never reach
     # `after_model` — so thread-keyed draining makes that
@@ -3127,11 +3039,8 @@ def create_cli_agent(
     # criteria while they are live, so the model needs no goal/rubric read tool.
     from deepagents_code.cost_tracking import CostTrackingMiddleware
     from deepagents_code.goal_tools import GoalToolsMiddleware
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
-    agent_middleware.extend(
-        [ResumeStateMiddleware(), CostTrackingMiddleware(), GoalToolsMiddleware()]
-    )
+    agent_middleware.extend([CostTrackingMiddleware(), GoalToolsMiddleware()])
 
     # Add ask_user middleware (must be early so its tool is available)
     trusted_ask_user_tool: BaseTool | None = None
@@ -3191,6 +3100,7 @@ def create_cli_agent(
             sources=skill_sources,
             path_base=effective_cwd,
             tools=skill_tools,
+            can_execute_scripts=can_execute_skill_scripts,
         )
         agent_middleware.append(skills_middleware)
         instruction_middleware.append(skills_middleware)
@@ -3237,8 +3147,10 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
-    if provider_tool_search and mcp_tools:
-        agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+    mcp_tool_search_index = len(agent_middleware)
+    agent_middleware.extend(_mcp_tool_search_middleware())
+    if mcp_tools:
+        agent_middleware.append(MCPToolChangesMiddleware())
 
     if enable_interpreter:
         if sandbox is not None:
@@ -3254,10 +3166,24 @@ def create_cli_agent(
         )
 
         from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
+        from deepagents_code._ptc_selectors import expand_mcp_selectors
 
         interpreter = interpreter_config or InterpreterConfig.from_resolver()
+        ptc = interpreter.ptc
+        mcp_ptc_bindings: dict[str, BaseTool] = {}
+        if isinstance(ptc, list):
+            registered = {id(tool) for tool in tools}
+            ptc, mcp_ptc_bindings = expand_mcp_selectors(
+                ptc,
+                [
+                    tool
+                    for tool in mcp_tools
+                    if id(tool) in registered
+                    and tool.name not in (resolved_interrupt_on or ())
+                ],
+            )
         ptc_names = _resolve_ptc_option(
-            interpreter.ptc,
+            ptc,
             tools=tools,
             acknowledge_unsafe=interpreter.ptc_acknowledge_unsafe,
             auto_approve=auto_approve,
@@ -3269,16 +3195,20 @@ def create_cli_agent(
         # `LangChainBetaWarning` on every instantiation. We intentionally use it
         # and the warning is not actionable for users, so suppress it.
         with suppress_langchain_beta_warning():
-            agent_middleware.append(
-                CostAwareCodeInterpreterMiddleware(
-                    tool_name="js_eval",
-                    timeout=interpreter.timeout_seconds,
-                    memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
-                    max_ptc_calls=interpreter.max_ptc_calls,
-                    max_result_chars=interpreter.max_result_chars,
-                    ptc=ptc_option,
-                )
+            code_interpreter = CostAwareCodeInterpreterMiddleware(
+                tool_name="js_eval",
+                timeout=interpreter.timeout_seconds,
+                memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
+                max_ptc_calls=interpreter.max_ptc_calls,
+                max_result_chars=interpreter.max_result_chars,
+                ptc=ptc_option,
             )
+        code_interpreter.bind_mcp_ptc(mcp_ptc_bindings)
+        agent_middleware.append(code_interpreter)
+
+    # Not tied to a shell backend: headless runs default to no shell and still
+    # hand the thread ID to MCP tools.
+    agent_middleware.append(ThreadIdNoticeMiddleware())
 
     # Local context middleware (git info, directory tree, etc.).
     if isinstance(backend, (_ExecutableBackend, _AsyncExecutableBackend)):
@@ -3295,14 +3225,17 @@ def create_cli_agent(
     if restrictive_shell_allow_list is not None:
         agent_middleware.append(ShellAllowListMiddleware(restrictive_shell_allow_list))
 
+    if not interactive:
+        from deepagents_code.headless_time import HeadlessTimeMiddleware
+
+        agent_middleware.append(HeadlessTimeMiddleware())
+
     # Get or use custom system prompt
     if system_prompt is None:
         system_prompt = get_system_prompt(
-            assistant_id=assistant_id,
             sandbox_type=sandbox_type,
             interactive=interactive,
             cwd=effective_cwd,
-            fs_tools=fs_tools,
             has_tavily=runtime_credentials.has_tavily,
             model_result=model_result,
         )
@@ -3397,6 +3330,7 @@ def create_cli_agent(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model,
         environ=environment,
+        searched_tools=_searched_mcp_tools(),
     )
     if auto_mode_config is not None and resolved_interrupt_on is not None:
         from deepagents_code.auto_mode import AutoModeHITLMiddleware
@@ -3412,7 +3346,10 @@ def create_cli_agent(
             if auto_classifier_model is not None
             else resolve_auto_classifier_model()
         )
-        agent_middleware.append(
+        # Auto must wrap tool search so it reviews the resolved MCP name, not
+        # the `call_tool` wrapper that the model emits.
+        agent_middleware.insert(
+            mcp_tool_search_index,
             AutoModeHITLMiddleware(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
@@ -3423,7 +3360,7 @@ def create_cli_agent(
                 classifier_timeout_seconds=resolve_auto_classifier_timeout(),
                 trusted_ask_user_tool=trusted_ask_user_tool,
                 trusted_compaction_tool=compaction_middleware.tools[0],
-            )
+            ),
         )
     elif resolved_interrupt_on is not None:
         # `AutoModeHITLMiddleware` reports the same `HumanInTheLoopMiddleware`
@@ -3699,6 +3636,10 @@ def create_cli_agent(
                 ],
             )
     _ensure_glm_5p2_profile_registered()
+    from deepagents_code.model_retry import disable_profile_model_retries
+
+    # dcode owns the model retry budget; see `disable_profile_model_retries`.
+    disable_profile_model_retries()
     from deepagents_code.config_manifest import resolve_recursion_limit
 
     effective_recursion_limit = (
@@ -3747,6 +3688,10 @@ def create_cli_agent(
         # see BtwOperation for why model selection alone cannot supply it.
         agent_middleware.append(btw)
         setattr(composite_backend, BTW_OPERATION_ATTR, btw)
+        from deepagents_code.request_size import RequestSizeMiddleware
+
+        # Last, so `/context-doctor` sees the prompt and tools the model receives.
+        agent_middleware.append(RequestSizeMiddleware())
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",

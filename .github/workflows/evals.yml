@@ -20,9 +20,9 @@
 
 name: "📊 Evals"
 run-name: >-
-  📊 Evals — ${{ inputs.models_override && (contains(inputs.models_override,
-  ',') && 'custom models' || inputs.models_override) || inputs.models || 'all'
-  }}${{ (inputs.eval_categories_override || inputs.eval_categories) && format('
+  📊 Evals — ${{ inputs.models && (contains(inputs.models, ',') && 'custom
+  models' || inputs.models) || 'all' }}${{ (inputs.eval_categories_override ||
+  inputs.eval_categories) && format('
   [{0}]', inputs.eval_categories_override || inputs.eval_categories) || '' }}${{
   inputs.eval_categories_exclude && format(' excluding {0}',
   inputs.eval_categories_exclude) || '' }}${{ (inputs.eval_tiers_override ||
@@ -36,84 +36,13 @@ on:
   workflow_dispatch:
     inputs:
       models:
-        description: "Model set to evaluate. Set definitions:
-          libs/evals/MODEL_GROUPS.md. Leave empty to use models_override
-          instead. Defaults to all models if both are empty."
+        description: "Models to evaluate: a model set name such as 'set0'
+          (set definitions: libs/evals/MODEL_GROUPS.md), or comma-separated
+          'provider:model' specs, e.g. 'anthropic:claude-opus-5-5' or
+          'openai:gpt-6.3-astra,anthropic:claude-opus-5-5'. Defaults to all
+          models when empty."
         required: false
-        default: ""
-        type: choice
-        options:
-          - ""
-          - all
-          - set0
-          - set1
-          - set2
-          - frontier
-          - mega
-          - fast
-          - open
-          - open-fireworks
-          - docs
-          - anthropic
-          - baseten
-          - fireworks
-          - google_genai
-          - groq
-          - nvidia
-          - openai
-          - ollama
-          - openrouter
-          - xai
-          - "anthropic:claude-haiku-4-5"
-          - "anthropic:claude-sonnet-4-5-20250929"
-          - "anthropic:claude-sonnet-4-6"
-          - "anthropic:claude-opus-4-5-20251101"
-          - "anthropic:claude-opus-4-6"
-          - "anthropic:claude-opus-4-7"
-          - "baseten:MiniMaxAI/MiniMax-M2.5"
-          - "baseten:moonshotai/Kimi-K2.6"
-          - "baseten:nvidia/Nemotron-120B-A12B"
-          - "baseten:Qwen/Qwen3-Coder-480B-A35B-Instruct"
-          - "fireworks:accounts/fireworks/models/deepseek-v3p2"
-          - "fireworks:accounts/fireworks/models/deepseek-v3-0324"
-          - "fireworks:accounts/fireworks/models/deepseek-v4-pro"
-          - "fireworks:accounts/fireworks/models/kimi-k2p6"
-          - "fireworks:accounts/fireworks/models/glm-5p2"
-          - "fireworks:accounts/fireworks/models/minimax-m2p5"
-          - "fireworks:accounts/fireworks/models/minimax-m2p7"
-          - "fireworks:accounts/fireworks/models/minimax-m3"
-          - "fireworks:accounts/fireworks/models/qwen3-vl-235b-a22b-thinking"
-          - "google_genai:gemini-3.5-flash-lite"
-          - "google_genai:gemini-3.8-flash"
-          - "google_genai:gemini-3-flash-preview"
-          - "google_genai:gemini-3.1-pro-preview"
-          - "groq:openai/gpt-oss-120b"
-          - "groq:qwen/qwen3-32b"
-          - "groq:moonshotai/kimi-k2-instruct"
-          - "ollama:minimax-m2.5:cloud"
-          - "ollama:minimax-m2.7:cloud"
-          - "ollama:qwen3.5:cloud"
-          - "openai:gpt-4.1"
-          - "openai:gpt-5.1-codex"
-          - "openai:gpt-5.2-codex"
-          - "openai:gpt-5.3-codex"
-          - "openai:gpt-5.4"
-          - "openai:gpt-5.4-mini"
-          - "openai:gpt-5.5"
-          - "openai:gpt-5.5-pro"
-          - "openrouter:minimax/minimax-m2.7"
-          - "openrouter:moonshotai/kimi-k2.6"
-          - "openrouter:z-ai/glm-5.2"
-          - "openrouter:deepseek/deepseek-v4-pro"
-          - "xai:grok-4"
-          - "xai:grok-3-mini-fast"
-      models_override:
-        description: "Custom model list (overrides dropdown). Comma-separated
-          'provider:model' specs, e.g.
-          'openai:gpt-4.1,anthropic:claude-sonnet-4-6'. Leave empty to use the
-          preset selection above."
-        required: false
-        default: ""
+        default: "all"
         type: string
       eval_categories:
         description: "Eval category to run. Full listing: libs/evals/EVAL_CATALOG.md.
@@ -183,7 +112,7 @@ on:
           - "openai:gpt-5.4-mini"
           - "openai:o4-mini"
           - "google_genai:gemini-3-flash-preview"
-          - "google_genai:gemini-3.1-flash-lite-preview"
+          - "google_genai:gemini-3.5-flash-lite"
       openrouter_provider:
         description: "Pin OpenRouter to one or more providers (comma-separated
           allowlist). E.g. 'MiniMax' or 'MiniMax,Fireworks'. Only applies to
@@ -270,8 +199,7 @@ jobs:
       - name: "📝 Log dispatch inputs"
         continue-on-error: true
         env:
-          MODELS: ${{ inputs.models }}
-          MODELS_OVERRIDE: ${{ inputs.models_override || '(empty)' }}
+          MODELS: ${{ inputs.models || 'all' }}
           EVAL_CATEGORIES: ${{ inputs.eval_categories_override || inputs.eval_categories
             || '(all)' }}
           EVAL_CATEGORIES_EXCLUDE: ${{ inputs.eval_categories_exclude || '(none)' }}
@@ -294,11 +222,7 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Input | Value |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${MODELS_OVERRIDE}" != "(empty)" ]; then
-            echo "| \`models_override\` | \`${MODELS_OVERRIDE}\` |" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "| \`models\` | \`${MODELS}\` |" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "| \`models\` | \`${MODELS}\` |" >> "$GITHUB_STEP_SUMMARY"
           # Show eval categories as both comma-separated and bulleted list
           if [ "${EVAL_CATEGORIES}" = "(all)" ]; then
             echo "| \`eval_categories\` | (all) |" >> "$GITHUB_STEP_SUMMARY"
@@ -520,7 +444,7 @@ jobs:
         id: set-matrix
         run: python .github/scripts/evals/models.py eval
         env:
-          EVAL_MODELS: ${{ inputs.models_override || inputs.models || 'all' }}
+          EVAL_MODELS: ${{ inputs.models || 'all' }}
 
       - name: "🔖 Record resolved versions"
         # Versions are identical for every per-model job (same lockfile, same

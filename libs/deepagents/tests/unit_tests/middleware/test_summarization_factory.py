@@ -29,8 +29,7 @@ def test_factory_uses_profile_based_defaults() -> None:
 
     assert middleware._lc_helper.trigger == ("fraction", 0.85)
     assert middleware._lc_helper.keep == ("fraction", 0.10)
-    assert middleware._truncate_args_trigger == ("fraction", 0.85)
-    assert middleware._truncate_args_keep == ("fraction", 0.10)
+    assert middleware._truncate_args_trigger is None
 
 
 def test_factory_uses_fallback_defaults_without_profile() -> None:
@@ -40,8 +39,7 @@ def test_factory_uses_fallback_defaults_without_profile() -> None:
 
     assert middleware._lc_helper.trigger == ("tokens", 170000)
     assert middleware._lc_helper.keep == ("messages", 6)
-    assert middleware._truncate_args_trigger == ("messages", 20)
-    assert middleware._truncate_args_keep == ("messages", 20)
+    assert middleware._truncate_args_trigger is None
 
 
 def test_factory_default_prompt_explains_media_references() -> None:

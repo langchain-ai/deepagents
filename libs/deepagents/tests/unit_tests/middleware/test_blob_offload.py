@@ -82,6 +82,19 @@ def test_data_url_media_is_offloaded(tmp_path: Path, block: dict[str, Any], stub
     assert sent[0].content[1] == {key: value for key, value in stub.items() if key != "extras"} | {"base64": PNG_B64}
 
 
+def test_image_url_detail_survives_offload(tmp_path: Path) -> None:
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    block = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG_B64}", "detail": "low"}}
+    message = ToolMessage(content=[block], name="custom_tool", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
+
+    assert isinstance(result, ToolMessage)
+    assert result.content == [{"type": "image", "mime_type": "image/png", "extras": {"detail": "low", _BLOB_REF_KEY: PNG_DIGEST}}]
+    sent = _capture_model_call(middleware, [result])
+    assert sent[0].content == [{"type": "image", "mime_type": "image/png", "extras": {"detail": "low"}, "base64": PNG_B64}]
+
+
 @pytest.mark.parametrize("url", ["https://example.com/a.png", "data:image/svg+xml,<svg/>", "data:image/png;base64,not base64!"])
 def test_non_inline_urls_stay(tmp_path: Path, url: str) -> None:
     middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)

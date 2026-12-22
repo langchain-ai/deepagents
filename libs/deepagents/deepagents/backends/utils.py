@@ -268,10 +268,16 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
 
         Example: `/*.py` matches `top.py` but not `src/app/main.py`.
 
-    Leading-dot names match only when the pattern segment itself starts with
-    `.` (no `DOTMATCH`), and `**` will not descend into dot-directories. A bare
-    pattern is therefore *broader* than its `**/` form: `*.yml` matches
-    `.github/workflows/ci.yml`, while `**/*.yml` does not.
+    A wildcard at the start of a pattern segment does not match a leading dot
+    (no `DOTMATCH`), so `*` does not match `.env`, and `**` will not descend
+    into dot-directories. A bare pattern is therefore *broader* than its `**/`
+    form: `*.yml` matches `.github/workflows/ci.yml`, while `**/*.yml` does not.
+
+    The segment does not have to start with `.` to match such a name, though.
+    A leading `*` may match nothing, and whatever follows it can then match the
+    dot: `*.env` matches `.env` as well as `prod.env`, and `*.venv/pyvenv.cfg`
+    matches `.venv/pyvenv.cfg`. The `*` itself still cannot take the dot, so
+    `*.py` does not match `.hidden.py`.
 
     Exclusion/negation patterns (a leading `!`) are not supported: the `!` is
     treated literally rather than inverting the match, so results for such
@@ -329,6 +335,38 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
             return bool(compiled.match(PurePosixPath(rel_path).name))
 
     return matcher
+
+
+def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
+    """Report whether `pattern` could match a path that has a dot-directory in it.
+
+    Lets a filesystem walk skip dot-directories (`.git`, `.venv`) that
+    `compile_grep_include_glob(pattern)` can never accept anything beneath. The
+    answer is conservative: `False` is a guarantee, `True` only means "maybe".
+
+    A pattern without `/` is matched against the basename alone, so it matches
+    at any depth, dot-directories included. Otherwise directory names are only
+    ever matched by the text before the pattern's last `/`: brace expansion
+    keeps that text in order, so it cannot move anything across that `/`.
+    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`
+    (possibly escaped, or after a `*` that matched nothing) or from a `?`/`[...]`
+    following such a `*`, and `**` never crosses a dot-directory. A backslash
+    is either an escape or, on Windows, a second separator, so any pattern
+    containing one is treated as a "maybe".
+
+    This must stay in step with the flags `compile_grep_include_glob` passes to
+    `wcmatch`; enabling `DOTMATCH` or `EXTGLOB` there would invalidate it.
+
+    Args:
+        pattern: Glob pattern accepted by `compile_grep_include_glob`.
+
+    Returns:
+        `False` only when no path with a dot-directory component can match.
+    """
+    if "/" not in pattern or "\\" in pattern:
+        return True
+    directories = pattern.lstrip("/").rpartition("/")[0]
+    return any(char in directories for char in ".?[")
 
 
 def _normalize_content(file_data: FileData) -> str:
@@ -701,7 +739,7 @@ def slice_read_response(
     # Normalize line endings to LF, but only across the requested window.
     # State/Store backends may carry CRLF or CR content as written;
     # downstream tooling (edit match, grep, format) assumes LF.
-    sliced = "".join(lines[start_idx:end_idx]).replace("\r\n", "\n").replace("\r", "\n")
+    sliced = _normalize_newlines("".join(lines[start_idx:end_idx]))
     next_offset = end_idx if end_idx < total_lines else None
     return ReadResult(
         file_data=_copy_file_data_with_content(file_data, sliced),
@@ -712,6 +750,17 @@ def slice_read_response(
     )
 
 
+def _normalize_newlines(text: str) -> str:
+    """Collapse CRLF and bare CR line breaks to LF, as text reads do."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_crlf_only(content: str) -> bool:
+    """Return whether `content` has line breaks and every one of them is CRLF."""
+    crlf = content.count("\r\n")
+    return crlf > 0 and crlf == content.count("\n") == content.count("\r")
+
+
 def perform_string_replacement(
     content: str,
     old_string: str,
@@ -719,6 +768,12 @@ def perform_string_replacement(
     replace_all: bool = False,  # noqa: FBT001, FBT002
 ) -> tuple[str, int] | str:
     """Perform string replacement with occurrence validation.
+
+    `old_string` is matched exactly first. If it is absent and either side has
+    CR line breaks, matching retries against the LF-normalized text that read
+    tools return. In a file whose every line break is CRLF, line breaks the
+    edit inserts are written as CRLF; a normalized match in any other file
+    returns LF line breaks.
 
     Args:
         content: Original content
@@ -732,6 +787,32 @@ def perform_string_replacement(
     if not old_string:
         return EMPTY_OLD_STRING_ERROR
 
+    crlf = _is_crlf_only(content)
+    if old_string in content or ("\r" not in content and "\r" not in old_string):
+        if crlf:
+            new_string = _normalize_newlines(new_string).replace("\n", "\r\n")
+        return _replace_exact(content, old_string, new_string, replace_all=replace_all)
+
+    result = _replace_exact(
+        _normalize_newlines(content),
+        _normalize_newlines(old_string),
+        _normalize_newlines(new_string),
+        replace_all=replace_all,
+    )
+    if isinstance(result, str) or not crlf:
+        return result
+    new_content, occurrences = result
+    return new_content.replace("\n", "\r\n"), occurrences
+
+
+def _replace_exact(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+) -> tuple[str, int] | str:
+    """Replace `old_string` in `content` exactly, validating occurrences."""
     occurrences = content.count(old_string)
 
     if occurrences == 0:
@@ -883,8 +964,8 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         Normalized canonical path starting with `/` and using forward slashes.
 
     Raises:
-        ValueError: If path contains traversal sequences (`..` or `~`), is a
-            Windows absolute path (e.g., `C:/...`), or does not start with an
+        ValueError: If path contains a null character or traversal sequences
+            (`..` or `~`), is a Windows absolute path (e.g., `C:/...`), or does not start with an
             allowed prefix when `allowed_prefixes` is specified.
 
     Example:
@@ -897,6 +978,10 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         validate_path("/etc/file.txt", allowed_prefixes=["/data/"])  # Raises ValueError
         ```
     """
+    if "\0" in path:
+        msg = f"Path contains a null character: {path!r}"
+        raise ValueError(msg)
+
     # Check for traversal as a path component (not substring) to avoid
     # false-positive rejection of legitimate filenames like "foo..bar.txt"
     parts = PurePosixPath(to_posix_path(path)).parts
@@ -1113,10 +1198,12 @@ def grep_matches_from_files(
     glob: str | None = None,
     *,
     max_count: int | None = None,
+    ignore_case: bool = False,
 ) -> GrepResult:
     """Return structured grep matches from an in-memory files mapping.
 
-    Performs literal text search (not regex).
+    Performs literal text search (not regex). With `ignore_case`, both sides are
+    compared with `str.casefold`.
 
     Returns a `GrepResult` with matches on success. When `max_count` is set, at
     most that many matches are returned; if more exist the scan stops and the
@@ -1141,13 +1228,14 @@ def grep_matches_from_files(
             return GrepResult(error=str(exc))
         filtered = {fp: fd for fp, fd in filtered.items() if matcher(_relative_to_root(fp, normalized_path))}
 
+    needle = pattern.casefold() if ignore_case else pattern
     matches: list[GrepMatch] = []
     for file_path, file_data in filtered.items():
         if file_data.get("encoding") == "base64":
             continue
-        content_str = _normalize_content(file_data)
+        content_str = _normalize_newlines(_normalize_content(file_data))
         for line_num, line in enumerate(content_str.split("\n"), 1):
-            if pattern in line:  # Simple substring search for literal matching
+            if needle in (line.casefold() if ignore_case else line):  # Literal substring match
                 if max_count is not None and len(matches) >= max_count:
                     # A further match beyond `max_count` proves more exist; stop
                     # and flag truncation. Checked before appending so exactly

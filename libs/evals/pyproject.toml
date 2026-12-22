@@ -17,21 +17,21 @@ classifiers = [
 ]
 dependencies = [
     # SDK — local editable in dev (see [tool.uv.sources]), versioned for published package
-    "deepagents>=0.7.32",
+    "deepagents>=0.7.49",
     "langchain[mcp]>=1.4.1",
-    "deepagents-code>=0.2.1",
+    "deepagents-code>=0.2.21",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
     "pydantic>=2.13.0,<3.0.0",
     # Harbor runtime, with the built-in LangSmith sandbox env (`-e langsmith`, introduced in harbor 0.13.2).
-    # 0.20+: managed-Python agent venv. harbor-langsmith 0.3.0+ is the piece that honors
-    # experiment_name (no job-id suffix), so shards of a leaf converge on one queryable experiment;
+    # 0.20+: managed-Python agent venv. harbor-langsmith 0.4.2+ gives each trial attempt its
+    # own run and links only the kept one, which deepagents_harbor.langsmith_plugin relies on;
     # pin its floor explicitly since harbor's extra leaves it unconstrained.
     # Dev build pinned for the `langgraph` agent forwarding the task's `skills_dir`
     # (harbor-framework/harbor#4296), not yet in a release; move to the next release.
     "harbor[langsmith]==0.26.1.dev202611190735",
-    "harbor-langsmith>=0.3.0,<0.4.0",
+    "harbor-langsmith>=0.4.2,<0.5.0",
     # LangSmith for observability
-    "langsmith>=0.14.12",
+    "langsmith>=0.16.11",
     # Sandbox runtimes
     "dockerfile-parse>=2.0.1",
     "modal>=1.4.3",

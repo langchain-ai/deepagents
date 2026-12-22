@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import os
+import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -21,36 +22,33 @@ from uuid import uuid4
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
+from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
-from deepagents.middleware.summarization import (
-    SummarizationToolMiddleware,
-    create_summarization_tool_middleware,
-)
 from deepagents.profiles.provider.provider_profiles import apply_provider_profile
-from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
-from langchain_core.messages import HumanMessage
-from langchain_core.tools import BaseTool, tool
+from langchain_core.callbacks import AsyncCallbackManager
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool, ToolException, tool
+from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
-from langgraph.types import Command
-from langsmith import get_tracing_context, trace, tracing_context
+from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
 from deepagents_talon._files import ensure_private_directory
 from deepagents_talon.attachments import stage_documents
-from deepagents_talon.authorization import (
-    reset_authorization_handler,
-    set_authorization_handler,
-)
+from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.background import (
     _INLINE_TIMEOUT_SECONDS,
     _MAX_RUNNING,
     _SCHEDULED_TURN,
+    BackgroundJobInfo,
     BackgroundSubagents,
     _track_consumed_results,
 )
@@ -69,7 +67,8 @@ from deepagents_talon.codex_sessions import (
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
-from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
+from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -77,7 +76,10 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
-from deepagents_talon.history.archive import conversation_tools
+from deepagents_talon.history.archive import (
+    ACTIVE_ARCHIVE_SCOPE,
+    conversation_tools,
+)
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.hooks import ACTIVE_HOOKS, TalonHooks, hook_approval_required
@@ -85,16 +87,28 @@ from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     ChannelMessage,
+    PlannerWorkerHandlers,
     ToolApprovalDecision,
     ToolApprovalRequest,
+    ToolApprovalTimeoutError,
 )
-from deepagents_talon.mcp import _cancel_mcp_elicitation
+from deepagents_talon.mcp import (
+    _cancel_mcp_elicitation,
+    _catalog_description,
+    mcp_authorization_required,
+    track_mcp_changes,
+)
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
+    DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
+    DeferredMCPMiddleware,
+    DeferredMCPTurn,
     TalonMCPMiddleware,
-    mcp_tool_search,
+    deferred_mcp_middleware,
 )
 from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory_backend import ProtectedMemoryBackend
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
@@ -108,13 +122,35 @@ from deepagents_talon.observability import (
     AgentActivityCallback,
     UserInterruptionCallback,
     agent_activity_logging_enabled,
+    close_cancelled_model_runs,
     langsmith_trace_context,
     langsmith_tracing_enabled,
     log_event,
     stable_log_ref,
 )
+from deepagents_talon.planner import (
+    EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+    OUTCOME_OWNERSHIP_INSTRUCTIONS,
+    PLANNER_ARCHIVE_SCOPE,
+    PLANNER_HISTORY_BINDING_CURRENT,
+    PLANNER_HOME_CHECK,
+    PLANNER_MAIN_AGENT_HANDLER,
+    PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
+    PLANNER_TURN_ACTIVE,
+    SOURCE_INSTRUCTIONS,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
+    PlannerModelTimeoutMiddleware,
+    _is_goals_snapshot,
+    current_planner_history_scope,
+    message_main_agent,
+    message_planner,
+    planner_system_prompt,
+)
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
+    _MAIN_ONLY_TOOLS,
     Attachment,
     LocalSubAgent,
     TaskTools,
@@ -126,8 +162,11 @@ from deepagents_talon.subagents import (
 from deepagents_talon.tool_approvals import (
     ACTIVE_APPROVALS,
     APPROVAL_OPERATOR,
+    DEFAULT_RECURSION_LIMIT,
     ApprovalSnapshot,
     ToolApprovalStore,
+    extract_approval_batch,
+    resume_interrupts,
 )
 
 if TYPE_CHECKING:
@@ -135,27 +174,44 @@ if TYPE_CHECKING:
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
-    from langchain.agents.middleware.types import AgentMiddleware
-    from langchain_core.callbacks import AsyncCallbackHandler
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
+    from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
-    from langgraph.types import Checkpointer
+    from langgraph.types import Checkpointer, Command
     from langsmith.run_trees import RunTree
 
     from deepagents_talon.questions import QuestionHandler
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RECURSION_LIMIT = 500
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONTINUATIONS = 3
-DEFAULT_MAX_APPROVAL_ROUNDS = 50
 CONTEXT_SIZE_ENV_KEY = "DEEPAGENTS_TALON_CONTEXT_SIZE"
 RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
 MAX_BACKGROUND_TASKS_ENV_KEY = "DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS"
+MAX_PLANNER_WORKERS_ENV_KEY = "DEEPAGENTS_TALON_MAX_PLANNER_WORKERS"
+_PLANNER_WORKER_EXCLUDED_TOOLS = _MAIN_ONLY_TOOLS | frozenset(
+    {
+        "delete_conversations",
+        "message_main_agent",
+        "get_agent_tools",
+        "reload_subagent_configuration",
+    }
+)
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
+_DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
+MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
+DEFAULT_EAGER_MCP_TOOL_LIMIT = 0
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
+_LOCAL_SHELL_PROMPT = (
+    "## Local shell\n\n"
+    "Always prefer `uv run` for Python commands, including `uv run python -c '...'` "
+    "for one-off scripts. Use `uvx` for standalone Python tools. "
+    "The shell searches system directories first, then the operator's resolved "
+    "`~/.local/bin` if it exists and is neither group- nor world-writable."
+)
 _SANDBOX_PROMPT = (
     "## Sandbox\n\n"
     "Your shell and file tools run in a remote Linux sandbox. Work under "
@@ -252,13 +308,10 @@ _RETRYABLE_MESSAGE_MARKERS = (
     "try again later",
 )
 
-_CONTINUATION_NUDGE = (
-    "Your action budget was exhausted mid-task. Continue working and complete the task. "
-    "If you have already finished, provide your final answer now."
-)
-_FORCE_SUMMARY_PROMPT = (
-    "You ran out of actions. Provide a concise summary of everything you have "
-    "accomplished so far. Do not call any more tools."
+_EMPTY_REPLY_STATUS_PROMPT = (
+    "If the operator asked for no reply or update, return no text. Otherwise, briefly "
+    "report what you found or started using the information already available. "
+    "Do not call tools, poll, or wait for background work."
 )
 _CRON_AUTO_DENY_MESSAGE = (
     "Tool approval is unavailable for scheduled runs; skipped the gated tool call."
@@ -270,10 +323,6 @@ _INTERRUPTED_MESSAGE = "[SYSTEM] Task interrupted by user. Previous operation wa
 
 _HISTORY_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.ContextVar(
     "talon_history_scope",
-    default=None,
-)
-_ARCHIVE_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.ContextVar(
-    "talon_archive_scope",
     default=None,
 )
 _HISTORY_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -310,6 +359,55 @@ class EchoAgentRuntime:
         return AgentResult(text=request.text)
 
 
+@dataclass
+class _CronEvidence:
+    first_model_only: bool
+    safe_error: Exception | None = None
+
+
+_CRON_EVIDENCE: contextvars.ContextVar[_CronEvidence | None] = contextvars.ContextVar(
+    "talon_cron_evidence", default=None
+)
+
+
+class _CronModelBoundary(AgentMiddleware):
+    """Record failures at the innermost model handler, never at graph scope."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        """Observe the first model call before allowing any graph replay."""
+        evidence = _CRON_EVIDENCE.get()
+        eligible = evidence is not None and evidence.first_model_only
+        if evidence is not None:
+            evidence.first_model_only = False
+        try:
+            return await handler(request)
+        except Exception as exc:
+            if eligible and evidence is not None and _is_model_transport_error(exc):
+                evidence.safe_error = exc
+            raise
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        """Invalidate replay evidence before tool execution, not after a tool result."""
+        if (evidence := _CRON_EVIDENCE.get()) is not None:
+            evidence.first_model_only = False
+            evidence.safe_error = None
+        return await handler(request)
+
+
+def _is_model_transport_error(exc: Exception) -> bool:
+    return isinstance(exc, (ConnectionError, TimeoutError)) or any(
+        cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _ApprovalAuditContext:
     interrupt_id: str
@@ -329,6 +427,7 @@ class DeepAgentRuntime:
         refresh_tools: Optional callback that supplies replacement runtime tools
             after an external authorization changes their availability.
         reload_tools: Optional callback that reloads runtime tools on demand.
+        mcp_server_statuses: Optional read-only callback for effective MCP server statuses.
         system_prompt: Optional system prompt. When omitted and `assistant_dir`
             is supplied, `AGENTS.md` is loaded from that directory.
         subagents: Optional subagent specs available to the main agent.
@@ -348,11 +447,11 @@ class DeepAgentRuntime:
             assistant-local memory file.
         checkpointer: Optional LangGraph checkpointer. Defaults to in-memory
             checkpointing so turns in the same conversation share chat history.
-        include_web_tools: Whether to attach built-in web tools to external research.
+        include_web_tools: Whether to enable built-in web tools for Main and Workers.
         recursion_limit: Per-invocation graph recursion limit.
         max_retries: Retries for transient provider, parse, context-limit, and
             transport errors.
-        max_continuations: Number of continuation nudges after empty responses.
+        max_continuations: Retained for API compatibility.
         env: Environment values for model, path, and backend settings.
             `DEEPAGENTS_TALON_VERBOSITY` selects silent (1, default), sparse (2), or
             unrestricted (3) interim updates. Defaults to `os.environ`.
@@ -360,7 +459,7 @@ class DeepAgentRuntime:
             When set, the system prompt tells the agent its tools run there.
     """
 
-    def __init__(  # noqa: PLR0913  # runtime construction mirrors graph wiring knobs
+    def __init__(  # noqa: PLR0913, PLR0915  # runtime construction mirrors graph wiring knobs
         self,
         *,
         model: str,
@@ -369,6 +468,7 @@ class DeepAgentRuntime:
         | None = None,
         reload_tools: Callable[[], Awaitable[Sequence[BaseTool | Callable[..., object]]]]
         | None = None,
+        mcp_server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
         system_prompt: str | None = None,
         subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         load_subagents: Callable[[], Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent]]
@@ -406,6 +506,7 @@ class DeepAgentRuntime:
         self.tools = tuple(tools)
         self.refresh_tools = refresh_tools
         self.reload_tools = reload_tools
+        self._mcp_server_statuses = mcp_server_statuses
         self.system_prompt = system_prompt
         self.subagents = tuple(subagents) if subagents is not None else None
         self.load_subagents = load_subagents
@@ -413,7 +514,9 @@ class DeepAgentRuntime:
         self.assistant_dir = assistant_dir
         self.cron_store = cron_store
         self.env = dict(os.environ if env is None else env)
+        self._uses_default_backend = backend is None
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
+        self.eager_mcp_tool_limit = _eager_mcp_tool_limit_from_env(self.env)
         self.sandbox_working_dir = sandbox_working_dir
         self.skills = tuple(skills) if skills is not None else None
         self.middleware = tuple(middleware)
@@ -426,12 +529,15 @@ class DeepAgentRuntime:
         self.checkpointer = _transcript_saver(
             checkpointer, assistant_dir or TalonConfig.from_env(self.env).home
         )
+        self.include_breakout = False
         self.include_web_tools = include_web_tools
         self.recursion_limit = resolved_recursion_limit
         self.max_retries = max_retries
         self.max_continuations = max_continuations
         self._graph: object | None = None
+        self._init_planner_state()
         self._context_diagnostics: ContextDoctor | None = None
+        self._summarization: SelectedModelSummarization | None = None
         self._attachments: list[Attachment] = []
         self._mcp_reload_failed = False
         self._invocation_graph: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -439,11 +545,7 @@ class DeepAgentRuntime:
             default=None,
         )
         self._tools_lock = asyncio.Lock()
-        self.background = BackgroundSubagents(
-            inline_timeout=_inline_timeout_from_env(self.env, _INLINE_TIMEOUT_SECONDS),
-            max_running=_positive_int_from_env(self.env, MAX_BACKGROUND_TASKS_ENV_KEY)
-            or _MAX_RUNNING,
-        )
+        self.background, self.planner_background = self._build_background_pools()
         self.claude_sessions, self.codex_sessions, self.dcode_sessions = (
             ClaudeSessions(self.background, self.env)
             if claude_sessions_enabled(self.env)
@@ -463,6 +565,30 @@ class DeepAgentRuntime:
             discover=lambda: discover_models(self.env),
         )
 
+    def _init_planner_state(self) -> None:
+        self._planner_state_cache: tuple[object | None, ApprovalSnapshot | None] = (None, None)
+        self._planner_attachments: list[Attachment] = []
+        self._full_tool_catalog: dict[str, BaseTool] = {}
+
+    def _build_background_pools(self) -> tuple[BackgroundSubagents, BackgroundSubagents]:
+        inline_timeout = _inline_timeout_from_env(self.env, _INLINE_TIMEOUT_SECONDS)
+        main_pool = BackgroundSubagents(
+            inline_timeout=inline_timeout,
+            max_running=_positive_int_from_env(self.env, MAX_BACKGROUND_TASKS_ENV_KEY)
+            or _MAX_RUNNING,
+        )
+        planner_pool = BackgroundSubagents(
+            inline_timeout=inline_timeout,
+            max_running=_positive_int_from_env(self.env, MAX_PLANNER_WORKERS_ENV_KEY)
+            or _MAX_RUNNING,
+            pool_scope="dedicated to the Planner, separate from Main Agent subagents",
+        )
+        return main_pool, planner_pool
+
+    @property
+    def _defer_mcp(self) -> bool:
+        return self.env.get(_DEFERRED_MCP_ENV) != "0"
+
     async def start(self) -> None:
         """Construct the Deep Agents graph."""
         self._resolved_subagents = self._resolve_subagents()
@@ -477,11 +603,16 @@ class DeepAgentRuntime:
         subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         approvals: ApprovalSnapshot | None = None,
     ) -> object:
-        resolved = [
-            spec.copy() for spec in (self._resolved_subagents if subagents is None else subagents)
-        ]
+        base = self._base_system_prompt() or ""
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
+        tools.extend(self._web_tools_map().values())
+        deferred = deferred_mcp_middleware(
+            tools,
+            enabled=self._defer_mcp,
+            eager_tool_limit=self.eager_mcp_tool_limit,
+            server_statuses=self._mcp_server_statuses,
+        )
         skill_tools = [
             item
             for item in tools
@@ -494,37 +625,28 @@ class DeepAgentRuntime:
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
-        for spec in resolved:
-            if (
-                "runnable" not in spec
-                and "graph_id" not in spec
-                and isinstance(spec.get("model"), str)
-            ):
-                local = cast("LocalSubAgent", spec)
-                local["model"] = _resolve_model_from_env(
-                    cast("str", local["model"]), self.env, context_size=context_size
-                )
-        local_subagents = [
-            spec for spec in resolved if "runnable" not in spec and "graph_id" not in spec
-        ]
+        resolved, local_subagents = self._worker_definitions(
+            base, context_size=context_size, subagents=subagents
+        )
         attachments_tools = [*FilesystemMiddleware(backend=self.backend).tools, *tools]
         catalog = _tool_map(attachments_tools)
-        web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
-        tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
-        if self.include_web_tools and tavily_key:
-            web_tools["web_search"] = create_web_search_tool(tavily_key)
         for spec in local_subagents:
-            _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
+            _resolve_local_tools(spec, catalog)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
-            resolved, model, interrupt_on, backend=self.backend
+            resolved,
+            model,
+            interrupt_on,
+            backend=self.backend,
+            inherit_model_selection=True,
         )
-        tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
         # selection middleware still swaps the model for everything after it.
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
+        summarization = SelectedModelSummarization(default_model, self.backend, deferred=deferred)
+        self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             # Replaces the default by name. Talon passes no `permissions` and registers
             # no harness profile, so only the blob offload differs from the default.
@@ -533,58 +655,78 @@ class DeepAgentRuntime:
                 backend=self.backend,
                 offload_binary_content=not isinstance(self.backend, StateBackend),
             ),
-            SelectedModelSummarization(default_model, self.backend),
+            summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
-        middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))
+        main_interrupt_on = self._interrupt_on(
+            snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
+        )
+        middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
             ServerHooksMiddleware(
                 cwd=Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                mcp_tools=[item for item in tools if isinstance(item, BaseTool)],
+                mcp_tools=[item for item in [*tools, *skill_tools] if isinstance(item, BaseTool)],
             )
         )
         task_tools = TaskTools(
             model,
             interrupt_on,
             subagents=local_subagents,
+            inherit_model_selection=True,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
             ],
             backend=self.backend,
         )
+        tools.append(self._attachment_tool(attachments, task_tools))
         middleware.append(task_tools)
         middleware.append(background)
-        if context_size is not None and not any(
-            isinstance(item, SummarizationToolMiddleware)
-            for item in (*middleware, *self.middleware)
-        ):
-            middleware.append(create_summarization_tool_middleware(model, self.backend))
         diagnostics = ContextDoctor(
-            default_model=default_model,
-            tool_search=mcp_tool_search(tools),
+            deferred_mcp_names=deferred.names.difference(item.name for item in skill_tools)
+            if deferred
+            else frozenset(),
             backend=self.backend,
-            system_prompt=self._resolve_system_prompt(),
+            system_prompt=self._resolve_system_prompt(base),
             skills=tuple(self._resolve_skills() or ()),
             memory=tuple(self._resolve_memory() or ()),
         )
         middleware.extend(
             [
-                TalonMemoryMiddleware(
-                    backend=self.backend, sources=list(diagnostics.memory), add_cache_control=True
-                )
+                *(
+                    [
+                        TalonMemoryMiddleware(
+                            backend=self.backend,
+                            sources=list(diagnostics.memory),
+                            add_cache_control=True,
+                        )
+                    ]
+                    if diagnostics.memory
+                    else []
+                ),
+                PlannerHomeMiddleware(
+                    backend=self.backend,
+                    goals_path=self._planner_goals_path(),
+                    history_tools=conversation_tools(
+                        self.checkpointer.archive,
+                        _current_history_scope,
+                        planner_scope=current_planner_history_scope,
+                    )
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else (),
+                ),
+                *_skill_middleware(self.backend, diagnostics.skills, skill_tools),
             ]
-            if diagnostics.memory
-            else []
         )
-        middleware.extend(_skill_middleware(self.backend, diagnostics.skills, skill_tools))
-        # Filter tools before adding provider search, then convert the remaining MCP schemas.
+        mcp_middleware = list(self.middleware)
+        if not any(isinstance(layer, TalonMCPMiddleware) for layer in mcp_middleware):
+            mcp_middleware.append(TalonMCPMiddleware())
         middleware.extend(
             sorted(
                 [
-                    *self.middleware,
-                    diagnostics.tool_search,
+                    *mcp_middleware,
+                    *([deferred] if deferred else []),
                     AnthropicPromptCachingMiddleware(
                         ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
                     ),
@@ -592,6 +734,7 @@ class DeepAgentRuntime:
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )
         )
+        middleware.append(_CronModelBoundary())
         graph = create_deep_agent(
             model=model,
             tools=tools,
@@ -603,6 +746,26 @@ class DeepAgentRuntime:
             memory=list(diagnostics.memory) or None,
             checkpointer=self.checkpointer,
         )
+        self._bind_main_delegation(
+            graph,
+            task_tools,
+            attachments,
+            excluded_tools=frozenset(item.name for item in deferred.tools)
+            if deferred
+            else frozenset(),
+        )
+        self._attachments = attachments
+        self._context_diagnostics = diagnostics
+        return graph
+
+    def _bind_main_delegation(
+        self,
+        graph: object,
+        task_tools: TaskTools,
+        attachments: list[Attachment],
+        *,
+        excluded_tools: frozenset[str],
+    ) -> None:
         node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
         if not isinstance(node, ToolNode):
             logger.error(
@@ -610,13 +773,17 @@ class DeepAgentRuntime:
                 "disabled and get_agent_tools cannot report the main agent's tools",
                 type(node).__name__,
             )
-        elif "task" in node.tools_by_name:
-            selectable = task_tools.bind(node.tools_by_name)
-            for attachment in attachments:
-                if attachment["name"] in {spec["name"] for spec in local_subagents}:
-                    attachment["selectable_tools"] = selectable
+            self._full_tool_catalog = {}
         else:
-            logger.warning("Delegation is unavailable; per-task tool selection is disabled")
+            self._full_tool_catalog = {
+                name: item
+                for name, item in node.tools_by_name.items()
+                if name not in excluded_tools
+            }
+            if "task" in self._full_tool_catalog:
+                task_tools.bind(self._full_tool_catalog)
+            else:
+                logger.warning("Delegation is unavailable; per-task tool selection is disabled")
         attachments.insert(
             0,
             {
@@ -625,16 +792,199 @@ class DeepAgentRuntime:
                 "tools": sorted(node.tools_by_name) if isinstance(node, ToolNode) else None,
             },
         )
-        self._attachments = attachments
-        self._context_diagnostics = diagnostics
+        self._planner_state_cache = (None, None)
+
+    def _planner_dir(self) -> Path:
+        if self.assistant_dir is not None:
+            return self.assistant_dir / "planner"
+        return TalonConfig.from_env(self.env).planner_dir
+
+    def _planner_goals_path(self) -> str:
+        return str(self._planner_dir() / "GOALS.md")
+
+    def _build_planner_tools(self) -> list[BaseTool | Callable[..., object]]:
+        tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
+        if isinstance(self.checkpointer, ConversationSaver):
+            tools.extend(conversation_tools(self.checkpointer.archive, _current_planner_home_scope))
+        if self.cron_store is not None:
+            tools.extend(PlannerWakeTools(store=self.cron_store).as_langchain_tools())
+        return tools
+
+    def _web_tools_map(self) -> dict[str, BaseTool]:
+        web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
+        tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
+        if self.include_web_tools and tavily_key:
+            web_tools["web_search"] = create_web_search_tool(tavily_key)
+        return web_tools
+
+    def _planner_worker_catalog(self, fallback: Mapping[str, BaseTool]) -> dict[str, BaseTool]:
+        base = self._full_tool_catalog or dict(fallback)
+        return {
+            name: item for name, item in base.items() if name not in _PLANNER_WORKER_EXCLUDED_TOOLS
+        }
+
+    def _worker_definitions(
+        self,
+        base: str | None,
+        *,
+        context_size: int | None,
+        subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
+    ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
+        definitions = self._resolved_subagents if subagents is None else subagents
+        resolved = [spec.copy() for spec in definitions]
+        local_subagents: list[LocalSubAgent] = []
+        for spec in resolved:
+            if "runnable" in spec or "graph_id" in spec:
+                continue
+            local = cast("LocalSubAgent", spec)
+            local["system_prompt"] = "\n\n".join(filter(None, [base, local.get("system_prompt")]))
+            if isinstance(local.get("model"), str):
+                local["model"] = _resolve_model_from_env(
+                    cast("str", local["model"]), self.env, context_size=context_size
+                )
+            local_subagents.append(local)
+        return resolved, local_subagents
+
+    def _resolve_planner_subagents(
+        self, *, context_size: int | None
+    ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
+        resolved, local_subagents = self._worker_definitions(
+            self._base_system_prompt(), context_size=context_size
+        )
+        worker_catalog = self._planner_worker_catalog({})
+        for local in local_subagents:
+            if "tool_names" in local:
+                local["tool_names"] = [
+                    name
+                    for name in local["tool_names"]
+                    if name not in _PLANNER_WORKER_EXCLUDED_TOOLS
+                ]
+            if "tools" in local:
+                local["tools"] = [
+                    item
+                    for item in local["tools"]
+                    if getattr(item, "name", "") not in _PLANNER_WORKER_EXCLUDED_TOOLS
+                ]
+            _resolve_local_tools(local, worker_catalog)
+        return resolved, local_subagents
+
+    def _planner_middleware(
+        self,
+        *,
+        default_model: Callable[[], BaseChatModel],
+        interrupt_on: dict[str, bool | InterruptOnConfig],
+        planner_task_tools: TaskTools,
+        planner_background: BackgroundSubagents,
+    ) -> list[AgentMiddleware[Any, Any, Any]]:
+        middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            FilesystemMiddleware(
+                backend=self.backend,
+                tools=["ls", "read_file", "write_file", "edit_file", "glob", "grep"],
+                offload_binary_content=not isinstance(self.backend, StateBackend),
+            ),
+            SelectedModelSummarization(default_model, self.backend),
+            ModelSelectionMiddleware(),
+            HumanInTheLoopMiddleware(interrupt_on=interrupt_on),
+            planner_task_tools,
+            planner_background,
+            PatchToolCallsMiddleware(),
+            PlannerGoalsMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+            PlannerModelTimeoutMiddleware(),
+        ]
+        memory = self._resolve_memory()
+        if memory:
+            middleware.append(
+                TalonMemoryMiddleware(backend=self.backend, sources=memory, add_cache_control=True)
+            )
+        middleware.append(
+            AnthropicPromptCachingMiddleware(
+                ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
+            )
+        )
+        return middleware
+
+    def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
+        node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
+        if not isinstance(node, ToolNode) or "task" not in node.tools_by_name:
+            return
+        planner_task_tools.bind(
+            self._planner_worker_catalog(node.tools_by_name),
+            task_tool=node.tools_by_name["task"],
+            excluded_tools=_PLANNER_WORKER_EXCLUDED_TOOLS,
+        )
+
+    def _create_planner_graph(self, *, approvals: ApprovalSnapshot | None = None) -> object:
+        snapshot = self._approval_snapshot(approvals)
+        interrupt_on = self._interrupt_on(snapshot)
+        context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
+        model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
+        default_model = (
+            partial(self._build_model, model) if isinstance(model, str) else lambda: model
+        )
+        resolved, local_subagents = self._resolve_planner_subagents(context_size=context_size)
+        planner_background = self.planner_background.configured(resolved)
+        prepared, attachments = prepare_subagents(
+            resolved,
+            model,
+            interrupt_on,
+            backend=self.backend,
+            checkpointer=self.checkpointer,
+            inherit_model_selection=True,
+        )
+        planner_task_tools = TaskTools(
+            model,
+            interrupt_on,
+            subagents=local_subagents,
+            prepared=[
+                cast("CompiledSubAgent", spec) for spec in prepared if "graph_id" not in spec
+            ],
+            backend=self.backend,
+            checkpointer=self.checkpointer,
+            inherit_model_selection=True,
+            support_goal=True,
+        )
+        tools = [
+            *self._build_planner_tools(),
+            self._attachment_tool(attachments, planner_task_tools, planner=True),
+        ]
+        middleware = self._planner_middleware(
+            default_model=default_model,
+            interrupt_on=interrupt_on,
+            planner_task_tools=planner_task_tools,
+            planner_background=planner_background,
+        )
+        graph = create_agent(
+            model=model,
+            tools=tools,
+            system_prompt=planner_system_prompt(self._planner_dir()),
+            middleware=middleware,
+            state_schema=DeepAgentState,
+            checkpointer=self.checkpointer,
+        )
+        self._bind_planner_task_tools(graph, planner_task_tools)
+        self._planner_attachments = attachments
         return graph
+
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        """Replace or clear the host callbacks for Planner Workers."""
+        self.planner_background.set_completion_handler(handlers.on_complete if handlers else None)
+        self.planner_background.set_approval_handler(handlers.on_approval if handlers else None)
+        self.planner_background.set_lifecycle_handler(handlers.on_lifecycle if handlers else None)
+
+    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
+        """Return currently active Planner Workers across all Goals."""
+        return self.planner_background.active_jobs()
+
+    async def cancel_planner_workers(self) -> bool:
+        """Cancel all in-flight Planner Workers without affecting Main Agent subagents."""
+        return await self.planner_background.cancel()
 
     async def context_doctor(self, conversation_id: str, *, model: str | None = None) -> str:
         """Report estimated context costs without running the agent.
 
         Args:
             conversation_id: Host-resolved agent thread to inspect.
-            model: Selected model spec, if the host has an override.
+            model: Accepted for compatibility; the initial tool catalog is provider-independent.
 
         Returns:
             A plain-text context audit containing counts rather than contents.
@@ -642,11 +992,12 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
+        del model
         graph, diagnostics = self._graph, self._context_diagnostics
         if graph is None or diagnostics is None:
             msg = "DeepAgentRuntime must be started before context diagnostics"
             raise RuntimeError(msg)
-        return await diagnostics.render(graph, conversation_id, model=await self._turn_model(model))
+        return await diagnostics.render(graph, conversation_id)
 
     @property
     def default_model(self) -> str:
@@ -741,10 +1092,11 @@ class DeepAgentRuntime:
             await self.claude_sessions.close()
         if self.codex_sessions is not None:
             await self.codex_sessions.close()
-        if not await self.background.cancel():
+        if not await self.background.cancel() or not await self.planner_background.cancel():
             msg = "Background subagents did not stop; runtime resources remain open"
             raise RuntimeError(msg)
         self._graph = None
+        self._planner_state_cache = (None, None)
         cleanup = getattr(self.checkpointer, "close", None)
         if callable(cleanup):
             result = cleanup()
@@ -768,19 +1120,90 @@ class DeepAgentRuntime:
                 return True
         return False
 
+    async def compact_idle_conversation(
+        self,
+        conversation_id: str,
+        *,
+        model: str | None = None,
+        archive_scope: ArchiveScope | None = None,
+    ) -> bool:
+        """Summarize idle thread history outside its retention window and report success."""
+        summarization = self._summarization
+        get_state = getattr(self._graph, "aget_state", None)
+        update_state = getattr(self._graph, "aupdate_state", None)
+        if summarization is None or not callable(get_state) or not callable(update_state):
+            msg = "DeepAgentRuntime must be started before compaction"
+            raise RuntimeError(msg)
+        config = {"configurable": {"thread_id": conversation_id}}
+        snapshot = await get_state(config)
+        values = cast("Mapping[str, object]", getattr(snapshot, "values", {}))
+        if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
+            return False
+        token = ACTIVE_MODEL.set(await self._turn_model(model))
+        assistant_id = TalonConfig.from_env(self.env).assistant_id
+        try:
+            with (
+                langsmith_trace_context(
+                    self.env,
+                    assistant_id=assistant_id,
+                    conversation_id=conversation_id,
+                    metadata={"trigger": "idle_compaction"},
+                ),
+                (
+                    trace("talon_idle_compaction", run_type="chain")
+                    if langsmith_tracing_enabled(self.env)
+                    else contextlib.nullcontext()
+                ),
+            ):
+                update = await summarization.acompact(values)
+                if update is None:
+                    return False
+                checkpoint_config = getattr(snapshot, "config", None) or config
+                await update_state(
+                    {
+                        **checkpoint_config,
+                        "metadata": {
+                            **checkpoint_config.get("metadata", {}),
+                            **_checkpoint_archive_metadata(archive_scope),
+                        },
+                    },
+                    update,
+                )
+        finally:
+            ACTIVE_MODEL.reset(token)
+        return True
+
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the latest committed checkpoint."""
         if self._graph is None:
             msg = "DeepAgentRuntime must be started before recovery"
             raise RuntimeError(msg)
+        await self._recover_graph_interrupted(self._graph, conversation_id)
 
+    async def recover_planner_interrupted(self, conversation_id: str) -> None:
+        """Append an interruption marker after the Planner's latest checkpoint."""
+        planner_graph, _ = await self._graph_snapshot(planner=True)
+        await self._recover_graph_interrupted(
+            planner_graph, conversation_id, archive_scope=PLANNER_ARCHIVE_SCOPE
+        )
+
+    async def _recover_graph_interrupted(
+        self,
+        graph: object,
+        conversation_id: str,
+        *,
+        pending_only: bool = False,
+        archive_scope: ArchiveScope | None = None,
+    ) -> None:
         config = {"configurable": {"thread_id": conversation_id}}
-        get_state = getattr(self._graph, "aget_state", None)
-        update_state = getattr(self._graph, "aupdate_state", None)
+        get_state = getattr(graph, "aget_state", None)
+        update_state = getattr(graph, "aupdate_state", None)
         if not callable(get_state) or not callable(update_state):
             msg = "Deep Agents graph does not expose async state recovery"
             raise TypeError(msg)
         snapshot = await get_state(config)
+        if pending_only and not getattr(snapshot, "next", ()):
+            return
         checkpoint_config = getattr(snapshot, "config", None) or config
         values = cast("AgentState[Any]", getattr(snapshot, "values", {}))
         repair = PatchToolCallsMiddleware().before_agent(values, cast("Any", None))
@@ -801,6 +1224,7 @@ class DeepAgentRuntime:
             ],
             "metadata": {
                 **checkpoint_config.get("metadata", {}),
+                **_checkpoint_archive_metadata(archive_scope),
                 "conversation_id": conversation_id,
             },
         }
@@ -844,76 +1268,22 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
-        if self._graph is None:
-            msg = "DeepAgentRuntime must be started before invoke"
-            raise RuntimeError(msg)
-
-        await self._refresh_runtime_tools()
-        async with self._tools_lock:
-            snapshot = self.approval_store.read()
-            if snapshot != self._active_approvals:
-                graph = self._create_graph(approvals=snapshot)
-                self._graph = graph
-                self._active_approvals = snapshot
-            graph_token = self._invocation_graph.set(self._graph)
-            policy_token = ACTIVE_APPROVALS.set(snapshot)
-        operator_token = APPROVAL_OPERATOR.set(
-            request.metadata.get("tool_approval_operator") is True
-            and request.metadata.get("trigger") != "cron"
-            and request.metadata.get("background_delivery") is not True
-        )
         pending = self.background.results(request.conversation_id)
-        pending_token = self._pending_results.set(pending.copy())
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
-        token = _CRON_ORIGIN.set(_cron_origin_from_request(request))
-        # Covers a job's own run and any later turn on its thread, both of which carry the
-        # same scheduled metadata. A chat delivery turn is excluded: it has a user waiting,
-        # so its delegations keep detaching.
-        scheduled_token = _SCHEDULED_TURN.set(request.metadata.get("trigger") == "cron")
-        authorization_token = set_authorization_handler(request.authorization_handler)
-        breakout_token = BREAKOUT_HANDLER.set(request.breakout_handler)
-        hooks_token = self._hooks.set(None)
         try:
-            self._hooks.set(
-                await asyncio.to_thread(
-                    TalonHooks.load,
-                    self.assistant_dir or TalonConfig.from_env(self.env).home,
-                    Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                    request.conversation_id,
-                )
-            )
             with (
                 _track_consumed_results(request.conversation_id, pending),
-                progress_messages(request.message_handler, self.verbosity),
-                question_scope(_question_handler_from_request(request)),
-                file_scope(request.file_handler),
-                _history_context(request),
+                _CRON_EVIDENCE.set(self._cron_evidence(request)),
             ):
-                async with (
-                    self.checkpointer.protect_session(request.conversation_id)
-                    if isinstance(self.checkpointer, ConversationSaver)
-                    else contextlib.nullcontext(),
-                    self._turn_models(request),
-                ):
-                    text = await self._invoke_until_text(request, activity)
+                text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
             if not isinstance(error, asyncio.CancelledError):
                 self.background.record_delivery_failure(pending)
             raise
-        finally:
-            self._hooks.reset(hooks_token)
-            APPROVAL_OPERATOR.reset(operator_token)
-            ACTIVE_APPROVALS.reset(policy_token)
-            reset_authorization_handler(authorization_token)
-            BREAKOUT_HANDLER.reset(breakout_token)
-            _SCHEDULED_TURN.reset(scheduled_token)
-            _CRON_ORIGIN.reset(token)
-            self._invocation_graph.reset(graph_token)
-            self._pending_results.reset(pending_token)
         if activity is not None:
             activity.run_completed(text)
         self.background.acknowledge(pending)
@@ -921,6 +1291,185 @@ class DeepAgentRuntime:
         # model consumed them, not that the user heard about them. Only the host
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
+
+    def _cron_evidence(self, request: AgentRequest) -> _CronEvidence | None:
+        if request.metadata.get("trigger") != "cron" or not request.metadata.get(
+            "cron_occurrence_id"
+        ):
+            return None
+        return _CronEvidence(
+            first_model_only=all(type(layer) is TalonMCPMiddleware for layer in self.middleware)
+        )
+
+    async def _run_main_turns(
+        self, request: AgentRequest, activity: AgentActivityCallback | None, pending: dict[str, str]
+    ) -> str:
+        replies: list[str] = []
+        refresh_reason = None
+        while True:
+            graph, snapshot = await self._graph_snapshot()
+            if refresh_reason and (self._mcp_reload_failed or self.refresh_tools is None):
+                replies.append(
+                    f"{refresh_reason}, but the reload failed. The previous tools are still active."
+                )
+                break
+            async with self._turn_scope(
+                request, graph, snapshot, pending=None if replies else pending
+            ):
+                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                    if refresh_reason is None:
+                        reply = await self._invoke_until_text(request, activity)
+                    elif request.can_continue and request.can_continue():
+                        reply = await self._invoke_until_text(
+                            request,
+                            activity,
+                            prompt="MCP tools were refreshed. Continue authorized "
+                            "work without repeating completed actions or earlier replies.",
+                        )
+                    else:
+                        return ""
+            replies.append(reply)
+            # A login in the post-edit turn can unlock another set of tools.
+            if not changes.logged_in and (refresh_reason or not changes.edited):
+                break
+            if request.can_continue is None or not request.can_continue():
+                return ""
+            refresh_reason = (
+                "MCP configuration was saved" if changes.edited else "MCP login succeeded"
+            )
+        return "\n\n".join(reply for reply in replies if reply)
+
+    async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
+        if not planner:
+            if self._graph is None:
+                msg = "DeepAgentRuntime must be started before invoke"
+                raise RuntimeError(msg)
+            await self._refresh_runtime_tools()
+        async with self._tools_lock:
+            snapshot = self.approval_store.read()
+            if planner:
+                graph, cached_approvals = self._planner_state_cache
+                if graph is None or snapshot != cached_approvals:
+                    graph = self._create_planner_graph(approvals=snapshot)
+                    self._planner_state_cache = (graph, snapshot)
+                return graph, snapshot
+            if snapshot != self._active_approvals:
+                self._graph = self._create_graph(approvals=snapshot)
+                self._active_approvals = snapshot
+            return self._graph, snapshot
+
+    @contextlib.asynccontextmanager
+    async def _turn_scope(
+        self,
+        request: AgentRequest,
+        graph: object,
+        snapshot: ApprovalSnapshot,
+        *,
+        planner: bool = False,
+        pending: dict[str, str] | None = None,
+    ) -> AsyncGenerator[None]:
+        main_request = None if planner else request
+        scheduled = not planner and request.metadata.get("trigger") == "cron"
+        operator = (
+            not planner
+            and request.metadata.get("tool_approval_operator") is True
+            and not scheduled
+            and request.metadata.get("background_delivery") is not True
+            and request.metadata.get("planner_delivery") is not True
+        )
+        with (
+            DEFERRED_MCP_TURN.set(DeferredMCPTurn() if self._defer_mcp and not planner else None),
+            self._invocation_graph.set(graph),
+            PLANNER_TURN_ACTIVE.set(planner),
+            ACTIVE_APPROVALS.set(snapshot),
+            APPROVAL_OPERATOR.set(operator),
+            PLANNER_MAIN_AGENT_HANDLER.set(request.planner_main_agent_handler)
+            if planner
+            else contextlib.nullcontext(),
+            self._pending_results.set(None if pending is None else pending.copy()),
+            _CRON_ORIGIN.set(None if planner else _cron_origin_from_request(request)),
+            _SCHEDULED_TURN.set(scheduled),
+            set_authorization_handler(request.authorization_handler),
+            BREAKOUT_HANDLER.set(None if planner else request.breakout_handler),
+            self._hooks.set(None),
+        ):
+            if not planner:
+                self._hooks.set(await self._load_turn_hooks(request))
+            with (
+                progress_messages(None if planner else request.message_handler, self.verbosity),
+                question_scope(None if planner else _question_handler_from_request(request)),
+                file_scope(None if planner else request.file_handler),
+                _planner_home_scope(main_request),
+                _planner_history_context(request) if planner else _history_context(request),
+            ):
+                async with (
+                    self.checkpointer.protect_session(request.conversation_id)
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else contextlib.nullcontext(),
+                    self._turn_models(request),
+                ):
+                    yield
+
+    async def _load_turn_hooks(self, request: AgentRequest) -> TalonHooks | None:
+        return await asyncio.to_thread(
+            TalonHooks.load,
+            self.assistant_dir or TalonConfig.from_env(self.env).home,
+            Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
+            request.conversation_id,
+        )
+
+    async def _run_planner_turn(
+        self,
+        request: AgentRequest,
+        activity: AgentActivityCallback | None,
+    ) -> str:
+        state = await self._invoke_until_unblocked(
+            _request_model_content(request), request, activity, opener_source="planner"
+        )
+        text = _last_text(state)
+        if isinstance(self.checkpointer, ConversationSaver) and text:
+            await self.checkpointer.archive.record_delivery(
+                PLANNER_ARCHIVE_SCOPE, request.conversation_id, text
+            )
+        return text
+
+    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+        """Invoke the dedicated orchestrator-only Planner graph for one turn."""
+        if self._graph is None:
+            msg = "DeepAgentRuntime must be started before invoke_planner"
+            raise RuntimeError(msg)
+
+        graph, snapshot = await self._graph_snapshot(planner=True)
+        activity = self._activity_callback(request)
+        if activity is not None:
+            activity.run_started(request.metadata.get("trigger") or "planner")
+        try:
+            with self._trace_turn(
+                request.text,
+                metadata={
+                    **request.metadata,
+                    "trigger": "planner",
+                    "conversation_id": request.conversation_id,
+                },
+                planner=True,
+            ) as turn:
+                async with self._turn_scope(request, graph, snapshot, planner=True):
+                    await self._recover_graph_interrupted(
+                        graph,
+                        request.conversation_id,
+                        pending_only=True,
+                        archive_scope=PLANNER_ARCHIVE_SCOPE,
+                    )
+                    text = await self._run_planner_turn(request, activity)
+                if turn is not None:
+                    turn.end(outputs={"output": text})
+        except BaseException as error:
+            if activity is not None:
+                activity.run_failed(error)
+            raise
+        if activity is not None:
+            activity.run_completed(text)
+        return AgentResult(text=text)
 
     @property
     def history_enabled(self) -> bool:
@@ -969,8 +1518,12 @@ class DeepAgentRuntime:
             try:
                 refreshed = await self.refresh_tools()
                 if refreshed is not None:
+                    if (evidence := _CRON_EVIDENCE.get()) is not None:
+                        evidence.first_model_only = False
                     self._replace_runtime_tools(refreshed)
             except Exception:  # noqa: BLE001  # keep the previous graph usable after an invalid edit
+                if (evidence := _CRON_EVIDENCE.get()) is not None:
+                    evidence.first_model_only = False
                 self._mcp_reload_failed = True
                 logger.warning("MCP reload failed; saved changes are inactive")
 
@@ -1004,33 +1557,67 @@ class DeepAgentRuntime:
             self._resolved_subagents = replacement
             self._graph = graph
 
-    def _attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
-        @tool
-        async def get_agent_tools() -> dict[str, object]:
-            """Inspect active tool attachments without credentials or prompt contents.
+    def _attachment_tool(
+        self, attachments: list[Attachment], task_tools: TaskTools, *, planner: bool = False
+    ) -> BaseTool:
+        workers = {item["name"]: item for item in attachments if item["mode"] != "conversation"}
 
-            Each agent's `tools` are what its configuration attached; only the names in
-            its `selectable_tools` can be passed to task(tools=[...]). The two lists come
-            from different catalogs, so a name in one may be absent from the other.
-            Null tools mean an opaque compiled/remote agent has not been inspected.
-            Saved edits require reload. Running turns and tasks retain old capabilities;
-            use list_subagents and cancel_subagent before claiming revocation is complete.
+        @tool
+        async def get_agent_tools(
+            worker: str | None = None, query: str | None = None
+        ) -> dict[str, object]:
+            """Inspect configured Worker tools or search for additions to task(tools=[...]).
+
+            Defaults to worker. Omit both inputs for agent and graph status. Use a
+            keyword query (+term is required) for up to 10 selectable matches.
+            Empty matches mean no hits. Null means selection is unavailable.
+            Known names can be passed directly to task without searching first.
             """
-            try:
-                resolved = await asyncio.to_thread(self._resolve_subagents)
-            except Exception:  # noqa: BLE001  # never return configuration contents
-                changed = True
-            else:
-                changed = resolved != self._resolved_subagents
-            return {
-                "agents": attachments,
-                "latest_agents": self._attachments,
-                "saved_changes_inactive": changed or self._mcp_reload_failed,
-                "current_turn_uses_previous_graph": attachments is not self._attachments,
-                "running_tasks": "Running turns and tasks retain their original capabilities.",
-            }
+            name = "worker" if worker is None else worker
+            attachment = workers.get(name)
+            if attachment is None:
+                return {"error": "Unknown worker. Omit inputs to list available workers."}
+            result: dict[str, object] = {"worker": name, "attached_tools": attachment["tools"]}
+            if worker is None and query is None:
+                result.update(await self._attachment_status(attachments, planner=planner))
+            if query is not None:
+                if not query.strip():
+                    return {"error": "Provide a non-empty keyword query."}
+                attached = set(attachment["tools"] or ())
+                result["selectable_matches"] = (
+                    [
+                        {**match, "summary": _catalog_description(match["summary"])}
+                        for match in task_tools.search_selectable_tools(query, 10 + len(attached))
+                        if match["name"] not in attached
+                    ][:10]
+                    if task_tools.can_select_tools(name)
+                    else None
+                )
+            return result
 
         return get_agent_tools
+
+    async def _attachment_status(
+        self, attachments: list[Attachment], *, planner: bool
+    ) -> dict[str, object]:
+        if planner:
+            return {
+                "agents": [{"name": item["name"], "mode": item["mode"]} for item in attachments],
+                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
+            }
+        try:
+            resolved = await asyncio.to_thread(self._resolve_subagents)
+        except Exception:  # noqa: BLE001  # never return configuration contents
+            changed = True
+        else:
+            changed = resolved != self._resolved_subagents
+        return {
+            "agents": attachments,
+            "latest_agents": self._attachments,
+            "saved_changes_inactive": changed or self._mcp_reload_failed,
+            "current_turn_uses_previous_graph": attachments is not self._attachments,
+            "running_tasks": "Running turns and tasks retain their original capabilities.",
+        }
 
     def _subagent_reload_tool(self) -> BaseTool:
         @tool(
@@ -1067,8 +1654,19 @@ class DeepAgentRuntime:
             return None
         return AgentActivityCallback(logger, request.conversation_id)
 
-    def _interrupt_on(self, snapshot: ApprovalSnapshot) -> dict[str, bool | InterruptOnConfig]:
+    def _interrupt_on(
+        self,
+        snapshot: ApprovalSnapshot,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+        approve_mcp_batch: bool = False,
+    ) -> dict[str, bool | InterruptOnConfig]:
         policy = snapshot.interrupt_on
+        if deferred is not None:
+            for item in deferred.tools:
+                policy.pop(item.name, None)
+        if approve_mcp_batch:
+            policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),
@@ -1084,7 +1682,11 @@ class DeepAgentRuntime:
                     else {"allowed_decisions": ["approve", "reject"]}
                 )
                 approval["when"] = hook_approval_required
-                policy[name] = approval
+                policy[name] = (
+                    deferred.guard_approval(config=approval)
+                    if deferred and name in deferred.names
+                    else approval
+                )
         return policy
 
     def _build_tools(
@@ -1093,10 +1695,12 @@ class DeepAgentRuntime:
     ) -> list[BaseTool | Callable[..., object]]:
         tools: list[BaseTool | Callable[..., object]] = [
             current_time,
-            breakout,
             ask_user,
+            message_planner,
             build_send_file_tool(self.backend, max_bytes=max_media_bytes_from_env(self.env)),
         ]
+        if self.include_breakout:
+            tools.append(breakout)
         if self.verbosity > 1:
             guidance = {
                 2: " Use extremely sparingly: only for significant updates while working, "
@@ -1130,45 +1734,33 @@ class DeepAgentRuntime:
         self,
         request: AgentRequest,
         activity: AgentActivityCallback | None,
+        *,
+        prompt: str | None = None,
     ) -> str:
         state = await self._invoke_until_unblocked(
-            _request_model_content(request),
+            prompt or _request_model_content(request),
             request,
             activity,
-            source="internal"
-            if request.metadata.get("trigger") == "cron"
-            or request.metadata.get("background_delivery")
-            else "user",
+            opener_source=_opener_source(request, prompt),
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
-        if text:
+        if text or _silence_allowed(request, state):
             return text
 
-        for attempt in range(self.max_continuations):
-            logger.warning(
-                "Agent returned no text for conversation %s; sending continuation nudge %d/%d",
-                request.conversation_id,
-                attempt + 1,
-                self.max_continuations,
-            )
-            state = await self._invoke_until_unblocked(_CONTINUATION_NUDGE, request, activity)
-            text = _last_text(state)
-            if text:
-                return text
-
-        state = await self._invoke_until_unblocked(_FORCE_SUMMARY_PROMPT, request, activity)
+        state = await self._invoke_until_unblocked(_EMPTY_REPLY_STATUS_PROMPT, request, activity)
         return _last_text(state)
 
-    async def _invoke_with_retries(
+    async def _invoke_until_unblocked(
         self,
         content: ModelContent,
-        conversation_id: str,
+        request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
-        source: str = "internal",
+        opener_source: str | None = None,
         pinned_skills: Sequence[str] = (),
     ) -> object:
+        conversation_id = request.conversation_id
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1184,7 +1776,7 @@ class DeepAgentRuntime:
                     "role": "user",
                     "content": content,
                     "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": source},
+                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
                 },
             ]
         }
@@ -1194,11 +1786,21 @@ class DeepAgentRuntime:
             payload["skills_metadata"] = None
         if pinned_skills:
             payload["pinned_skills"] = list(pinned_skills)
+        invoke = partial(
+            self._invoke_payload_with_retries, conversation_id=conversation_id, activity=activity
+        )
         try:
-            return await self._invoke_payload_with_retries(payload, conversation_id, activity)
+            state = await invoke(payload)
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
+        return await resume_interrupts(
+            state,
+            self._hooks.get(),
+            partial(self._build_approval_resume, request),
+            invoke,
+            recursion_limit=self.recursion_limit,
+        )
 
     def _skills_changed(self, conversation_id: str) -> bool:
         """Record the host skills this turn sees; true if this process has not seen them."""
@@ -1220,14 +1822,6 @@ class DeepAgentRuntime:
             return []
         return [str(self.assistant_dir / "skills")]
 
-    async def _resume_with_retries(
-        self,
-        command: Command,
-        conversation_id: str,
-        activity: AgentActivityCallback | None,
-    ) -> object:
-        return await self._invoke_payload_with_retries(command, conversation_id, activity)
-
     async def _invoke_payload_with_retries(
         self,
         payload: object,
@@ -1238,41 +1832,67 @@ class DeepAgentRuntime:
             "recursion_limit": self.recursion_limit,
             "configurable": {"thread_id": conversation_id},
         }
-        if (scope := _HISTORY_SCOPE.get()) is not None:
-            config["metadata"] = {
-                **scope,
-                "talon_history_read_only": _ARCHIVE_SCOPE.get() is None,
-            }
+        planner = PLANNER_TURN_ACTIVE.get()
+        if planner:
+            config["configurable"] = {"thread_id": conversation_id, "checkpoint_ns": ""}
+        metadata: dict[str, object] = {"talon_agent": "planner" if planner else "main"}
+        if (archive_scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
+            metadata.update(archive_scope, talon_history_read_only=False)
+        elif (scope := _HISTORY_SCOPE.get()) is not None:
+            metadata.update(scope, talon_history_read_only=True)
+        config["metadata"] = metadata
         if activity is not None:
             config["callbacks"] = [activity]
-        self._add_interruption_callback(config)
-        tracing = get_tracing_context()
-        tracing["enabled"] = True
-        with (
-            (
-                tracing_context(**tracing)
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ),
-            (
-                trace(
-                    "talon_turn",
-                    inputs={"input": payload},
-                    metadata=cast("dict[str, object] | None", config.get("metadata")),
-                )
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ) as turn,
-        ):
-            try:
-                state = await self._invoke_payload_attempts(payload, conversation_id, config, turn)
-            except asyncio.CancelledError as exc:
-                if turn is not None:
-                    await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
-                raise
+        if planner:
+            turn = get_current_run_tree() if self._planner_tracing_enabled() else None
+            return await self._invoke_traced_payload(payload, conversation_id, config, turn)
+        with self._trace_turn(
+            payload, metadata=cast("dict[str, object] | None", config.get("metadata"))
+        ) as turn:
+            state = await self._invoke_traced_payload(payload, conversation_id, config, turn)
             if turn is not None:
                 turn.end(outputs=state if isinstance(state, dict) else {"output": state})
             return state
+
+    def _planner_tracing_enabled(self) -> bool:
+        return get_tracing_context()["enabled"] is True or langsmith_tracing_enabled(self.env)
+
+    @contextlib.contextmanager
+    def _trace_turn(
+        self, payload: object, *, metadata: dict[str, object] | None, planner: bool = False
+    ) -> Generator[RunTree | None]:
+        tracing = get_tracing_context()
+        enabled = (
+            self._planner_tracing_enabled() if planner else langsmith_tracing_enabled(self.env)
+        )
+        if not enabled:
+            yield None
+            return
+        tracing["enabled"] = True
+        with (
+            tracing_context(**tracing),
+            trace(
+                "talon_turn",
+                inputs={"input": payload},
+                metadata=metadata,
+                parent="ignore" if planner else None,
+            ) as turn,
+        ):
+            yield turn
+
+    async def _invoke_traced_payload(
+        self, payload: object, conversation_id: str, config: dict[str, object], turn: RunTree | None
+    ) -> object:
+        tracer = self._configure_turn_callbacks(config) if turn is not None else None
+        try:
+            return await self._invoke_payload_attempts(payload, conversation_id, config, turn)
+        except asyncio.CancelledError as exc:
+            with contextlib.suppress(asyncio.CancelledError):
+                if turn is not None:
+                    if tracer is not None:
+                        await asyncio.to_thread(close_cancelled_model_runs, tracer, turn, exc)
+                    await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
+            raise
 
     async def _invoke_payload_attempts(
         self,
@@ -1281,8 +1901,8 @@ class DeepAgentRuntime:
         config: dict[str, object],
         turn: RunTree | None,
     ) -> object:
+        evidence = _CRON_EVIDENCE.get()
         invoke = self._graph_invoke()
-        last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             if turn is not None:
                 turn.add_metadata({"retry_attempts": attempt})
@@ -1293,13 +1913,15 @@ class DeepAgentRuntime:
             try:
                 hooks = self._hooks.get()
                 kwargs = {"context": hooks.context} if hooks is not None else {}
+                if evidence is not None and hooks is not None:
+                    evidence.first_model_only = False
                 state = await invoke(payload, config=config, **kwargs)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
+                if evidence is not None:
+                    _raise_cron_failure(evidence, exc)
+                    raise
                 if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
                     raise
-                last_exc = exc
                 backoff = min(2**attempt, 10)
                 logger.warning(
                     "Retryable agent error in conversation %s; retrying in %ds: %s",
@@ -1309,19 +1931,24 @@ class DeepAgentRuntime:
                 )
                 await asyncio.sleep(backoff)
             else:
+                if evidence is not None:
+                    evidence.first_model_only = False
+                    evidence.safe_error = None
                 if hooks is not None:
                     hooks.record(state)
                 return state
-        if last_exc is not None:
-            raise last_exc
         msg = "agent invocation retry loop exited unexpectedly"
         raise RuntimeError(msg)
 
-    def _add_interruption_callback(self, config: dict[str, object]) -> None:
-        """Observe root cancellation only when LangSmith tracing is enabled."""
-        if langsmith_tracing_enabled(self.env):
-            callbacks = cast("list[AsyncCallbackHandler]", config.setdefault("callbacks", []))
-            callbacks.append(UserInterruptionCallback())
+    def _configure_turn_callbacks(self, config: dict[str, object]) -> LangChainTracer | None:
+        """Keep the turn's tracer available for cancellation cleanup."""
+        callbacks = cast("list[BaseCallbackHandler]", config.setdefault("callbacks", []))
+        callbacks.append(UserInterruptionCallback())
+        manager = AsyncCallbackManager.configure(inheritable_callbacks=callbacks)
+        config["callbacks"] = manager
+        return next(
+            (handler for handler in manager.handlers if isinstance(handler, LangChainTracer)), None
+        )
 
     def _graph_invoke(self) -> Callable[..., Awaitable[object]]:
         graph = self._invocation_graph.get()
@@ -1333,66 +1960,34 @@ class DeepAgentRuntime:
             raise TypeError(msg)
         return cast("Callable[..., Awaitable[object]]", ainvoke)
 
-    async def _invoke_until_unblocked(
-        self,
-        content: ModelContent,
-        request: AgentRequest,
-        activity: AgentActivityCallback | None,
-        *,
-        source: str = "internal",
-        pinned_skills: Sequence[str] = (),
-    ) -> object:
-        state = await self._invoke_with_retries(
-            content, request.conversation_id, activity, source=source, pinned_skills=pinned_skills
-        )
-        approval_rounds = 0
-        for _ in range(max(self.recursion_limit, DEFAULT_MAX_APPROVAL_ROUNDS)):
-            interrupts = _interrupts_from_state(state)
-            if not interrupts:
-                return state
-            hooks = self._hooks.get()
-            pending, payload = await hooks.resume(interrupts) if hooks else (interrupts, {})
-            if pending:
-                if approval_rounds >= DEFAULT_MAX_APPROVAL_ROUNDS:
-                    break
-                approval_rounds += 1
-                approvals = await self._build_approval_resume(request, pending)
-                payload.update(cast("Mapping[str, object]", approvals.resume))
-            resume = Command(resume=payload)
-            state = await self._resume_with_retries(resume, request.conversation_id, activity)
-        msg = "agent hit hook or tool approval interrupt limit"
-        raise RuntimeError(msg)
-
     async def _build_approval_resume(
-        self,
-        request: AgentRequest,
-        interrupts: Sequence[object],
-    ) -> Command:
-        actions, payload = _approval_batch(interrupts)
-        if not actions:
-            return Command(resume=payload)
+        self, request: AgentRequest, interrupts: Sequence[object]
+    ) -> dict[str, object]:
+        batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
+        if not batch.actions:
+            if batch.other_responses and _CRON_EVIDENCE.get() is not None:
+                msg = "Owner action required: handle the MCP request from an interactive chat."
+                raise CronOwnerActionRequiredError(msg)
+            return batch.other_responses
         audits = [
-            _approval_audit_context(request, interrupt_id, batch)
-            for interrupt_id, batch in actions.items()
+            _approval_audit_context(request, interrupt_id, actions)
+            for interrupt_id, actions in batch.actions.items()
         ]
         for audit in audits:
             _log_approval_interrupt(audit)
+        if _CRON_EVIDENCE.get() is not None:
+            msg = "Owner action required: approve the gated work from an interactive chat."
+            raise CronOwnerActionRequiredError(msg)
         decision, reject_message, resolution = await _approval_decision(
-            request,
-            next(iter(actions)),
-            tuple(action for batch in actions.values() for action in batch),
+            request, *batch.request_args()
         )
         for audit in audits:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
-            payload[audit.interrupt_id] = {
-                "decisions": _decision_payload(
-                    decision, count=audit.action_count, reject_message=reject_message
-                )
-            }
-        return Command(resume=payload)
+        return batch.resume(decision, reject_message)
 
-    def _resolve_system_prompt(self) -> str | None:
-        prompt = self._base_system_prompt()
+    def _resolve_system_prompt(self, prompt: str | None = None) -> str:
+        if prompt is None:
+            prompt = self._base_system_prompt()
         progress = {
             1: (
                 "Do not send interim progress updates or narrate tool calls; "
@@ -1410,9 +2005,20 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress]
+        parts = [
+            prompt,
+            OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "Make routine implementation decisions yourself. Deliver promised results, including "
+            "verified links, without waiting for unrelated checks. Distinguish what is delivered "
+            "from what remains pending.",
+            SOURCE_INSTRUCTIONS,
+            progress,
+            EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+        ]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
+        elif self._uses_default_backend:
+            parts.append(_LOCAL_SHELL_PROMPT)
         return "\n\n".join(part for part in parts if part)
 
     def _base_system_prompt(self) -> str | None:
@@ -1462,6 +2068,15 @@ class DeepAgentRuntime:
         if len(names) != len(set(names)):
             msg = "Subagent names must be unique across local and remote definitions"
             raise ValueError(msg)
+        if "worker" not in names:
+            resolved.append(
+                {
+                    "name": "worker",
+                    "description": "Complete a bounded task using the tools selected at dispatch.",
+                    "system_prompt": "",
+                    "tools": [],
+                }
+            )
         snapshots = []
         for agent in resolved:
             snapshot = agent.copy()
@@ -1522,56 +2137,6 @@ def _routed_memory_path(raw: str, memory_dir: Path | None) -> str | None:
     return str(memory_dir / resolved.relative_to(root))
 
 
-def _interrupts_from_state(state: object) -> tuple[object, ...]:
-    if not isinstance(state, Mapping):
-        return ()
-    data = cast("Mapping[str, object]", state)
-    interrupts = data.get("__interrupt__")
-    if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
-        return ()
-    return tuple(interrupts)
-
-
-def _interrupt_id(interrupt: object) -> str | None:
-    value = getattr(interrupt, "id", None)
-    return value if isinstance(value, str) and value else None
-
-
-def _approval_batch(
-    interrupts: Sequence[object],
-) -> tuple[dict[str, tuple[Mapping[str, object], ...]], dict[str, object]]:
-    actions: dict[str, tuple[Mapping[str, object], ...]] = {}
-    payload: dict[str, object] = {}
-    for interrupt in interrupts:
-        interrupt_id = _interrupt_id(interrupt)
-        if interrupt_id is None or interrupt_id in actions or interrupt_id in payload:
-            msg = "agent returned approval interrupts without unique resumable ids"
-            raise RuntimeError(msg)
-        elicitation = _cancel_mcp_elicitation(getattr(interrupt, "value", None))
-        if elicitation is not None:
-            payload[interrupt_id] = elicitation
-        else:
-            actions[interrupt_id] = _action_requests_from_interrupt(interrupt)
-    if not actions and not payload:
-        msg = "agent returned approval interrupts without resumable ids"
-        raise RuntimeError(msg)
-    return actions, payload
-
-
-def _action_requests_from_interrupt(interrupt: object) -> tuple[Mapping[str, object], ...]:
-    value = getattr(interrupt, "value", None)
-    requests = value.get("action_requests") if isinstance(value, Mapping) else None
-    if (
-        not isinstance(requests, Sequence)
-        or isinstance(requests, (str, bytes, bytearray))
-        or not requests
-        or any(not isinstance(item, Mapping) for item in requests)
-    ):
-        msg = "Received malformed tool approval action requests"
-        raise ValueError(msg)
-    return tuple(cast("Mapping[str, object]", item) for item in requests)
-
-
 async def _approval_decision(
     request: AgentRequest,
     interrupt_id: str,
@@ -1586,7 +2151,11 @@ async def _approval_decision(
         return "reject", _CRON_AUTO_DENY_MESSAGE, "cron_auto_deny"
 
     handler = request.approval_handler
-    if handler is None or request.metadata.get("background_delivery") is True:
+    if (
+        handler is None
+        or request.metadata.get("background_delivery") is True
+        or request.metadata.get("planner_delivery") is True
+    ):
         logger.warning(
             "Auto-denying %d tool approval request(s) for conversation %s without approval handler",
             len(action_requests),
@@ -1594,13 +2163,18 @@ async def _approval_decision(
         )
         return "reject", _CHANNEL_AUTO_DENY_MESSAGE, "channel_auto_deny"
 
-    decision = await handler(
-        ToolApprovalRequest(
-            conversation_id=request.conversation_id,
-            interrupt_id=interrupt_id,
-            action_requests=tuple(action_requests),
+    source_label = "Planner" if request.metadata.get("trigger") == "planner" else None
+    try:
+        decision = await handler(
+            ToolApprovalRequest(
+                conversation_id=request.conversation_id,
+                interrupt_id=interrupt_id,
+                action_requests=tuple(action_requests),
+                source_label=source_label,
+            )
         )
-    )
+    except ToolApprovalTimeoutError:
+        return "reject", "Tool approval expired without Owner response.", "expired"
     if decision == "approve":
         return "approve", None, "operator"
     return "reject", "Denied by operator.", "operator"
@@ -1664,22 +2238,42 @@ def _approval_action_names(
 
 
 def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | None:
-    if request.metadata.get("trigger") == "cron" or request.metadata.get("background_delivery"):
+    if (
+        request.metadata.get("trigger") == "cron"
+        or request.metadata.get("background_delivery")
+        or request.metadata.get("planner_delivery")
+    ):
         return None
     return request.question_handler
 
 
-def _decision_payload(
-    decision: ToolApprovalDecision,
-    *,
-    count: int,
-    reject_message: str | None,
-) -> list[dict[str, str]]:
-    if decision == "approve":
-        return [{"type": "approve"} for _ in range(count)]
-    if reject_message:
-        return [{"type": "reject", "message": reject_message} for _ in range(count)]
-    return [{"type": "reject"} for _ in range(count)]
+@contextlib.contextmanager
+def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
+    """Bind Main Agent Home Conversation Planner context for one turn."""
+    check = (
+        request.planner_home_check
+        if request is not None and request.metadata.get("trigger") != "cron"
+        else None
+    )
+    handler = (
+        None
+        if request is None
+        or (
+            (
+                request.metadata.get("background_delivery")
+                or request.metadata.get("planner_delivery")
+            )
+            and (check is None or not check())
+        )
+        else request.planner_message_handler
+    )
+    home_token = PLANNER_HOME_CHECK.set(check)
+    handler_token = PLANNER_MESSAGE_HANDLER.set(handler)
+    try:
+        yield
+    finally:
+        PLANNER_MESSAGE_HANDLER.reset(handler_token)
+        PLANNER_HOME_CHECK.reset(home_token)
 
 
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:
@@ -1693,7 +2287,13 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
         env=_backend_child_env(values),
         inherit_env=False,
     )
-    return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
+    return ProtectedMemoryBackend(
+        assistant_dir=home.expanduser(),
+        default=local,
+        routes={},
+        artifacts_root=artifacts,
+        local_root=local.cwd,
+    )
 
 
 def _prepare_artifacts(home: Path) -> str:
@@ -1709,6 +2309,17 @@ def _backend_child_env(env: Mapping[str, str]) -> dict[str, str]:
         if _is_allowed_backend_env_key(key) and not _is_scrubbed_backend_env_key(key)
     }
     values["PATH"] = _SAFE_BACKEND_PATH
+    try:
+        local_bin = (Path.home() / ".local" / "bin").resolve(strict=True)
+        mode = local_bin.stat().st_mode
+    except OSError, RuntimeError:
+        return values
+    if (
+        stat.S_ISDIR(mode)
+        and not mode & (stat.S_IWGRP | stat.S_IWOTH)
+        and os.pathsep not in str(local_bin)
+    ):
+        values["PATH"] = f"{_SAFE_BACKEND_PATH}{os.pathsep}{local_bin}"
     return values
 
 
@@ -1778,6 +2389,21 @@ def _inline_timeout_from_env(env: Mapping[str, str], fallback: float) -> float:
     return float(resolved) if resolved is not None else fallback
 
 
+def _eager_mcp_tool_limit_from_env(env: Mapping[str, str]) -> int:
+    raw = env.get(MCP_EAGER_TOOL_LIMIT_ENV_KEY)
+    if raw is None or not raw.strip():
+        return DEFAULT_EAGER_MCP_TOOL_LIMIT
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        msg = f"{MCP_EAGER_TOOL_LIMIT_ENV_KEY} must be a non-negative integer"
+        raise ValueError(msg) from exc
+    if value < 0:
+        msg = f"{MCP_EAGER_TOOL_LIMIT_ENV_KEY} must be a non-negative integer"
+        raise ValueError(msg)
+    return value
+
+
 def _positive_int_from_env(env: Mapping[str, str], key: str) -> int | None:
     raw = env.get(key)
     if raw is None or not raw.strip():
@@ -1837,6 +2463,19 @@ def _cron_origin_from_request(request: AgentRequest) -> CronOrigin:
             else None
         ),
     )
+
+
+def _opener_source(request: AgentRequest, prompt: str | None) -> str | None:
+    """Return the opener's history source, or `None` for a follow-up with its own ID."""
+    if prompt is not None:
+        return None
+    if (
+        request.metadata.get("trigger") == "cron"
+        or request.metadata.get("background_delivery")
+        or request.metadata.get("planner_delivery")
+    ):
+        return "internal"
+    return "user"
 
 
 def _request_pinned_skills(request: AgentRequest) -> tuple[str, ...]:
@@ -1961,10 +2600,19 @@ def _skill_entry(child: os.DirEntry[str]) -> tuple[str, int, int] | None:
     return (path, stat.st_mtime_ns, stat.st_size)
 
 
+def _raise_cron_failure(evidence: _CronEvidence, exc: Exception) -> None:
+    if mcp_authorization_required(exc):
+        msg = "Owner action required: authorize the MCP connection in an interactive chat."
+        raise CronOwnerActionRequiredError(msg) from exc
+    if _status_code(exc) in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+        msg = "Owner action required: check the credentials and permissions for this job."
+        raise CronOwnerActionRequiredError(msg) from exc
+    if evidence.safe_error is exc:
+        raise SafeCronModelError from exc
+
+
 def _is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, (ConnectionError, TimeoutError)):
-        return True
-    if any(cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__):
+    if _is_model_transport_error(exc):
         return True
 
     text = str(exc).lower()
@@ -1980,6 +2628,40 @@ def _is_retryable(exc: Exception) -> bool:
 
 def _contains_marker(text: str, markers: Sequence[str]) -> bool:
     return any(marker in text for marker in markers)
+
+
+def _silence_allowed(request: AgentRequest, state: object) -> bool:
+    """Return whether an empty reply is a silence the unattended turn's prompt allowed.
+
+    A Planner relay may end quietly. Background deliveries and scheduled jobs may
+    also end quietly after queueing a Planner receipt.
+    """
+    if request.metadata.get("planner_delivery") is True:
+        return True
+    unattended = (
+        request.metadata.get("background_delivery") is True
+        or request.metadata.get("trigger") == "cron"
+    )
+    return unattended and _sent_planner_receipt(state)
+
+
+def _sent_planner_receipt(state: object) -> bool:
+    if not isinstance(state, Mapping):
+        return False
+    messages = cast("Mapping[str, object]", state).get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage) and not _is_goals_snapshot(message):
+            return False
+        if (
+            isinstance(message, ToolMessage)
+            and message.name == "message_planner"
+            and message.status == "success"
+            and message.content == PLANNER_MESSAGE_QUEUED
+        ):
+            return True
+    return False
 
 
 def _last_text(state: object) -> str:
@@ -2013,18 +2695,39 @@ def _content_block_text(block: object) -> str:
 
 
 @contextlib.contextmanager
-def _history_context(request: AgentRequest) -> Generator[None]:
-    """Expose the host's history scope, archiving into it only on unscheduled turns."""
-    scope = _history_scope(request)
-    history = _HISTORY_SCOPE.set(scope)
-    archive = _ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
+def _planner_history_context(request: AgentRequest) -> Generator[None]:
+    """Read from the Home Conversation archive while archiving into the Planner scope."""
+    history = _HISTORY_SCOPE.set(_history_scope(request))
+    archive = ACTIVE_ARCHIVE_SCOPE.set(PLANNER_ARCHIVE_SCOPE)
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:
         yield
     finally:
         _HISTORY_SCOPE.reset(history)
-        _ARCHIVE_SCOPE.reset(archive)
+        ACTIVE_ARCHIVE_SCOPE.reset(archive)
         _HISTORY_SESSION.reset(session)
+
+
+@contextlib.contextmanager
+def _history_context(request: AgentRequest) -> Generator[None]:
+    """Expose the host's history scope, archiving into it only on unscheduled turns."""
+    scope = _history_scope(request)
+    history = _HISTORY_SCOPE.set(scope)
+    archive = ACTIVE_ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
+    session = _HISTORY_SESSION.set(request.conversation_id)
+    try:
+        yield
+    finally:
+        _HISTORY_SCOPE.reset(history)
+        ACTIVE_ARCHIVE_SCOPE.reset(archive)
+        _HISTORY_SESSION.reset(session)
+
+
+def _checkpoint_archive_metadata(scope: ArchiveScope | None) -> dict[str, str | None]:
+    return {
+        "talon_history_channel": scope["talon_history_channel"] if scope else None,
+        "talon_history_chat": scope["talon_history_chat"] if scope else None,
+    }
 
 
 def _history_scope(request: AgentRequest) -> ArchiveScope | None:
@@ -2050,7 +2753,7 @@ def _delete_conversations_tool(saver: ConversationSaver) -> BaseTool:
             session_ids: One session ID or a list from list_conversations or search_conversations.
         """
         scope = _current_history_scope()
-        if _ARCHIVE_SCOPE.get() is None:
+        if ACTIVE_ARCHIVE_SCOPE.get() is None:
             msg = "Scheduled runs cannot delete conversations"
             raise RuntimeError(msg)
         return await saver.delete_conversations(
@@ -2068,6 +2771,14 @@ def _current_history_scope() -> ArchiveScope:
         msg = "Conversation tools require a channel and chat supplied by the host"
         raise RuntimeError(msg)
     return scope
+
+
+def _current_planner_home_scope() -> ArchiveScope:
+    is_current = PLANNER_HISTORY_BINDING_CURRENT.get()
+    if is_current is not None and not is_current():
+        msg = "Planner history is only available in the bound Home Conversation."
+        raise ToolException(msg)
+    return _current_history_scope()
 
 
 def _transcript_saver(saver: Checkpointer | None, home: Path) -> Checkpointer:

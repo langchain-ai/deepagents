@@ -18,7 +18,15 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError, ModelInvalidRequestError
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, get_notification_metadata
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+    add_notification_metadata,
+    get_notification_metadata,
+)
 from langchain_core.messages.content import ContentBlock
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
@@ -2741,6 +2749,71 @@ class TestLargeHumanMessageEviction:
             assert evicted_to in files, f"Evicted file {evicted_to} not found in state"
             assert files[evicted_to]["content"] == m.content
 
+    def test_large_human_message_evicted_when_followed_by_notification(self) -> None:
+        """An oversized prompt is evicted even when a notification was saved after it.
+
+        Harnesses append their own `HumanMessage`s after the user's prompt
+        (context refreshes, reminders), so the prompt is not the last message
+        of the first model request.
+        """
+        threshold = 50_000
+        large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
+        notice = "[SYSTEM] context changed"
+
+        class AppendNotice(AgentMiddleware):
+            def before_agent(self, state: object, runtime: object) -> dict[str, Any]:
+                return {"messages": [add_notification_metadata(HumanMessage(content=notice), source="context")]}
+
+        fake_model = FakeChatModelWithHistory(messages=iter([AIMessage(content="Got it.")]))
+
+        agent = create_deep_agent(model=fake_model, middleware=[AppendNotice()])
+        result = agent.invoke({"messages": [HumanMessage(content=large_content)]})
+
+        prompt, saved_notice = [msg for msg in result["messages"] if isinstance(msg, HumanMessage)]
+        assert prompt.content == large_content
+        evicted_to = prompt.additional_kwargs.get("lc_evicted_to")
+        assert evicted_to is not None
+        assert result["files"][evicted_to]["content"] == large_content
+        assert saved_notice.content == notice
+        assert "lc_evicted_to" not in saved_notice.additional_kwargs
+
+        model_prompt, model_notice = [m for m in fake_model.call_history[0]["messages"] if isinstance(m, HumanMessage)]
+        assert len(model_prompt.content) < len(large_content)
+        assert evicted_to in model_prompt.content
+        assert model_notice.content == notice
+
+    def test_eviction_looks_past_trailing_notifications_only(self) -> None:
+        """Only the last message and the prompt behind trailing notifications are candidates."""
+        threshold = 50_000
+        large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
+        middleware = FilesystemMiddleware(backend=StateBackend())
+        notice = add_notification_metadata(HumanMessage(content="[SYSTEM] context changed", id="notice"), source="context")
+        large_notice = add_notification_metadata(HumanMessage(content=large_content, id="large-notice"), source="context")
+        history = [
+            HumanMessage(content=large_content, id="old"),
+            AIMessage(content="Reply"),
+            HumanMessage(content=large_content, id="inherited"),
+            HumanMessage(content=large_content, id="prompt"),
+        ]
+
+        assert middleware._check_eviction_needed(history) == (False, [3])
+        assert middleware._check_eviction_needed([*history, notice]) == (False, [3])
+        assert middleware._check_eviction_needed([*history, notice, large_notice]) == (False, [3, 5])
+        assert middleware._check_eviction_needed([*history, HumanMessage(content="Do the task")]) == (False, [])
+
+        messages = [*history, notice, large_notice]
+        processed, command = middleware._apply_eviction_and_truncate(messages, {3: "/conversation_history/a.md", 5: "/conversation_history/b.md"})
+
+        assert command is not None
+        assert [(m.id, m.additional_kwargs["lc_evicted_to"]) for m in command.update["messages"]] == [
+            ("prompt", "/conversation_history/a.md"),
+            ("large-notice", "/conversation_history/b.md"),
+        ]
+        assert [m.content for m in processed[:3]] == [large_content, "Reply", large_content]
+        assert "/conversation_history/a.md" in processed[3].content
+        assert processed[4].content == "[SYSTEM] context changed"
+        assert "/conversation_history/b.md" in processed[5].content
+
 
 class TestSummarizationOffloadToState:
     """Test that SummarizationMiddleware offloads conversation history to StateBackend."""
@@ -2879,7 +2952,7 @@ class TestCompactConversationTool:
         compact_msgs = [m for m in tool_messages if m.tool_call_id == "call_compact"]
         assert len(compact_msgs) == 1
         assert "compacted" in compact_msgs[0].content.lower() or "summarized" in compact_msgs[0].content.lower()
-        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][1].content
+        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][0].content
 
 
 class TestStateBackendConfigKeys:
@@ -3330,7 +3403,8 @@ class TestFilesystemRoutingPrompt:
         capturing = SystemMessageCapturingMiddleware()
         agent = create_deep_agent(model=model, backend=backend, middleware=[capturing], **create_kwargs)
         agent.invoke({"messages": [HumanMessage(content="hi")]})
-        return str(capturing.captured_system_messages[0].content)
+        captured = capturing.captured_system_messages
+        return str(captured[0].content) if captured else ""
 
     def _routed_backend(self) -> CompositeBackend:
         # LocalShellBackend default + FilesystemBackend route => the routing

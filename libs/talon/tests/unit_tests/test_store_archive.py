@@ -385,6 +385,7 @@ async def test_remote_message_chunks_and_exclusions():
         SystemMessage("excluded"),
         HumanMessage("A" * 4500, id="human"),
         ToolMessage("excluded", name="search_conversations", tool_call_id="search"),
+        ToolMessage("old Planner result", name="list_planner_history", tool_call_id="legacy"),
     ]
     await archive.append(SCOPE, "session", "time", messages)
     await archive.append(SCOPE, "session", "time", messages)

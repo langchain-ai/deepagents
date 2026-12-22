@@ -6,16 +6,17 @@ import hashlib
 import json
 import os
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
+from langgraph.types import Command
 
 from deepagents_talon._files import (
     atomic_write,
@@ -28,6 +29,9 @@ from deepagents_talon._files import (
 if TYPE_CHECKING:
     from langchain.agents.middleware import InterruptOnConfig
     from langchain_core.tools import BaseTool
+
+    from deepagents_talon.hooks import TalonHooks
+    from deepagents_talon.interfaces import ToolApprovalDecision
 
 _MAX_BYTES = 1_048_576
 _MAX_TOOLS = 4096
@@ -96,6 +100,147 @@ class ApprovalSnapshot:
 
 ACTIVE_APPROVALS: ContextVar[ApprovalSnapshot | None] = ContextVar("ACTIVE_APPROVALS", default=None)
 APPROVAL_OPERATOR: ContextVar[bool] = ContextVar("APPROVAL_OPERATOR", default=False)
+
+SubagentApprovalCallback = Callable[
+    [str, Sequence[Mapping[str, object]]],
+    Awaitable[tuple["ToolApprovalDecision", str | None]],
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentApprovalContext:
+    """Approval resume hook bound to a checkpointed Planner Worker run."""
+
+    request_approval: SubagentApprovalCallback
+
+    async def resolve(self, interrupts: Sequence[object]) -> dict[str, object]:
+        """Apply the Worker's approval decision to its pending interrupts."""
+        batch = extract_approval_batch(interrupts)
+        return batch.resume(*await self.request_approval(*batch.request_args()))
+
+
+DEFAULT_RECURSION_LIMIT = 5000
+
+ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
+    "ACTIVE_SUBAGENT_APPROVAL", default=None
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalBatch:
+    """Validated HITL actions and any separately handled interrupt responses."""
+
+    actions: dict[str, tuple[Mapping[str, object], ...]]
+    other_responses: dict[str, object]
+
+    def request_args(self) -> tuple[str, tuple[Mapping[str, object], ...]]:
+        """Return the first HITL interrupt ID and the actions shown in one prompt."""
+        return next(iter(self.actions)), tuple(
+            action for batch in self.actions.values() for action in batch
+        )
+
+    def resume(
+        self, decision: ToolApprovalDecision, reject_message: str | None
+    ) -> dict[str, object]:
+        """Apply one operator decision to every action, preserving interrupt boundaries."""
+        return {
+            **self.other_responses,
+            **{
+                interrupt_id: {
+                    "decisions": approval_decision_payload(
+                        decision, count=len(batch), reject_message=reject_message
+                    )
+                }
+                for interrupt_id, batch in self.actions.items()
+            },
+        }
+
+
+def extract_approval_batch(
+    interrupts: Sequence[object],
+    *,
+    other_response: Callable[[object], object | None] | None = None,
+) -> ApprovalBatch:
+    """Extract unique resumable HITL batches and optionally handle other interrupt types."""
+    actions: dict[str, tuple[Mapping[str, object], ...]] = {}
+    other_responses: dict[str, object] = {}
+    for interrupt in interrupts:
+        interrupt_id = getattr(interrupt, "id", None)
+        if (
+            not isinstance(interrupt_id, str)
+            or not interrupt_id
+            or interrupt_id in actions
+            or interrupt_id in other_responses
+        ):
+            msg = "agent returned approval interrupts without unique resumable ids"
+            raise RuntimeError(msg)
+        value = getattr(interrupt, "value", None)
+        response = other_response(value) if other_response is not None else None
+        if response is None:
+            actions[interrupt_id] = _action_requests(value)
+        else:
+            other_responses[interrupt_id] = response
+    if not actions and not other_responses:
+        msg = "agent returned approval interrupts without resumable ids"
+        raise RuntimeError(msg)
+    return ApprovalBatch(actions, other_responses)
+
+
+async def resume_interrupts[State](
+    state: State,
+    hooks: TalonHooks | None,
+    approve: Callable[[Sequence[object]], Awaitable[dict[str, object]]] | None,
+    invoke: Callable[[Command], Awaitable[State]],
+    *,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
+) -> State:
+    """Resume hook and approval interrupts until completion, pause, or `recursion_limit`."""
+    for _ in range(recursion_limit):
+        if not (interrupts := _interrupts(state)):
+            return state
+        pending, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
+        if pending:
+            if approve is None:
+                return state
+            responses.update(await approve(pending))
+        state = await invoke(Command(resume=responses))
+    msg = "hook or tool approval resume limit exceeded"
+    raise RuntimeError(msg)
+
+
+def _interrupts(state: object) -> tuple[object, ...]:
+    interrupts = state.get("__interrupt__") if isinstance(state, Mapping) else None
+    if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
+        return ()
+    return tuple(interrupts)
+
+
+def _action_requests(value: object) -> tuple[Mapping[str, object], ...]:
+    requests = value.get("action_requests") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(requests, Sequence)
+        or isinstance(requests, (str, bytes, bytearray))
+        or not requests
+        or any(not isinstance(item, Mapping) for item in requests)
+    ):
+        msg = "Received malformed tool approval action requests"
+        raise ValueError(msg)
+    return tuple(cast("Mapping[str, object]", item) for item in requests)
+
+
+def approval_decision_payload(
+    decision: ToolApprovalDecision,
+    *,
+    count: int,
+    reject_message: str | None = None,
+) -> list[dict[str, str]]:
+    """Build LangGraph HumanInTheLoopMiddleware decision entries for one interrupt."""
+    if decision == "approve":
+        return [{"type": "approve"} for _ in range(count)]
+    entry: dict[str, str] = {"type": "reject"}
+    if reject_message:
+        entry["message"] = reject_message
+    return [dict(entry) for _ in range(count)]
 
 
 class ToolApprovalStore:

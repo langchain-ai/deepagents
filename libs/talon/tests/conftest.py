@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from langsmith import utils as langsmith_utils
 
 from deepagents_talon.interfaces import (
     ChannelMedia,
@@ -17,10 +18,24 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def isolate_langsmith(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disable ambient tracing without blocking explicit mock tracing."""
+    for namespace in ("LANGSMITH", "LANGCHAIN"):
+        monkeypatch.setenv(f"{namespace}_TRACING", "false")
+        monkeypatch.setenv(f"{namespace}_TRACING_V2", "false")
+        for setting in ("API_KEY", "ENDPOINT", "PROJECT", "RUNS_ENDPOINTS"):
+            monkeypatch.delenv(f"{namespace}_{setting}", raising=False)
+    langsmith_utils.get_env_var.cache_clear()
+    langsmith_utils.get_tracer_project.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPAGENTS_TALON_HOME", str(tmp_path / "talon-home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    isolate_langsmith(monkeypatch)
+    monkeypatch.delenv("DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT", raising=False)
+    monkeypatch.delenv("DEEPAGENTS_TALON_DEFER_MCP_TOOLS", raising=False)
 
 
 class RecordingChannel:

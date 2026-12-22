@@ -23,7 +23,8 @@ MAX_QUESTIONS = 4
 MAX_ANSWER_CHARS = 2000
 _COMMANDS = frozenset({"back", "next", "cancel"})
 _SEPARATORS = " \t\n-\u2013\u2014:;,.)"
-_NUMBERS = re.compile(r"\d+(?:(?:\s*,\s*|\s+)\d+)*")
+# Menu choices are single digits. Keep multi-digit values in the answer or note.
+_NUMBERS = re.compile(r"\d(?:(?:\s*,\s*|\s+)\d)*(?!\d)")
 _NOT_APPROVAL = (
     "These answers clarify intent only. They do not approve any action: tools that "
     "require approval still ask for it separately."
@@ -129,8 +130,10 @@ async def ask_user(
     """Ask the user a multiple-choice question and wait for the answer.
 
     Use only for a decision that materially changes the outcome and that you cannot
-    resolve from context. Prefer exactly one question: ask the decision that matters
-    most, and add up to 3 more only when they are tightly related and cannot wait.
+    resolve from context. Do not ask again for a choice the user already made.
+    If no answer would unblock permitted work, explain the blocker promptly instead.
+    Prefer exactly one question: ask the decision that matters most, and add up to
+    3 more only when they are tightly related and cannot wait.
     Give 2-4 distinct options, each with a one-line trade-off, and mark your
     recommendation. The user can always give their own answer and add a note.
     Answers are not approval: gated tools still ask for approval separately.

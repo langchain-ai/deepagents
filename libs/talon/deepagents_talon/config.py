@@ -34,6 +34,7 @@ _RUNTIME_ENV_KEYS = frozenset(
         "TELEGRAM_BOT_TOKEN",
         "VOYAGE_API_KEY",
         "OPENROUTER_API_KEY",
+        "AI_GATEWAY_API_KEY",
     }
 )
 
@@ -113,11 +114,11 @@ class TalonConfig:
         Returns:
             The created per-assistant home directory.
         """
-        if not self.home.exists():
-            _create_home(self.home)
+        created = not self.home.exists() and _create_home(self.home)
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.home.chmod(0o700)
-        _install_defaults(self.home)
+        if not created:
+            _install_defaults(self.home)
         from deepagents_talon.tool_approvals import ToolApprovalStore  # noqa: PLC0415
 
         ToolApprovalStore(self.home / "tools.json").ensure()
@@ -262,6 +263,16 @@ class TalonConfig:
         """JSON file holding reasoning effort overrides by model."""
         return self._state_path("effort.json", "reasoning effort state")
 
+    @property
+    def planner_dir(self) -> Path:
+        """Directory reserved for Planner markdown state."""
+        return self._state_path("planner", "planner workspace")
+
+    @property
+    def planner_state_path(self) -> Path:
+        """JSON file holding Planner toggle and Home Conversation state."""
+        return self._state_path("planner.json", "planner state")
+
     def _state_path(self, name: str, description: str) -> Path:
         home = self.home.resolve()
         expected_home = self.home.parent.resolve() / self.home.name
@@ -282,7 +293,8 @@ class TalonConfig:
         return self.home / "media" / "outbound"
 
 
-def _create_home(home: Path) -> None:
+def _create_home(home: Path) -> bool:
+    """Publish a complete home, returning False if another process created it first."""
     home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".talon-", dir=home.parent) as directory:
         staged = Path(directory) / "home"
@@ -293,15 +305,18 @@ def _create_home(home: Path) -> None:
         except OSError:
             if not home.is_dir():
                 raise
+            return False
+        return True
 
 
 def _install_defaults(home: Path) -> None:
     defaults = Path(__file__).with_name("defaults")
     for source in defaults.rglob("*.md"):
-        contents = source.read_text(encoding="utf-8")
         target = home / source.relative_to(defaults)
+        if target.exists():
+            continue
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _publish_default(target, contents)
+        _publish_default(target, source.read_text(encoding="utf-8"))
 
 
 def _publish_default(target: Path, contents: str) -> None:

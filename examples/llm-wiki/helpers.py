@@ -574,9 +574,10 @@ def _create_langsmith_sandbox_backend() -> Iterator[SandboxBackendProtocol]:
         raise WikiError(msg)
 
     try:
-        from langsmith.sandbox import SandboxClient  # noqa: PLC0415
+        from langsmith import Client  # noqa: PLC0415
+        from langsmith.sandbox import Sandboxes  # noqa: PLC0415
     except ModuleNotFoundError as exc:
-        msg = "langsmith.sandbox is unavailable. Install with `pip install 'langsmith[sandbox]'`."
+        msg = "langsmith.sandbox is unavailable. Install with `pip install langsmith`."
         raise WikiError(msg) from exc
 
     resolved_snapshot = os.getenv("WIKI_SANDBOX_SNAPSHOT", _DEFAULT_SNAPSHOT_NAME)
@@ -590,24 +591,32 @@ def _create_langsmith_sandbox_backend() -> Iterator[SandboxBackendProtocol]:
         msg = "WIKI_SANDBOX_FS_CAPACITY_BYTES must be an integer"
         raise WikiError(msg) from exc
 
-    client = SandboxClient(api_key=env_key)
-    snapshots = client.list_snapshots(name_contains=resolved_snapshot)
-    has_ready_snapshot = any(
-        snap.name == resolved_snapshot and snap.status == "ready" for snap in snapshots
-    )
-    if not has_ready_snapshot:
-        client.create_snapshot(
-            name=resolved_snapshot,
-            docker_image=docker_image,
-            fs_capacity_bytes=fs_capacity,
-        )
-
-    sandbox = client.create_sandbox(snapshot_name=resolved_snapshot)
+    ls_client = Client(api_key=env_key, auto_batch_tracing=False)
+    client = Sandboxes(client=ls_client)
+    sandbox = None
     try:
+        snapshots = client.list_snapshots(name_contains=resolved_snapshot)
+        has_ready_snapshot = any(
+            snap.name == resolved_snapshot and snap.status == "ready"
+            for snap in snapshots
+        )
+        if not has_ready_snapshot:
+            client.create_snapshot(
+                name=resolved_snapshot,
+                docker_image=docker_image,
+                fs_capacity_bytes=fs_capacity,
+            )
+
+        sandbox = client.create_sandbox(snapshot_name=resolved_snapshot)
         yield LangSmithSandbox(sandbox=sandbox)
     finally:
+        if sandbox is not None:
+            with suppress(Exception):
+                client.delete_sandbox(sandbox.name)
         with suppress(Exception):
-            client.delete_sandbox(sandbox.name)
+            client.close()
+        with suppress(Exception):
+            ls_client.close()
 
 
 def _run_agent_mode(

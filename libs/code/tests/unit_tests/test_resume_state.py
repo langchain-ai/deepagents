@@ -1,25 +1,17 @@
 """Tests for resume-state persistence and token display callbacks."""
 
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 
 from deepagents_code._session_stats import SessionStats
 from deepagents_code.app import DeepAgentsApp
 from deepagents_code.resume_state import (
-    ResumeStateMiddleware,
     _extract_context_tokens,
     coerce_goal_status,
     coerce_model_spec,
 )
-
-
-def _runtime(context: dict[str, str | None] | None) -> SimpleNamespace:
-    """Build a stand-in `Runtime` exposing only `.context`."""
-    return SimpleNamespace(context=context)
 
 
 class TestCoerceRubricModelSpec:
@@ -86,100 +78,6 @@ class TestExtractContextTokens:
             },
         )
         assert _extract_context_tokens(msg) is None
-
-
-class TestAfterModelHook:
-    """Tests for the `after_model` persistence hook."""
-
-    async def test_writes_context_tokens_from_last_ai_message(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="response",
-                    usage_metadata={
-                        "input_tokens": 1500,
-                        "output_tokens": 200,
-                        "total_tokens": 1700,
-                    },
-                ),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result == {"_context_tokens": 1700}
-
-    async def test_does_not_write_model_spec_from_context(self) -> None:
-        """Model metadata is written by ConfigurableModelMiddleware."""
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="response",
-                    usage_metadata={
-                        "input_tokens": 1500,
-                        "output_tokens": 200,
-                        "total_tokens": 1700,
-                    },
-                ),
-            ],
-        }
-        runtime = _runtime({"model": "openai:gpt-5.1"})
-        result = middleware.after_model(state, runtime)  # ty: ignore
-        assert result == {"_context_tokens": 1700}
-
-    async def test_returns_none_when_no_ai_message(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {"messages": [HumanMessage(content="hi")]}
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_returns_none_when_last_ai_lacks_usage(self) -> None:
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(content="no usage info"),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_handles_empty_messages(self) -> None:
-        middleware = ResumeStateMiddleware()
-        result = middleware.after_model({"messages": []}, _runtime(None))  # ty: ignore
-        assert result is None
-
-    async def test_skips_intervening_tool_messages(self) -> None:
-        """Picks up the most recent AIMessage even when followed by tool turns."""
-        from langchain_core.messages import ToolMessage
-
-        middleware = ResumeStateMiddleware()
-        state: dict[str, Any] = {
-            "messages": [
-                HumanMessage(content="hi"),
-                AIMessage(
-                    content="older",
-                    usage_metadata={
-                        "input_tokens": 100,
-                        "output_tokens": 10,
-                        "total_tokens": 110,
-                    },
-                ),
-                ToolMessage(content="tool out", tool_call_id="t1"),
-                AIMessage(
-                    content="newer",
-                    usage_metadata={
-                        "input_tokens": 500,
-                        "output_tokens": 50,
-                        "total_tokens": 550,
-                    },
-                ),
-            ],
-        }
-        result = middleware.after_model(state, _runtime(None))  # ty: ignore
-        assert result == {"_context_tokens": 550}
 
 
 class TestTokenDisplayCallbacks:
@@ -284,8 +182,51 @@ class TestCostDisplayCallbacks:
             "was free."
         )
 
-    def test_cost_summary_warns_when_current_details_are_incomplete(self) -> None:
+    @pytest.mark.parametrize("legacy_cost", [0.0, 0.5])
+    async def test_cost_summary_restores_model_totals(self, legacy_cost: float) -> None:
+        """Saved rows include prior and new charges without counting live rows twice."""
+        from deepagents_code.app import _ThreadHistoryPayload
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
+        app = DeepAgentsApp(thread_id="thread-1")
+        breakdown = _empty_cost_breakdown()
+        breakdown["by_model_usd"] = {"openai:gpt-5.5": 0.25}
+        await app._load_thread_history(
+            thread_id="thread-1",
+            preloaded_payload=_ThreadHistoryPayload(
+                messages=[],
+                context_tokens=0,
+                model_spec="",
+                session_cost_usd=0.25 + legacy_cost,
+                session_cost_breakdown=breakdown,
+            ),
+        )
+
+        summary = app._format_cost_summary()
+        assert "By model (thread total):" in summary
+        assert "openai:gpt-5.5: $0.25" in summary
+        assert "Per-type details are unavailable for restored usage." in summary
+        assert ("not attributed to a model" in summary) == (legacy_cost > 0)
+
+        app._thread_stats.record_request(
+            "gpt-5.5", 100, 10, provider="openai", cost_usd=0.25
+        )
+        breakdown = {**breakdown, "by_model_usd": {"openai:gpt-5.5": 0.5}}
+        app._set_session_cost(0.5 + legacy_cost, breakdown=breakdown)
+
+        summary = app._format_cost_summary()
+        assert "openai:gpt-5.5: $0.50" in summary
+        assert summary.count("openai:gpt-5.5") == 1
+        assert "By type since this thread was loaded:" in summary
+        assert ("not attributed to a model" in summary) == (legacy_cost > 0)
+
+    @pytest.mark.parametrize("stored_models", [False, True])
+    def test_cost_summary_warns_when_current_details_are_incomplete(
+        self, *, stored_models: bool
+    ) -> None:
         """Checkpoint spend missing from streamed stats is called out."""
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
         stats = SessionStats()
         stats.record_request(
             "gpt-5.5",
@@ -299,16 +240,41 @@ class TestCostDisplayCallbacks:
         app._thread_stats = stats
         # The graph charged another $0.10 that the client message stream did
         # not expose, in addition to the represented $0.32.
-        app._set_session_cost(1.42)
+        breakdown = _empty_cost_breakdown() if stored_models else None
+        if breakdown is not None:
+            breakdown["by_model_usd"] = {"openai:gpt-5.5": 1.42}
+        app._set_session_cost(1.42, breakdown=breakdown)
 
         summary = app._format_cost_summary()
 
         assert "Estimated thread cost: $1.42" in summary
-        assert "openai:gpt-5.5: $0.32" in summary
-        assert (
-            "Some current-session usage is included only in the total because "
-            "detailed usage metadata was unavailable."
-        ) in summary
+        assert "By type since this thread was loaded:" in summary
+        if stored_models:
+            assert "openai:gpt-5.5: $1.42" in summary
+            assert "missing from the per-type breakdown" in summary
+        else:
+            assert "openai:gpt-5.5: $0.32" in summary
+            assert "included only in the total" in summary
+
+    @pytest.mark.parametrize("resumed", [False, True])
+    def test_free_model_cost_summary_explains_estimate(self, *, resumed: bool) -> None:
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
+        breakdown = _empty_cost_breakdown()
+        breakdown.update(request_count=1, priced_request_count=1)
+        breakdown["by_model_usd"] = {"openai:gpt-5.5": 0.0}
+        app = DeepAgentsApp()
+        if resumed:
+            app._reset_thread_usage(has_restored_model_usage=True, breakdown=breakdown)
+        else:
+            app._thread_stats.record_request(
+                "gpt-5.5", 100, 10, provider="openai", cost_usd=0.0
+            )
+            app._set_session_cost(0.0, breakdown=breakdown)
+
+        summary = app._format_cost_summary()
+        assert "openai:gpt-5.5: $0.00" in summary
+        assert "Your provider's bill may still differ" in summary
 
     def test_cost_summary_attributes_side_request_spend(
         self, monkeypatch: pytest.MonkeyPatch

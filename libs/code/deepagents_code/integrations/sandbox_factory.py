@@ -23,6 +23,7 @@ from deepagents_code.config import (
     active_environment,
     console,
     get_glyphs,
+    has_langsmith_profile_credentials,
     resolve_env_kwargs,
 )
 from deepagents_code.integrations.sandbox_provider import (
@@ -280,12 +281,14 @@ class _LangSmithProvider(SandboxProvider):
 
         Args:
             api_key: LangSmith API key (defaults to `LANGSMITH_SANDBOX_API_KEY`,
-                then `LANGSMITH_API_KEY` env var).
+                then `LANGSMITH_API_KEY`, then the active `langsmith auth login`
+                profile).
 
         Raises:
-            ValueError: If no LangSmith API key is found.
+            ValueError: If no LangSmith credentials are found.
         """
-        from langsmith.sandbox import SandboxClient
+        from langsmith import Client
+        from langsmith.sandbox import Sandboxes
 
         from deepagents_code.model_config import resolve_env_var
 
@@ -298,14 +301,19 @@ class _LangSmithProvider(SandboxProvider):
             or resolve_env_var("LANGSMITH_API_KEY")
             or resolve_env_var("LANGCHAIN_API_KEY")
         )
-        if not self._api_key:
+        if not self._api_key and not has_langsmith_profile_credentials():
             msg = (
-                "No LangSmith sandbox API key found. Set "
+                "No LangSmith sandbox credentials found. Set "
                 "LANGSMITH_API_KEY, LANGCHAIN_API_KEY, or LANGSMITH_SANDBOX_API_KEY "
-                "(or the DEEPAGENTS_CODE_-prefixed equivalents)."
+                "(or the DEEPAGENTS_CODE_-prefixed equivalents), or run "
+                "`langsmith auth login`."
             )
             raise ValueError(msg)
-        self._client: SandboxClient = SandboxClient(api_key=self._api_key)
+        self._langsmith_client = Client(
+            api_key=self._api_key,
+            auto_batch_tracing=False,
+        )
+        self._client: Sandboxes = Sandboxes(client=self._langsmith_client)
 
     def get_or_create(
         self,

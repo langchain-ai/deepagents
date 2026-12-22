@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import time
 import weakref
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, override
 from uuid import uuid4
@@ -41,9 +42,14 @@ _gate_paths: dict[tuple[str, str], Path] = {}
 # like separate processes do. Queuing them on an `asyncio.Lock` first lets
 # them wait without polling the file lock.
 _local_gates: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
+    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, _LocalGate]
 ] = weakref.WeakKeyDictionary()
 _local_gates_lock = Lock()
+# How long writers that queue on one event loop can share one hold of the file
+# gate. Each entry into the gate costs two thread hops and several file
+# operations, so a burst of checkpoint writes enters once. The limit bounds the
+# age of the client-liveness check and the wait of another process.
+_GATE_HOLD_SECONDS = 0.01
 
 
 def _paths(thread_id: str, db_path: Path) -> Path:
@@ -63,6 +69,27 @@ def _acquire(lock: FileLock) -> None:
         lock.release()
         msg = "Thread ownership requires operating-system file locks."
         raise ThreadOwnershipError(msg)
+
+
+@dataclass
+class _Hold:
+    """The file gate, held by one event loop and validated for one owner token."""
+
+    gate: FileLock
+    token: str
+    expires: float
+    """`time.monotonic()` value from which a writer must validate again."""
+
+
+@dataclass
+class _LocalGate:
+    """Queue of one event loop in front of one file gate."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    waiting: int = 0
+    """Number of writers that wait for `lock`."""
+    hold: _Hold | None = None
+    """Hold that a writer kept for the next queued writer."""
 
 
 @dataclass
@@ -204,62 +231,162 @@ def _validate(path: Path, token: str) -> None:
 async def writer_guard(
     thread_id: str, *, db_path: Path, token: str
 ) -> AsyncIterator[None]:
-    """Fence a database mutation against both live reservations and new owners."""
+    """Fence a database mutation against both live reservations and new owners.
+
+    Writers that queue on one event loop share one hold of the file gate for
+    up to `_GATE_HOLD_SECONDS`. The owner file cannot change while the gate is
+    held, so a queued writer only compares its token with the validated one.
+    The client-liveness check is the one part that it does not repeat.
+    """
     key = (thread_id, str(db_path))
     path = _gate_paths.get(key)
     if path is None:
         path = await asyncio.to_thread(_paths, thread_id, db_path)
         _gate_paths[key] = path
-    async with _mutation_gate(path, check=lambda: _validate(path, token)):
-        yield
+    local = _local_gate(path)
+    await _join_queue(local)
+    try:
+        hold = await _take_hold(local, path, token)
+        try:
+            yield
+        finally:
+            await _pass_or_release(local, hold)
+    finally:
+        local.lock.release()
+
+
+async def _join_queue(local: _LocalGate) -> None:
+    """Wait for the local lock, counted as a queued writer during the wait."""
+    local.waiting += 1
+    try:
+        await local.lock.acquire()
+    except BaseException:
+        local.waiting -= 1
+        if not local.waiting:
+            # A hold was possibly kept for this writer, and no queued writer
+            # is left to take it.
+            await _drop_hold(local)
+        raise
+    local.waiting -= 1
+
+
+async def _take_hold(local: _LocalGate, path: Path, token: str) -> _Hold:
+    """Return a hold of the file gate that is validated for `token`."""
+    hold, local.hold = local.hold, None
+    if hold is not None:
+        if hold.token == token and time.monotonic() < hold.expires:
+            return hold
+        # A different token or an expired hold needs a new validation.
+        await _release(hold.gate)
+    expires = 0.0
+
+    def check() -> None:
+        nonlocal expires
+        # Count from the liveness check, not from the return to the loop.
+        expires = time.monotonic() + _GATE_HOLD_SECONDS
+        _validate(path, token)
+
+    return _Hold(await _enter(path, check), token, expires)
+
+
+async def _pass_or_release(local: _LocalGate, hold: _Hold) -> None:
+    """Keep the hold for the next queued writer, or release the file gate."""
+    if local.waiting:
+        # The writer that takes the hold checks its age.
+        local.hold = hold
+    else:
+        await _release(hold.gate)
+
+
+async def _drop_hold(local: _LocalGate) -> None:
+    """Release a kept hold that no queued writer can take."""
+    hold, local.hold = local.hold, None
+    if hold is not None:
+        await _release(hold.gate)
+
+
+async def _release(gate: FileLock) -> None:
+    await _finish_mutation(asyncio.to_thread(gate.release))
 
 
 @asynccontextmanager
-async def _mutation_gate(
-    path: Path, *, check: Callable[[], None] | None = None
-) -> AsyncIterator[None]:
-    """Hold the cross-process writer gate for `path`.
-
-    Args:
-        path: Owner path whose writer gate to hold.
-        check: Validation to run in the same thread hop once the gate is held.
-    """
-    async with _local_gate(path):
-        gate = _lock(path, "writer")
+async def _mutation_gate(path: Path) -> AsyncIterator[None]:
+    """Hold the cross-process writer gate for `path`."""
+    local = _local_gate(path)
+    async with local.lock:
+        # A kept hold is for a writer that is queued behind this caller.
+        await _drop_hold(local)
+        gate = await _enter(path, None)
         try:
-            while True:
-                if await _finish_mutation(asyncio.to_thread(_enter_gate, gate, check)):
-                    break
-                # Another process or a synchronous reservation holds the gate.
-                # Writers on this loop wait on the local lock, not here.
-                await asyncio.sleep(0.01)
             yield
         finally:
-            await _finish_mutation(asyncio.to_thread(gate.release))
+            await _release(gate)
 
 
-def _local_gate(path: Path) -> asyncio.Lock:
+async def _enter(path: Path, check: Callable[[], None] | None) -> FileLock:
+    """Take the cross-process writer gate for `path`.
+
+    Args:
+        path: Owner path whose writer gate to take.
+        check: Validation to run in the same thread hop once the gate is held.
+
+    Returns:
+        The held gate.
+    """
+    gate = _lock(path, "writer")
+    turnstile = _lock(path, "turnstile")
+    try:
+        while True:
+            if await _finish_mutation(
+                asyncio.to_thread(_enter_gate, gate, turnstile, check)
+            ):
+                return gate
+            # Another process or a synchronous reservation holds the gate, or
+            # another process waits for it. Writers on this loop wait on the
+            # local lock, not here.
+            await asyncio.sleep(0.01)
+    except BaseException:
+        await _finish_mutation(asyncio.to_thread(_leave_gate, gate, turnstile))
+        raise
+
+
+def _local_gate(path: Path) -> _LocalGate:
     loop = asyncio.get_running_loop()
     with _local_gates_lock:
         gates = _local_gates.setdefault(loop, weakref.WeakValueDictionary())
         gate = gates.get(str(path))
         if gate is None:
-            gate = asyncio.Lock()
+            gate = _LocalGate()
             gates[str(path)] = gate
         return gate
 
 
-def _enter_gate(gate: FileLock, check: Callable[[], None] | None) -> bool:
-    if not _try_acquire_gate(gate):
+def _enter_gate(
+    gate: FileLock, turnstile: FileLock, check: Callable[[], None] | None
+) -> bool:
+    # A caller keeps the turnstile while it waits for the gate, and each entry
+    # passes the turnstile first. Thus a loop that shares its hold between
+    # queued writers cannot take the gate again before a waiting process does.
+    if not (turnstile.is_locked or _try_lock(turnstile)):
         return False
+    if not _try_lock(gate):
+        return False
+    turnstile.release()
     if check is not None:
         check()
     return True
 
 
-def _try_acquire_gate(gate: FileLock) -> bool:
+def _leave_gate(gate: FileLock, turnstile: FileLock) -> None:
     try:
-        _acquire(gate)
+        gate.release()
+    finally:
+        turnstile.release()
+
+
+def _try_lock(lock: FileLock) -> bool:
+    try:
+        _acquire(lock)
     except Timeout:
         return False
     return True

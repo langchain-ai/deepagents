@@ -31,7 +31,7 @@ def resolve_provider(
 
     Args:
         server_url: Remote MCP endpoint URL.
-        oauth: Validated Slack app credentials from the server configuration.
+        oauth: Validated OAuth client settings from the server configuration.
 
     Returns:
         The first matching `OAuthProvider`; falls back to `GenericProvider`.
@@ -42,8 +42,8 @@ def resolve_provider(
     """
     for provider in _REGISTRY:
         if provider.matches(server_url):
-            if isinstance(provider, SlackProvider) and oauth:
-                return SlackProvider(
+            if oauth and isinstance(provider, (SlackProvider, GenericProvider)):
+                return type(provider)(
                     client_id=oauth["client_id"],
                     client_secret=oauth.get("client_secret"),
                 )

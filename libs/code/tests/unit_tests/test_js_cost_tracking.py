@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, NotRequired
 
@@ -11,7 +12,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents.middleware.subagents import SubAgent
-    from langchain.agents.middleware import AgentMiddleware
     from langchain_core.messages.ai import UsageMetadata
     from langchain_core.runnables import RunnableConfig
     from langchain_core.tools import BaseTool
@@ -26,6 +26,7 @@ import pytest
 from deepagents.backends import StateBackend
 from deepagents.middleware import SubAgentMiddleware
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool, tool
 from langchain_quickjs._repl import _REGISTRY
@@ -106,12 +107,29 @@ def _tool_call(
     )
 
 
-def _child(*messages: AIMessage, tools: Sequence[BaseTool] = ()) -> CompiledStateGraph:
-    return create_agent(
-        _fake_model(*messages),
-        tools=tools,
-        middleware=[CostTrackingMiddleware(nested=True)],
-    )
+class _FinishedSignal(AgentMiddleware):
+    """Report that a child agent finished its run and its cost accounting."""
+
+    def __init__(self, finished: threading.Event) -> None:
+        self._finished = finished
+
+    def after_agent(self, state: object, runtime: object) -> None:  # noqa: ARG002
+        self._finished.set()
+
+
+def _child(
+    *messages: AIMessage,
+    tools: Sequence[BaseTool] = (),
+    finished: threading.Event | None = None,
+) -> CompiledStateGraph:
+    # `after_agent` hooks run last-to-first, so a leading signal fires only
+    # after cost tracking has written this child's receipts.
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [
+        CostTrackingMiddleware(nested=True)
+    ]
+    if finished is not None:
+        middleware.insert(0, _FinishedSignal(finished))
+    return create_agent(_fake_model(*messages), tools=tools, middleware=middleware)
 
 
 def _parent(
@@ -175,7 +193,8 @@ async def _assert_accounting(
     assert {
         key: value
         for key, value in breakdown.items()
-        if not key.startswith("unpriced_") and key != "priced_cost_complete"
+        if not key.startswith("unpriced_")
+        and key not in {"priced_cost_complete", "by_model_usd"}
     } == pytest.approx(
         {
             "version": 1,
@@ -264,9 +283,16 @@ async def test_js_subagent_cost_is_durable(mode) -> None:
 async def test_completed_sibling_interrupt_fresh_runtime(
     parallel: bool, failed_sibling: bool
 ) -> None:
+    done_finished = threading.Event()
+
     @tool
     def approval() -> str:
         """Pause for approval."""
+        if parallel:
+            # The interrupt cancels siblings still in flight under `Promise.all`,
+            # and a cancelled sibling has no completed request to keep. Hold the
+            # interrupt until the sibling this test is about has finished.
+            assert done_finished.wait(timeout=5)
         return str(interrupt("approve?"))
 
     def interrupted(resuming: bool = False) -> CompiledStateGraph:
@@ -289,7 +315,7 @@ async def test_completed_sibling_interrupt_fresh_runtime(
             'await Promise.all([task({description:"done", subagentType:"done"}),'
             'task({description:"pause", subagentType:"pause"})])'
         )
-    done = _child(_message("done"))
+    done = _child(_message("done"), finished=done_finished)
     if failed_sibling:
 
         @tool
@@ -977,9 +1003,16 @@ async def test_parallel_usage_with_partial_or_zero_pricing(
     from deepagents_code.tui.modals.cost_breakdown import format_cost_breakdown_table
 
     snapshot = await agent.aget_state(_CONFIG)
+    breakdown = snapshot.values["_session_cost_breakdown"]
+    expected_model_costs = {
+        "free": {"unpriceable-child": 0.0, "free-child": 0.0},
+        "unpriceable": {},
+        "mixed": {"free-child": 1.0},
+        "mixed_free": {"free-child": 0.0},
+    }[pricing]
+    assert breakdown.get("by_model_usd", {}) == expected_model_costs
     table = format_cost_breakdown_table(
-        snapshot.values.get("_session_cost_usd", 0.0),
-        snapshot.values["_session_cost_breakdown"],
+        snapshot.values.get("_session_cost_usd", 0.0), breakdown
     )
     assert "Entire-thread estimated breakdown" in table
     assert (f"{priced} of 4 requests" in table) == (priced < 4)

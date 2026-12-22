@@ -52,8 +52,7 @@ class DeviceCode:
 class AuthorizationCompleted:
     """Bounded notification that authorization completed.
 
-    A terminal completion lets the host-owned notice replace the proactive
-    login turn's otherwise redundant model response.
+    Set `terminal` when the host-owned notice should replace the agent response.
     """
 
     binding: AuthorizationBinding
@@ -96,6 +95,17 @@ class AuthorizationAttempt:
     binding: AuthorizationBinding | None = None
     completed: bool = False
     terminal: bool = field(default=False, kw_only=True)
+    previous_grant_saved: bool = field(default=False, init=False)
+
+    def bind(self, binding: AuthorizationBinding) -> None:
+        """Start a new grant without losing the need to reload earlier credentials.
+
+        Args:
+            binding: The next authorization request for this invocation.
+        """
+        self.previous_grant_saved |= self.completed
+        self.completed = False
+        self.binding = binding
 
 
 _AUTHORIZATION_HANDLER: contextvars.ContextVar[AuthorizationHandler | None] = (

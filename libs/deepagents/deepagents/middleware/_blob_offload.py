@@ -124,7 +124,10 @@ def _stub_block(block: dict[str, Any], digest: str, data_url_mime: str | None) -
     if data_url_mime is None:
         return _with_ref({key: value for key, value in block.items() if key != "base64"}, digest)
     if block.get("type") == "image_url":
-        return _with_ref({"type": "image", "mime_type": data_url_mime}, digest)
+        image: dict[str, Any] = {"type": "image", "mime_type": data_url_mime}
+        if detail := block["image_url"].get("detail"):
+            image[_EXTRAS_KEY] = {"detail": detail}
+        return _with_ref(image, digest)
     stub = {key: value for key, value in block.items() if key != "url"}
     stub.setdefault("mime_type", data_url_mime)
     return _with_ref(stub, digest)

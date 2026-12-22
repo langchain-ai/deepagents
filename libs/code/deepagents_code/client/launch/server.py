@@ -102,7 +102,16 @@ value is load-bearing: `subprocess.Popen.send_signal` dispatches on it
 exactly, and 0 would mean `CTRL_C_EVENT` instead.
 """
 
-_PROCESS_GROUP_POLL_INTERVAL = 0.05
+_PROCESS_GROUP_POLL_INTERVAL = 0.005
+"""Seconds between probes of a server process group that is shutting down.
+
+Each server stop blocks on this wait, which ends up to one interval after the
+group is gone. The wait has to poll, because a process group has no handle to
+block on. `Popen.wait(timeout=...)` is no substitute: it watches only the
+leader, and on POSIX in CPython 3.14 it sleeps up to 50 ms between its own
+checks. A probe is two system calls, so this interval costs a few milliseconds
+of CPU for each second of waiting.
+"""
 
 _LOG_TAIL_CHARS = 3000
 """Max chars of subprocess log appended to the early-exit `RuntimeError` message.
@@ -225,6 +234,9 @@ def generate_langgraph_json(
     `auth_path` below and THREAT_MODEL.md TB10. `/offload` is served by that
     backend boundary rather than exposed as another client-addressable graph.
 
+    The built-in graph also disables LangGraph's `/mcp` endpoint, which offers
+    graphs as MCP tools and which no dcode client calls.
+
     Args:
         output_dir: Directory to write the config file.
         graph_ref: Python "module:attribute" reference to the graph, where the
@@ -252,6 +264,9 @@ def generate_langgraph_json(
         config["http"] = {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            # With the endpoint off, the server bootstrap skips the import of
+            # the MCP server SDK that the endpoint is built on.
+            "disable_mcp": True,
         }
     if auth_path:
         config["auth"] = {"path": auth_path}
@@ -339,7 +354,7 @@ async def wait_for_server_healthy(
         ModelConfigError: If startup reports missing credentials or a provider package.
         RuntimeError: If the server doesn't become healthy in time.
     """  # noqa: DOC502  # recovery error types are reconstructed from subprocess output
-    import httpx
+    import httpx2
 
     poll_interval = (
         _HEALTH_POLL_INTERVAL_LOCAL if local else _HEALTH_POLL_INTERVAL_REMOTE
@@ -349,7 +364,7 @@ async def wait_for_server_healthy(
     last_status: int | None = None
     last_exc: Exception | None = None
 
-    async with httpx.AsyncClient(trust_env=not local) as client:
+    async with httpx2.AsyncClient(trust_env=not local) as client:
         while time.monotonic() < deadline:
             if process and process.poll() is not None:
                 output = read_log() if read_log else ""
@@ -369,7 +384,7 @@ async def wait_for_server_healthy(
                     return
                 last_status = resp.status_code
                 logger.debug("Health check returned status %d", resp.status_code)
-            except (httpx.TransportError, OSError) as exc:
+            except (httpx2.TransportError, OSError) as exc:
                 logger.debug("Health check attempt failed: %s", exc)
                 last_exc = exc
 
@@ -785,8 +800,14 @@ def emit_preserved_log_notices() -> None:
     with _PENDING_PRESERVED_LOGS_LOCK:
         paths = list(_PENDING_PRESERVED_LOGS)
         _PENDING_PRESERVED_LOGS.clear()
-    for path in paths:
-        print(f"Server log preserved at: {path}", file=sys.stderr)  # noqa: T201
+    if not paths:
+        return
+    if len(paths) == 1:
+        print(f"Server log preserved at: {paths[0]}", file=sys.stderr)  # noqa: T201
+        return
+    heading = f"Server debug logs ({len(paths)} server launches, oldest first):"
+    entries = (f"  {index}. {path}" for index, path in enumerate(paths, start=1))
+    print("\n".join((heading, *entries)), file=sys.stderr)  # noqa: T201
 
 
 # ---------------------------------------------------------------------------
@@ -1181,7 +1202,7 @@ class ServerProcess:
             RuntimeError: If the process exits, the request fails, or the
                 endpoint does not answer successfully in time.
         """
-        import httpx
+        import httpx2
 
         if self._process is None:
             msg = "Server process is not running"
@@ -1190,7 +1211,7 @@ class ServerProcess:
         url = f"{self.url}{path}"
         deadline = time.monotonic() + timeout
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx2.AsyncClient(trust_env=False) as client:
             while time.monotonic() < deadline:
                 if self._process.poll() is not None:
                     msg = f"Server process exited with code {self._process.returncode}"
@@ -1206,7 +1227,7 @@ class ServerProcess:
                 remaining = max(0.1, deadline - time.monotonic())
                 try:
                     resp = await client.get(url, timeout=remaining)
-                except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
+                except (httpx2.TransportError, httpx2.TimeoutException, OSError) as exc:
                     output = self._read_log_file()
                     summary = _extract_startup_error_marker(output)
                     if self._process.poll() is not None:

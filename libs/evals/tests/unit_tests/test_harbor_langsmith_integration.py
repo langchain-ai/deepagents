@@ -16,10 +16,10 @@ def test_evals_uses_published_harbor_langsmith_dependency() -> None:
 
     deps = pyproject["project"]["dependencies"]
     assert "harbor[langsmith]==0.26.1.dev202611190735" in deps
-    # harbor-langsmith 0.3.0+ honors experiment_name (no job-id suffix); pin its
-    # floor explicitly since harbor's extra leaves it unconstrained (would resolve
-    # an older, still-suffixing release otherwise).
-    assert "harbor-langsmith>=0.3.0,<0.4.0" in deps
+    # harbor-langsmith 0.4.2+ gives each attempt its own run and links only the kept
+    # one; `deepagents_harbor.langsmith_plugin` relies on that. Pin the floor
+    # explicitly since harbor's extra leaves it unconstrained.
+    assert "harbor-langsmith>=0.4.2,<0.5.0" in deps
     # Published packages only — no git override / uv source for harbor.
     assert "harbor" not in pyproject["tool"]["uv"]["sources"]
 

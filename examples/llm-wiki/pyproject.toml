@@ -5,7 +5,7 @@ description = "LLM wiki using Deep Agents + LangSmith CLI"
 requires-python = ">=3.11,<4.0"
 dependencies = [
     "deepagents>=0.6.12",
-    "langsmith[sandbox]>=0.9.3",
+    "langsmith>=0.18.0",
 ]
 
 [tool.uv.sources]

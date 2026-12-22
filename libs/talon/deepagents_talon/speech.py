@@ -6,6 +6,7 @@ Talon is an experimental runtime and is subject to change or removal at any time
 from __future__ import annotations
 
 import asyncio
+import gc
 import importlib
 import logging
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from deepagents_talon._flags import basic_flag_enabled
+from deepagents_talon._idle import IdleTimer, seconds_setting
 from deepagents_talon.channels.base import ASR_ELIGIBLE_MEDIA_TYPES
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import ChannelMessage
@@ -29,7 +31,8 @@ _DEFAULT_LOCAL_VOICE_DEVICE = "cpu"
 # (including sharded indexes). Parakeet repos also ship `.nemo` and `.gguf` copies
 # of the same weights, which would triple the download.
 _LOCAL_VOICE_MODEL_FILES = ("*.json", "*.safetensors")
-_local_pipelines: dict[tuple[str, str, Path], _LocalSpeechPipeline] = {}
+type _PipelineKey = tuple[str, str, Path]
+_local_pipelines: dict[_PipelineKey, tuple[_LocalSpeechPipeline, IdleTimer]] = {}
 _local_model_lock = threading.Lock()
 
 
@@ -232,10 +235,7 @@ def _transcribe_local_sync(path: Path, *, model: str, device: str, config: Talon
     wav_path: Path | None = None
     try:
         wav_path = _convert_to_wav(path)
-        with _local_model_lock:
-            speech_pipeline = _load_local_pipeline(model, device, config)
-            result = speech_pipeline(str(wav_path))
-        return _pipeline_text(result)
+        return _run_local_pipeline(wav_path, model=model, device=device, config=config)
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.warning("Voice transcription failed for %s: %s", path, exc)
         return ""
@@ -247,13 +247,29 @@ def _transcribe_local_sync(path: Path, *, model: str, device: str, config: Talon
                 logger.debug("Could not delete temporary voice transcription file: %s", wav_path)
 
 
+def _run_local_pipeline(path: Path, *, model: str, device: str, config: TalonConfig) -> str:
+    key = (model, device, config.huggingface_cache_dir)
+    seconds = seconds_setting(
+        config.env, "DEEPAGENTS_TALON_VOICE_TRANSCRIPTION_IDLE_TTL_SECONDS", 600
+    )
+    with _local_model_lock:
+        if key not in _local_pipelines:
+            pipeline = _load_local_pipeline(model, device, config)
+            _local_pipelines[key] = (pipeline, IdleTimer(_local_model_lock, lambda: _evict(key)))
+        pipeline, idle = _local_pipelines[key]
+        try:
+            return _pipeline_text(pipeline(str(path)))
+        finally:
+            idle.touch(seconds)
+
+
+def _evict(key: _PipelineKey) -> None:
+    del _local_pipelines[key]
+    gc.collect()
+
+
 def _load_local_pipeline(model: str, device: str, config: TalonConfig) -> _LocalSpeechPipeline:
     cache = config.huggingface_cache_dir
-    key = (model, device, cache)
-    cached = _local_pipelines.get(key)
-    if cached is not None:
-        return cached
-
     try:
         module = importlib.import_module("transformers")
         hub = importlib.import_module("huggingface_hub")
@@ -284,7 +300,6 @@ def _load_local_pipeline(model: str, device: str, config: TalonConfig) -> _Local
         feature_extractor=processor.feature_extractor,
         device=device,
     )
-    _local_pipelines[key] = loaded
     logger.info("Local voice transcription model %s ready on device=%s", model, device)
     return loaded
 

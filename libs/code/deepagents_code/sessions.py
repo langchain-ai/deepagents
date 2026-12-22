@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from rich.console import Console, ConsoleOptions, RenderResult
+    from rich.measure import Measurement
 
     from deepagents_code.output import OutputFormat
 
@@ -1007,7 +1009,7 @@ async def _load_prompts_and_summaries(
         Latest checkpoint summaries, for counts that they inline.
     """
     # `initial_prompt` cannot be recovered from the latest checkpoint alone:
-    # `after_model` middleware (e.g., `ResumeStateMiddleware`) writes partial
+    # `after_model` middleware (e.g., `CostTrackingMiddleware`) writes partial
     # checkpoints whose `channel_values` omit `messages`. Read the very first
     # write to the `messages` channel from the `writes` table instead — that
     # row holds the user's original input.
@@ -1478,6 +1480,90 @@ def _reduce_message_write_rows(
     return counts
 
 
+async def read_thread_messages(thread_id: str) -> list[Any]:
+    """Read a thread's messages from the local database, without the server.
+
+    The read follows the path the server takes: the latest checkpoint, the
+    nearest `messages` snapshot among its ancestors, the writes after that
+    snapshot, and the writes pending on the latest checkpoint. Every query is a
+    primary-key lookup, so the cost depends on the distance to the snapshot,
+    not on the size of the thread or of the database. The database is opened
+    read-only.
+
+    The result is a preview. The server holds the graph, so only its state is
+    authoritative; compare the two before trusting this one. Any failure
+    raises, and the caller then waits for the server.
+
+    Args:
+        thread_id: Thread to read.
+
+    Returns:
+        The messages, or `[]` when the thread has no checkpoint.
+    """
+    return await asyncio.to_thread(_read_thread_messages, thread_id)
+
+
+def _read_thread_messages(thread_id: str) -> list[Any]:
+    """Blocking part of `read_thread_messages`; runs in a worker thread.
+
+    Returns:
+        The messages, or `[]` when the thread has no checkpoint.
+    """
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    # `mode=ro` makes SQLite refuse every write, so the saver's schema setup
+    # cannot create or change anything.
+    uri = f"{get_db_path().absolute().as_uri()}?mode=ro"
+    config: RunnableConfig = {
+        "configurable": {"thread_id": thread_id, "checkpoint_ns": ""}
+    }
+    with contextlib.closing(
+        sqlite3.connect(uri, uri=True, timeout=_DEFAULT_SQLITE_TIMEOUT)
+    ) as conn:
+        saver = SqliteSaver(conn)
+        head = saver.get_tuple(config)
+        if head is None:
+            return []
+        seed = head.checkpoint["channel_values"].get("messages")
+        deltas: list[Any] = []
+        if seed is None:
+            history = saver.get_delta_channel_history(
+                config=head.config, channels=["messages"]
+            )["messages"]
+            seed = history.get("seed")
+            deltas = [value for _task, _channel, value in history["writes"]]
+        deltas += [
+            value
+            for _task, channel, value in head.pending_writes or []
+            if channel == "messages"
+        ]
+    return _replay_messages(seed, deltas)
+
+
+def _replay_messages(seed: object, deltas: list[Any]) -> list[Any]:
+    """Apply `messages` writes to the snapshot that they follow.
+
+    Args:
+        seed: Snapshot from a checkpoint, or `None` when the thread has none.
+        deltas: Write values after the snapshot, oldest first.
+
+    Returns:
+        The messages left after reducing the deltas.
+
+    Raises:
+        TypeError: If the snapshot does not hold a message list.
+    """
+    from langgraph.types import Overwrite
+
+    # A snapshot checkpoint wraps the list. A checkpoint from before the delta
+    # channel stores the list bare.
+    value = getattr(seed, "value", seed)
+    if value is not None and not isinstance(value, list):
+        msg = f"Unsupported `messages` snapshot: {type(value).__name__}"
+        raise TypeError(msg)
+    return _messages_from_deltas([Overwrite(value=value or []), *deltas])
+
+
 def _visible_message_count(messages: list[object]) -> int:
     """Count messages that appear in user-facing thread history.
 
@@ -1490,9 +1576,18 @@ def _visible_message_count(messages: list[object]) -> int:
 def _count_messages_from_deltas(deltas: list[Any]) -> int:
     """Count messages from an ordered list of `messages`-channel write deltas.
 
+    Returns:
+        Number of visible messages after reducing the deltas.
+    """
+    return _visible_message_count(cast("list[object]", _messages_from_deltas(deltas)))
+
+
+def _messages_from_deltas(deltas: list[Any]) -> list[Any]:
+    """Reduce an ordered list of `messages`-channel write deltas.
+
     Fast path: appends and full-clears (`REMOVE_ALL_MESSAGES`, `Overwrite`) fold
     into one `add_messages` pass — O(n) instead of the O(n^2) incremental fold,
-    so threads with thousands of writes count in milliseconds. For these ops the
+    so threads with thousands of writes reduce in milliseconds. For these ops the
     single-pass result is count-equivalent to the sequential fold (both dedup by
     ID, and clears collapse to the post-clear tail).
 
@@ -1506,7 +1601,7 @@ def _count_messages_from_deltas(deltas: list[Any]) -> int:
     histories, so the common case stays on the fast path.
 
     Returns:
-        Number of messages after reducing the deltas.
+        Messages left after reducing the deltas.
     """
     from langchain_core.messages import RemoveMessage
     from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
@@ -1534,19 +1629,18 @@ def _count_messages_from_deltas(deltas: list[Any]) -> int:
 
     if not needs_exact_fold:
         try:
-            reduced = cast("list[Any]", add_messages([], buffer))
-            return _visible_message_count(cast("list[object]", reduced))
+            return cast("list[Any]", add_messages([], buffer))
         except Exception:
             logger.debug(
                 "Batched message-count fold failed; using sequential fold",
                 exc_info=True,
             )
 
-    return _incremental_message_count(deltas)
+    return _incremental_messages(deltas)
 
 
-def _incremental_message_count(deltas: list[Any]) -> int:
-    """Count messages by folding deltas sequentially through `add_messages`.
+def _incremental_messages(deltas: list[Any]) -> list[Any]:
+    """Reduce deltas by folding them sequentially through `add_messages`.
 
     Exact reference reduction: applies one delta at a time, resetting on
     `Overwrite` and skipping any delta the reducer rejects (e.g. a delete for an
@@ -1554,7 +1648,7 @@ def _incremental_message_count(deltas: list[Any]) -> int:
     a matching count.
 
     Returns:
-        Number of messages after the sequential fold.
+        Messages left after the sequential fold.
     """
     from langgraph.graph.message import add_messages
     from langgraph.types import Overwrite
@@ -1573,7 +1667,7 @@ def _incremental_message_count(deltas: list[Any]) -> int:
                 exc_info=True,
             )
             continue
-    return _visible_message_count(cast("list[object]", reduced))
+    return reduced
 
 
 def _summarize_checkpoint(data: object) -> _CheckpointSummary:
@@ -1803,10 +1897,16 @@ async def get_thread_agent(thread_id: str) -> str | None:
         if not await _table_exists(conn, "checkpoints"):
             return None
 
+        # Subgraph checkpoints (nested `checkpoint_ns`, e.g. tool dispatches)
+        # carry no `agent_name`, so an unfiltered first row can report a known
+        # thread as ownerless. Every column here is in the threads-list index,
+        # so the lookup stays index-only.
         query = """
             SELECT json_extract(metadata, '$.agent_name')
             FROM checkpoints
             WHERE thread_id = ?
+              AND json_extract(metadata, '$.agent_name') IS NOT NULL
+            ORDER BY checkpoint_id DESC
             LIMIT 1
         """
         async with conn.execute(query, (thread_id,)) as cursor:
@@ -1870,14 +1970,17 @@ async def find_similar_threads(thread_id: str, limit: int = 3) -> list[str]:
         if not await _table_exists(conn, "checkpoints"):
             return []
 
+        escaped = (
+            thread_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
         query = """
             SELECT DISTINCT thread_id
             FROM checkpoints
-            WHERE thread_id LIKE ?
+            WHERE thread_id LIKE ? ESCAPE '\\'
             ORDER BY thread_id
             LIMIT ?
         """
-        prefix = thread_id + "%"
+        prefix = escaped + "%"
         async with conn.execute(query, (prefix, limit)) as cursor:
             rows = await cursor.fetchall()
             return [r[0] for r in rows]
@@ -2183,6 +2286,39 @@ def get_thread_limit() -> int:
         return DEFAULT_THREAD_LIMIT
 
 
+class _TailTruncated:
+    """Rich renderable that drops characters from the left when too narrow.
+
+    Thread IDs are UUIDv7, so the leading characters encode the creation time
+    and are shared by threads created close together. The random tail is what
+    tells rows apart, so a narrow table keeps it and elides the head instead.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __rich_measure__(  # noqa: PLW3201  # Rich renderable protocol
+        self, console: Console, options: ConsoleOptions
+    ) -> Measurement:
+        from rich.measure import Measurement
+
+        return Measurement(min(len(self.text), 4), len(self.text))
+
+    def __rich_console__(  # noqa: PLW3201  # Rich renderable protocol
+        self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        from rich.text import Text
+
+        from deepagents_code.config import get_glyphs
+
+        text = self.text
+        width = options.max_width
+        if len(text) > width:
+            ellipsis = get_glyphs().ellipsis
+            text = ellipsis + text[len(text) - max(width - len(ellipsis), 0) :]
+        yield Text(text[-width:] if width > 0 else "", no_wrap=True)
+
+
 async def list_threads_command(
     agent_name: str | None = None,
     limit: int | None = None,
@@ -2260,6 +2396,7 @@ async def list_threads_command(
 
     from rich.markup import escape as escape_markup
     from rich.table import Table
+    from rich.text import Text
 
     from deepagents_code import theme
     from deepagents_code.config import console
@@ -2331,7 +2468,7 @@ async def list_threads_command(
     for t in threads:
         row: list[str] = [
             t["thread_id"],
-            escape_markup(t.get("thread_name") or ""),
+            t.get("thread_name") or "",
             t["agent_name"] or "unknown",
             str(t.get("message_count", 0)),
         ]
@@ -2349,7 +2486,9 @@ async def list_threads_command(
                     prompt,
                 ]
             )
-        table.add_row(*row)
+        # Cells hold stored user data (prompts, paths, branch names); `Text`
+        # renders them literally so brackets can't be parsed as markup.
+        table.add_row(_TailTruncated(row[0]), *(Text(cell) for cell in row[1:]))
 
     console.print()
     console.print(table)

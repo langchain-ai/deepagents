@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import inspect
 import logging
@@ -70,7 +71,8 @@ import mimetypes
 import urllib.parse
 import uuid
 import warnings
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Never, NotRequired, cast
 
@@ -98,6 +100,9 @@ from langchain_core.messages import (
     get_buffer_string,
 )
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config, merge_configs, var_child_runnable_config
+from langgraph.constants import TAG_NOSTREAM
+from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from pydantic import BaseModel
 from typing_extensions import TypedDict
@@ -131,6 +136,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.summarization import Summarizer
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain.chat_models import BaseChatModel
+    from langchain_core.runnables import RunnableConfig
     from langchain_core.tools import BaseTool
 
     from deepagents.backends.protocol import BackendProtocol, FileUploadResponse
@@ -139,6 +145,28 @@ logger = logging.getLogger(__name__)
 
 _OUTPUT_RESERVE_CAP_DIVISOR = 4
 """Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
+
+_OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+"""Model settings that limit the length of a reply, across providers."""
+
+_INPUT_HEADROOM = 0.95
+"""Share of the advertised input limit a request may fill."""
+
+_SUMMARY_REPLY_FLOOR = 8192
+"""Least room, in tokens, a shared summary request must leave for its reply when its reply limit is lowered."""
+
+_AGENT_CALL: contextvars.ContextVar[tuple[ModelRequest, Callable[[ModelRequest], Any]] | None] = contextvars.ContextVar(
+    "deepagents_summarized_agent_call", default=None
+)
+"""The agent's model request being compacted, with the handler that sends it."""
+
+_AGENT_PROMPT_SUMMARY_PREFIX = (
+    "Pause the task for this one reply: the older part of the conversation above is about to be "
+    "replaced by a summary, and you write that summary now. Do not call any tools. Reply with only "
+    "the summary.\n\n"
+)
+
+_AGENT_PROMPT_SUMMARY_FAILED = "Summary through the agent's prompt failed; summarizing standalone."
 
 
 class CompactConversationSchema(BaseModel):
@@ -316,10 +344,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
         return {
             "trigger": ("fraction", 0.85),
             "keep": ("fraction", 0.10),
-            "truncate_args_settings": {
-                "trigger": ("fraction", 0.85),
-                "keep": ("fraction", 0.10),
-            },
+            "truncate_args_settings": {"trigger": None},
         }
 
     # Defaults for models without profile info are more conservative to avoid
@@ -327,10 +352,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
     return {
         "trigger": ("tokens", 170000),
         "keep": ("messages", 6),
-        "truncate_args_settings": {
-            "trigger": ("messages", 20),
-            "keep": ("messages", 20),
-        },
+        "truncate_args_settings": {"trigger": None},
     }
 
 
@@ -657,6 +679,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         trim_tokens_to_summarize: int | None = _DEFAULT_TRIM_TOKEN_LIMIT,
         truncate_args_settings: TruncateArgsSettings | None = None,
         summarizer: Summarizer | None = None,
+        reuse_agent_prompt: bool = True,
         **deprecated_kwargs: Any,
     ) -> None:
         """Initialize summarization middleware with backend support.
@@ -740,6 +763,18 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                         middleware=[summarization],  # replaces the default
                     )
                     ```
+            reuse_agent_prompt: Write automatic summaries as a continuation of the
+                agent's own request, so provider prompt caching covers the history.
+
+                The summary request goes through the agent's model-call handler with
+                the same system prompt, tools, and messages, followed by the summary
+                instructions. Inner middleware sees it, tagged with
+                `lc_source: summarization` metadata. It falls back to the standalone
+                summary when `summarizer` is set, the agent calls another model, the
+                agent's request forces a `response_format` or `tool_choice`, the request
+                would not fit, the call fails, or the reply is not plain text.
+                Calls outside a model call, such as `compact_conversation`, always
+                summarize standalone.
 
         Raises:
             TypeError: If the removed `history_path_prefix` argument is provided.
@@ -772,6 +807,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             summarizer=summarizer,
             **deprecated_kwargs,
         )
+
+        self._reuse_agent_prompt = reuse_agent_prompt and summarizer is None
 
         # Whether the configured token counter accepts a `tools` kwarg. Resolved
         # once here (the counter is fixed after construction) so the per-call
@@ -834,18 +871,141 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
     def _create_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
         """Generate summary for the given messages."""
+        if (call := self._agent_prompt_summary_call()) is not None:
+            request, handler = call
+            try:
+                with _summary_call_config():
+                    summary = _summary_text(handler(request), _reply_limit(request))
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_AGENT_PROMPT_SUMMARY_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
         return self._lc_helper._create_summary(messages_to_summarize)
 
     async def _acreate_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
         """Generate summary for the given messages (async)."""
+        if (call := self._agent_prompt_summary_call()) is not None:
+            request, handler = call
+            try:
+                with _summary_call_config():
+                    summary = _summary_text(await handler(request), _reply_limit(request))
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_AGENT_PROMPT_SUMMARY_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
         return await self._lc_helper._acreate_summary(messages_to_summarize)
 
-    def _get_session_id(self, state: Mapping[str, Any]) -> str:
-        """Resolve the session id naming the offload history file.
+    @contextmanager
+    def _sharing_agent_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Any],
+        *,
+        overflowed: bool,
+    ) -> Generator[None]:
+        """Expose the agent's request to the summary call made while compacting it."""
+        if not self._reuse_agent_prompt or overflowed:
+            yield
+            return
+        token = _AGENT_CALL.set((request, handler))
+        try:
+            yield
+        finally:
+            _AGENT_CALL.reset(token)
+
+    def _as_previously_sent(self, request: ModelRequest) -> ModelRequest:
+        """Return the request with its history as the previous model call sent it.
+
+        Argument truncation is recomputed on every call, and which messages count as
+        old moves as the conversation grows. The messages truncated for this call can
+        therefore differ from the ones the provider cached. Truncating only what the
+        previous call saw, with that call's token count, reproduces its request, and
+        the messages added since follow unchanged.
+
+        Args:
+            request: The model request, with messages not yet truncated.
+
+        Returns:
+            The request to continue with the summary instructions.
+        """
+        messages = request.messages
+        last_reply = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), None)
+        if last_reply is None:
+            return request
+        earlier = messages[:last_reply]
+        sent, _ = self._truncate_args(earlier, self._count_tokens(earlier, request.system_message, request.tools))
+        return request.override(messages=[*sent, *messages[last_reply:]])
+
+    def _agent_prompt_summary_call(self) -> tuple[ModelRequest, Callable[[ModelRequest], Any]] | None:
+        """Return the summary request that continues the agent's prompt, if it can be sent."""
+        if (call := _AGENT_CALL.get()) is None:
+            return None
+        request, handler = call
+        if not request.messages or not _same_model(request.model, self.model) or _constrains_reply(request):
+            return None
+        request = self._as_previously_sent(request)
+        instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
+        summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
+        tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
+        summary_request = self._with_fitting_reply_limit(summary_request, tokens)
+        if summary_request is None or self._over_budget(summary_request, tokens):
+            return None
+        return summary_request, handler
+
+    @staticmethod
+    def _with_fitting_reply_limit(request: ModelRequest, tokens: int) -> ModelRequest | None:
+        """Lower the summary request's reply limits to the room its input leaves.
+
+        A model's default reply limit can reserve so much of the window that every
+        request large enough to compact is over budget. A summary needs far less, so
+        limits above the remaining room are lowered to it. A limit that already fits
+        is kept. A reasoning budget is spent from the same limit, so it is added to
+        the room the reply needs.
+
+        Args:
+            request: The summary request.
+            tokens: Its input token count.
+
+        Returns:
+            The request to send, or `None` when a limit must be lowered and fewer than
+                `_SUMMARY_REPLY_FLOOR` tokens remain for the reply after any reasoning
+                budget. A request with no limit to lower is returned as it is.
+        """
+        profile = request.model.profile
+        limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            return request
+        room = int(limit * _INPUT_HEADROOM) - tokens
+        settings = dict(request.model_settings)
+        lowered = {}
+        for key in _OUTPUT_LIMIT_KEYS:
+            value = settings.get(key, getattr(request.model, key, None))
+            if isinstance(value, int) and not isinstance(value, bool) and value > room:
+                lowered[key] = room
+        if not lowered:
+            return request
+        thinking = settings.get("thinking", getattr(request.model, "thinking", None))
+        reasoning = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+        if not isinstance(reasoning, int) or isinstance(reasoning, bool):
+            reasoning = 0
+        if room < _SUMMARY_REPLY_FLOOR + reasoning:
+            return None
+        return request.override(model_settings={**settings, **lowered})
+
+    def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
+        """Resolve the history-file id and whether this call created it.
 
         Reuses a previously persisted `_summarization_session_id` so history
         appends to one file across turns; otherwise generates a fresh id, which
         the caller persists in the state update so later turns reuse it.
+
+        A created id has no file yet, so the first offload writes it directly.
 
         The id is internal and scoped per graph invocation, so each invocation
         -- including each sub-agent -- gets its own history file.
@@ -854,14 +1014,27 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             state: The agent state to read the persisted id from.
 
         Returns:
-            A session id (e.g. `'session_<uuid4 hex>'`).
+            The session id (e.g. `'session_<uuid4 hex>'`) and whether it was
+            created on this call.
         """
         existing = state.get(SUMMARIZATION_SESSION_ID_KEY)
         if isinstance(existing, str) and existing:
-            return existing
+            return existing, False
         # Full uuid4 entropy: history filenames must not collide across
         # independent sessions sharing a backend, or their evicted history mixes.
-        return f"session_{uuid.uuid4().hex}"
+        return f"session_{uuid.uuid4().hex}", True
+
+    def _get_session_id(self, state: Mapping[str, Any]) -> str:
+        """Return the session id naming the offload history file.
+
+        Args:
+            state: The agent state to read the persisted id from.
+
+        Returns:
+            A session id (e.g. `'session_<uuid4 hex>'`).
+        """
+        session_id, _created = self._resolve_session_id(state)
+        return session_id
 
     def _get_history_path(self, session_id: str) -> str:
         """Generate path for storing conversation history.
@@ -1376,6 +1549,8 @@ A condensed summary follows:
         backend: BackendProtocol,
         messages: list[AnyMessage],
         session_id: str,
+        *,
+        create: bool = False,
     ) -> str | None:
         """Persist messages to backend before summarization.
 
@@ -1392,6 +1567,8 @@ A condensed summary follows:
             backend: Backend to write to.
             messages: Messages being summarized.
             session_id: Id naming the history file.
+            create: When `True`, the history file does not exist yet, so skip
+                the read and write it directly.
 
         Returns:
             The file path where history was offloaded, or `None` on failure.
@@ -1409,18 +1586,19 @@ A condensed summary follows:
         # Note: We use download_files() instead of read() because read() returns
         # line-numbered content (for LLM consumption), but edit() expects raw content.
         existing_content = ""
-        try:
-            responses = backend.download_files([path])
-            if responses and responses[0].content is not None and responses[0].error is None:
-                existing_content = responses[0].content.decode("utf-8")
-        except Exception as e:  # noqa: BLE001
-            # File likely doesn't exist yet, but log for observability
-            logger.debug(
-                "Exception reading existing history from %s (treating as new file): %s: %s",
-                path,
-                type(e).__name__,
-                e,
-            )
+        if not create:
+            try:
+                responses = backend.download_files([path])
+                if responses and responses[0].content is not None and responses[0].error is None:
+                    existing_content = responses[0].content.decode("utf-8")
+            except Exception as e:  # noqa: BLE001
+                # File likely doesn't exist yet, but log for observability
+                logger.debug(
+                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                    path,
+                    type(e).__name__,
+                    e,
+                )
 
         combined_content = existing_content + new_section
 
@@ -1453,6 +1631,8 @@ A condensed summary follows:
         backend: BackendProtocol,
         messages: list[AnyMessage],
         session_id: str,
+        *,
+        create: bool = False,
     ) -> str | None:
         """Persist messages to backend before summarization (async).
 
@@ -1469,6 +1649,8 @@ A condensed summary follows:
             backend: Backend to write to.
             messages: Messages being summarized.
             session_id: Id naming the history file.
+            create: When `True`, the history file does not exist yet, so skip
+                the read and write it directly.
 
         Returns:
             The file path where history was offloaded, or `None` on failure.
@@ -1486,18 +1668,19 @@ A condensed summary follows:
         # Note: We use adownload_files() instead of aread() because read() returns
         # line-numbered content (for LLM consumption), but edit() expects raw content.
         existing_content = ""
-        try:
-            responses = await backend.adownload_files([path])
-            if responses and responses[0].content is not None and responses[0].error is None:
-                existing_content = responses[0].content.decode("utf-8")
-        except Exception as e:  # noqa: BLE001
-            # File likely doesn't exist yet, but log for observability
-            logger.debug(
-                "Exception reading existing history from %s (treating as new file): %s: %s",
-                path,
-                type(e).__name__,
-                e,
-            )
+        if not create:
+            try:
+                responses = await backend.adownload_files([path])
+                if responses and responses[0].content is not None and responses[0].error is None:
+                    existing_content = responses[0].content.decode("utf-8")
+            except Exception as e:  # noqa: BLE001
+                # File likely doesn't exist yet, but log for observability
+                logger.debug(
+                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                    path,
+                    type(e).__name__,
+                    e,
+                )
 
         combined_content = existing_content + new_section
 
@@ -1552,11 +1735,11 @@ A condensed summary follows:
         if not isinstance(limit, int) or isinstance(limit, bool):
             return None
         output = 0
-        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        for key in _OUTPUT_LIMIT_KEYS:
             value = request.model_settings.get(key, getattr(request.model, key, None))
             if isinstance(value, int) and not isinstance(value, bool):
                 output = max(output, value)
-        headroom = int(limit * 0.95)
+        headroom = int(limit * _INPUT_HEADROOM)
         reserved = output if output < headroom else min(output, limit // _OUTPUT_RESERVE_CAP_DIVISOR)
         return max(0, headroom - reserved)
 
@@ -1718,11 +1901,11 @@ A condensed summary follows:
 
         # Resolve the internal history-file id and persist it below so later turns
         # append to the same file.
-        session_id = self._get_session_id(request.state)
+        session_id, create = self._resolve_session_id(request.state)
 
         # Offload to backend first so history is preserved before summarization.
         # If offload fails, summarization still proceeds (with file_path=None).
-        file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id)
+        file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id, create=create)
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)
@@ -1739,7 +1922,8 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        summary = self._create_summary(offloaded_media_messages)
+        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
+            summary = self._create_summary(offloaded_media_messages)
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -1860,14 +2044,15 @@ A condensed summary follows:
 
         # Resolve the internal history-file id and persist it below so later turns
         # append to the same file.
-        session_id = self._get_session_id(request.state)
+        session_id, create = self._resolve_session_id(request.state)
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
-        file_path, summary = await asyncio.gather(
-            self._aoffload_to_backend(backend, offloaded_media_messages, session_id),
-            self._acreate_summary(offloaded_media_messages),
-        )
+        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
+            file_path, summary = await asyncio.gather(
+                self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
+                self._acreate_summary(offloaded_media_messages),
+            )
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)
@@ -1921,6 +2106,53 @@ A condensed summary follows:
             model_response=response,
             command=Command(update=update),
         )
+
+
+def _same_model(agent: BaseChatModel, summary: BaseChatModel) -> bool:
+    """Whether the agent's request goes to the model configured to write summaries."""
+    if agent is summary:
+        return True
+    names = [getattr(model, "model_name", None) or getattr(model, "model", None) for model in (agent, summary)]
+    return type(agent) is type(summary) and names[0] is not None and names[0] == names[1]
+
+
+def _constrains_reply(request: ModelRequest) -> bool:
+    """Whether the request forces a structured output or tool call, which a summary reply cannot satisfy."""
+    return request.response_format is not None or request.tool_choice not in (None, "auto", "none")
+
+
+@contextmanager
+def _summary_call_config() -> Generator[None]:
+    """Tag the summary model call as internal, so it is neither streamed nor kept."""
+    extra: RunnableConfig = {"metadata": {"lc_source": "summarization"}, "tags": [TAG_NOSTREAM]}
+    token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
+    try:
+        yield
+    finally:
+        var_child_runnable_config.reset(token)
+
+
+def _reply_limit(request: ModelRequest) -> int | None:
+    """The smallest reply length limit the request carries, if any."""
+    values = (request.model_settings.get(key, getattr(request.model, key, None)) for key in _OUTPUT_LIMIT_KEYS)
+    return min((value for value in values if isinstance(value, int) and not isinstance(value, bool)), default=None)
+
+
+def _summary_text(response: ModelResponse | ExtendedModelResponse, reply_limit: int | None) -> str | None:
+    """The reply's text, or `None` when it called a tool, wrote nothing, or was cut off.
+
+    A reply whose reported output reaches `reply_limit` stopped at the limit, so its
+    text is not a whole summary.
+    """
+    if isinstance(response, ExtendedModelResponse):
+        response = response.model_response
+    message = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
+    if message is None or message.tool_calls:
+        return None
+    produced = (message.usage_metadata or {}).get("output_tokens", 0)
+    if reply_limit is not None and produced >= reply_limit:
+        return None
+    return message.text.strip() or None
 
 
 SummarizationMiddleware = _DeepAgentsSummarizationMiddleware
@@ -2391,11 +2623,11 @@ class SummarizationToolMiddleware(AgentMiddleware):
         if cutoff == 0:
             return self._nothing_to_compact(tool_call_id)
 
-        session_id = s._get_session_id(runtime.state)
+        session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
             summary = s._create_summary(to_summarize)
-            file_path = s._offload_to_backend(s._backend, to_summarize, session_id)
+            file_path = s._offload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)
@@ -2425,11 +2657,11 @@ class SummarizationToolMiddleware(AgentMiddleware):
         if cutoff == 0:
             return self._nothing_to_compact(tool_call_id)
 
-        session_id = s._get_session_id(runtime.state)
+        session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
             summary = await s._acreate_summary(to_summarize)
-            file_path = await s._aoffload_to_backend(s._backend, to_summarize, session_id)
+            file_path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)

@@ -2,6 +2,133 @@
 
 # Deep Agents Changelog
 
+## [0.7.55](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.54...deepagents==0.7.55) (2026-12-22)
+
+### Performance Improvements
+
+- List skill sources concurrently in `abefore_agent` ([#8784](https://github.com/langchain-ai/deepagents/pull/8784)).
+
+### Dependencies
+
+- `langsmith`: `>=0.18.0` → `>=0.18.2`
+
+## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-21)
+
+### Bug Fixes
+
+- Keep CRLF files editable and searchable across backends. ([#8553](https://github.com/langchain-ai/deepagents/pull/8553))
+- Stop shortening `write_file` and `edit_file` arguments by default. ([#8463](https://github.com/langchain-ai/deepagents/pull/8463))
+- Ensure forked agents inherit the parent's automatically created async subagent tools. ([#7738](https://github.com/langchain-ai/deepagents/pull/7738))
+- Correctly offload oversized prompts when followed by a notification. ([#8641](https://github.com/langchain-ai/deepagents/pull/8641))
+- Fix local `grep` to search dot-prefixed files and directories and honor ignore files outside Git repositories. ([#8669](https://github.com/langchain-ai/deepagents/pull/8669), [#8675](https://github.com/langchain-ai/deepagents/pull/8675))
+- Align sandbox `glob` matching of dot-prefixed names with local behavior and correct the tool's description. ([#8667](https://github.com/langchain-ai/deepagents/pull/8667), [#8672](https://github.com/langchain-ai/deepagents/pull/8672))
+- Let agents choose filesystem search tools. ([#8507](https://github.com/langchain-ai/deepagents/pull/8507))
+- Reject null characters in file paths. ([#8122](https://github.com/langchain-ai/deepagents/pull/8122))
+
+### Performance Improvements
+
+- Preserve ripgrep results in local `grep` when a path is unreadable. ([#8670](https://github.com/langchain-ai/deepagents/pull/8670))
+- Skip hidden directories that cannot match the `glob` pattern. ([#8635](https://github.com/langchain-ai/deepagents/pull/8635))
+- Use the same directory traversal approach as `glob` in the `grep` fallback. ([#8663](https://github.com/langchain-ai/deepagents/pull/8663))
+
+### Dependencies
+
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.1,<2.0.0`
+- `langchain-anthropic`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.6,<2.0.0`
+- `langchain-quickjs`: `>=0.4.2` → `>=0.4.3` (`quickjs` extra)
+- `langgraph`: `>=1.3.3,<2.0.0` → `>=1.3.5,<2.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.18.0`
+
+## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
+
+### Bug Fixes
+
+- Removed the deprecated `internal_call_metadata()` call from SDK summary calls ([#8491](https://github.com/langchain-ai/deepagents/pull/8491)).
+
+## [0.7.52](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.51...deepagents==0.7.52) (2026-12-14)
+
+### Bug Fixes
+
+- The SDK no longer sends a system message when the system prompt is empty ([#8490](https://github.com/langchain-ai/deepagents/pull/8490)).
+
+## [0.7.51](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.50...deepagents==0.7.51) (2026-12-14)
+
+### Bug Fixes
+
+- Fixed automatic summaries to reuse the agent's cached prompt ([#8424](https://github.com/langchain-ai/deepagents/pull/8424)).
+- Corrected SDK guidance for supporting files and scripts ([#7829](https://github.com/langchain-ai/deepagents/pull/7829)).
+
+## [0.7.50](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.49...deepagents==0.7.50) (2026-12-14)
+
+### Features
+
+- Enable prompt caching for Claude through LangSmith Gateway ([#8472](https://github.com/langchain-ai/deepagents/pull/8472)).
+
+### Bug Fixes
+
+- Raise minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
+
+### Dependencies
+
+- `langchain`: `>=1.5.3,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-anthropic`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langchain-aws`: `>=1.10.2,<2.0.0` → `>=1.10.3,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-quickjs`: `>=0.4.0` → `>=0.4.2` (`quickjs` extra)
+- `langgraph`: `>=1.3.2,<2.0.0` → `>=1.3.3,<2.0.0`
+- `langsmith`: `>=0.16.11` → `>=0.16.12`
+
+## [0.7.49](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.48...deepagents==0.7.49) (2026-12-10)
+
+### Bug Fixes
+
+- Raised the minimum supported versions of LangSmith and LangGraph in the SDK ([#8337](https://github.com/langchain-ai/deepagents/pull/8337)).
+
+### Dependencies
+
+- `langgraph`: `>=1.3.0,<2.0.0` → `>=1.3.2,<2.0.0`
+- `langsmith`: `>=0.16.10` → `>=0.16.11`
+
+## [0.7.48](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.47...deepagents==0.7.48) (2026-12-09)
+
+### Features
+
+- Added public SDK hooks to customize the skills listing ([#8320](https://github.com/langchain-ai/deepagents/pull/8320)).
+
+## [0.7.47](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.46...deepagents==0.7.47) (2026-12-09)
+
+### Features
+
+- Added an `ignore_case` option to `grep` ([#8167](https://github.com/langchain-ai/deepagents/pull/8167)).
+
+### Bug Fixes
+
+- Preserved the `image_url` `detail` setting when offloading binary content ([#8214](https://github.com/langchain-ai/deepagents/pull/8214)).
+- Skipped history downloads when starting a new summarization session ([#8256](https://github.com/langchain-ai/deepagents/pull/8256)).
+
+### Dependencies
+
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.5.3,<2.0.0`
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langgraph`: `>=1.2.25,<2.0.0` → `>=1.3.0,<2.0.0`
+- `langsmith`: `>=0.16.8` → `>=0.16.10`
+
+## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
+
+### Bug Fixes
+
+- Fixed main-stack middleware exclusion handling for subagents and ensured shared middleware exclusions are validated only once. ([#8190](https://github.com/langchain-ai/deepagents/pull/8190), [#8213](https://github.com/langchain-ai/deepagents/pull/8213))
+- Removed redundant `read_file` pagination guidance. ([#8082](https://github.com/langchain-ai/deepagents/pull/8082))
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.8.0,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-core`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langsmith`: `>=0.16.7` → `>=0.16.8`
+
 ## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
 
 ### Features

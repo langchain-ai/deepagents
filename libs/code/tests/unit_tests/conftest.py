@@ -104,6 +104,36 @@ def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "_is_windows", lambda: False)
 
 
+@pytest.fixture
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force paste-back OAuth before login binds a loopback socket."""
+    import webbrowser
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
+
+
+@pytest.fixture
+def screen_layouts(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Record every screen layout pass, one entry per pass.
+
+    A layout pass arranges the whole widget tree, so its count is what a test
+    bounds when it asserts that an update stays cheap. Clear the list after
+    setup to count from a known point.
+    """
+    from textual.screen import Screen
+
+    passes: list[None] = []
+    refresh_layout = Screen._refresh_layout
+
+    def counted(self: Screen, *args: object, **kwargs: object) -> None:
+        passes.append(None)
+        refresh_layout(self, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(Screen, "_refresh_layout", counted)
+    return passes
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None
@@ -261,13 +291,16 @@ def _clear_langsmith_env(monkeypatch: pytest.MonkeyPatch) -> None:
     which the server-launch encoder rejects, so tests that spawn the server
     would otherwise depend on whether an earlier test bootstrapped config.
 
-    The deferred-redaction flags are reset as well. A test that runs `cli_main`
-    down the TUI path sets them, and a later `create_model` would then install
-    the redacting client under that test's patched config.
+    The deferred-redaction flags and orphaned-tracing notice are reset as well.
+    A test that runs `cli_main` down the TUI path sets the flags, and a later
+    `create_model` would then install the redacting client under that test's
+    patched config; a test that triggers `_disable_orphaned_tracing` without
+    draining the notice would otherwise toast it in the next app test.
     """
     import deepagents_code.config as config_mod
 
     monkeypatch.setattr(config_mod, "_reconciled_tracing_values", {})
+    monkeypatch.setattr(config_mod, "_orphaned_tracing_disabled_notice", None)
     monkeypatch.setattr(config_mod._bootstrap_state, "defer_redaction", False)
     monkeypatch.setattr(config_mod._bootstrap_state, "redaction_pending", False)
     monkeypatch.setattr(
@@ -330,6 +363,19 @@ def _reset_langsmith_runtime_overrides() -> Iterator[None]:
     from langsmith import set_runtime_overrides
 
     set_runtime_overrides()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_runtime_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own process-global `runtime_state`.
+
+    Creating a model (e.g. via `server_graph._make_graphs`) records it in
+    `runtime_state`. Without a reset, a later test in the same worker inherits
+    that model and, for instance, Auto mode tries to resolve its reviewer.
+    """
+    from deepagents_code import config
+
+    monkeypatch.setattr(config, "_runtime_state_instance", config.RuntimeState())
 
 
 @pytest.fixture(autouse=True)
@@ -450,6 +496,21 @@ def _clear_provider_base_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def _clear_onboarding_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent local onboarding env overrides from affecting tests."""
     monkeypatch.delenv("DEEPAGENTS_CODE_ONBOARDING", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _clear_charset_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no charset override and no cached glyph set.
+
+    A developer's `DEEPAGENTS_CODE_UI_CHARSET_MODE` outranks the unprefixed
+    `UI_CHARSET_MODE` that tests set to pin a mode, and the detected mode is
+    cached for the whole process.
+    """
+    from deepagents_code.config import reset_glyphs_cache
+
+    monkeypatch.delenv("DEEPAGENTS_CODE_UI_CHARSET_MODE", raising=False)
+    monkeypatch.delenv("UI_CHARSET_MODE", raising=False)
+    reset_glyphs_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -587,21 +648,6 @@ def _disable_app_startup_update_checks(
         "deepagents_code.update_check.is_update_check_enabled",
         lambda: False,
     )
-
-
-@pytest.fixture(autouse=True)
-def _disable_server_prespawn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep `run_textual_cli_async` tests from spawning a real server.
-
-    Those tests stub `run_textual_app`, but the prespawn runs before it and
-    would launch a `langgraph dev` subprocess. Tests that cover the prespawn
-    patch it back themselves.
-    """
-
-    async def _no_prespawn(*_: object, **__: object) -> None:
-        await asyncio.sleep(0)
-
-    monkeypatch.setattr("deepagents_code.main._prespawn_server", _no_prespawn)
 
 
 @pytest.fixture(autouse=True)
@@ -800,6 +846,22 @@ def redirect_managed_config(monkeypatch: pytest.MonkeyPatch, path: Path) -> None
         )
 
 
+def save_warning_option(key: str, value: float) -> None:
+    """Save one `[warnings]` value to the test's `config.toml`.
+
+    Goes through the app's own config writer, which refreshes the shared config
+    generation, so the app sees the value the next time it reads the option.
+    """
+    from deepagents_code.configuration.writer import update_user_config
+
+    def _set(data: dict[str, Any]) -> bool:
+        data.setdefault("warnings", {})[key] = value
+        return True
+
+    result = update_user_config(_set)
+    assert result.ok, result.error
+
+
 @pytest.fixture(autouse=True)
 def _isolate_managed_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -918,6 +980,14 @@ def _clear_deepagents_version_cache() -> None:
     from deepagents_code.config import _get_deepagents_version
 
     _get_deepagents_version.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _clear_langsmith_owner_cache() -> None:
+    """Reset the process-lifetime cache of LangSmith trace-owner lookups."""
+    from deepagents_code import _langsmith_owner
+
+    _langsmith_owner._cache.clear()
 
 
 @pytest.fixture

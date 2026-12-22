@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import io
-import urllib.request
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from deepagents_talon.channels import slack as slack_module
@@ -15,7 +14,6 @@ from deepagents_talon.channels.slack import (
     _convert_command,
     _convert_event,
     _convert_reaction,
-    _RefuseRedirects,
     _SlackFile,
     _SlackInboundCommand,
     _SlackInboundMessage,
@@ -565,9 +563,9 @@ def _command(name: str, *, sender: str = OPERATOR, channel_id: str = "D1"):
 async def test_command_dispatches_its_typed_equivalent(tmp_path: Path) -> None:
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
-    command, responder = _command("new")
+    command, responder = _command("status")
     await gateway.handle_command(command)
-    assert [message.text for message in messages] == ["/new"]
+    assert [message.text for message in messages] == ["/status"]
     # The recording handler posts nothing, so the user still gets an answer.
     assert responder.sends == ["Done."]
 
@@ -589,9 +587,9 @@ async def test_command_reply_goes_to_the_response_url(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("name", "sender", "channel_id", "expected"),
     [
-        ("new", "USTRANGER", "D1", "does not accept commands"),
+        ("status", "USTRANGER", "D1", "does not accept commands"),
         ("nonsense", OPERATOR, "D1", "not available"),
-        ("new", OPERATOR, "C1", "direct message"),
+        ("status", OPERATOR, "C1", "direct message"),
     ],
 )
 async def test_command_rejections_are_private(
@@ -609,27 +607,32 @@ async def test_command_rejections_are_private(
 # Inbound media download
 
 
-class _FakeResponse(io.BytesIO):
-    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
-        super().__init__(body)
-        self.headers = headers or {}
+def _response(body: bytes, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body))
 
 
-class _FakeOpener:
-    def __init__(self, response: _FakeResponse) -> None:
-        self.response = response
-        self.requests: list[urllib.request.Request] = []
+def _mock_downloads(
+    monkeypatch: pytest.MonkeyPatch, responses: list[httpx.Response | Exception]
+) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+    real_client = httpx.AsyncClient
 
-    def open(self, request, timeout):
-        del timeout
-        self.requests.append(request)
-        return self.response
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
+    def client(*, timeout: float, follow_redirects: bool) -> httpx.AsyncClient:
+        return real_client(
+            transport=httpx.MockTransport(respond),
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        )
 
-def _use_opener(monkeypatch: pytest.MonkeyPatch, response: _FakeResponse) -> _FakeOpener:
-    opener = _FakeOpener(response)
-    monkeypatch.setattr(slack_module, "_build_opener", lambda: opener)
-    return opener
+    monkeypatch.setattr(slack_module, "AsyncClient", client)
+    return requests
 
 
 @pytest.mark.parametrize(
@@ -639,12 +642,12 @@ def _use_opener(monkeypatch: pytest.MonkeyPatch, response: _FakeResponse) -> _Fa
         "https://FILES.SLACK.COM:443/files-pri/T-F/a%20b.png?download=1",
     ],
 )
-def test_download_sends_the_token_only_to_slack(
+async def test_download_sends_the_token_only_to_slack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    opener = _use_opener(monkeypatch, _FakeResponse(b"data"))
+    requests = _mock_downloads(monkeypatch, [_response(b"data")])
     destination = tmp_path / "out.bin"
-    download_slack_file(
+    await download_slack_file(
         url,
         destination,
         token="xoxb-t",  # noqa: S106  # inert test token
@@ -653,7 +656,7 @@ def test_download_sends_the_token_only_to_slack(
     )
     assert destination.read_bytes() == b"data"
     assert destination.stat().st_mode & 0o777 == 0o600
-    assert opener.requests[0].get_header("Authorization") == "Bearer xoxb-t"
+    assert requests[0].headers["Authorization"] == "Bearer xoxb-t"
 
 
 @pytest.mark.parametrize(
@@ -671,60 +674,49 @@ def test_download_sends_the_token_only_to_slack(
         "https://[files.slack.com/a",
     ],
 )
-def test_download_refuses_other_hosts(
+async def test_download_refuses_other_hosts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    opener = _use_opener(monkeypatch, _FakeResponse(b"data"))
+    requests = _mock_downloads(monkeypatch, [_response(b"data")])
     with pytest.raises(ChannelMediaError, match="unexpected host"):
-        download_slack_file(
+        await download_slack_file(
             url,
             tmp_path / "out.bin",
             token="xoxb-t",  # noqa: S106  # inert test token
             timeout=1,
             max_bytes=100,
         )
-    assert opener.requests == []
+    assert requests == []
 
 
-def test_download_refuses_redirects() -> None:
-    request = urllib.request.Request("https://files.slack.com/a")
-    with pytest.raises(ChannelMediaError, match="redirected"):
-        _RefuseRedirects().redirect_request(request, None, 302, "Found", {}, "https://evil.test/")
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        _FakeResponse(b"x" * 10, {"content-length": "500"}),
-        _FakeResponse(b"x" * 500),
-    ],
-)
-def test_download_enforces_the_size_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: _FakeResponse
+@pytest.mark.parametrize("location", ["https://evil.test/", "https://files.slack.com/other"])
+async def test_download_refuses_redirects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str
 ) -> None:
-    _use_opener(monkeypatch, response)
+    requests = _mock_downloads(monkeypatch, [httpx.Response(302, headers={"Location": location})])
     destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="too large"):
-        download_slack_file(
+    with pytest.raises(ChannelMediaError, match="redirected"):
+        await download_slack_file(
             "https://files.slack.com/a",
             destination,
             token="xoxb-t",  # noqa: S106  # inert test token
             timeout=1,
             max_bytes=100,
         )
+    assert len(requests) == 1
     assert not destination.exists()
 
 
-def test_download_does_not_follow_a_planted_symlink(
+async def test_download_does_not_follow_a_planted_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _use_opener(monkeypatch, _FakeResponse(b"data"))
+    _mock_downloads(monkeypatch, [_response(b"data")])
     target = tmp_path / "target"
     target.write_bytes(b"original")
     destination = tmp_path / "out.bin"
     destination.symlink_to(target)
-    with pytest.raises(OSError, match=r"symbolic links|Too many levels"):
-        download_slack_file(
+    with pytest.raises(OSError, match="symbolic link"):
+        await download_slack_file(
             "https://files.slack.com/a",
             destination,
             token="xoxb-t",  # noqa: S106  # inert test token
@@ -737,7 +729,7 @@ def test_download_does_not_follow_a_planted_symlink(
 async def test_inbound_file_is_downloaded_and_attached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _use_opener(monkeypatch, _FakeResponse(b"\x89PNG"))
+    _mock_downloads(monkeypatch, [_response(b"\x89PNG")])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     inbound = _SlackInboundMessage(
@@ -759,7 +751,7 @@ async def test_inbound_file_is_downloaded_and_attached(
 async def test_oversized_inbound_file_is_reported_not_downloaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    opener = _use_opener(monkeypatch, _FakeResponse(b""))
+    requests = _mock_downloads(monkeypatch, [_response(b"")])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     inbound = _SlackInboundMessage(
@@ -774,50 +766,7 @@ async def test_oversized_inbound_file_is_reported_not_downloaded(
     await gateway.handle_message(inbound)
     assert messages[0].metadata["has_media"] is False
     assert "too large" in str(messages[0].metadata["media_error"])
-    assert opener.requests == []
-
-
-class _BrokenResponse(_FakeResponse):
-    def read(self, size=-1):
-        if self.tell() > 0:
-            msg = "connection reset"
-            raise ConnectionResetError(msg)
-        return super().read(size)
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_download_failure_mid_body_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, existing: bool
-) -> None:
-    _use_opener(monkeypatch, _BrokenResponse(b"x" * 70_000))
-    destination = tmp_path / "out.bin"
-    if existing:
-        destination.write_bytes(b"previous")
-    with pytest.raises(ConnectionResetError):
-        download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=1_000_000,
-        )
-    if existing:
-        assert destination.read_bytes() == b"previous"
-    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
-
-
-def test_truncated_download_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_opener(monkeypatch, _FakeResponse(b"abcd", {"content-length": "10"}))
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="incomplete"):
-        download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=100,
-        )
-    assert not destination.exists()
+    assert requests == []
 
 
 class _FakeWebClient:

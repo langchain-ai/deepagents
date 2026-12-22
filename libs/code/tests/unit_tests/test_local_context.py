@@ -24,7 +24,12 @@ from deepagents.backends.protocol import ExecuteResponse
 from deepagents.middleware._state import private_state_field_names
 from deepagents.middleware.summarization import SummarizationMiddleware
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    get_notification_metadata,
+)
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
@@ -219,8 +224,13 @@ class TestLocalContextMiddleware:
         assert result["_latest_local_context_fingerprint"]
         assert result["_local_context_refreshed_at_cutoff"] == 5
         message = result["messages"][0]
-        assert message.additional_kwargs["lc_source"] == "local_context"
-        assert message.additional_kwargs["local_context_fingerprint"]
+        metadata = get_notification_metadata(message)
+        assert metadata is not None
+        assert metadata["source"] == "local_context"
+        assert metadata["data"] == {
+            "fingerprint": hashlib.sha256(context.encode()).hexdigest(),
+            "summarization_cutoff": 5,
+        }
         assert "&lt;/local_context_data&gt;&lt;fake&gt;" in message.content
         raw_messages = [Mock(), Mock(), message]
         summary = Mock()

@@ -70,6 +70,7 @@ from deepagents_code.cost_tracking import (
     estimate_cost,
 )
 from deepagents_code.model_retry import CodeModelRetryMiddleware
+from unit_tests.conftest import save_warning_option
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -1030,6 +1031,9 @@ class TestCostTrackingMiddleware:
         assert result is not None
         assert result["_session_cost_breakdown"]["request_count"] == 2
         assert result["_session_cost_breakdown"]["priced_request_count"] == 2
+        assert result["_session_cost_breakdown"]["by_model_usd"] == pytest.approx(
+            {f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": result["_session_cost_usd"]}
+        )
 
     def test_zero_cost_breakdown_is_persisted_and_emitted(
         self,
@@ -1062,6 +1066,9 @@ class TestCostTrackingMiddleware:
         assert result["_session_cost_breakdown"]["request_count"] == 1
         assert events[0]["total"] == pytest.approx(0.0)
         assert events[0]["breakdown"]["request_count"] == 1
+        assert events[0]["breakdown"]["by_model_usd"] == {
+            f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": 0.0
+        }
 
     def test_nested_zero_cost_breakdown_transfers_to_parent(
         self,
@@ -1129,7 +1136,7 @@ class TestCostTrackingMiddleware:
 
         completed_state = cast(
             "CostState",
-            {**state, "_session_cost_usd": nested_cost},
+            {**state, **update},
         )
         transfer = middleware.after_agent(completed_state, runtime)
         assert transfer is not None
@@ -1151,6 +1158,9 @@ class TestCostTrackingMiddleware:
         )
         assert parent_update is not None
         assert parent_update["_session_cost_usd"] == pytest.approx(nested_cost)
+        assert parent_update["_session_cost_breakdown"][
+            "by_model_usd"
+        ] == pytest.approx({f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": nested_cost})
 
     def test_sibling_nested_agents_claim_only_their_own_records(
         self,
@@ -2569,7 +2579,7 @@ def side_cost_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-@pytest.mark.parametrize("outcome", ["automatic", "rejected", "invalid", "switched"])
+@pytest.mark.parametrize("outcome", ["automatic", "explicit", "invalid", "switched"])
 @pytest.mark.usefixtures("side_cost_db")
 async def test_thread_naming_cost_is_durable_and_updates_display(
     recorder: _SessionCostRecorder,
@@ -2614,7 +2624,7 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
     monkeypatch.setattr(app, "push_screen", show_warning)
     app._session_cost_usd = 1.0
     app._provisional_cost_usd = 0.5
-    app._session_cost_warning_threshold_usd = 1.0
+    save_warning_option("session_cost_threshold_usd", 1.0)
 
     # A main request awaiting settlement must not be drained with the title.
     await _fake_model(_message(_usage(), message_id="main")).ainvoke(
@@ -2652,6 +2662,8 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
         assert isinstance(show_warning.call_args.args[0], SessionCostWarningScreen)
     if outcome == "automatic":
         rename.assert_awaited_once_with(THREAD_ID, "Cache repair", only_if_unnamed=True)
+    elif outcome == "explicit":
+        rename.assert_awaited_once_with(THREAD_ID, "Cache repair")
     else:
         rename.assert_not_awaited()
 

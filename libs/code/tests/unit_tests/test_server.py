@@ -67,7 +67,7 @@ class _FakeSocket:
 
 
 class _FakeAsyncClient:
-    """Minimal async `httpx.AsyncClient` stand-in for readiness tests."""
+    """Minimal async `httpx2.AsyncClient` stand-in for readiness tests."""
 
     def __init__(self, response: object) -> None:
         self.response = response
@@ -83,12 +83,27 @@ class _FakeAsyncClient:
         self,
         url: str,
         *,
-        timeout: float,  # noqa: ARG002, ASYNC109  # mirrors httpx.AsyncClient.get
+        timeout: float,  # noqa: ARG002, ASYNC109  # mirrors httpx2.AsyncClient.get
     ) -> object:
         self.urls.append(url)
         if isinstance(self.response, BaseException):
             raise self.response
         return self.response
+
+
+class _FakeClock:
+    """Stand-in for the server module's `time`, where a sleep advances the clock."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        """Return the virtual time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Advance the virtual time instead of blocking."""
+        self.now += seconds
 
 
 class TestServerPortSelection:
@@ -273,7 +288,7 @@ async def test_startup_preserves_recovery_errors(
         else server.wait_for_graph_ready()
     )
     with (
-        patch("httpx.AsyncClient", return_value=client),
+        patch("httpx2.AsyncClient", return_value=client),
         pytest.raises(type(error)) as caught,
     ):
         await ready
@@ -312,7 +327,7 @@ class TestWaitForServerHealthy:
 
         output = "DEEPAGENTS_STARTUP_ERROR:Integration initialization failed\n"
         with (
-            patch("httpx.AsyncClient", return_value=_FakeAsyncClient(OSError())),
+            patch("httpx2.AsyncClient", return_value=_FakeAsyncClient(OSError())),
             pytest.raises(ServerStartupTimeoutError) as caught,
         ):
             await wait_for_server_healthy(
@@ -400,7 +415,7 @@ class TestServerProcess:
         server = ServerProcess(host="127.0.0.1", port=2024)
         server._process = process
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("httpx2.AsyncClient", return_value=client):
             await server.wait_for_graph_ready("agent")
 
         assert client.urls == ["http://127.0.0.1:2024/assistants/agent/graph"]
@@ -413,7 +428,7 @@ class TestServerProcess:
         server = ServerProcess(host="127.0.0.1", port=2024)
         server._process = process
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("httpx2.AsyncClient", return_value=client):
             await server.wait_for_model_ready()
 
         assert client.urls == ["http://127.0.0.1:2024/dcode/model"]
@@ -439,7 +454,7 @@ class TestServerProcess:
         server._log_file = log_file
 
         with (
-            patch("httpx.AsyncClient", return_value=client),
+            patch("httpx2.AsyncClient", return_value=client),
             pytest.raises(RuntimeError, match="Sandbox creation failed"),
         ):
             await server.wait_for_graph_ready("agent")
@@ -465,7 +480,7 @@ class TestServerProcess:
         server._log_file = log_file
 
         with (
-            patch("httpx.AsyncClient", return_value=client),
+            patch("httpx2.AsyncClient", return_value=client),
             pytest.raises(RuntimeError, match="ModelConfigError: missing API key"),
         ):
             await server.wait_for_graph_ready("agent")
@@ -1315,13 +1330,35 @@ class TestPreservedLogNotice:
 
         emit_preserved_log_notices()
 
-        first = capsys.readouterr().err
-        assert f"Server log preserved at: {log_path}" in first
+        assert capsys.readouterr().err == f"Server log preserved at: {log_path}\n"
         assert server_module._PENDING_PRESERVED_LOGS == []
 
-        # A second call is a no-op: nothing is printed and no error is raised.
         emit_preserved_log_notices()
-        assert "Server log preserved at:" not in capsys.readouterr().err
+        assert not capsys.readouterr().err
+
+    def test_emit_groups_multiple_logs_in_order(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Both server log paths are announced together, earlier server first."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG", "1")
+        first = tmp_path / "server-z.log"
+        second = tmp_path / "server-a.log"
+        self._make_stopped_server(first).stop()
+        self._make_stopped_server(second).stop()
+        assert not capsys.readouterr().err
+
+        emit_preserved_log_notices()
+
+        assert capsys.readouterr().err == (
+            "Server debug logs (2 server launches, oldest first):\n"
+            f"  1. {first}\n"
+            f"  2. {second}\n"
+        )
+        emit_preserved_log_notices()
+        assert not capsys.readouterr().err
 
     def test_no_notice_when_debug_off(
         self,
@@ -1622,6 +1659,63 @@ class TestTerminateServerProcess:
             ((4321, signal.SIGKILL),),
             ((4321, 0),),
         ]
+
+    @pytest.mark.parametrize("exit_after", [0.012, 0.123, 2.33])
+    def test_group_exit_ends_the_wait_within_milliseconds(
+        self, monkeypatch: pytest.MonkeyPatch, exit_after: float
+    ) -> None:
+        """Teardown returns soon after the group exits, however long that took.
+
+        Each server stop blocks on this wait, so the gap between the group's
+        exit and the return is added to each quit and each headless run.
+        """
+        self._patch_own_group(monkeypatch)
+        clock = _FakeClock()
+        monkeypatch.setattr(server_module, "time", clock)
+        signals: list[int] = []
+
+        def _killpg(_pgid: int, sig: int) -> None:
+            if sig != 0:
+                signals.append(sig)
+            elif clock.now >= exit_after:
+                raise ProcessLookupError
+
+        monkeypatch.setattr("deepagents_code.client.launch.server.os.killpg", _killpg)
+        process = self._own_group_process()
+
+        _terminate_server_process(process)
+
+        budget = 0.01
+        assert clock.now - exit_after < budget
+        assert signals == [signal.SIGTERM]
+
+    @pytest.mark.parametrize("grace", [None, server_module._ABANDONED_START_GRACE])
+    def test_hung_group_keeps_the_full_grace_before_sigkill(
+        self, monkeypatch: pytest.MonkeyPatch, grace: float | None
+    ) -> None:
+        """A group that ignores SIGTERM is hard-killed when its grace ends."""
+        self._patch_own_group(monkeypatch)
+        clock = _FakeClock()
+        monkeypatch.setattr(server_module, "time", clock)
+        sent: list[tuple[int, float]] = []
+
+        def _killpg(_pgid: int, sig: int) -> None:
+            if sig != 0:
+                sent.append((sig, clock.now))
+            elif sent[-1][0] == signal.SIGKILL:
+                raise ProcessLookupError
+
+        monkeypatch.setattr("deepagents_code.client.launch.server.os.killpg", _killpg)
+        process = self._own_group_process()
+
+        _terminate_server_process(process, grace=grace)
+
+        deadline = server_module._SHUTDOWN_TIMEOUT if grace is None else grace
+        assert sent == [
+            (signal.SIGTERM, 0.0),
+            (signal.SIGKILL, pytest.approx(deadline)),
+        ]
+        assert clock.now == pytest.approx(deadline)
 
     def test_group_wait_ignores_exited_leader(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2083,8 +2177,8 @@ class TestLoopbackProxyBypass:
         """Startup preserves separate OS exceptions and the child's environment."""
         import urllib.request
 
-        import httpx
-        import httpx._utils
+        import httpx2
+        import httpx2._utils
         import requests.utils
 
         for name in tuple(os.environ):
@@ -2112,22 +2206,22 @@ class TestLoopbackProxyBypass:
                 )
             return hostname.endswith(".corp.internal")
 
-        monkeypatch.setattr(httpx._utils, "getproxies", get_proxies)
+        monkeypatch.setattr(httpx2._utils, "getproxies", get_proxies)
         monkeypatch.setattr(urllib.request, "getproxies", get_proxies)
         monkeypatch.setattr(requests.utils, "getproxies", get_proxies)
         monkeypatch.setattr(requests.utils, "proxy_bypass", bypass_proxy)
         before = dict(os.environ)
-        direct = MagicMock(return_value=httpx.Response(200))
-        proxy = MagicMock(return_value=httpx.Response(200))
+        direct = MagicMock(return_value=httpx2.Response(200))
+        proxy = MagicMock(return_value=httpx2.Response(200))
         monkeypatch.setattr(
-            httpx.AsyncClient,
+            httpx2.AsyncClient,
             "_init_transport",
-            MagicMock(return_value=httpx.MockTransport(direct)),
+            MagicMock(return_value=httpx2.MockTransport(direct)),
         )
         monkeypatch.setattr(
-            httpx.AsyncClient,
+            httpx2.AsyncClient,
             "_init_proxy_transport",
-            MagicMock(return_value=httpx.MockTransport(proxy)),
+            MagicMock(return_value=httpx2.MockTransport(proxy)),
         )
         (tmp_path / "langgraph.json").write_text("{}")
         server = ServerProcess(config_dir=tmp_path, host=host, port=43210)

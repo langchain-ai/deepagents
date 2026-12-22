@@ -152,6 +152,7 @@ from deepagents.middleware._skill_tools import (
 )
 from deepagents.middleware._tool_disclosure import disclose_tools
 from deepagents.middleware._utils import append_to_system_message
+from deepagents.middleware.filesystem import supports_execution
 
 logger = logging.getLogger(__name__)
 
@@ -866,8 +867,6 @@ You have access to a skills library that provides specialized capabilities and d
 
 {skills_locations}{skills_load_warnings}
 
-Sources labeled "Deepagents" are specific to this agent tool; sources labeled "Agents" are shared across all agent tools on this machine.
-
 **Available Skills:**
 
 {skills_list}
@@ -880,7 +879,8 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 2. **Read the skill's full instructions**: Use `read_file` on the path shown in the skill list above.
     Read the entire file, continuing with `offset`/`limit` if the result is truncated.
 3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
-4. **Access supporting files**: Skills may include helper scripts, configs, or reference docs - use absolute paths
+4. **Access supporting files**: Resolve relative paths in a skill's instructions against the directory containing its SKILL.md.
+    Use the resolved paths to read helper scripts, configs, or reference docs
 
 **When to Use Skills:**
 
@@ -888,8 +888,8 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 - You need specialized knowledge or structured workflows
 - A skill provides proven patterns for complex tasks
 
-**Executing Skill Scripts:**
-Skills may contain Python scripts or other executable files. Always use absolute paths from the skill list.
+**Skill Scripts:**
+Skills may contain Python scripts or other executable files. {skill_script_usage}
 
 **Example Workflow:**
 
@@ -898,7 +898,7 @@ User: "Can you research the latest developments in quantum computing?"
 1. Check available skills -> See "web-research" skill with its path
 2. Read the full skill file: `read_file(file_path="...", limit=1000)`
 3. Follow the skill's research workflow (search -> organize -> synthesize)
-4. Use any helper scripts with absolute paths
+4. Resolve supporting file paths against the skill's directory before using them
 
 Remember: Skills make you more capable and consistent. When in doubt, check if a skill exists for the task!"""
 
@@ -978,6 +978,13 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
     (`extras={"defer_loading": True}`), reading or pinning the skill
     discloses it automatically.
 
+    ## Customizing the skills listing
+
+    Subclass and override `format_skills_locations` or `format_skills_list`
+    to change the `{skills_locations}` or `{skills_list}` text that fills the
+    `system_prompt` template. Pass a matching `system_prompt` if the new
+    listing changes how the model should find a skill's `SKILL.md`.
+
     ## Placement
 
     `create_deep_agent` places this middleware for you. When composing
@@ -1036,8 +1043,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
                 (do not include the trailing `Skills` in your label).
             system_prompt: System-prompt fragment template. Must contain
                 `{skills_locations}`, `{skills_load_warnings}`, and
-                `{skills_list}` slots for runtime substitution. Pass `None`
-                to skip appending entirely (skills are still loaded into
+                `{skills_list}` slots for runtime substitution. The optional
+                `{skill_script_usage}` slot describes backend execution support.
+                Pass `None` to skip appending entirely (skills are still loaded into
                 `state["skills_metadata"]`).
             tools: Tools the model sees only after reading a skill that
                 lists them in `metadata.include_tools`.
@@ -1075,8 +1083,16 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         # callable without their skill.
         self._skill_tool_resolver = _normalize_skill_tools(tools)
 
-    def _format_skills_locations(self) -> str:
-        """Format skills locations for display in system prompt."""
+    def format_skills_locations(self) -> str:
+        """Render the `{skills_locations}` slot of the system prompt.
+
+        Override to change how skill sources are described, for example to
+        state once how a skill's `SKILL.md` path is built so that
+        `format_skills_list` can leave it out of each entry.
+
+        Returns:
+            Text for the `{skills_locations}` slot.
+        """
         locations = []
         last = len(self.sources) - 1
 
@@ -1086,8 +1102,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
 
         return "\n".join(locations)
 
-    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
-        """Format skills metadata for display in system prompt."""
+    def format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        """Render the `{skills_list}` slot of the system prompt.
+
+        Override to change how skills are listed, for example to group them
+        by source or shorten their descriptions. Each skill's full
+        instructions are at `skill["path"]`.
+
+        Args:
+            skills: Skills to list, after later sources have overridden
+                earlier ones. May be empty.
+
+        Returns:
+            Text for the `{skills_list}` slot.
+        """
         if not skills:
             paths = [f"{source_path}" for source_path in self.sources]
             return f"(No skills available yet. You can create skills in {' or '.join(paths)})"
@@ -1104,6 +1132,14 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             lines.append(f"  -> Read `{skill['path']}` for full instructions")
 
         return "\n".join(lines)
+
+    # Older subclasses override these private names, so `modify_request` calls
+    # them and they defer to the public hooks.
+    def _format_skills_locations(self) -> str:
+        return self.format_skills_locations()
+
+    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        return self.format_skills_list(skills)
 
     def _format_skills_load_warnings(self, errors: list[str]) -> str:
         """Format skill loading warnings for display in system prompt."""
@@ -1149,6 +1185,12 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             skills_locations=skills_locations,
             skills_load_warnings=skills_load_warnings,
             skills_list=skills_list,
+            skill_script_usage=(
+                "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible "
+                "to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
+                if supports_execution(self._backend)
+                else "Read scripts with `read_file`; this backend does not support execution."
+            ),
         )
 
         new_system_message = append_to_system_message(request.system_message, skills_section)
@@ -1209,8 +1251,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         (from a prior turn or checkpointed session, even if empty), the load
         is skipped and `None` is returned.
 
-        Skills are loaded in source order with later sources overriding
-        earlier ones if they contain skills with the same name (last one wins).
+        Sources are listed concurrently and merged in source order, with later
+        sources overriding earlier ones if they contain skills with the same
+        name (last one wins).
 
         Args:
             state: Current agent state.
@@ -1229,10 +1272,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         all_skills: dict[str, SkillMetadata] = {}
         skills_load_errors: list[str] = []
 
-        # Load skills from each source in order
+        # Sources are independent, so list them together: a backend that makes a
+        # round trip per call then costs the slowest source, not their sum.
+        listed = await asyncio.gather(
+            *(_alist_skills_with_errors(backend, source_path) for source_path in self.sources),
+            return_exceptions=True,
+        )
+
+        # Merge in source order
         # Later sources override earlier ones (last one wins)
-        for source_path in self.sources:
-            source_skills, source_error = await _alist_skills_with_errors(backend, source_path)
+        for outcome in listed:
+            if isinstance(outcome, BaseException):
+                # The failure a source-by-source load would have raised first
+                raise outcome
+            source_skills, source_error = outcome
             if source_error is not None:
                 skills_load_errors.append(source_error)
             for skill in source_skills:

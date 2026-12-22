@@ -1189,15 +1189,21 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert app._lc_thread_id == "s2"
             assert _said_in(app) == ["Said in s2"]
 
-    async def test_the_list_opens_with_the_threads_listed_the_time_before(
-        self,
+    @pytest.mark.parametrize("listed_ahead", [True, False])
+    async def test_the_list_opens_with_the_threads_the_service_last_listed(
+        self, *, listed_ahead: bool
     ) -> None:
         from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
-        class _SlowTheSecondTime(_HostedWithThreads):
+        class _Service(_HostedWithThreads):
             answers: asyncio.Event | None = None
+            asked = 0
 
             async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+                self.asked += 1
+                if self.asked == 1 and not listed_ahead:
+                    msg = "could not list your threads (HTTP 503)."
+                    raise HostedError(msg)
                 if self.answers is not None:
                     await self.answers.wait()
                 return await super().recent_threads(thread_id)
@@ -1212,21 +1218,26 @@ class TestMoveBetweenThreadsOfAHostingService:
                     return screen
             pytest.fail("The list of threads never showed any")
 
-        agent = _SlowTheSecondTime()
+        agent = _Service()
         app = self._app(agent)
         async with app.run_test() as pilot:
             await pilot.pause()
-            first = await listed(pilot)
-            assert not first._has_initial_threads
-            await pilot.press("escape")
-            await pilot.pause()
+            # The service is asked as the thread opens, before the list is.
+            assert agent.asked == 1
+            if not listed_ahead:
+                # It could not say then, so the first list waits for it.
+                first = await listed(pilot)
+                assert not first._has_initial_threads
+                await pilot.press("escape")
+                await pilot.pause()
 
-            # The service takes its time, and the list does not wait for it.
+            # From then on the service can take its time: the list shows what
+            # it said last, and asks again behind that.
             agent.answers = asyncio.Event()
-            again = await listed(pilot)
+            screen = await listed(pilot)
 
-            assert again._has_initial_threads
-            shown = [row.thread["thread_id"] for row in again._option_widgets]
+            assert screen._has_initial_threads
+            shown = [row.thread["thread_id"] for row in screen._option_widgets]
             assert shown == ["s1", "s2"]
             agent.answers.set()
             await pilot.press("escape")
@@ -1487,6 +1498,9 @@ class TestMoveBetweenThreadsOfAHostingService:
         monkeypatch.setattr(agent, "recent_threads", never_answers)
         async with app.run_test() as pilot:
             await pilot.pause()
+            # The service is asked once as the thread opens, ahead of the list.
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            asked.clear()
             worker = MagicMock()
             app._agent_running = True
             app._agent_worker = worker

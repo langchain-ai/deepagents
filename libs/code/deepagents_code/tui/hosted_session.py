@@ -55,6 +55,8 @@ class HostedSession:
         """The thread last asked about, and the pull request it had then."""
         self._threads_listed: list[HostedThreadEntry] | None = None
         """The threads the service last listed, shown while it is asked again."""
+        self._listed_ahead = False
+        """Whether the service was asked for its threads before anyone asked."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -388,10 +390,30 @@ class HostedSession:
             return
         from deepagents_code.app import _log_task_exception
 
-        task = asyncio.create_task(self.show_thread(turn_ended=turn_ended))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(_log_task_exception)
+        lookups = [self.show_thread(turn_ended=turn_ended)]
+        if not self._listed_ahead:
+            self._listed_ahead = True
+            lookups.append(self._list_threads_ahead())
+        for lookup in lookups:
+            task = asyncio.create_task(lookup)
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(_log_task_exception)
+
+    async def _list_threads_ahead(self) -> None:
+        """Ask the service for its threads before the person asks for the list.
+
+        The list then opens with them the first time too, as the list of this
+        machine's threads does. Nothing depends on the answer: the list asks
+        again whenever it opens, and shows a failure there.
+        """
+        try:
+            listed = await self.agent.recent_threads(self._app._lc_thread_id or "")
+        except Exception:
+            logger.debug("Could not list a service's threads ahead", exc_info=True)
+            return
+        if self._threads_listed is None:
+            self._threads_listed = listed
 
     async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.

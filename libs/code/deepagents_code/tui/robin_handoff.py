@@ -24,9 +24,14 @@ async def handle_robin_command(app: DeepAgentsApp, command: str) -> None:
         app: The app the command was typed in.
         command: The raw command text (displayed as user message).
     """
+    from deepagents_code.client.commands.robin import HOW_TO_TURN_ON, robin_enabled
+
     if app._hosted_agent() is not None:
         output = "This is already a Robin thread. /local goes back to this machine."
         await app._show_command_output(command, output)
+        return
+    if not robin_enabled():
+        await app._show_command_output(command, HOW_TO_TURN_ON)
         return
     # The sign-in is a modal, which cannot be awaited on the message pump.
     app._schedule_off_message_pump(_move_to_robin(app, command), context="robin")

@@ -5445,7 +5445,12 @@ class DeepAgentsApp(App):
         if skills and self._discovered_skills:
             entries += build_skill_commands(self._discovered_skills)
         if hosted is None:
-            return entries
+            from deepagents_code.client.commands.robin import robin_enabled
+
+            if robin_enabled():
+                return entries
+            # Off until the person turns it on, so not offered until then.
+            return [entry for entry in entries if entry.name != "/robin"]
         return [
             entry
             for entry in entries

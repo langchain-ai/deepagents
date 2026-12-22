@@ -1702,6 +1702,11 @@ class TestChooseTheModelOfAHostedThread:
 class TestCommandsOfferedInAHostedThread:
     """The command menu and `/help` only list what the session can do."""
 
+    @pytest.fixture(autouse=True)
+    def _robin_turned_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A session on this machine offers `/robin` once Robin is turned on."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+
     def test_a_hosted_thread_leaves_out_what_its_service_cannot_do(self) -> None:
         names = {entry.name for entry in _hosted_app(_Hosted())._command_menu()}
 

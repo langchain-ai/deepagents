@@ -15,6 +15,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+@pytest.fixture(autouse=True)
+def _robin_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Robin is off until a person turns it on, which the tests here take as done."""
+    monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+
+
 class _HostedFromASession(_Hosted):
     """A hosted thread that was opened from a session on this machine."""
 
@@ -292,6 +298,26 @@ class TestMoveBetweenThisMachineAndRobin:
         assert said.startswith("Still here")
         assert app._relaunch is None
         left.assert_not_called()
+
+    async def test_robin_is_neither_offered_nor_started_until_it_is_turned_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
+        app = DeepAgentsApp()
+        left = MagicMock()
+        monkeypatch.setattr(app, "exit", left)
+
+        said = await _run_command(app, "/robin", monkeypatch)
+
+        assert "DEEPAGENTS_CODE_ROBIN=1" in said
+        assert "/robin" not in [entry.name for entry in app._command_menu()]
+        assert app._relaunch is None
+        left.assert_not_called()
+
+    def test_robin_is_offered_once_it_is_turned_on(self) -> None:
+        offered = [entry.name for entry in DeepAgentsApp()._command_menu()]
+
+        assert "/robin" in offered
 
     async def test_local_goes_back_to_the_session_left_behind(
         self, monkeypatch: pytest.MonkeyPatch

@@ -29,6 +29,12 @@ _WEEK = 7 * 24 * 60 * 60.0
 
 
 @pytest.fixture(autouse=True)
+def _robin_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Robin is off until a person turns it on, which the tests here take as done."""
+    monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+
+
+@pytest.fixture(autouse=True)
 def profile_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Give each test its own LangSmith profile file, and a GitHub checkout."""
     path = tmp_path / "langsmith.json"

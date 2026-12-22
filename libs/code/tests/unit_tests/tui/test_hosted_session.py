@@ -1070,6 +1070,10 @@ class _HostedWithThreads(_Hosted):
         self.unreadable = False
         """Whether the service fails to give a thread's history."""
 
+    def service_thread(self, thread_id: str | None) -> str | None:
+        # A thread opened from the service's list goes by the service's ID.
+        return thread_id or None
+
     def open_thread(self, thread: str) -> str:
         self.opened.append(thread)
         return thread
@@ -1155,13 +1159,14 @@ class TestMoveBetweenThreadsOfAHostingService:
             return choice
 
         monkeypatch.setattr(app, "_push_screen_wait", ask)
-        await _session(app).pick_thread("/threads")
+        await _session(app).pick_thread()
         return asked
 
     async def test_the_thread_chosen_from_the_services_list_is_opened_in_place(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+        from deepagents_code.tui.hosted_thread_source import HostedThreads
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
         agent = _HostedWithThreads()
         app = self._app(agent)
@@ -1172,7 +1177,11 @@ class TestMoveBetweenThreadsOfAHostingService:
             asked = await self._choose(app, monkeypatch, "s2")
             await pilot.pause()
 
-            assert [type(screen) for screen in asked] == [HostedThreadsScreen]
+            # The app's own selector, listing the service's threads.
+            (screen,) = asked
+            assert isinstance(screen, ThreadSelectorScreen)
+            assert isinstance(screen._source, HostedThreads)
+            assert screen._current_thread == "s1"
             assert app._lc_thread_id == "s2"
             assert _said_in(app) == ["Said in s2"]
             assert (agent.opened, agent.shown) == (["s2"], ["s2"])
@@ -1206,11 +1215,14 @@ class TestMoveBetweenThreadsOfAHostingService:
     ) -> None:
         agent = _HostedWithThreads()
         app = _hosted_app(agent)
-        monkeypatch.setattr(app, "notify", MagicMock())
+        app._lc_thread_id = "s1"
+        notify = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
 
         await self._choose(app, monkeypatch, choice)
 
         assert (agent.opened, agent.shown) == ([], [])
+        assert notify.call_count == (1 if choice else 0)
 
     async def test_a_thread_that_cannot_be_opened_leaves_the_open_one_shown(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1288,24 +1300,67 @@ class TestMoveBetweenThreadsOfAHostingService:
         [
             (
                 HostedError("could not list your threads (HTTP 500)."),
-                "Elsewhere: could",
+                "Elsewhere could not list your threads (HTTP 500)",
             ),
-            (KeyError("id"), "Could not list your Elsewhere threads."),
+            (
+                KeyError("id"),
+                (
+                    "Elsewhere did not list them in a way that could be read. "
+                    "See the debug console (ctrl+\\)"
+                ),
+            ),
         ],
     )
-    async def test_a_list_the_service_cannot_give_is_explained(
-        self, monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
+    async def test_a_list_the_service_cannot_give_is_explained_in_the_selector(
+        self, error: Exception, said: str
     ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
         agent = _HostedWithThreads(listed=error)
-        app = _hosted_app(agent)
-        mounted = AsyncMock()
-        monkeypatch.setattr(app, "_mount_message", mounted)
+        app = self._app(agent)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/threads")
+            await pilot.pause()
+            await pilot.pause()
 
-        asked = await self._choose(app, monkeypatch, "s2")
+            screen = app.screen
+            assert isinstance(screen, ThreadSelectorScreen)
+            shown = str(screen.query_one(".thread-empty").render())
+            assert shown == f"Failed to load threads: {said}. Press Esc to close."
 
-        assert asked == []
-        assert str(mounted.await_args_list[-1].args[0]._content).startswith(said)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, ThreadSelectorScreen)
         assert agent.opened == []
+
+    async def test_the_services_threads_fill_the_apps_own_selector(self) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/threads")
+            await pilot.pause()
+            await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ThreadSelectorScreen)
+            assert [t["thread_id"] for t in screen._filtered_threads] == ["s1", "s2"]
+            title = str(screen.query_one("#thread-title").render())
+            assert title == "Select Elsewhere Thread (current: s1)"
+            # Nothing about directories, agents or deleting applies.
+            assert screen.query_one("#thread-scope-select").display is False
+            assert screen.query_one("#thread-agent-select").display is False
+            assert "delete" not in str(screen.query_one("#thread-help").render())
+
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            await pilot.pause()
+
+            assert app._lc_thread_id == "s2"
+            assert agent.opened == ["s2"]
 
     async def test_threads_lists_the_services_threads_not_this_machines(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1386,12 +1441,43 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert known_when_told == [answers]
             assert app._lc_thread_id != "s1"
 
-    @pytest.mark.parametrize(
-        ("command", "lookup"),
-        [("/threads", "recent_threads"), ("/model", "model_choice")],
-    )
-    async def test_esc_gives_up_on_a_list_the_service_has_not_answered_with(
-        self, monkeypatch: pytest.MonkeyPatch, command: str, lookup: str
+    async def test_esc_closes_a_list_the_service_has_not_answered_with(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        asked = asyncio.Event()
+
+        async def never_answers(thread_id: str) -> None:
+            del thread_id
+            asked.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(agent, "recent_threads", never_answers)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command("/threads")
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            assert isinstance(app.screen, ThreadSelectorScreen)
+
+            app.action_interrupt()
+            await pilot.pause()
+
+            # The list is what was closed, and the turn behind it carries on.
+            assert not isinstance(app.screen, ThreadSelectorScreen)
+            worker.cancel.assert_not_called()
+            assert agent.asked_to_stop == 0
+            app._agent_running = False
+            app._agent_worker = None
+
+    @pytest.mark.parametrize("command", ["/model", "/effort"])
+    async def test_esc_gives_up_on_models_the_service_has_not_answered_with(
+        self, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         agent = _HostedWithModels()
         app = _hosted_app(agent)
@@ -1402,7 +1488,7 @@ class TestMoveBetweenThreadsOfAHostingService:
             asked.set()
             await asyncio.Event().wait()
 
-        monkeypatch.setattr(agent, lookup, never_answers)
+        monkeypatch.setattr(agent, "model_choice", never_answers)
         async with app.run_test() as pilot:
             await pilot.pause()
             worker = MagicMock()
@@ -1414,7 +1500,7 @@ class TestMoveBetweenThreadsOfAHostingService:
             app.action_interrupt()
             await pilot.pause()
 
-            # The list is what was stopped, and the turn behind it carries on.
+            # The wait is what was stopped, and the turn behind it carries on.
             assert not app._modal_command_running()
             worker.cancel.assert_not_called()
             assert agent.asked_to_stop == 0
@@ -1545,30 +1631,19 @@ class TestChooseTheModelOfAHostedThread:
             app._agent_running = False
             app._agent_worker = None
 
-    @pytest.mark.parametrize("listed", ["models", "threads"])
-    async def test_shift_tab_moves_up_a_list_of_the_services(self, listed: str) -> None:
-        """The app's priority `shift+tab` binding reaches the hosted lists.
+    async def test_shift_tab_moves_up_the_services_list_of_models(self) -> None:
+        """The app's priority `shift+tab` binding reaches the hosted list.
 
         A bare `App` host cannot catch this: in the real app the key belongs
         to the app, which only hands it to a screen with `action_move_up`.
         """
-        from deepagents_code.client.hosted_agent import HostedThreadEntry
         from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
-        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
 
         app = _hosted_app(_HostedWithModels())
         async with app.run_test() as pilot:
             await pilot.pause()
-            screen: HostedModelsScreen | HostedThreadsScreen
-            if listed == "models":
-                choice = HostedModelChoice(_OFFERED, "a:careful", "high")
-                screen = HostedModelsScreen(choice, service="Elsewhere")
-            else:
-                threads = [
-                    HostedThreadEntry(thread="s1", title="Open here", current=True),
-                    HostedThreadEntry(thread="s2", title="Another"),
-                ]
-                screen = HostedThreadsScreen(threads, service="Elsewhere")
+            choice = HostedModelChoice(_OFFERED, "a:careful", "high")
+            screen = HostedModelsScreen(choice, service="Elsewhere")
             app.push_screen(screen)
             await pilot.pause()
             rows = screen.query_one(OptionList)

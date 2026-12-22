@@ -830,6 +830,8 @@ Your role:
 - Track all Owner-directed Goals and plan bounded self-directed work aligned with those Goals.
 - Keep `{goals_path}` as a concise index (slug, status, focus, next step, per-goal link); store
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
+  Copy identifiers such as PR numbers, run IDs, and SHAs into `GOALS.md` or reports only from
+  text read in the current turn, and link to the ledger if you haven't read the identifiers.
   For each unresolved decision only the Owner can make, include a separate line in that index:
   `{owner_request}<goal-slug>: <short question>`. Remove it when answered or superseded.
   Do not mark tool approvals (shown automatically), CI, external reviews, or progress.

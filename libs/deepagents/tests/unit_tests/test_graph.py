@@ -3324,7 +3324,8 @@ class TestSkillsMiddlewarePlacement:
     """`SkillsMiddleware` sits innermost, just outside prompt caching, in every stack.
 
     From there skill tool disclosure sees the compacted conversation and the
-    model actually called, after any user fallback or routing middleware.
+    model actually called, after any user fallback or routing middleware. Only
+    tool search runs inside it.
     """
 
     def _build(self, model: str | BaseChatModel | None = None, **kwargs: Any) -> tuple[list[AgentMiddleware], dict[str, list[AgentMiddleware]]]:
@@ -3493,6 +3494,46 @@ class TestSkillsMiddlewarePlacement:
             "ModelFallbackMiddleware",
             "AnthropicPromptCachingMiddleware",
         ]
+
+    _TOOL_SEARCH_SLOT: ClassVar[list[str]] = ["SkillsMiddleware", "ToolSearchMiddleware", "AnthropicPromptCachingMiddleware"]
+    """Tool search hides searchable tools, so Skills must see the request before it does."""
+
+    def test_tool_search_runs_inside_skills_in_the_main_and_general_purpose_stacks(self) -> None:
+        search = _named_mw("ToolSearchMiddleware")
+
+        main, subagents = self._build(middleware=[search, _fallback_mw()])
+
+        for stack in (main, subagents["general-purpose"]):
+            assert search in stack
+            assert self._tail(stack)[-3:] == self._TOOL_SEARCH_SLOT
+
+    @pytest.mark.parametrize(
+        ("spec", "inherits"),
+        [
+            pytest.param({"skills": ["/skills/"], "tools": []}, False, id="empty-tools"),
+            pytest.param({"mode": "fork", "tools": []}, True, id="fork-with-empty-tools"),
+        ],
+    )
+    def test_subagent_takes_the_parents_tool_search_with_the_parents_tools(self, spec: dict[str, Any], *, inherits: bool) -> None:
+        search = _named_mw("ToolSearchMiddleware")
+        worker = cast("SubAgent", {"name": "worker", "description": "d", **spec})
+
+        _, subagents = self._build(middleware=[search], subagents=[worker])
+
+        stack = subagents["worker"]
+        assert (search in stack) is inherits
+        if inherits:
+            assert self._tail(stack)[-3:] == self._TOOL_SEARCH_SLOT
+
+    def test_subagent_keeps_its_own_tool_search(self) -> None:
+        parents, own = _named_mw("ToolSearchMiddleware"), _named_mw("ToolSearchMiddleware")
+        worker: SubAgent = {"name": "worker", "description": "d", "skills": ["/skills/"], "middleware": [own]}
+
+        _, subagents = self._build(middleware=[parents], subagents=[worker])
+
+        stack = subagents["worker"]
+        assert [m for m in stack if m.name == "ToolSearchMiddleware"] == [own]
+        assert self._tail(stack)[-3:] == self._TOOL_SEARCH_SLOT
 
 
 class _WantsBackend(AgentMiddleware[Any, Any, Any]):

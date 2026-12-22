@@ -833,6 +833,18 @@ class TestOpenHostedThread:
         assert shown.endswith(page)
         browser.assert_not_called()
 
+    async def test_a_browser_that_cannot_start_leaves_the_link_to_open_by_hand(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(side_effect=OSError("no browser on this machine"))
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        said = await _run_command(_hosted_app(_Hosted()), "/open", monkeypatch)
+
+        assert said == (
+            "Could not start a browser. Open it yourself: https://elsewhere.test/t1"
+        )
+
     async def test_the_pull_request_a_hosted_thread_opened_can_be_opened(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

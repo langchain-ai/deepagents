@@ -43,6 +43,16 @@ class TestStartupTip:
         assert not shown & (set(_TIPS) - set(_HOSTED_TIPS))
         assert StartupTip("Given").tip == "Given"
 
+    def test_a_hosted_thread_without_mouse_controls_is_not_tipped_to_drag(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The resize tip is left out of a hosted thread's tips too."""
+        monkeypatch.setenv(DISABLE_MOUSE_CONTROLS, "1")
+
+        shown = {StartupTip(hosted=True).tip for _ in range(200)}
+
+        assert shown == set(_HOSTED_TIPS) - {_TIP_RESIZE}
+
     def test_mouse_opt_out_omits_only_resize_tip(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

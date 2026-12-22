@@ -23,6 +23,7 @@ from deepagents_code.tui.widgets.thread_selector import (
     DeleteThreadConfirmScreen,
     ThreadOption,
     ThreadSelectorScreen,
+    ThreadSource,
     _format_column_value,
 )
 
@@ -1477,6 +1478,106 @@ class TestThreadSelectorDelete:
                 assert screen._confirming_delete is False
                 assert app.screen is screen
                 assert app.dismissed is False
+
+
+class _ThreadsKeptElsewhere(ThreadSource):
+    """A source whose threads are not the ones saved on this machine."""
+
+    def __init__(self) -> None:
+        self.threads: list[ThreadInfo] = [
+            {
+                "thread_id": "elsewhere-1",
+                "agent_name": None,
+                "updated_at": "2025-01-15T10:30:00",
+                "thread_name": "Kept elsewhere",
+            },
+            {
+                "thread_id": "elsewhere-2",
+                "agent_name": None,
+                "updated_at": "2025-01-14T10:30:00",
+                "thread_name": "Also kept elsewhere",
+            },
+        ]
+        self.asked: list[tuple[int, str, str | None]] = []
+        self.deleted: list[str] = []
+
+    async def fetch(
+        self, limit: int, *, sort_by: str, cwd: str | None
+    ) -> list[ThreadInfo]:
+        self.asked.append((limit, sort_by, cwd))
+        return self.threads[:limit]
+
+    def apply_known_details(self, threads: list[ThreadInfo]) -> None:
+        for thread in threads:
+            thread["message_count"] = 7
+
+    async def load_details(
+        self, threads: list[ThreadInfo], *, message_counts: bool, initial_prompts: bool
+    ) -> None:
+        del message_counts, initial_prompts
+        for thread in threads:
+            thread.setdefault("initial_prompt", "Asked elsewhere")
+
+    async def agent_names(self) -> list[str]:
+        return []
+
+    async def thread_url(self, thread_id: str) -> str | None:
+        return f"https://elsewhere.test/{thread_id}"
+
+    async def delete(self, thread_id: str) -> None:
+        self.deleted.append(thread_id)
+        self.threads = [t for t in self.threads if t["thread_id"] != thread_id]
+
+
+class TestThreadSelectorSource:
+    """The selector lists whatever threads its source has."""
+
+    async def test_another_sources_threads_are_listed_opened_and_deleted(
+        self,
+    ) -> None:
+        source = _ThreadsKeptElsewhere()
+        app = ThreadSelectorTestApp(current_thread="elsewhere-1")
+        # Nothing saved on this machine is read for a source of its own.
+        local = AsyncMock(side_effect=AssertionError("read this machine's threads"))
+        with (
+            patch("deepagents_code.sessions.list_threads", local),
+            patch("deepagents_code.sessions.populate_thread_checkpoint_details", local),
+            patch("deepagents_code.sessions.delete_thread", local),
+            patch(
+                "deepagents_code.tui.widgets.thread_selector.build_langsmith_thread_url",
+                side_effect=AssertionError("linked to this machine's project"),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                results: list[str | None] = []
+                screen = ThreadSelectorScreen(
+                    current_thread="elsewhere-1", filter_cwd=None, source=source
+                )
+                app.push_screen(screen, results.append)
+                await pilot.pause()
+                await pilot.pause()
+
+                assert [t["thread_id"] for t in screen._filtered_threads] == [
+                    "elsewhere-1",
+                    "elsewhere-2",
+                ]
+                assert source.asked[0][2] is None
+                assert {t.get("message_count") for t in screen._threads} == {7}
+                title = app.screen.query_one("#thread-title", Static)
+                assert "elsewhere-1" in str(title.render())
+
+                await pilot.press("ctrl+d")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.pause()
+                assert source.deleted == ["elsewhere-1"]
+
+                await pilot.press("enter")
+                await pilot.pause()
+
+        assert results == ["elsewhere-2"]
+        local.assert_not_awaited()
 
 
 class TestThreadSelectorColumnConfig:

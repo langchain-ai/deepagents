@@ -6255,7 +6255,10 @@ def cli_main() -> None:
 
                 from deepagents_code._env_vars import DEBUG_UPDATE
                 from deepagents_code._version import __version__ as cli_version
-                from deepagents_code.config import _is_editable_install
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     _PRERELEASE_UNSUPPORTED_MESSAGE,
                     create_update_log_file,
@@ -6270,6 +6273,7 @@ def cli_main() -> None:
                     release_requires_prereleases,
                     update_install_lock,
                     upgrade_command,
+                    vcs_install_update_message,
                 )
 
                 if _is_editable_install():
@@ -6278,6 +6282,17 @@ def cli_main() -> None:
                         "[bold yellow]Warning:[/bold yellow] "
                         "Updates are not available for editable installs. "
                         f"Currently on v{cli_version}{age_suffix}."
+                    )
+                    sys.exit(0)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    age_suffix = format_age_suffix(cli_version)
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_update_message(vcs_source))}\n"
+                        f"Currently on v{cli_version}{age_suffix}.",
+                        highlight=False,
                     )
                     sys.exit(0)
 
@@ -6464,16 +6479,31 @@ def cli_main() -> None:
         # and inverts it, no session)
         if args.auto_update:
             try:
-                from deepagents_code.config import _is_editable_install
+                from rich.markup import escape
+
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     is_auto_update_enabled,
                     set_auto_update,
+                    vcs_install_auto_update_message,
                 )
 
                 if _is_editable_install():
                     console.print(
                         "[bold yellow]Warning:[/bold yellow] "
                         "Auto-updates are not available for editable installs."
+                    )
+                    sys.exit(1)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_auto_update_message(vcs_source))}",
+                        highlight=False,
                     )
                     sys.exit(1)
 

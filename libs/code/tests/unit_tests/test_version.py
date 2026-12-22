@@ -331,6 +331,46 @@ async def test_update_slash_command_editable_install_short_circuits() -> None:
         assert f"Currently on v{__version__}" in content
 
 
+async def test_update_slash_command_version_control_install_short_circuits() -> None:
+    """A git install must not invoke `perform_upgrade` from the TUI.
+
+    An upgrade would replace the chosen branch or commit with the published
+    release; the user is told why, and how to update either way.
+    """
+    from deepagents_code.app import DeepAgentsApp
+    from deepagents_code.tui.widgets.messages import AppMessage
+
+    source = "git+https://github.com/langchain-ai/deepagents@main"
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        with (
+            patch(
+                "deepagents_code.config._is_editable_install",
+                return_value=False,
+            ),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=source,
+            ),
+            patch("deepagents_code.update_check.is_update_available") as is_update_mock,
+            patch(
+                "deepagents_code.update_check.perform_upgrade",
+                new_callable=AsyncMock,
+            ) as perform_upgrade_mock,
+        ):
+            await app._handle_command("/update")
+            await pilot.pause()
+
+        is_update_mock.assert_not_called()
+        perform_upgrade_mock.assert_not_awaited()
+        app_msgs = [m for m in app.query(AppMessage) if not m._is_markdown]
+        content = str(app_msgs[-1]._content)
+        assert f"dcode was installed from {source}" in content
+        assert "release updates are turned off" in content
+        assert f"Currently on v{__version__}" in content
+
+
 async def test_update_slash_command_pypi_unreachable_short_circuits() -> None:
     """`latest is None` from `is_update_available` must not run upgrade.
 

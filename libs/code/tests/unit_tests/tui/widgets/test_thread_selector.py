@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1578,6 +1579,90 @@ class TestThreadSelectorSource:
 
         assert results == ["elsewhere-2"]
         local.assert_not_awaited()
+
+    async def test_only_the_controls_a_source_has_a_use_for_are_offered(self) -> None:
+        class _Narrow(_ThreadsKeptElsewhere):
+            name = "Elsewhere"
+            scopes_to_cwd = False
+            deletes = False
+            columns = frozenset({"thread_id", "thread_name", "updated_at", "cwd"})
+            column_labels = MappingProxyType({"cwd": "Repository"})
+
+        source = _Narrow()
+        saved: list[dict[str, bool]] = []
+        every = dict.fromkeys(
+            (
+                "thread_id",
+                "thread_name",
+                "agent_name",
+                "messages",
+                "created_at",
+                "updated_at",
+                "git_branch",
+                "cwd",
+                "initial_prompt",
+            ),
+            True,
+        )
+        app = ThreadSelectorTestApp(current_thread=None)
+        with (
+            _patch_columns(every),
+            patch(
+                "deepagents_code.model_config.save_thread_columns",
+                side_effect=lambda columns: saved.append(dict(columns)),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                # A directory to narrow to means nothing to this source.
+                screen = ThreadSelectorScreen(source=source)
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.pause()
+
+                assert source.asked[0][2] is None
+                assert str(screen.query_one("#thread-title", Static).render()) == (
+                    "Select Elsewhere Thread"
+                )
+                assert screen.query_one("#thread-scope-select").display is False
+                assert screen.query_one("#thread-agent-select").display is False
+                offered = {
+                    key
+                    for key in every
+                    if screen.query_one(f"#thread-column-{key}").display
+                }
+                assert offered == source.columns
+                header = [
+                    str(cell.render()).strip()
+                    for cell in screen.query("#thread-header Static")
+                ]
+                assert header == ["", "Thread ID", "Name", "Updated", "Repository"]
+                # Tab moves through what is offered and nothing else.
+                assert [control.id for control in screen._filter_focus_order()] == [
+                    "thread-filter",
+                    "thread-sort-select",
+                    "thread-column-thread_id",
+                    "thread-column-thread_name",
+                    "thread-column-updated_at",
+                    "thread-relative-time",
+                    "thread-column-cwd",
+                ]
+
+                help_text = str(screen.query_one("#thread-help", Static).render())
+                assert "Ctrl+C copy ID" in help_text
+                assert "delete" not in help_text
+                await pilot.press("ctrl+d")
+                await pilot.pause()
+                assert screen._confirming_delete is False
+                assert app.screen is screen
+
+                # Hiding a column saves that choice, and leaves the columns
+                # this source has no values for as they were saved.
+                screen.query_one("#thread-column-cwd", Checkbox).value = False
+                await pilot.pause()
+                await pilot.pause()
+
+        assert saved == [{**every, "cwd": False}]
+        assert source.deleted == []
 
 
 class TestThreadSelectorColumnConfig:

@@ -488,7 +488,7 @@ class RobinAgent(HostedAgent):
             RobinError: Robin does not have the thread yet, has no sandbox
                 ready for it, or its terminal failed.
         """
-        thread = self.robin_thread(thread_id)
+        thread = self.service_thread(thread_id)
         if thread is None:
             msg = "has no sandbox for this thread yet. Send a message first."
             raise RobinError(msg)

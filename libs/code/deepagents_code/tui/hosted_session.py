@@ -18,7 +18,6 @@ from textual.style import Style as TStyle
 from deepagents_code._session_stats import format_cost
 from deepagents_code.tui.widgets.messages import (
     AppMessage,
-    AssistantMessage,
     ErrorMessage,
 )
 
@@ -362,28 +361,10 @@ class HostedSession:
             await app._mount_message(AppMessage("Command interrupted"))
             raise
         else:
-            await self._show_shell_output(output, status)
+            await app._show_shell_output(output, status)
         finally:
             # Nothing on this machine changed, so its branch is not re-read.
             await app._cleanup_shell_task(refresh_git_branch=False)
-
-    async def _show_shell_output(self, output: str, status: int | None) -> None:
-        """Show what a command run where the agent works printed.
-
-        Args:
-            output: What the command printed, as plain text.
-            status: The command's exit status, when the service gave one.
-        """
-        app = self._app
-        if output:
-            shown = AssistantMessage(f"```text\n{output}\n```", local_only=True)
-            # The row never shows when the screen was torn down meanwhile.
-            if await app._mount_message(shown):
-                await shown.write_initial_content()
-        else:
-            await app._mount_message(AppMessage("Command completed (no output)"))
-        if status:
-            await app._mount_message(ErrorMessage(f"Exit code: {status}"))
 
     async def switch_thread(self, thread: str) -> None:
         """Show another thread of the hosting service in place of the open one.

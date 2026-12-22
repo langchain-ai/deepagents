@@ -122,10 +122,10 @@ RUN_SCHEMA: Schema = (
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
     ("published_at", "TIMESTAMP", "NULLABLE"),
-    # Added after the tables were created, so they come last;
-    # `benchmark_publish.yml` adds them to an existing table. When the run's
-    # first trial started, and the version of the harness it ran (see
-    # `harness_version`). Hex flags setups whose latest run is old.
+    # Added after the tables were created, so they come last, the order
+    # `ALTER TABLE ... ADD COLUMN` gives them (see `benchmark_publish.yml`).
+    # When the run's first trial started, and the version of the harness it
+    # ran (see `harness_version`). Hex flags setups whose latest run is old.
     ("started_at", "TIMESTAMP", "NULLABLE"),
     ("harness_version", "STRING", "NULLABLE"),
 )

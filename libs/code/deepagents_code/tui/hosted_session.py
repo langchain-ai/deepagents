@@ -24,6 +24,8 @@ from deepagents_code.tui.widgets.messages import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.client.hosted_agent import (
         HostedAgent,
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
         HostedModelChoice,
         HostedThread,
     )
+    from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -63,7 +66,7 @@ class HostedSession:
         self._pull_request: tuple[str, str] | None = None
         """The thread last asked about, and the pull request it had then."""
         self._lookups: set[str] = set()
-        """The `/threads` and `/model` lists the service is being asked for."""
+        """The lists the service is being asked for before anything is shown."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -107,42 +110,29 @@ class HostedSession:
             return
         # The list is a modal, which cannot be awaited on the message pump.
         self._app._schedule_off_message_pump(
-            self.pick_thread(command), context="hosted-threads"
+            self.pick_thread(), context="hosted-threads"
         )
 
-    async def pick_thread(self, command: str) -> None:
+    async def pick_thread(self) -> None:
         """Show a hosting service's threads, and move to the one chosen.
 
-        Args:
-            command: The raw command text (displayed as user message).
+        The app's own thread selector lists them. It opens at once and asks
+        the service from inside, so a slow or failed answer shows there, and
+        Esc closes it like any list.
         """
-        from deepagents_code.client.hosted_agent import HostedError
-        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+        from deepagents_code.tui.hosted_thread_source import HostedThreads
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
-        self._app._update_status(f"Listing {self.agent.label} threads")
-        self._lookups.add("hosted-threads")
-        try:
-            entries = await self.agent.recent_threads(self._app._lc_thread_id or "")
-        except HostedError as exc:
-            await self._app._show_command_output(command, f"{self.agent.label}: {exc}")
-            return
-        except Exception:
-            logger.warning("Could not list a hosting service's threads", exc_info=True)
-            output = (
-                f"Could not list your {self.agent.label} threads. See the debug "
-                "console (ctrl+\\)."
-            )
-            await self._app._show_command_output(command, output)
-            return
-        finally:
-            self._lookups.discard("hosted-threads")
-            self._app._update_status("")
+        asked = self._app._lc_thread_id or ""
+        current = self.agent.service_thread(asked)
         chosen = await self._app._push_screen_wait(
-            HostedThreadsScreen(entries, service=self.agent.label)
+            ThreadSelectorScreen(
+                current_thread=current, source=HostedThreads(self.agent, asked)
+            )
         )
         if chosen is None:
             return
-        if any(entry.current and entry.thread == chosen for entry in entries):
+        if chosen == current:
             self._app.notify("That thread is already open.", timeout=3)
             return
         await self.switch_thread(chosen)
@@ -234,37 +224,64 @@ class HostedSession:
                 was chosen. The effort in effect is kept for the same model;
                 another model starts from the effort its service suggests.
         """
-        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
+        label = self.agent.label
         wanted = wanted.strip()
-        if wanted:
-            asked = wanted.casefold()
-            named = [
-                model
-                for model in choice.models
-                if asked
-                in {
-                    model.model.casefold(),
-                    model.label.casefold(),
-                    model.model.partition(":")[2].casefold(),
-                }
-            ]
-            if len(named) != 1:
-                offered = ", ".join(model.model for model in choice.models)
-                output = (
-                    f"{self.agent.label} offers no model named {wanted}. "
-                    f"It offers: {offered}."
+        if not wanted:
+            catalog = _model_catalog(choice, label)
+
+            async def offered(  # noqa: RUF029 - the selector awaits its loader
+                recommended: Sequence[str], current: str | None
+            ) -> ModelCatalog:
+                del recommended, current
+                return catalog
+
+            # The app's own model selector, listing what the service offers.
+            # The service holds the credentials and keeps no default here, so
+            # the selector checks no provider and offers no Ctrl+S.
+            picked = await self._app._push_screen_wait(
+                ModelSelectorScreen(
+                    title=(
+                        f"Select {label} Model (current: {choice.model})"
+                        if choice.running()
+                        else f"Select {label} Model"
+                    ),
+                    description=(
+                        None
+                        if choice.running()
+                        else f"{label} picks the model for this thread until "
+                        "you choose one."
+                    ),
+                    recommended_models={},
+                    include_recent_models=False,
+                    default_scope=None,
+                    check_provider_requirements=False,
+                    catalog_loader=offered,
                 )
-                await self._app._show_command_output(command, output)
-                return None
-            model = named[0]
-        else:
-            chosen = await self._app._push_screen_wait(
-                HostedModelsScreen(choice, service=self.agent.label)
             )
-            model = next((m for m in choice.models if m.model == chosen), None)
-            if model is None:
+            if picked is None:
                 return None
+            wanted = picked[0]
+        asked = wanted.casefold()
+        named = [
+            model
+            for model in choice.models
+            if asked
+            in {
+                model.model.casefold(),
+                model.label.casefold(),
+                model.model.partition(":")[2].casefold(),
+            }
+        ]
+        if len(named) != 1:
+            offered_models = ", ".join(model.model for model in choice.models)
+            output = (
+                f"{label} offers no model named {wanted}. It offers: {offered_models}."
+            )
+            await self._app._show_command_output(command, output)
+            return None
+        model = named[0]
         kept = model.model == choice.model and choice.effort in model.efforts
         return model, choice.effort if kept else model.default_effort
 
@@ -739,10 +756,10 @@ class HostedSession:
     def cancel_lookup(self) -> bool:
         """Give up on a list a hosting service is still being asked for.
 
-        `/threads` and `/model` ask the service before they show anything.
+        `/model` and `/effort` ask the service before they show anything.
         Only that wait is given up on. Once the list is on screen, Esc closes
-        it as it does any modal, and what follows a choice (leaving for the
-        thread, taking the model) is no longer a question to withdraw.
+        it as it does any modal, and taking the choice is no longer a
+        question to withdraw.
 
         Returns:
             Whether there was one to give up on.
@@ -860,4 +877,46 @@ def _with_link(outcome: str, url: str) -> Content:
     note = TStyle(dim=True, italic=True)
     return Content.assemble(
         (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
+    )
+
+
+def _model_catalog(choice: HostedModelChoice, service: str) -> ModelCatalog:
+    """Describe a hosting service's models the way the model selector lists models.
+
+    Args:
+        choice: The models the service offers and the one in effect.
+        service: Name of the service, which runs the models with its own
+            credentials.
+
+    Returns:
+        The catalog. Each model goes by the name its service gives it, with
+            the context size the service says it has, and no provider asks
+            for a key on this machine.
+    """
+    from deepagents_code.model_catalog import (
+        CatalogProfile,
+        CatalogProvider,
+        ModelCatalog,
+    )
+    from deepagents_code.model_config import ProviderAuthState
+
+    run_by_service = CatalogProvider(
+        state=ProviderAuthState.NOT_REQUIRED, detail=f"run by {service}"
+    )
+    return ModelCatalog(
+        models=[model.model for model in choice.models],
+        profiles={
+            model.model: CatalogProfile(
+                profile={
+                    "name": model.label,
+                    "max_input_tokens": model.context_window,
+                },
+                overridden_keys=[],
+            )
+            for model in choice.models
+        },
+        providers={
+            model.model.partition(":")[0]: run_by_service for model in choice.models
+        },
+        current_spec=choice.model if choice.running() else None,
     )

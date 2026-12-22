@@ -100,6 +100,25 @@ class TestHostedThreads:
         assert [row["thread_id"] for row in both] == ["s1", "s2"]
         assert service.asked == ["local-1"]
 
+    async def test_threads_listed_last_time_are_what_the_selector_opens_with(
+        self,
+    ) -> None:
+        service = _Service()
+        first = _source(service)
+        assert first.known_rows(20) is None
+        await first.fetch(20, sort_by="created", cwd=None)
+
+        again = HostedThreads(
+            cast("HostedAgent", service), "local-1", known=first.listed
+        )
+        rows = again.known_rows(1)
+
+        # Latest first, the order the selector expects of rows it is handed,
+        # and described without asking the service.
+        assert rows is not None
+        assert [row["thread_id"] for row in rows] == ["s2"]
+        assert service.asked == ["local-1"]
+
     @pytest.mark.parametrize(
         ("error", "said"),
         [

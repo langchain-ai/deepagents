@@ -23,7 +23,7 @@ from deepagents_code.client.robin_agent import RobinAgent
 from deepagents_code.event_bus import ExternalEvent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 
 _API = "https://robin.example.com/dashboard/api"
 _THREAD = str(UUID(int=1))
@@ -108,6 +108,8 @@ class _Robin:
             "traceUrl": "https://smith.example.com/o/workspace/trace/1",
         }
         self.listed: tuple[int, object] = (200, [])
+        self.asked_to_list: list[list[tuple[str, str]]] = []
+        self.asked_for_pages = 0
         """The status and body Robin answers a request for the person's threads."""
         self.options: dict[str, Any] = {
             "model_selection_enabled": True,
@@ -217,11 +219,14 @@ class _Robin:
             case "GET", "options":
                 return httpx.Response(200, json=self.options)
             case "GET", "desktop/environments":
+                self.asked_for_pages += 1
                 named = {"dashboard_link_base_url": self.pages}
                 return httpx.Response(200, json=named)
-            case "GET", "threads":
+            case "GET", "threads/page":
+                self.asked_to_list.append(request.url.params.multi_items())
                 status, listed = self.listed
-                return httpx.Response(status, json=listed)
+                page = {"items": listed, "hasMore": False}
+                return httpx.Response(status, json=page)
             case "POST", "threads":
                 self.created.append(json.loads(request.content))
                 return httpx.Response(201, json={"thread_id": _THREAD})
@@ -273,7 +278,8 @@ class _TwoThreads:
 
 @contextlib.asynccontextmanager
 async def _agent(
-    robin: Callable[[httpx.Request], httpx.Response],
+    robin: Callable[[httpx.Request], httpx.Response]
+    | Callable[[httpx.Request], Coroutine[None, None, httpx.Response]],
     *,
     thread: str | None = _THREAD,
     repo: str | None = None,
@@ -358,7 +364,7 @@ async def test_a_turn_sends_robin_only_what_the_person_typed() -> None:
 
         shown = await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
-        assert agent.robin_thread("dcode-thread") == _THREAD
+        assert agent.service_thread("dcode-thread") == _THREAD
         assert agent.service_thread("dcode-thread") == _THREAD
 
     assert robin.created == [
@@ -1229,7 +1235,7 @@ async def test_no_listed_thread_is_the_open_one_before_the_first_message() -> No
     ("answer", "said"),
     [
         ((500, {"detail": "down"}), "could not list your threads (HTTP 500)."),
-        ((200, {"items": []}), "did not answer with a list of threads."),
+        ((200, {"detail": "no list"}), "did not answer with a list of threads."),
     ],
 )
 async def test_a_list_robin_cannot_give_says_why(
@@ -1242,6 +1248,81 @@ async def test_a_list_robin_cannot_give_says_why(
             await agent.recent_threads(_THREAD)
 
     assert str(refused.value) == said
+
+
+async def test_robin_is_asked_for_the_threads_its_own_app_would_list() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        await agent.recent_threads(_THREAD)
+
+    assert robin.asked_to_list == [
+        [
+            ("owned", "true"),
+            ("resolved", "false"),
+            ("scope", "interactive"),
+            ("exclude_source", "slack"),
+            ("exclude_source", "schedule"),
+            ("sort_by", "updated_at"),
+            ("limit", "50"),
+        ]
+    ]
+
+
+async def test_where_robin_serves_its_pages_is_asked_once() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        local = agent.open_thread(_THREAD)
+        first = await agent.thread_url(local)
+        again = await agent.thread_url(local)
+
+    assert first == again == f"{_PAGES}/agents/{_THREAD}"
+    assert robin.asked_for_pages == 1
+
+
+async def test_pages_named_with_no_address_at_all_are_not_linked_to() -> None:
+    robin = _Robin()
+    robin.pages = "https://[half"
+    async with _agent(robin) as agent:
+        page = await agent.thread_url(agent.open_thread(_THREAD))
+
+    assert page == f"https://robin.example.com/agents/{_THREAD}"
+
+
+async def test_a_threads_state_is_asked_for_while_its_runs_are_listed() -> None:
+    """Opening a thread waits for the slower of the two answers, not for both."""
+    robin = _Robin()
+    robin.saved = [{"type": "ai", "content": "Earlier.", "id": "a1"}]
+    state_asked = asyncio.Event()
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/state"):
+            state_asked.set()
+        elif request.method == "GET" and request.url.path.endswith(_RUNS):
+            # Answered only once the state has been asked for as well.
+            await asyncio.wait_for(state_asked.wait(), timeout=5)
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent):
+        state = await agent.aget_state(_config(agent.open_thread(_THREAD)))
+
+    assert [said["content"] for said in state.values["messages"]] == ["Earlier."]
+
+
+async def test_a_question_robin_never_answers_is_given_up_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client waits minutes for a run's next event, but not for a thread's state."""
+    monkeypatch.setattr(robin_agent, "_QUESTION_WAIT", 0.05)
+    robin = _Robin()
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/state"):
+            await asyncio.sleep(30)
+        return robin(request)
+
+    async with _agent(served) as agent:
+        with pytest.raises(httpx.ReadTimeout):
+            await agent.aget_state(_config(agent.open_thread(_THREAD)))
 
 
 async def _moved(agent: RobinAgent, thread: str) -> Any:  # noqa: ANN401 - a `StateSnapshot`
@@ -1376,7 +1457,7 @@ async def test_a_new_thread_starts_where_the_one_left_works() -> None:
     assert described is not None
     assert (described.repository, described.started) == ("org/repo", False)
     assert [made["repo"] for made in robin.created] == ["org/repo"]
-    assert agent.robin_thread("new") == _THREAD
+    assert agent.service_thread("new") == _THREAD
 
 
 async def test_a_thread_is_described_as_robin_lists_it() -> None:

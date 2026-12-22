@@ -627,6 +627,31 @@ class TestHostedAgent:
         # would estimate for its own agent's prompt, tools and spend.
         assert answer == f"{said} {get_glyphs().separator} gpt-5"
 
+    async def test_another_thread_is_not_measured_against_the_last_ones_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            session = _session(app)
+            await session.show_thread()
+            app._on_tokens_update(100_000)
+            await pilot.pause()
+            meter = app.query_one("#tokens-display", MetricsLine)
+            assert str(meter.render()).startswith("Context: 25% / Tokens: 100K")
+
+            # The next thread's service has not said what its model holds yet.
+            monkeypatch.setattr(session, "refresh_thread", MagicMock())
+            app._lc_thread_id = "t2"
+            session.thread_changed(opened=True)
+            await pilot.pause()
+
+            assert str(meter.render()).startswith("Context: -- / Tokens: 100K")
+
     async def test_tokens_before_anything_was_counted_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

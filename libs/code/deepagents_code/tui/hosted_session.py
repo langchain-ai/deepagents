@@ -455,6 +455,8 @@ class HostedSession:
         self._app._update_terminal_title()
         if self._app._status_bar is not None:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
+            # Nor is the last thread's model the measure of this one's context.
+            self._app._status_bar.set_context_limit(None)
         self.refresh_thread()
 
     async def learn_where_thread_works(self) -> None:

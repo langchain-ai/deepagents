@@ -19,7 +19,7 @@ from deepagents_code._session_stats import format_cost
 from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Coroutine, Sequence
 
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.client.hosted_agent import (
@@ -592,15 +592,18 @@ class HostedSession:
             return
         from deepagents_code.app import _log_task_exception
 
-        lookups = [self.show_thread(turn_ended=turn_ended)]
-        if not self._listed_ahead:
-            self._listed_ahead = True
-            lookups.append(self._list_threads_ahead())
-        for lookup in lookups:
+        def start(lookup: Coroutine[None, None, None]) -> asyncio.Task[None]:
             task = asyncio.create_task(lookup)
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
             task.add_done_callback(_log_task_exception)
+            return task
+
+        shown = start(self.show_thread(turn_ended=turn_ended))
+        if not self._listed_ahead:
+            self._listed_ahead = True
+            start(self._list_threads_ahead())
+            start(self._list_models_ahead(shown))
 
     async def _list_threads_ahead(self) -> None:
         """Ask the service for its threads before the person asks for the list.
@@ -616,6 +619,26 @@ class HostedSession:
             return
         if self._threads_listed is None:
             self._threads_listed = listed
+
+    async def _list_models_ahead(self, shown: asyncio.Task[None]) -> None:
+        """Ask the service for its models before the person asks for the list.
+
+        An agent keeps what its service said for a while, and the profiles of
+        this machine's model providers are read once, so the first `/model` or
+        `/effort` opens the way a later one does. Nothing depends on the
+        answer: the command asks again, and shows a failure there.
+
+        Args:
+            shown: The first description of the thread. It is waited for, since
+                an agent may read the thread's model from it and not ask twice.
+        """
+        await asyncio.wait({shown})
+        try:
+            choice = await self.agent.model_choice(self._app._lc_thread_id or "")
+            if choice is not None:
+                await asyncio.to_thread(_model_catalog, choice)
+        except Exception:
+            logger.debug("Could not list a service's models ahead", exc_info=True)
 
     async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.
@@ -905,7 +928,12 @@ def _model_profile(
             for field, value in shown.profile.items()
             if field not in shown.overridden_keys
         }
-    profile.update(model.profile)
+    # Read the way a published profile is: a service may say more than the
+    # selector shows, or say it in a way the selector cannot show.
+    stated = _profile_entry(
+        {"profile": dict(model.profile), "overridden_keys": frozenset()}
+    )
+    profile.update(stated.profile)
     profile["name"] = model.label
     if model.context_window is not None or "max_input_tokens" not in profile:
         profile["max_input_tokens"] = model.context_window

@@ -1481,6 +1481,16 @@ def _offered(option: object) -> HostedModel | None:
         return None
     label, suggested = option.get("label"), option.get("default_effort")
     window, images = option.get("context_window"), option.get("supports_images")
+    described = option.get("profile")
+    # What a deployment says its model can do, by the field names of a model
+    # profile. One that says nothing is described by what this machine has.
+    profile: dict[str, str | int | bool | None] = {
+        field: value
+        for field, value in (described if isinstance(described, dict) else {}).items()
+        if isinstance(field, str) and isinstance(value, bool | int)
+    }
+    if isinstance(images, bool):
+        profile["image_inputs"] = images
     return HostedModel(
         model=model,
         label=(_plain(label) if isinstance(label, str) else "") or model,
@@ -1492,8 +1502,7 @@ def _offered(option: object) -> HostedModel | None:
         ),
         # `bool` is an `int`, and no context holds `True` tokens.
         context_window=window if type(window) is int and window > 0 else None,
-        # The one thing more Robin says of a model than its context's size.
-        profile={"image_inputs": images} if isinstance(images, bool) else {},
+        profile=profile,
     )
 
 

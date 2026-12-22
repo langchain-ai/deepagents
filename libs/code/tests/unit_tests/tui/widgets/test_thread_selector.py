@@ -1445,6 +1445,73 @@ class TestThreadSelectorPrefetchedRows:
         finally:
             sessions._initial_prompt_cache.clear()
 
+    @pytest.mark.parametrize("newer_thread", [False, True])
+    async def test_a_reload_leaves_a_moved_highlight_on_its_thread(
+        self, *, newer_thread: bool
+    ) -> None:
+        """A reload that lands after the highlight moved does not take it back."""
+        newest: ThreadInfo = {**MOCK_THREADS[0], "thread_id": "new00000"}
+        reloaded = [newest, *MOCK_THREADS] if newer_thread else list(MOCK_THREADS)
+        answer = asyncio.Event()
+
+        async def list_threads(**kwargs: Any) -> list[ThreadInfo]:
+            await answer.wait()
+            return reloaded[: kwargs.get("limit")]
+
+        with patch("deepagents_code.sessions.list_threads", side_effect=list_threads):
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="abc12345",
+                    filter_cwd=None,
+                    initial_threads=list(MOCK_THREADS),
+                )
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.press("down", "down")
+                assert screen._selected_thread_id() == "ghi11111"
+
+                answer.set()
+                await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert len(screen._threads) == len(reloaded)
+                assert screen._selected_thread_id() == "ghi11111"
+                highlighted = [
+                    row.thread_id
+                    for row in screen._option_widgets
+                    if row.has_class("thread-option-selected")
+                ]
+                assert highlighted == ["ghi11111"]
+
+    async def test_a_reload_moves_an_untouched_highlight_to_the_open_thread(
+        self,
+    ) -> None:
+        """A highlight left where the list opened follows the open thread."""
+        answer = asyncio.Event()
+
+        async def list_threads(**kwargs: Any) -> list[ThreadInfo]:
+            await answer.wait()
+            return MOCK_THREADS[: kwargs.get("limit")]
+
+        with patch("deepagents_code.sessions.list_threads", side_effect=list_threads):
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="ghi11111",
+                    filter_cwd=None,
+                    initial_threads=MOCK_THREADS[:2],
+                )
+                app.push_screen(screen)
+                await pilot.pause()
+                assert screen._selected_thread_id() == "abc12345"
+
+                answer.set()
+                await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert screen._selected_thread_id() == "ghi11111"
+
 
 class TestThreadSelectorInitialSortOrder:
     """Tests for initial sort order applied to prefetched rows."""

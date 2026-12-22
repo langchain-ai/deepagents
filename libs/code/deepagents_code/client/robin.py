@@ -492,6 +492,23 @@ class RobinClient:
             msg = "could not be reached to rename the thread."
             raise RobinError(msg) from exc
 
+    async def stop_thread(self, thread: str) -> None:
+        """Stop what Robin is doing in a thread, as its own stop button does.
+
+        Robin interrupts every run under way in the thread, leaves a follow-up
+        somebody else queued, and marks the thread stopped, so a run that was
+        still starting ends as well.
+
+        Args:
+            thread: A Robin thread ID.
+
+        Raises:
+            httpx.HTTPError: Robin could not be reached, or did not take the
+                request.
+        """  # noqa: DOC502 - raised by the request this waits for
+        response = await self._http.post(f"threads/{thread}/cancel", timeout=_ANSWER)
+        response.raise_for_status()
+
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.
 

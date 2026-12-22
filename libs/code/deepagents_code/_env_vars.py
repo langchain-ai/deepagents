@@ -366,6 +366,9 @@ HIDE_GIT_BRANCH = "DEEPAGENTS_CODE_HIDE_GIT_BRANCH"
 HIDE_LANGSMITH_TRACING = "DEEPAGENTS_CODE_HIDE_LANGSMITH_TRACING"
 """Hide LangSmith tracing project/thread info in the startup splash when enabled."""
 
+DISABLE_MOUSE_CONTROLS = "DEEPAGENTS_CODE_DISABLE_MOUSE_CONTROLS"
+"""Hide mouse-only composer controls and their startup tip in incompatible terminals."""
+
 HIDE_SPLASH_TIPS = "DEEPAGENTS_CODE_HIDE_SPLASH_TIPS"
 """Hide the startup tip shown above the chat input when enabled."""
 

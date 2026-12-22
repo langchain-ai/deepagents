@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -48,6 +50,7 @@ class _LangSmith:
             "expires_in": 900,
             "interval": 5,
         }
+        self.described_at = f"{api}/.well-known/oauth-authorization-server"
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.revoke_status = 200
 
@@ -55,8 +58,8 @@ class _LangSmith:
         url = str(request.url)
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         self.requests.append((url, form))
-        if url.endswith("/.well-known/oauth-authorization-server"):
-            if self.metadata is None or not url.startswith(f"{self.api}/.well-known"):
+        if "/.well-known/oauth-authorization-server" in url:
+            if self.metadata is None or url != self.described_at:
                 return httpx2.Response(404)
             return httpx2.Response(200, json=self.metadata)
         if url.endswith("/oauth/device/code"):
@@ -414,6 +417,35 @@ class TestSignIn:
         assert _stored()["profiles"]["default"]["oauth"]["issuer"] == _API
         assert len(langsmith.sent_to(f"{_API}/oauth/token")) == 1
 
+    async def test_a_deployment_under_a_path_is_asked_where_the_standard_says(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The LangSmith SDK renews the session where this finds it signed in."""
+        mounted = "https://self-hosted.example/api"
+        langsmith = _LangSmith(api=mounted, answers=[_TOKEN])
+        langsmith.described_at = (
+            "https://self-hosted.example/.well-known/oauth-authorization-server/api"
+        )
+        _serve(monkeypatch, langsmith)
+
+        await sign_in(_Shown(), api_url=f"{mounted}/v1")
+
+        assert _stored()["profiles"]["default"]["oauth"]["issuer"] == mounted
+        assert len(langsmith.sent_to(f"{mounted}/oauth/token")) == 1
+
+    async def test_a_deployment_named_by_its_mount_keeps_it_when_it_says_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mounted = "https://self-hosted.example/api"
+        langsmith = _LangSmith(api=mounted, answers=[_TOKEN])
+        langsmith.metadata = None
+        _serve(monkeypatch, langsmith)
+
+        await sign_in(_Shown(), api_url=mounted)
+
+        assert len(langsmith.sent_to(f"{mounted}/oauth/device/code")) == 1
+        assert len(langsmith.sent_to(f"{mounted}/oauth/token")) == 1
+
     async def test_endpoints_on_another_host_are_not_trusted(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -593,6 +625,28 @@ class TestSignOut:
 
         assert get_session() is None
         assert "secret" not in caplog.text
+
+    async def test_signing_out_waits_its_turn_behind_a_renewal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A renewal writes the whole file back, and would bring the session back."""
+        self._signed_in()
+        _serve(monkeypatch, _LangSmith(answers=[]))
+        monkeypatch.setattr(langsmith_sign_in, "_LOCK_WAIT", 0.05)
+        # What a LangSmith SDK leaves beside the file while it renews a session.
+        renewing = tmp_path / "langsmith.json.oauth.lock.lock"
+        renewing.mkdir()
+        started = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        (renewing / "created_at").write_text(f"{started}\nanother-program\n")
+
+        with pytest.raises(LangSmithSignInError, match="another program"):
+            await sign_out()
+
+        assert get_session() is not None
+        shutil.rmtree(renewing)
+        assert await sign_out() is True
+        assert get_session() is None
+        assert not renewing.exists()
 
     async def test_signing_out_twice_is_harmless(
         self, monkeypatch: pytest.MonkeyPatch

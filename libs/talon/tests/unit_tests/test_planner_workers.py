@@ -841,6 +841,7 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
         planner_tools = set(planner_model._seen_tools[0])
         assert "deploy_change" not in planner_tools
         assert "execute" not in planner_tools
+        assert "record_goal_check" in planner_tools
         expected_worker_tools = {
             "task",
             "list_subagents",

@@ -840,6 +840,11 @@ _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestr
 - Keep `{goals_path}` concise (slug, status, focus, next step, link). Record scoped decisions,
   plans, evidence, blockers, resolver and resume trigger in `{planner_dir}/<goal-slug>.md`.
   Reconcile stale notes and wakes with the latest Owner instructions. Respect read-only scope.
+- Keep current state, decisions, Owner holds, handoff IDs, blockers and next actions in the main
+  goal note, outside check receipts. For verified repeated checks use `record_goal_check` with a
+  stable check slug and concise Markdown evidence. Unchanged evidence updates only last checked;
+  changed evidence adds a receipt. Above 16 KiB, old receipts move to a linked Markdown archive.
+  Read that archive when earlier evidence matters. Never discard artifacts or decisions.
 - Treat `planner_goals` and notes as last-written records that may be stale. Verify live status,
   readiness and Owner actions before reporting or label them historical and unverified.
   Live state never lifts an explicit Owner hold.

@@ -58,12 +58,13 @@ _HOSTED_TIPS: dict[str, int] = {
     "Messages sent to this thread from elsewhere show up here too": 2,
     "Press Ctrl+R to search and reuse previously submitted prompts": 1,
     "Use /theme to customize the TUI's colors": 1,
-    "Drag the chat input's top border to resize it": 1,
+    _TIP_RESIZE: 1,
 }
 """Tips for a thread a hosting service runs (a Robin thread).
 
 Most of `_TIPS` names a command or mode that only exists in a session on this
-machine, so a hosted thread draws from its own list.
+machine, so a hosted thread draws from its own list. The resize tip is left
+out at pick time for a terminal without mouse controls, as it is from `_TIPS`.
 """
 
 # Fail fast at import if a registry is ever emptied or given a non-positive
@@ -125,11 +126,12 @@ def _pick_tip(
     Returns:
         Tip text selected from the active tip registry.
     """
-    tips = (
-        _HOSTED_TIPS
-        if hosted
-        else _active_tips(yolo_switcher_enabled=yolo_switcher_enabled)
-    )
+    if hosted:
+        tips = dict(_HOSTED_TIPS)
+        if is_env_truthy(DISABLE_MOUSE_CONTROLS):
+            tips.pop(_TIP_RESIZE)
+    else:
+        tips = _active_tips(yolo_switcher_enabled=yolo_switcher_enabled)
     return random.choices(list(tips.keys()), weights=list(tips.values()), k=1)[0]  # noqa: S311
 
 

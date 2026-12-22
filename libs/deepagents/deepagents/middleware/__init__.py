@@ -52,6 +52,7 @@ from deepagents.middleware.async_subagents import (
     AsyncSubAgentMiddleware,
     TaskEvent,
 )
+from deepagents.middleware.call_budget import SharedModelCallLimitMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import (
@@ -100,6 +101,7 @@ __all__ = [
     "RubricMiddleware",
     "RubricResult",
     "RubricState",
+    "SharedModelCallLimitMiddleware",
     "SkillMetadata",
     "SkillToolResolver",
     "SkillsMiddleware",

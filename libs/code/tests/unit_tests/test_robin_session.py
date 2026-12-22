@@ -23,6 +23,12 @@ _API = f"{_ORIGIN}/dashboard/api"
 _WEEK = 7 * 24 * 60 * 60.0
 
 
+@pytest.fixture(autouse=True)
+def _robin_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Robin is off until a person turns it on, which the tests here take as done."""
+    monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+
+
 def test_a_session_is_only_offered_to_the_deployment_that_issued_it() -> None:
     robin_session.remember(_API, "issued-here", _WEEK)
 

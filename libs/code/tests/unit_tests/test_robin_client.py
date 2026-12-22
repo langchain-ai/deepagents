@@ -7,6 +7,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import httpx
@@ -15,6 +16,9 @@ import pytest
 from deepagents_code import app as dcode_app
 from deepagents_code.client import robin
 from deepagents_code.client.commands import robin as robin_command
+from deepagents_code.config import _PROJECT_DOTENV_DENIED_ENV_KEYS
+from deepagents_code.config_manifest import get_option
+from unit_tests.conftest import resolve_option_for_test
 
 if TYPE_CHECKING:
     from deepagents_code.client.robin_agent import RobinAgent
@@ -22,6 +26,12 @@ if TYPE_CHECKING:
 _TEST_THREAD = str(UUID(int=1))
 _API = "https://robin.example.com/dashboard/api"
 _PAGES = "https://smith.example.com/o/workspace/robin"
+
+
+@pytest.fixture(autouse=True)
+def _robin_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Robin is off until a person turns it on, which the tests here take as done."""
+    monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
 
 
 def test_langsmith_handoff_uses_matching_pkce_verifier(
@@ -117,6 +127,57 @@ async def test_a_question_is_not_given_as_long_as_a_run_to_answer() -> None:
         ("PATCH", f"threads/{_TEST_THREAD}"): 15,
         ("POST", "threads"): 15,
     }
+
+
+def test_the_command_starts_nothing_until_robin_is_turned_on(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
+    started = MagicMock()
+    monkeypatch.setattr(robin_command, "_start", started)
+
+    status = robin_command.run_robin_command(
+        "https://robin.example.com/", thread=None, repo=None
+    )
+
+    assert status == 1
+    started.assert_not_called()
+    assert "DEEPAGENTS_CODE_ROBIN=1" in capsys.readouterr().err
+
+
+def test_signing_out_does_not_need_robin_turned_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What an earlier chat left behind can be forgotten either way."""
+    monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
+    started = MagicMock()
+    monkeypatch.setattr(robin_command, "_start", started)
+
+    status = robin_command.run_robin_command(
+        "https://robin.example.com/", thread=None, repo=None, sign_out=True
+    )
+
+    assert status == 0
+    started.assert_called_once()
+
+
+def test_robin_is_turned_on_in_config_as_well_as_by_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
+    option = get_option("features.robin")
+    assert option is not None
+
+    assert resolve_option_for_test(option, toml_data={})[0] is False
+    in_config = {"features": {"robin": True}}
+    assert resolve_option_for_test(option, toml_data=in_config)[0] is True
+    monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+    assert resolve_option_for_test(option, toml_data={})[0] is True
+
+
+def test_a_checked_out_repository_cannot_turn_robin_on() -> None:
+    """A project `.env` is someone else's file."""
+    assert "DEEPAGENTS_CODE_ROBIN" in _PROJECT_DOTENV_DENIED_ENV_KEYS
 
 
 def test_command_sends_robins_own_origin_on_sign_in_and_chat(

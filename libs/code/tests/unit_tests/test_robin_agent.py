@@ -1817,6 +1817,22 @@ async def test_the_models_robin_offers_are_the_ones_its_own_picker_shows() -> No
     assert (choice.model, choice.effort) == ("b:fast", "medium")
 
 
+@pytest.mark.parametrize(
+    ("said", "held"),
+    [(400_000, 400_000), (None, None), (0, None), (True, None), ("400000", None)],
+)
+async def test_a_model_holds_as_much_context_as_robin_says(
+    said: object, held: int | None
+) -> None:
+    robin = _Robin()
+    robin.options["models"][0]["context_window"] = said
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    assert [model.context_window for model in choice.models] == [held, None]
+
+
 async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
     robin = _Robin()
     robin.options["models"] = [

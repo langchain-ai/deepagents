@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deepagents-code"
-version = "0.2.28"
+version = "0.2.29"
 description = "Terminal coding agent built on the Deep Agents SDK - works with any model, with persistent memory, customizable skills, subagents, and approval controls."
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,7 +25,7 @@ classifiers = [
 ]
 dependencies = [
     # Framework
-    "deepagents==0.7.54",
+    "deepagents==0.7.55",
     "langchain>=1.7.1,<2.0.0",
     # TODO: Remove this temporary floor once the pinned deepagents release
     # requires langchain-core>=1.7.2 for add_notification_metadata.
@@ -62,7 +62,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith>=0.18.0",
+    "langsmith>=0.18.2",
 
     # Tools
     "tavily-python>=0.7.26",

@@ -110,6 +110,8 @@ class _Robin:
         self.listed: tuple[int, object] = (200, [])
         self.asked_to_list: list[list[tuple[str, str]]] = []
         self.asked_for_pages = 0
+        self.asked_for_options = 0
+        self.asked_about_thread = 0
         """The status and body Robin answers a request for the person's threads."""
         self.options: dict[str, Any] = {
             "model_selection_enabled": True,
@@ -208,6 +210,7 @@ class _Robin:
         run_id = path.removeprefix(f"{_RUNS}/").split("/")[0]
         match request.method, path:
             case "GET", route if route == f"threads/{_THREAD}":
+                self.asked_about_thread += 1
                 if self.summary is None:
                     return httpx.Response(503)
                 return httpx.Response(200, json=self.summary)
@@ -217,6 +220,7 @@ class _Robin:
                 self.renamed.append(json.loads(request.content)["title"])
                 return httpx.Response(200, json={"ok": True})
             case "GET", "options":
+                self.asked_for_options += 1
                 return httpx.Response(200, json=self.options)
             case "GET", "desktop/environments":
                 self.asked_for_pages += 1
@@ -1935,6 +1939,74 @@ async def test_a_model_holds_as_much_context_as_robin_says(
 
     assert choice is not None
     assert [model.context_window for model in choice.models] == [held, None]
+
+
+async def test_what_robin_says_a_model_takes_goes_with_the_model() -> None:
+    robin = _Robin()
+    robin.options["models"][0]["supports_images"] = True
+    robin.options["models"][1]["supports_images"] = "yes"
+    async with _agent(robin) as agent:
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+    # By the name a model profile gives it, and only when Robin says.
+    assert [model.profile for model in choice.models] == [{"image_inputs": True}, {}]
+
+
+async def test_robins_models_are_asked_for_once_while_the_answer_is_fresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents_code.client import robin as robin_client
+
+    now = [1_000.0]
+    monkeypatch.setattr(robin_client, "monotonic", lambda: now[0])
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        first = await agent.model_choice(_THREAD)
+        del robin.options["models"][1]
+        again = await agent.model_choice(_THREAD)
+        asked_while_fresh = robin.asked_for_options
+        now[0] += robin_client._OPTIONS_HELD + 1
+        later = await agent.model_choice(_THREAD)
+
+    assert first is not None
+    assert again is not None
+    assert later is not None
+    assert again.models == first.models
+    assert asked_while_fresh == 1
+    # An answer that has aged is asked for again.
+    assert robin.asked_for_options == 2
+    assert later.models != first.models
+
+
+async def test_models_robin_could_not_list_are_asked_for_again() -> None:
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        robin.unreachable = True
+        with pytest.raises(RobinError):
+            await agent.model_choice(_THREAD)
+        robin.unreachable = False
+        choice = await agent.model_choice(_THREAD)
+
+    assert choice is not None
+
+
+async def test_a_thread_just_described_is_not_asked_about_to_list_the_models() -> None:
+    robin = _Robin()
+    robin.summary = {"model": "b:fast", "effort": "low"}
+    async with _agent(robin) as agent:
+        undescribed = await agent.model_choice(_THREAD)
+        asked_first = robin.asked_about_thread
+        await agent.describe(_THREAD)
+        described = await agent.model_choice(_THREAD)
+
+    assert undescribed is not None
+    assert described is not None
+    # Robin is asked what the thread runs with until it has said so.
+    assert asked_first == 1
+    assert robin.asked_about_thread == 2
+    assert (described.model, described.effort) == ("b:fast", "low")
+    assert (undescribed.model, undescribed.effort) == ("b:fast", "low")
 
 
 async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:

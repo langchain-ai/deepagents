@@ -18,7 +18,7 @@ from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import EditResult, ExecuteResponse, GlobResult, ReadResult, SandboxBackendProtocol, WriteResult
 from deepagents.backends.sandbox import _parse_glob_output
 from deepagents.backends.utils import _glob_anchor, _paths_overlap
-from deepagents.graph import create_deep_agent
+from deepagents.graph import _apply_custom_middleware, create_deep_agent
 from deepagents.middleware import filesystem as filesystem_module
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions, _make_fs_when_predicate
 from deepagents.middleware.filesystem import (
@@ -1713,6 +1713,33 @@ class TestCustomFilesystemPermissions:
                 middleware=[middleware] if target == "main" else [],
                 subagents=[] if target == "main" else [{"name": target, "description": "test", "middleware": [middleware]}],
             )
+
+    def test_renamed_filesystem_middleware_inherits_agent_rules(self):
+        class RenamedFilesystemMiddleware(FilesystemMiddleware):
+            @property
+            def name(self) -> str:
+                return "RenamedFilesystemMiddleware"
+
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        base = [FilesystemMiddleware(permissions=rules)]
+
+        merged = _apply_custom_middleware(base, [RenamedFilesystemMiddleware()])
+
+        assert merged[0] is base[0]
+        assert isinstance(merged[1], RenamedFilesystemMiddleware)
+        assert merged[1]._permissions == rules
+
+    def test_renamed_filesystem_middleware_rejects_conflicting_rules(self):
+        class RenamedFilesystemMiddleware(FilesystemMiddleware):
+            @property
+            def name(self) -> str:
+                return "RenamedFilesystemMiddleware"
+
+        base = [FilesystemMiddleware(permissions=[FilesystemPermission(operations=["write"], paths=["/secrets/**"], mode="deny")])]
+        renamed = RenamedFilesystemMiddleware(permissions=[FilesystemPermission(operations=["read"], paths=["/other/**"], mode="deny")])
+
+        with pytest.raises(ValueError, match="FilesystemMiddleware permissions conflict"):
+            _apply_custom_middleware(base, [renamed])
 
     def test_private_alias_warns_and_still_enforces_rules(self):
         rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]

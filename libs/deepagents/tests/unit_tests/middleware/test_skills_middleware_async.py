@@ -3,6 +3,7 @@
 This module contains async versions of skills middleware tests.
 """
 
+import asyncio
 import logging
 import shutil
 from pathlib import Path, PurePosixPath
@@ -382,6 +383,34 @@ async def test_abefore_agent_partial_load_across_sources() -> None:
     assert result is not None
     assert [skill["name"] for skill in result["skills_metadata"]] == ["good-skill"]
     assert result["skills_load_errors"] == ["Cannot load skills from '/bad': Cannot list '/bad': denied"]
+
+
+async def test_abefore_agent_lists_sources_together_and_merges_in_source_order() -> None:
+    """Sources load concurrently, and a later source still wins when an earlier one answers last."""
+    later_source_loaded = asyncio.Event()
+
+    async def als(path: str) -> LsResult:
+        if path == "/low":
+            # Answers only once the later source has loaded, which loading the
+            # sources one at a time never reaches.
+            await later_source_loaded.wait()
+        return LsResult(entries=[FileInfo(path=f"{path}/shared/", is_dir=True)])
+
+    async def adownload_files(paths: list[str]) -> list[FileDownloadResponse]:
+        [path] = paths
+        source = PurePosixPath(path).parts[1]
+        if source == "high":
+            later_source_loaded.set()
+        content = make_skill_content("shared", f"From {source}").encode("utf-8")
+        return [FileDownloadResponse(path=path, content=content, error=None)]
+
+    backend = SimpleNamespace(als=als, adownload_files=adownload_files)
+    middleware = SkillsMiddleware(backend=backend, sources=["/low", "/high"])  # type: ignore[arg-type]
+
+    result = await asyncio.wait_for(middleware.abefore_agent({}, None, {}), timeout=5)  # type: ignore[arg-type]
+
+    assert result is not None
+    assert [skill["description"] for skill in result["skills_metadata"]] == ["From high"]
 
 
 async def test_abefore_agent_skips_loading_if_metadata_present(tmp_path: Path) -> None:

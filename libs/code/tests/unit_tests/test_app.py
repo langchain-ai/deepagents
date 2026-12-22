@@ -24872,6 +24872,61 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
+    async def test_mcp_login_worker_reports_wrapped_cancellation(self) -> None:
+        """Escape reports a cancellation even when FastMCP wraps the exception."""
+        from deepagents_code.mcp_login_service import ConfigResolution
+        from deepagents_code.tui.widgets.mcp_login import (
+            MCPLoginCancelledError,
+            MCPLoginScreen,
+        )
+
+        async def login(*, ui: MCPLoginScreen, **_: object) -> None:
+            try:
+                await ui.request_callback_url()
+            except MCPLoginCancelledError as exc:
+                cause = MCPLoginCancelledError(str(exc))
+                cause.__cause__ = ExceptionGroup("MCP transport task failed", [exc])
+                msg = "MCP client connection failed"
+                raise RuntimeError(msg) from cause
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            app._mcp_preload_kwargs = {"mcp_config_path": None}
+            resolution = ConfigResolution(
+                config={
+                    "mcpServers": {
+                        "datadog": {"type": "http", "url": "https://example.com/mcp"},
+                    },
+                },
+                used_paths=(Path("/tmp/mcp.json"),),
+            )
+            with (
+                patch(
+                    "deepagents_code.mcp_login_service.resolve_mcp_config",
+                    return_value=resolution,
+                ),
+                patch("deepagents_code.mcp_auth.login", login),
+                patch.object(
+                    app, "_prompt_mcp_reconnect", new_callable=AsyncMock
+                ) as reconnect,
+            ):
+                task = asyncio.create_task(app._run_mcp_login_worker("datadog"))
+                await pilot.pause()
+                assert app.screen.query_one("#ml-input").display
+                await pilot.press("escape")
+                await asyncio.wait_for(task, timeout=5)
+                await pilot.pause()
+                reconnect.assert_not_awaited()
+
+            assert any(
+                str(w._content) == "MCP login for 'datadog' cancelled."
+                for w in app.query(AppMessage)
+            )
+            assert not any(
+                "MCP login for 'datadog' failed" in str(w._content)
+                for w in app.query(ErrorMessage)
+            )
+
     async def test_mcp_login_worker_does_not_leak_unknown_exception_message(
         self,
     ) -> None:

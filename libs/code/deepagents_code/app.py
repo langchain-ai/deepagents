@@ -31150,13 +31150,6 @@ class DeepAgentsApp(App):
                     server_config=selection.server_config,
                     ui=screen,
                 )
-        except MCPLoginCancelledError:
-            screen.finish(success=False, message="Login cancelled.")
-            await asyncio.wait_for(outcome_future, timeout=5.0)
-            await self._mount_message(
-                AppMessage(f"MCP login for {server_name!r} cancelled."),
-            )
-            return
         except Exception as exc:  # noqa: BLE001  # surface unexpected errors
             login_error = exc
         except BaseException:
@@ -31167,6 +31160,15 @@ class DeepAgentsApp(App):
             if not outcome_future.done():
                 outcome_future.set_result(None)
             raise
+
+        # FastMCP can wrap the callback's cancellation in a RuntimeError.
+        if screen.is_cancelled or isinstance(login_error, MCPLoginCancelledError):
+            screen.finish(success=False, message="Login cancelled.")
+            await asyncio.wait_for(outcome_future, timeout=5.0)
+            await self._mount_message(
+                AppMessage(f"MCP login for {server_name!r} cancelled."),
+            )
+            return
 
         if login_error is not None:
             from deepagents_code.mcp_auth import format_login_failure

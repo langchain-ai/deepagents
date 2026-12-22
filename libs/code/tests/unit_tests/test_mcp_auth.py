@@ -2192,29 +2192,25 @@ class TestExpectedReauthLogFilter:
             "Token refresh failed: 429",
         ]
 
-    def test_passes_through_when_not_suppressing(
+    def test_only_suppresses_user_aborts_by_default(
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """With the contextvar unset, the process-wide filter is inert.
+        """In interactive login, only user-abort tracebacks are suppressed."""
+        from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
 
-        The filter is installed on the SDK logger for every consumer of that
-        logger, so its default-off behavior guards against globally swallowing
-        real OAuth errors outside a non-interactive reauth window.
-        """
         sdk_logger = logging.getLogger("mcp.client.auth.oauth2")
         caplog.set_level(logging.WARNING, logger="mcp.client.auth.oauth2")
         reauth = MCPReauthRequiredError("notion")
+        aborted = MCPLoginAbortedError()
 
-        # No `_SUPPRESS_EXPECTED_REAUTH_LOGS.set(...)`: contextvar at default.
         sdk_logger.warning("Token refresh failed: 400")
-        sdk_logger.error(
-            "OAuth flow error",
-            exc_info=(type(reauth), reauth, reauth.__traceback__),
-        )
+        for exc in (reauth, aborted, ExceptionGroup("tg", [aborted])):
+            sdk_logger.error("OAuth flow error", exc_info=exc)
 
         messages = [record.getMessage() for record in caplog.records]
         assert messages == ["Token refresh failed: 400", "OAuth flow error"]
+        assert caplog.records[1].exc_info == (MCPReauthRequiredError, reauth, None)
 
 
 class TestFindReauthRequired:
@@ -4403,6 +4399,44 @@ class TestLogin:
         assert default_tokens.access_token == "default-app-token"
         assert await other.get_tokens() is None
         ui.show_success.assert_awaited_once()
+
+    async def test_preregistered_client_login(self) -> None:
+        """A configured client skips registration and keeps its loopback port."""
+        from deepagents_code.mcp_auth import login
+        from deepagents_code.mcp_oauth_ui import OAuthInteraction
+
+        redirects: list[str] = []
+
+        async def handshake(transport: StreamableHttpTransport) -> None:
+            provider = transport.auth
+            assert isinstance(provider, OAuthClientProvider)
+            info = await provider.context.storage.get_client_info()
+            assert info is not None
+            assert info.client_id == "lsc_app"
+            assert info.client_secret is None
+            assert info.token_endpoint_auth_method == "none"
+            assert info.redirect_uris
+            assert info.redirect_uris == provider.context.client_metadata.redirect_uris
+            redirects.append(str(info.redirect_uris[0]))
+
+        config = {
+            "type": "http",
+            "url": "https://homebase.example.com/mcp",
+            "auth": "oauth",
+            "oauth": {"client_id": "lsc_app"},
+        }
+        ui = AsyncMock(spec=OAuthInteraction)
+        with (
+            patch("deepagents_code.mcp_auth._drive_handshake", handshake),
+            patch(
+                "deepagents_code.mcp_auth._choose_loopback_port",
+                side_effect=[60001, 60002],
+            ),
+        ):
+            for _ in range(2):
+                await login(server_name="homebase", server_config=config, ui=ui)
+
+        assert redirects == ["http://localhost:60001/callback"] * 2
 
     async def test_slack_preseed_is_idempotent(self) -> None:
         """Preseeding Slack client info a second time reads rather than writes."""

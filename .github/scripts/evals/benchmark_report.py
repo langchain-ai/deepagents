@@ -53,33 +53,34 @@ def latest_published(
 def baseline_trials(
     published_trials: list[dict[str, Any]], baseline: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Return the task, reward and error of each published trial of the baseline run."""
+    """Return the task and score of each published trial of the baseline run."""
     key = (str(baseline.get("run_id")), str(baseline.get("run_attempt")))
     return [
-        {k: t.get(k) for k in ("task", "reward", "error_type")}
+        {k: t.get(k) for k in ("task", "score")}
         for t in published_trials
         if (str(t.get("run_id")), str(t.get("run_attempt"))) == key
     ]
 
 
 def task_means(trials: list[dict[str, Any]]) -> dict[str, float]:
-    """Return each task's mean reward over its trials that finished without an error."""
-    rewards: dict[str, list[float]] = {}
+    """Return each task's mean trial score; errored trials have none and are left out."""
+    scores: dict[str, list[float]] = {}
     for trial in trials:
-        reward = _number(trial.get("reward"))
-        if reward is not None and not trial.get("error_type"):
-            rewards.setdefault(trial["task"], []).append(reward)
-    return {task: sum(r) / len(r) for task, r in rewards.items()}
+        score = _number(trial.get("score"))
+        if score is not None:
+            scores.setdefault(trial["task"], []).append(score)
+    return {task: sum(s) / len(s) for task, s in scores.items()}
 
 
 def same_task_scores(
     trials: list[dict[str, Any]], base_trials: list[dict[str, Any]]
 ) -> tuple[float, float, int] | None:
-    """Score both runs on the tasks each finished at least once without an error.
+    """Score both runs on the tasks each scored at least once.
 
     Returns (score, baseline score, number of tasks): the mean of the per-task
-    mean rewards. Errors on either side drop a task rather than count as 0, so
-    an infrastructure failure doesn't read as a harness change.
+    mean scores, as the run score is, but over the tasks both runs share. A
+    task either run only errored on is left out, as the docs page's common
+    task set does.
     """
     current, base = task_means(trials), task_means(base_trials)
     common = current.keys() & base.keys()
@@ -204,11 +205,11 @@ def render_comment(runs: list[Run]) -> str:
         "",
         (
             f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
-            "Hex dashboard shows now, from main. Score is the mean reward, with "
-            "errored trials counted as 0. **Same tasks** scores this run and "
-            "the published one only on the tasks both finished at least once "
-            "without an error (mean reward per task, then across tasks), so "
-            "errors don't count against either. 🟢 / 🔴: up or down "
+            "Hex dashboard shows now, from main. Score follows the benchmarks "
+            "docs page: the share of a task's trials that pass (Harvey LAB: "
+            "criteria met), averaged across tasks, with errored trials left out. "
+            "**Same tasks** scores both runs only on the tasks both scored. "
+            "🟢 / 🔴: up or down "
             f"{NOISE_PTS:g} points or more from the published score; smaller "
             "changes are within run-to-run noise. "
             "**compare** opens "

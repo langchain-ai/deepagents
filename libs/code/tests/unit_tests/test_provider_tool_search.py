@@ -9,10 +9,11 @@ import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
 from deepagents_code._cli_context import CLIContextSchema
@@ -51,14 +52,14 @@ def response(output: list[dict]) -> dict:
     }
 
 
-def text_output() -> list[dict]:
+def text_output(text: str = "done") -> list[dict]:
     return [
         {
             "type": "message",
             "id": "msg_test",
             "role": "assistant",
             "status": "completed",
-            "content": [{"type": "output_text", "text": "done", "annotations": []}],
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
         }
     ]
 
@@ -323,6 +324,145 @@ def test_cli_graph_default_and_opt_out(
     assert not any(tool.get("defer_loading") for tool in payloads[0]["tools"])
 
 
+@pytest.mark.parametrize("forked", ["true", "false"])
+async def test_cli_subagent_dispatches_mcp_tools_like_the_main_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forked: str
+) -> None:
+    from deepagents_code.agent import create_cli_agent
+    from deepagents_code.config import _apply_profile_overrides
+
+    monkeypatch.delenv("DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH", raising=False)
+    monkeypatch.setenv("DEEPAGENTS_CODE_FORKED_SUBAGENTS", forked)
+    task = {
+        "type": "function_call",
+        "id": "fc_task",
+        "call_id": "call_task",
+        "name": "task",
+        "arguments": json.dumps(
+            {"description": "Look something up", "subagent_type": "general-purpose"}
+        ),
+    }
+    payloads: list[dict] = []
+    model = model_with_transport(payloads, [[task], text_output(), text_output()])
+    model.use_responses_api = True
+    _apply_profile_overrides(
+        model, {"provider_tool_search": True}, model.model_name, label="test"
+    )
+    graph, _ = create_cli_agent(
+        model,
+        "subagent-search-test",
+        cwd=tmp_path,
+        tools=[core_read, mcp_lookup],
+        mcp_tools=[mcp_lookup],
+        auto_approve=True,
+        enable_memory=False,
+        enable_skills=False,
+        enable_shell=False,
+    )
+    await graph.ainvoke({"messages": [HumanMessage("hello")]})
+
+    # The second request is the subagent's: like the main agent's first, it
+    # hides the MCP tool behind dispatch instead of OpenAI's native search.
+    main, subagent = payloads[0]["tools"], payloads[1]["tools"]
+    for tools in (main, subagent):
+        names = {item.get("name") for item in tools}
+        assert "mcp_lookup" not in names
+        assert {"core_read", "search_tools", "call_tool"} <= names
+        assert not any(item.get("type") == "tool_search" for item in tools)
+        assert not any(item.get("defer_loading") for item in tools)
+
+
+def function_call(name: str, arguments: dict[str, object]) -> list[dict]:
+    return [
+        {
+            "type": "function_call",
+            "id": f"fc_{name}",
+            "call_id": f"call_{name}",
+            "name": name,
+            "arguments": json.dumps(arguments),
+        }
+    ]
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+async def test_cli_auto_reviews_dispatched_mcp_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    from deepagents_code.agent import create_cli_agent
+    from deepagents_code.approval_mode import APPROVAL_MODE_NAMESPACE, approval_mode_key
+
+    monkeypatch.setenv("DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH", "true")
+    model = model_with_transport(
+        [],
+        [
+            function_call("search_tools", {"query": "look up a remote document"}),
+            function_call(
+                "call_tool", {"name": "mcp_lookup", "arguments": {"query": "draft"}}
+            ),
+            text_output(),
+        ],
+    )
+    model.use_responses_api = True
+    verdict = text_output(
+        json.dumps(
+            {
+                "decisions": [
+                    {
+                        "action_index": 0,
+                        "decision": decision,
+                        "category": "other_policy",
+                        "reason": "The lookup was not authorized."
+                        if decision == "deny"
+                        else "",
+                    }
+                ]
+            }
+        )
+    )
+    reviews: list[dict] = []
+    classifier = model_with_transport(reviews, [verdict])
+    classifier.use_responses_api = True
+    thread_id = "auto-dispatch-search"
+    key = approval_mode_key(thread_id)
+    store = InMemoryStore()
+    store.put(APPROVAL_MODE_NAMESPACE, key, {"mode": "auto"})
+    graph, _ = create_cli_agent(
+        model,
+        thread_id,
+        cwd=tmp_path,
+        tools=[mcp_lookup],
+        mcp_tools=[mcp_lookup],
+        auto_mode_enabled=True,
+        auto_classifier_model=classifier,
+        enable_memory=False,
+        enable_skills=False,
+        enable_shell=False,
+        checkpointer=InMemorySaver(),
+        store=store,
+    )
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage("Look up the draft")]},
+        {"configurable": {"thread_id": thread_id}},
+        context=CLIContextSchema(
+            thread_id=thread_id, approval_mode="auto", approval_mode_key=key
+        ),
+    )
+
+    assert not result.get("__interrupt__")
+    assert len(reviews) == 1
+    [lookup] = [
+        message
+        for message in result["messages"]
+        if isinstance(message, ToolMessage) and message.name == "mcp_lookup"
+    ]
+    if decision == "allow":
+        assert lookup.status == "success"
+        assert lookup.content == "document: draft"
+    else:
+        assert lookup.status == "error"
+        assert "The lookup was not authorized." in lookup.text
+
+
 async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,17 +478,6 @@ async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
         """Write a remote document."""
         executions.append(document)
         return "saved"
-
-    def function_call(name: str, arguments: dict[str, object]) -> list[dict]:
-        return [
-            {
-                "type": "function_call",
-                "id": f"fc_{name}",
-                "call_id": f"call_{name}",
-                "name": name,
-                "arguments": json.dumps(arguments),
-            }
-        ]
 
     checkpointer = InMemorySaver()
 

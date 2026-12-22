@@ -136,8 +136,11 @@ async def test_writes_and_keyword_search_continue_while_embedding_and_reset_wait
         try:
             await append(archive, "car")
             await asyncio.wait_for(embed.started.wait(), 2)
-            await asyncio.wait_for(append(archive, "car fast", session="new"), 0.5)
-            assert (await asyncio.wait_for(archive.search_page(SCOPE, query="car"), 0.5))["results"]
+            # The embedding stays blocked until `release` is set, so finishing at all
+            # proves these do not wait for it. The bounds only turn a regression into a
+            # clear failure; they must not race the append's durable SQLite commits.
+            await asyncio.wait_for(append(archive, "car fast", session="new"), 5)
+            assert (await asyncio.wait_for(archive.search_page(SCOPE, query="car"), 5))["results"]
             reset = asyncio.create_task(archive.delete_session("session"))
             await asyncio.sleep(0)
             assert not reset.done()
@@ -718,7 +721,6 @@ async def test_search_reports_store_without_semantic_support(tmp_path):
 async def test_cached_fallback_does_not_claim_semantic_success_after_recovery(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
     embed = BlockingEmbedding()
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", embed) as store,
@@ -728,7 +730,11 @@ async def test_cached_fallback_does_not_claim_semantic_success_after_recovery(
             await append(archive, "car first")
             await asyncio.wait_for(embed.started.wait(), 2)
             await append(archive, "car second", session="second")
-            first = await archive.search_page(SCOPE, query="car", limit=1)
+            # Only this search is meant to give up, because indexing holds the lock it
+            # needs. The search after recovery has to finish, so it keeps the default.
+            with monkeypatch.context() as blocked:
+                blocked.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
+                first = await archive.search_page(SCOPE, query="car", limit=1)
             assert first["has_more"]
             assert first["semantic_status"] == "timeout"
         finally:

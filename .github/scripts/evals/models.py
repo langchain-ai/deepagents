@@ -115,11 +115,9 @@ REGISTRY: tuple[Model, ...] = (
             {
                 "eval:set0",
                 "eval:set1",
-                "eval:frontier",
                 "eval:anthropic",
                 "harbor:set0",
                 "harbor:set1",
-                "harbor:frontier",
                 "harbor:anthropic",
             }
         ),
@@ -132,17 +130,28 @@ REGISTRY: tuple[Model, ...] = (
             {
                 "eval:set0",
                 "eval:set1",
-                "eval:frontier",
                 "eval:docs",
                 "eval:anthropic",
                 "harbor:set0",
                 "harbor:set1",
-                "harbor:frontier",
                 "harbor:docs",
                 "harbor:anthropic",
             }
         ),
         "Claude Opus 4.7",
+        "Anthropic",
+    ),
+    Model(
+        "anthropic:claude-opus-5-5",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:anthropic",
+                "harbor:frontier",
+                "harbor:anthropic",
+            }
+        ),
+        "Claude Opus 5.5",
         "Anthropic",
     ),
     # -- Baseten --
@@ -296,6 +305,58 @@ REGISTRY: tuple[Model, ...] = (
         "Qwen3 VL 235B A22B Thinking",
         "Fireworks",
     ),
+    Model(
+        "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:fireworks",
+                "harbor:frontier",
+                "harbor:fireworks",
+            }
+        ),
+        "Kimi K3.1 Pro",
+        "Fireworks",
+    ),
+    Model(
+        "fireworks:accounts/fireworks/models/glm-5p3",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:fireworks",
+                "harbor:frontier",
+                "harbor:fireworks",
+            }
+        ),
+        "GLM-5.3",
+        "Fireworks",
+    ),
+    Model(
+        "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:fireworks",
+                "harbor:frontier",
+                "harbor:fireworks",
+            }
+        ),
+        "DeepSeek V4.1 Flash",
+        "Fireworks",
+    ),
+    Model(
+        "fireworks:accounts/fireworks/models/minimax-m4",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:fireworks",
+                "harbor:frontier",
+                "harbor:fireworks",
+            }
+        ),
+        "MiniMax M4",
+        "Fireworks",
+    ),
     # -- Google --
     Model(
         "google_genai:gemini-3.5-flash-lite",
@@ -341,17 +402,28 @@ REGISTRY: tuple[Model, ...] = (
             {
                 "eval:set0",
                 "eval:set1",
-                "eval:frontier",
                 "eval:docs",
                 "eval:google_genai",
                 "harbor:set0",
                 "harbor:set1",
-                "harbor:frontier",
                 "harbor:docs",
                 "harbor:google_genai",
             }
         ),
         "Gemini 3.1 Pro (preview)",
+        "Google",
+    ),
+    Model(
+        "google_genai:gemini-4-carbon",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:google_genai",
+                "harbor:frontier",
+                "harbor:google_genai",
+            }
+        ),
+        "Gemini 4 Carbon",
         "Google",
     ),
     # -- Groq --
@@ -473,11 +545,9 @@ REGISTRY: tuple[Model, ...] = (
             {
                 "eval:set0",
                 "eval:set1",
-                "eval:frontier",
                 "eval:openai",
                 "harbor:set0",
                 "harbor:set1",
-                "harbor:frontier",
                 "harbor:openai",
             }
         ),
@@ -505,12 +575,10 @@ REGISTRY: tuple[Model, ...] = (
             {
                 "eval:set0",
                 "eval:set1",
-                "eval:frontier",
                 "eval:docs",
                 "eval:openai",
                 "harbor:set0",
                 "harbor:set1",
-                "harbor:frontier",
                 "harbor:docs",
                 "harbor:openai",
             }
@@ -527,6 +595,19 @@ REGISTRY: tuple[Model, ...] = (
             }
         ),
         "GPT-5.5 Pro",
+        "OpenAI",
+    ),
+    Model(
+        "openai:gpt-6.3-astra",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:openai",
+                "harbor:frontier",
+                "harbor:openai",
+            }
+        ),
+        "GPT-6.3 Astra",
         "OpenAI",
     ),
     # -- OpenRouter --
@@ -595,6 +676,19 @@ REGISTRY: tuple[Model, ...] = (
         "xai:grok-3-mini-fast",
         frozenset({"eval:set2", "eval:xai", "harbor:set2", "harbor:xai"}),
         "Grok 3 mini fast",
+        "xAI",
+    ),
+    Model(
+        "xai:grok-4.7",
+        frozenset(
+            {
+                "eval:frontier",
+                "eval:xai",
+                "harbor:frontier",
+                "harbor:xai",
+            }
+        ),
+        "Grok 4.7",
         "xAI",
     ),
 )
@@ -775,7 +869,7 @@ def _matrix_outputs(workflow: str, models: list[str]) -> dict[str, object]:
     `strategy.max-parallel: 1` as a real per-provider queue. The catch-all
     `other` matrix runs any models whose provider is not enumerated in
     `_EVAL_PROVIDER_OUTPUTS`, so newly added providers (or one-off
-    `models_override` entries) still execute even before a dedicated
+    typed specs) still execute even before a dedicated
     `eval-<provider>` job is wired up in `evals.yml`.
 
     Args:
@@ -857,7 +951,7 @@ def _resolve_models(workflow: str, selection: str) -> list[str]:
         if unsafe:
             msg = f"Model spec(s) contain disallowed characters: {', '.join(repr(s) for s in unsafe)}"
             raise ValueError(msg)
-    # Order-preserving dedupe so duplicate entries (typo'd `models_override`,
+    # Order-preserving dedupe so duplicate entries (a typo'd typed list,
     # or a future REGISTRY edit that accidentally repeats a spec) cannot
     # collide on `artifact_key` downstream.
     return list(dict.fromkeys(specs))

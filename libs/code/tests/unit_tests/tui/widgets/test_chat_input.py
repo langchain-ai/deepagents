@@ -1878,8 +1878,12 @@ class TestPasteBurstPromotion:
         monkeypatch.setattr(
             paste_textarea_module, "PASTE_ENTER_SUPPRESS_WINDOW_SECONDS", 60.0
         )
+        # Keep the idle flush out of reach: `pilot.pause()` below waits for the
+        # process to go idle, which can take a second or more on a busy runner.
+        # A flush firing inside that wait re-inserts the promoted text and
+        # empties the buffer, so the test would observe the state after the flush.
         monkeypatch.setattr(
-            paste_textarea_module, "PASTE_BURST_FLUSH_DELAY_SECONDS", 0.25
+            paste_textarea_module, "PASTE_BURST_FLUSH_DELAY_SECONDS", 60.0
         )
 
         app = _RecordingApp()

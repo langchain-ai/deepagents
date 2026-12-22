@@ -521,6 +521,7 @@ def _clear_splash_tips_env(monkeypatch: pytest.MonkeyPatch) -> None:
     StartupTip)` assertion pass vacuously.
     """
     monkeypatch.delenv("DEEPAGENTS_CODE_HIDE_SPLASH_TIPS", raising=False)
+    monkeypatch.delenv("DEEPAGENTS_CODE_DISABLE_MOUSE_CONTROLS", raising=False)
 
 
 @pytest.fixture(autouse=True)

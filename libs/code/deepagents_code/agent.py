@@ -798,6 +798,7 @@ def _create_rubric_grader_tools(
     if "grep" in repository_tools:
         fs_grep = cast("StructuredTool", repository_tools["grep"])
         fs_grep_func = _fs_func(repository_tools, "grep")
+        accepts_ignore_case = "ignore_case" in inspect.signature(fs_grep_func).parameters
 
         @tool(
             description=fs_grep.description,
@@ -810,6 +811,7 @@ def _create_rubric_grader_tools(
             glob: str | None = None,
             output_mode: str = "files_with_matches",
             max_count: int | None = None,
+            ignore_case: bool = False,
         ) -> object:
             """Search working-directory file contents to verify criteria.
 
@@ -833,18 +835,17 @@ def _create_rubric_grader_tools(
             if error := active_bounds.preflight("grep", args):
                 return error
             clamped = active_bounds.clamp_args("grep", args)
-            return _bound(
-                active_bounds,
-                "grep",
-                fs_grep_func(
-                    pattern=pattern,
-                    runtime=runtime,
-                    path=clamped.get("path"),
-                    glob=glob,
-                    output_mode=output_mode,
-                    max_count=clamped.get("max_count"),
-                ),
-            )
+            call_kwargs: dict[str, Any] = {
+                "pattern": pattern,
+                "runtime": runtime,
+                "path": clamped.get("path"),
+                "glob": glob,
+                "output_mode": output_mode,
+                "max_count": clamped.get("max_count"),
+            }
+            if accepts_ignore_case:
+                call_kwargs["ignore_case"] = ignore_case
+            return _bound(active_bounds, "grep", fs_grep_func(**call_kwargs))
 
         grep.name = "grep"
         repository_wrapper_tools.append(grep)

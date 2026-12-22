@@ -49,8 +49,23 @@ Scheduled jobs default to a fresh Public profile each run. From the job's
 exact originating chat, its configured owner can use `/browser job <job-id> main`
 to opt in persistently, or `/browser job <job-id> public` to revert future runs.
 Main jobs use a dedicated job window and can read, but cannot click, show, or
-take control. External Research delegates still use their own fresh Public
-profiles and cannot hand off for sign-in.
+take control.
+
+Interactive Public browser delegation is opt-in. With the `local` provider
+configured, create `agents/external-research/AGENTS.md` in the assistant home:
+
+```markdown
+---
+description: Research public sources in a disposable browser profile.
+---
+Research the delegated question using public sources. Do not sign in.
+```
+
+Restart Talon or have the main agent call `reload_subagent_configuration` to
+load the definition. Talon does not install this worker by default. Each
+`external-research` task gets a fresh Public profile and cannot hand off for
+sign-in. The default `worker` cannot select browser tools. Scheduled jobs do
+not need this definition to use their own Public profiles.
 
 After a Main job reads its window and successfully requests a handoff, Talon
 makes one notice attempt in the originating chat. The window is held until

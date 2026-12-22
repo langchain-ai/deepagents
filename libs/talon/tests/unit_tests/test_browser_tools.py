@@ -336,9 +336,32 @@ async def test_t04_integration_denial_never_falls_back(setup, parallel):
     assert BROWSER_NAMES.isdisjoint(parent._tools[-1])
 
 
+async def test_t02_fresh_install_has_no_public_browser_worker(setup):
+    start, _, provider, _ = setup
+    external = call("task", subagent_type="external-research", description="synthetic")
+    default = call("task", description="synthetic", tools=["browser_snapshot"])
+    parent = model(turn(external), turn(default))
+    runtime = await start(parent)
+
+    await runtime.invoke(owner_request())
+
+    receipts = {msg.tool_call_id: msg for msg in parent._seen[-1] if isinstance(msg, ToolMessage)}
+    assert receipts[external["id"]].status == "error"
+    assert "Unknown worker" in receipts[external["id"]].content
+    assert receipts[default["id"]].status == "error"
+    assert "Unknown tool 'browser_snapshot'" in receipts[default["id"]].content
+    assert provider.leases == []
+
+
 async def test_t02_external_tasks_get_disposable_public_not_main(setup, tmp_path, monkeypatch):
     start, _, provider, _ = setup
-    _write_agent(tmp_path, name="external-research")
+    definition = tmp_path / "agents" / "external-research" / "AGENTS.md"
+    definition.parent.mkdir(parents=True)
+    definition.write_text(
+        "---\ndescription: Research public sources in a disposable browser profile.\n---\n"
+        "Research the delegated question using public sources. Do not sign in.\n",
+        encoding="utf-8",
+    )
     marks = []
     opened = _Lease.open_window
 

@@ -6,7 +6,7 @@
 
 ### Performance Improvements
 
-- List skill sources concurrently in `abefore_agent` to improve SDK performance ([#8784](https://github.com/langchain-ai/deepagents/pull/8784)).
+- List skill sources concurrently in `abefore_agent` ([#8784](https://github.com/langchain-ai/deepagents/pull/8784)).
 
 ### Dependencies
 

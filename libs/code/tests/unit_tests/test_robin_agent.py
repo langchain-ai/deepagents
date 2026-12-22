@@ -1140,12 +1140,20 @@ async def test_the_persons_threads_are_listed_as_robin_lists_them() -> None:
                 "id": _THREAD,
                 "title": "Fix the flaky test",
                 "repoFullName": "org/repo",
+                "branch": "fix-flaky-test",
                 "status": "running",
+                "createdAt": 1_699_000_000_000,
                 "updatedAt": 1_700_000_000_000,
             },
             # What Robin leaves out, or fills with something unreadable, is
             # simply not shown.
-            {"id": other, "title": "", "status": "idle", "updatedAt": "today"},
+            {
+                "id": other,
+                "title": "",
+                "status": "idle",
+                "createdAt": True,
+                "updatedAt": "today",
+            },
             {"title": "A thread with no ID cannot be opened"},
             # Nor can one whose ID is not a thread ID: a chosen thread goes to
             # a new dcode on its command line.
@@ -1163,9 +1171,10 @@ async def test_the_persons_threads_are_listed_as_robin_lists_them() -> None:
             thread=_THREAD,
             title="Fix the flaky test",
             repository="org/repo",
+            branch="fix-flaky-test",
+            created=datetime.fromtimestamp(1_699_000_000, tz=UTC),
             updated=datetime.fromtimestamp(1_700_000_000, tz=UTC),
             working=True,
-            current=True,
         ),
         HostedThreadEntry(thread=other, title="(untitled)"),
     ]
@@ -1202,11 +1211,18 @@ async def test_threads_robins_own_list_sets_aside_are_left_out(
 
 async def test_no_listed_thread_is_the_open_one_before_the_first_message() -> None:
     robin = _Robin()
-    robin.listed = (200, [{"id": _THREAD, "title": "Fix the flaky test"}])
+    robin.listed = (
+        200,
+        [
+            {"id": _THREAD, "title": "Set aside", "resolved": True},
+            {"id": str(UUID(int=2)), "title": "Kept"},
+        ],
+    )
     async with _agent(robin, thread=None) as agent:
-        (listed,) = await agent.recent_threads("dcode-thread")
+        listed = await agent.recent_threads("dcode-thread")
 
-    assert not listed.current
+    # Nothing is open in Robin yet, so nothing set aside is listed as if it were.
+    assert [entry.title for entry in listed] == ["Kept"]
 
 
 @pytest.mark.parametrize(

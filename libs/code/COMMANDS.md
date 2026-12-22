@@ -8,7 +8,7 @@ Regenerate this file with `make commands-catalog` after changing command names,
 aliases, descriptions, visibility, or hidden-command metadata.
 
 
-## Public (46)
+## Public (47)
 
 | Command | Aliases | Description |
 | --- | --- | --- |
@@ -41,6 +41,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/plugins` |  | Manage plugins |
 | `/prompts` |  | Search and reuse a previous prompt |
 | `/quit` | `/q` | Exit app |
+| `/recap` |  | Summarize this session and its next step |
 | `/reload` |  | Reload environment and config |
 | `/remember` |  | Save useful context to memory or skills |
 | `/rename` |  | Rename this thread with a supplied or generated name |

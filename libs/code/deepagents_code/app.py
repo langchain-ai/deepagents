@@ -19105,6 +19105,8 @@ class DeepAgentsApp(App):
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
+        elif cmd == "/recap":
+            self.run_worker(self._handle_recap(), group="recap", exclusive=True)
         elif cmd == "/agents":
             await self._show_agent_selector()
         elif cmd == "/auto" or cmd.startswith("/auto "):
@@ -20146,6 +20148,43 @@ class DeepAgentsApp(App):
 
         skill_name, args = parse_skill_command(command)
         await self._invoke_skill(skill_name, args, command=command)
+
+    async def _handle_recap(self) -> None:
+        """Show a tool-free recap without adding a turn to the conversation."""
+        remote, thread_id = self._remote_agent(), self._lc_thread_id
+        if remote is None or not thread_id:
+            self.notify("Connect to a dcode session before running /recap.")
+            return
+        if not await self._has_conversation_messages():
+            self.notify("Send a message before running /recap.")
+            return
+        await self._generate_recap(remote, thread_id)
+
+    async def _generate_recap(self, remote: RemoteAgent, thread_id: str) -> None:
+        from deepagents_code.recap import RECAP_PROMPT, limit_recap
+
+        if thread_id != self._lc_thread_id:
+            return
+        config = {"configurable": {"thread_id": thread_id}}
+        try:
+            text = await remote.abtw(RECAP_PROMPT, config=config)
+        except Exception:
+            logger.warning("Session recap failed", exc_info=True)
+            if thread_id == self._lc_thread_id:
+                self.notify(
+                    "Could not generate a session recap. Try again.", severity="warning"
+                )
+            return
+        if thread_id != self._lc_thread_id:
+            return
+        cost = remote.get_cached_session_cost(config)
+        if cost is not None:
+            self._set_session_cost(
+                cost["total"], breakdown=cost["breakdown"], preserve_provisional=True
+            )
+        await self._mount_message(
+            AppMessage(Content.styled(limit_recap(text), "dim italic"))
+        )
 
     async def _has_conversation_messages(self) -> bool:
         """Check whether the current thread has at least one human message.

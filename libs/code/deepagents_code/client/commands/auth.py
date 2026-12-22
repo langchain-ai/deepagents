@@ -129,6 +129,7 @@ def setup_auth_parser(
         help="Sign in to LangSmith through the browser",
         add_help=False,
     )
+    login_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
     login_parser.add_argument(
         "--base-url",
         dest="base_url",
@@ -153,6 +154,7 @@ def setup_auth_parser(
         help="Sign out of LangSmith",
         add_help=False,
     )
+    logout_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
     logout_parser.add_argument(
         "-h",
         "--help",
@@ -224,6 +226,11 @@ def run_auth_command(args: argparse.Namespace) -> int:
         return _run_status(getattr(args, "provider", None))
     if command == "path":
         return _run_path()
+    if command in {"login", "logout"} and (
+        refusal := _no_browser_sign_in(getattr(args, "provider", None))
+    ):
+        print(f"Error: {refusal}", file=sys.stderr)  # noqa: T201
+        return 1
     if command == "login":
         return _run_login(
             base_url=getattr(args, "base_url", None),
@@ -609,6 +616,29 @@ def _run_path() -> int:
 
     print(auth_store.auth_path())  # noqa: T201
     return 0
+
+
+_SIGNS_IN = "What to sign in to. Only `langsmith` so far, so it may be left out"
+"""Help for the optional provider of `auth login` and `auth logout`."""
+
+
+def _no_browser_sign_in(provider: str | None) -> str | None:
+    """Say why `provider` cannot be signed in to through the browser.
+
+    Args:
+        provider: The provider named after `login` or `logout`, if one was.
+
+    Returns:
+        A sentence for the person, or `None` for LangSmith, named or implied.
+    """
+    if provider is None or provider.casefold() == "langsmith":
+        return None
+    from deepagents_code._invocation import invoked_name
+
+    return (
+        f"browser sign-in is only for langsmith, not {provider}. "
+        f"Use `{invoked_name()} auth set {provider}` to store an API key."
+    )
 
 
 def _run_login(*, base_url: str | None, open_browser: bool) -> int:

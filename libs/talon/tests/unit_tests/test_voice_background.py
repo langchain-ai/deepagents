@@ -38,7 +38,12 @@ async def test_background_follow_up_does_not_transcribe_previous_voice(
     try:
         await host.receive_message(channel, voice)
         await asyncio.wait_for(host._tasks["test:chat"], 2)
-        expected = f"voice caption\n\n{transcript}" if transcript else "voice caption"
+        expected = (
+            f"voice caption\n\n{transcript}"
+            if transcript
+            else "voice caption\n\n"
+            "_(Voice note could not be transcribed. Ask the user to resend or type it.)_"
+        )
         assert agent.requests[-1].text == expected
 
         agent.background.pending.add("test:chat")

@@ -1,12 +1,13 @@
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from deepagents_talon import speech
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import ChannelMessage
+from deepagents_talon.media import build_inbound_text
 from deepagents_talon.speech import (
     DEFAULT_LOCAL_VOICE_TRANSCRIPTION_MODEL,
     LocalParakeetVoiceTranscriber,
@@ -126,6 +127,29 @@ async def test_transcribe_voice_message_transcribes_audio_document(
     assert transcriber.calls == 1
     assert updated.text == (f"{text}\n\ntranscribed" if text else "transcribed")
     assert updated.metadata == {**message.metadata, "voice_transcribed": True}
+
+
+@pytest.mark.parametrize("result", [RuntimeError("ASR unavailable"), "", "  "])
+async def test_failed_voice_transcription_produces_inbound_notice(
+    result: RuntimeError | str,
+) -> None:
+    transcriber = Mock()
+    transcriber.transcribe = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, RuntimeError)
+        else AsyncMock(return_value=result)
+    )
+    message = ChannelMessage(
+        conversation_id="chat",
+        text="",
+        metadata={"media_type": "voice", "voice_path": "note.ogg"},
+    )
+
+    updated = await transcribe_voice_message(transcriber, message)
+
+    assert "Ask the user to resend or type it." in build_inbound_text(
+        updated.text, dict(updated.metadata)
+    )
 
 
 async def test_transcribe_voice_message_ignores_plain_document() -> None:

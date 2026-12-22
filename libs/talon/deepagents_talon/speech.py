@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -167,15 +167,7 @@ async def transcribe_voice_message(
     transcriber: VoiceTranscriber | None,
     message: ChannelMessage,
 ) -> ChannelMessage:
-    """Return a message with voice text appended when transcription succeeds.
-
-    Args:
-        transcriber: Optional voice transcriber.
-        message: Inbound channel message.
-
-    Returns:
-        Original or transcribed channel message.
-    """
+    """Append transcribed voice text or mark a failed voice note."""
     if transcriber is None or not _is_voice_message(message):
         return message
 
@@ -183,9 +175,13 @@ async def transcribe_voice_message(
         text = await transcriber.transcribe(message)
     except Exception:
         logger.exception("Voice transcription failed")
-        return message
+        text = None
 
-    if not text:
+    if not text or not text.strip():
+        if _voice_path(message) is not None and message.metadata.get("media_type") != "video":
+            return replace(
+                message, metadata={**message.metadata, "voice_transcription_failed": True}
+            )
         return message
     content = text if not message.text.strip() else f"{message.text}\n\n{text}"
     return ChannelMessage(

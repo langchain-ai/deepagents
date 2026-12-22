@@ -2258,7 +2258,6 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     handler = (
         None
         if request is None
-        or request.metadata.get("trigger") == "cron"
         or (
             (
                 request.metadata.get("background_delivery")
@@ -2634,12 +2633,16 @@ def _contains_marker(text: str, markers: Sequence[str]) -> bool:
 def _silence_allowed(request: AgentRequest, state: object) -> bool:
     """Return whether an empty reply is a silence the unattended turn's prompt allowed.
 
-    A Planner relay may end quietly, and a background delivery may answer the Planner
-    with a `message_planner` receipt instead of chat.
+    A Planner relay may end quietly. Background deliveries and scheduled jobs may
+    also end quietly after queueing a Planner receipt.
     """
     if request.metadata.get("planner_delivery") is True:
         return True
-    return request.metadata.get("background_delivery") is True and _sent_planner_receipt(state)
+    unattended = (
+        request.metadata.get("background_delivery") is True
+        or request.metadata.get("trigger") == "cron"
+    )
+    return unattended and _sent_planner_receipt(state)
 
 
 def _sent_planner_receipt(state: object) -> bool:

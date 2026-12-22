@@ -805,3 +805,68 @@ def test_the_permission_error_reaches_the_cli_caller(
     assert "brew install" not in output
     # `rg` is still unavailable, so the tool stays in the missing list.
     assert remaining == ["ripgrep"]
+
+
+def test_cli_caller_is_quiet_when_managed_rg_is_current(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A current managed `rg` needs no download, so nothing claims one starts."""
+    from rich.console import Console
+
+    from deepagents_code.main import _auto_install_ripgrep_cli
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    managed = bin_dir / "rg"
+    managed.write_bytes(b"current-managed")
+    monkeypatch.setattr(managed_tools, "BIN_DIR", bin_dir)
+    monkeypatch.setattr(managed_tools, "managed_rg_path", lambda: managed)
+    monkeypatch.setattr(managed_tools, "_managed_binary_is_current", lambda _: True)
+    monkeypatch.setattr(
+        managed_tools,
+        "_download_to",
+        mock.Mock(side_effect=AssertionError("current rg must not be downloaded")),
+    )
+    monkeypatch.setenv("PATH", "")
+
+    buffer = io.StringIO()
+    console = Console(file=buffer, width=200, force_terminal=False)
+    remaining = _auto_install_ripgrep_cli(console, ["ripgrep", "tavily"])
+
+    assert buffer.getvalue() == ""
+    assert remaining == ["tavily"]
+
+
+def test_cli_caller_announces_a_real_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The install notice still prints when `rg` is actually downloaded."""
+    from rich.console import Console
+
+    from deepagents_code.main import _auto_install_ripgrep_cli
+
+    bin_dir = tmp_path / "bin"
+    monkeypatch.setattr(managed_tools, "BIN_DIR", bin_dir)
+    monkeypatch.setattr(managed_tools, "managed_rg_path", lambda: bin_dir / "rg")
+    monkeypatch.delenv(OFFLINE, raising=False)
+    monkeypatch.setattr(managed_tools.sys, "platform", "linux")
+    monkeypatch.setattr(managed_tools, "_normalized_arch", lambda: "x86_64")
+    monkeypatch.setitem(
+        managed_tools.RIPGREP_ASSETS,
+        ("linux", "x86_64"),
+        ("ripgrep-test.tar.gz", "0" * 64),
+    )
+    monkeypatch.setattr(
+        managed_tools,
+        "_install_ripgrep_sync",
+        lambda _asset, _sha256: bin_dir / "rg",
+    )
+    monkeypatch.setenv("PATH", "")
+
+    buffer = io.StringIO()
+    console = Console(file=buffer, width=200, force_terminal=False)
+    with mock.patch("shutil.which", return_value=None):
+        remaining = _auto_install_ripgrep_cli(console, ["ripgrep"])
+
+    assert "Installing ripgrep..." in buffer.getvalue()
+    assert remaining == []

@@ -2662,6 +2662,20 @@ def create_cli_agent(
         .value
     )
 
+    def _searched_mcp_tools() -> list[BaseTool]:
+        """Return the registered MCP tools that tool search keeps out of the prompt.
+
+        Native search defers them and dispatch drops them, so the model never
+        receives their schemas.
+
+        Returns:
+            The searched MCP tools, or none when tool search is off.
+        """
+        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
+            return []
+        registered = {id(tool) for tool in tools}
+        return [tool for tool in mcp_tools if id(tool) in registered]
+
     def _mcp_tool_search_middleware() -> list[AgentMiddleware[Any, Any]]:
         """Build MCP tool search for one agent; the main agent and subagents match.
 
@@ -2674,10 +2688,7 @@ def create_cli_agent(
             The middleware to add, or none when tool search is off or no MCP tool
             is registered.
         """
-        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
-            return []
-        registered = {id(tool) for tool in tools}
-        searchable = [tool for tool in mcp_tools if id(tool) in registered]
+        searchable = _searched_mcp_tools()
         if not searchable:
             return []
         return mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
@@ -3136,6 +3147,7 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
+    mcp_tool_search_index = len(agent_middleware)
     agent_middleware.extend(_mcp_tool_search_middleware())
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
@@ -3318,6 +3330,7 @@ def create_cli_agent(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model,
         environ=environment,
+        searched_tools=_searched_mcp_tools(),
     )
     if auto_mode_config is not None and resolved_interrupt_on is not None:
         from deepagents_code.auto_mode import AutoModeHITLMiddleware
@@ -3333,7 +3346,10 @@ def create_cli_agent(
             if auto_classifier_model is not None
             else resolve_auto_classifier_model()
         )
-        agent_middleware.append(
+        # Auto must wrap tool search so it reviews the resolved MCP name, not
+        # the `call_tool` wrapper that the model emits.
+        agent_middleware.insert(
+            mcp_tool_search_index,
             AutoModeHITLMiddleware(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
@@ -3344,7 +3360,7 @@ def create_cli_agent(
                 classifier_timeout_seconds=resolve_auto_classifier_timeout(),
                 trusted_ask_user_tool=trusted_ask_user_tool,
                 trusted_compaction_tool=compaction_middleware.tools[0],
-            )
+            ),
         )
     elif resolved_interrupt_on is not None:
         # `AutoModeHITLMiddleware` reports the same `HumanInTheLoopMiddleware`

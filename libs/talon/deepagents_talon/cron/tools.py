@@ -44,6 +44,8 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+Only jobs from the active Planner Home conversation can send one outcome or blocker
+receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
@@ -275,7 +277,10 @@ Does not run a separate cron LLM turn or post directly to chat.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
 {_WAKE_UNTIL_HELP}
-Tag wakes with a `goal` label so `/planner` groups them by Goal."""
+Tag wakes with a `goal` label so `/planner` groups them by Goal.
+Keep full lookup IDs in the reason so a follow-up Worker can use them.
+A one-shot reuses a recurring wake covering the same Goal and name.
+Use `edit_wake` to change it or a distinct name for a separate follow-up."""
 
 _WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
 Supply only changes. Set enabled to false to pause a Goal's wake or true to resume it.
@@ -307,15 +312,19 @@ class PlannerWakeTools:
         until: str | None = None,
     ) -> dict[str, object]:
         """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
+        requested = CronSchedule.parse(schedule)
         job = self.store.create_planner_wake(
             prompt=reason,
-            schedule=CronSchedule.parse(schedule),
+            schedule=requested,
             goal=goal,
             name=name,
             repeat_times=repeat_times,
             until=parse_until(until) if until else None,
         )
-        return _tool_wake(job, upcoming=True)
+        result = _tool_wake(job, upcoming=True)
+        if requested.kind == "one_shot" and job.schedule.kind == "recurring":
+            result["note"] = "Recurring wake already covers this Goal. Use edit_wake to change it."
+        return result
 
     def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
         """List Planner Wakes, optionally filtered by `goal` label."""

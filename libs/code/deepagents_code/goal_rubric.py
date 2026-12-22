@@ -84,6 +84,9 @@ _REPOSITORY_RECURSION_LIMIT = _REPOSITORY_TOOL_CALL_LIMIT * 2 + 2
 _REPOSITORY_OPERATION_BUDGET_CACHE_LIMIT = 128
 _STRUCTURED_OUTPUT_TOOL_NAME = "GoalProposal"
 _WEB_SEARCH_CALL_LIMIT = 3
+_CONTEXT_CALL_LIMIT_MESSAGE = (
+    "Verification context limit reached. Decide using the evidence already gathered."
+)
 _CONVERSATION_CONTEXT_MESSAGE_LIMIT = 8
 _CONVERSATION_CONTEXT_MESSAGE_TEXT_LIMIT = 1_600
 _CONVERSATION_CONTEXT_TOTAL_TEXT_LIMIT = 6_000
@@ -579,16 +582,24 @@ class _ContextToolCallBudgetMiddleware(AgentMiddleware[Any, Any]):
     trace_policy = TracePolicy(process_inputs=omit_payload)
     """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
 
-    def __init__(self, tool_names: set[str], *, limit: int) -> None:
+    def __init__(
+        self,
+        tool_names: set[str],
+        *,
+        limit: int,
+        message: str = _CONTEXT_CALL_LIMIT_MESSAGE,
+    ) -> None:
         """Initialize a per-operation call budget for the selected tools.
 
         Args:
             tool_names: Tool names counted against the shared budget.
             limit: Maximum selected-tool calls allowed per operation.
+            message: Error text returned for a call over the budget.
         """
         super().__init__()
         self._tool_names = frozenset(tool_names)
         self._limit = limit
+        self._message = message
         self._calls: OrderedDict[str, int] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -609,14 +620,10 @@ class _ContextToolCallBudgetMiddleware(AgentMiddleware[Any, Any]):
                 self._calls.popitem(last=False)
         return True
 
-    @staticmethod
-    def _error(request: ToolCallRequest) -> ToolMessage:
+    def _error(self, request: ToolCallRequest) -> ToolMessage:
         """Return a bounded context-call-budget error."""
         return ToolMessage(
-            content=(
-                "Verification context limit reached. Decide using the evidence "
-                "already gathered."
-            ),
+            content=self._message,
             name=request.tool_call["name"],
             tool_call_id=request.tool_call["id"],
             status="error",
@@ -809,77 +816,19 @@ class _RepositoryToolBudgetMiddleware(AgentMiddleware[FilesystemState, None]):
         return self._bound_result(request, await handler(request))
 
 
-class _WebSearchBudgetMiddleware(AgentMiddleware[GoalCriteriaAgentState, None]):
+class _WebSearchBudgetMiddleware(_ContextToolCallBudgetMiddleware):
     """Limit web searches independently for each nested context operation."""
 
-    trace_policy = TracePolicy(process_inputs=omit_payload)
-    """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
-
     def __init__(self) -> None:
-        """Initialize bounded per-operation search counters."""
-        super().__init__()
-        self._calls: OrderedDict[str, int] = OrderedDict()
-        self._lock = threading.Lock()
-
-    def _reserve(self, request: ToolCallRequest) -> bool:
-        """Reserve one web search for the current operation.
-
-        Returns:
-            `True` when the operation remains within its search budget.
-        """
-        key = _RepositoryToolBudgetMiddleware._operation_key(request)
-        with self._lock:
-            count = self._calls.get(key, 0)
-            if count >= _WEB_SEARCH_CALL_LIMIT:
-                return False
-            self._calls[key] = count + 1
-            self._calls.move_to_end(key)
-            while len(self._calls) > _REPOSITORY_OPERATION_BUDGET_CACHE_LIMIT:
-                self._calls.popitem(last=False)
-        return True
-
-    @staticmethod
-    def _error(request: ToolCallRequest) -> ToolMessage:
-        """Return a bounded search-budget error."""
-        return ToolMessage(
-            content=(
+        """Initialize the per-operation web-search budget."""
+        super().__init__(
+            {"web_search"},
+            limit=_WEB_SEARCH_CALL_LIMIT,
+            message=(
                 "Web search limit reached. Continue using the available evidence "
                 "and context already gathered."
             ),
-            name=request.tool_call["name"],
-            tool_call_id=request.tool_call["id"],
-            status="error",
         )
-
-    @override
-    def wrap_tool_call(
-        self,
-        request: ToolCallRequest,
-        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
-    ) -> ToolMessage | Command[Any]:
-        """Apply the synchronous web-search budget.
-
-        Returns:
-            The search result or a budget error.
-        """
-        if request.tool_call["name"] != "web_search" or self._reserve(request):
-            return handler(request)
-        return self._error(request)
-
-    @override
-    async def awrap_tool_call(
-        self,
-        request: ToolCallRequest,
-        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
-    ) -> ToolMessage | Command[Any]:
-        """Apply the asynchronous web-search budget.
-
-        Returns:
-            The search result or a budget error.
-        """
-        if request.tool_call["name"] != "web_search" or self._reserve(request):
-            return await handler(request)
-        return self._error(request)
 
 
 def _goal_rubric_human_prompt(

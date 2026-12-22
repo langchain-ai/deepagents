@@ -34,7 +34,7 @@ from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.result_paging import ToolResultPaging
 from tests.unit_tests.test_browser_sessions import _Lease, _Page, _Provider
 from tests.unit_tests.test_browser_tools import call, owner_request, turn
-from tests.unit_tests.test_research_subagents import ToolModel, _runtime, _write_agent
+from tests.unit_tests.test_workers import ToolModel, _runtime, _write_agent
 
 _URL = "https://example.invalid/conclusion"
 _CONNECTION = "127.0.0.1:6789"

@@ -19,11 +19,13 @@ from deepagents_code.tui.modals.cold_cache import (
 )
 from deepagents_code.tui.widgets.messages import ErrorMessage
 from deepagents_code.tui.widgets.status import StatusBar
+from unit_tests.conftest import save_warning_option
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from langchain.agents.middleware.types import AgentMiddleware
     from langchain_core.runnables import RunnableConfig
 
 
@@ -56,6 +58,18 @@ def _owned_config(config: RunnableConfig) -> RunnableConfig:
     configurable = config["configurable"]
     lease = ensure_owned(configurable["thread_id"])
     return {**config, "configurable": {**configurable, OWNER_KEY: lease.token}}
+
+
+def _resume_channels() -> AgentMiddleware:
+    """Declare the resume-state channels, as the main stack's `CostState` does."""
+    from langchain.agents.middleware.types import AgentMiddleware
+
+    from deepagents_code.resume_state import ResumeState
+
+    class ResumeChannels(AgentMiddleware):
+        state_schema = ResumeState
+
+    return ResumeChannels()
 
 
 def _prepare(app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -189,7 +203,7 @@ async def test_cache_expiring_timer_runs_without_prompt_or_refresh(
         assert app._status_bar is not None
         app._status_bar.cache_expires_at = datetime.now(UTC) + timedelta(seconds=20)
         app._cold_cache_suppressed_for_session = True
-        app._cold_cache_warning_threshold_usd = 0
+        save_warning_option("cold_cache_min_delta_usd", 0.0)
         app._set_agent_running(True)
         await asyncio.wait_for(started.wait(), timeout=5)
         app._check_cache_expiring()
@@ -283,6 +297,41 @@ async def test_expiry_banner_survives_activity_and_clears_on_refresh(
         assert not banner.display
         app._status_bar.cache_expires_at = None
         app._check_cache_expiry()
+        assert not banner.display
+
+
+async def test_expiry_banner_follows_cache_state_without_waiting_for_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loading or resetting a thread's cache state updates the bar at once."""
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        banner = app.query_one("#cache-expired-banner", Static)
+        _prepare(app, monkeypatch)
+        assert not banner.display
+        app._refresh_cache_display()
+        assert banner.display
+        app._reset_thread_usage()
+        assert not banner.display
+
+
+async def test_expiry_banner_holds_through_thread_switch_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch's cache reset does not hide the bar before the new state loads."""
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        banner = app.query_one("#cache-expired-banner", Static)
+        _prepare(app, monkeypatch)
+        app._refresh_cache_display()
+        assert banner.display
+        app._thread_switching = True
+        app._reset_thread_usage()
+        assert banner.display
+        app._thread_switching = False
+        app._refresh_cache_expiry_banner()
         assert not banner.display
 
 
@@ -389,7 +438,7 @@ async def test_short_terminal_keeps_handoff_actions_visible(
         reason="idle",
     )
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     monkeypatch.setattr(app, "_cold_cache_estimate", AsyncMock(return_value=warning))
     process = AsyncMock()
     handoff = AsyncMock()
@@ -704,7 +753,6 @@ async def test_handoff_child_is_discoverable_and_resumable(
 
     from deepagents_code import sessions
     from deepagents_code.app import DEFAULT_ASSISTANT_ID
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
     app = DeepAgentsApp(assistant_id=assistant_id)
     owner = assistant_id or DEFAULT_ASSISTANT_ID
@@ -742,7 +790,7 @@ async def test_handoff_child_is_discoverable_and_resumable(
         model = FakeListChatModel(responses=["Next reply", "Unexpected extra reply"])
         graph = create_agent(
             model,
-            middleware=[ResumeStateMiddleware()],
+            middleware=[_resume_channels()],
             checkpointer=checkpointer,
         )
 
@@ -877,7 +925,6 @@ async def test_handoff_with_separate_server_checkpoints(
 
     from deepagents_code import sessions
     from deepagents_code.client.remote_client import RemoteAgent
-    from deepagents_code.resume_state import ResumeStateMiddleware
     from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
     if local_database_initialized:
@@ -889,7 +936,7 @@ async def test_handoff_with_separate_server_checkpoints(
     remote = RemoteAgent("http://server:8123", local_ownership=False)
     graph = create_agent(
         FakeListChatModel(responses=["Unused"]),
-        middleware=[ResumeStateMiddleware()],
+        middleware=[_resume_channels()],
         checkpointer=InMemorySaver(),
     )
 
@@ -933,6 +980,14 @@ async def test_handoff_with_separate_server_checkpoints(
     async with app.run_test() as pilot:
         await pilot.pause()
         _prepare(app, monkeypatch)
+        # The handoff is driven directly, so record the expired window as already
+        # offered, as `_check_cache_expiry` does before a real handoff. Otherwise
+        # the app's one-second expiry poll opens the cold-cache prompt once this
+        # test has run for a second, and `/threads -r` is refused while it waits.
+        assert app._status_bar is not None
+        expired_at = app._status_bar.cache_expires_at
+        assert expired_at is not None
+        app._cache_expiry_seen["source"] = expired_at
         monkeypatch.setattr(app, "_agent", remote)
         assert app._chat_input is not None
         app._chat_input.value = "keep this edited draft"
@@ -1000,7 +1055,6 @@ async def test_handoff_preserves_shell_context(
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
     from deepagents_code import sessions
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
     app = DeepAgentsApp()
     app._lc_thread_id = "source"
@@ -1018,7 +1072,7 @@ async def test_handoff_preserves_shell_context(
     async with sessions.get_checkpointer() as checkpointer:
         graph = create_agent(
             FakeListChatModel(responses=["original reply"]),
-            middleware=[ResumeStateMiddleware()],
+            middleware=[_resume_channels()],
             checkpointer=checkpointer,
         )
         await graph.ainvoke(
@@ -1191,7 +1245,7 @@ async def test_handoff_honors_cost_threshold(
         reason="idle",
     )
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 10.0
+    save_warning_option("cold_cache_min_delta_usd", 10.0)
     monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG_COLD_CACHE", str(int(debug_forced)))
     process = AsyncMock()
     monkeypatch.setattr(app, "_process_message", process)
@@ -1227,7 +1281,7 @@ async def test_idle_handoff_estimate_failure_preserves_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = DeepAgentsApp()
-    app._cold_cache_warning_threshold_usd = 10.0
+    save_warning_option("cold_cache_min_delta_usd", 10.0)
     monkeypatch.setattr(
         app,
         "_cold_cache_estimate",
@@ -1252,7 +1306,7 @@ async def test_handoff_distinguishes_cache_skips_from_missing_prices(
     app = DeepAgentsApp()
     app._model_override = "openai:gpt-5.6"
     app._context_tokens = {"below_minimum": 500, "empty": 0}.get(cache_state, 50_000)
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None
@@ -1505,6 +1559,8 @@ async def test_handoff_does_not_restore_draft_into_unrelated_thread(
     def summarize(**_kwargs: object) -> dict[str, str]:
         # The user leaves the source while its summary is being generated.
         app._lc_thread_id = "other"
+        assert app._status_bar is not None
+        app._status_bar.cache_expires_at = None
         assert app._chat_input is not None
         app._chat_input.value = other_draft
         return {
@@ -1793,7 +1849,7 @@ async def test_expiry_acknowledgment_expires_after_a_cold_request(
     app = DeepAgentsApp()
     app._model_override = "openai:gpt-5.6"
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None
@@ -1867,7 +1923,7 @@ async def test_expiry_acknowledgment_does_not_hide_identity_change(
     app._last_cache_model_spec = "other"
     app._last_model_request_at = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     config = MagicMock()
     config.get_effective_kwargs.return_value = {}
     config.get_base_url.return_value = None

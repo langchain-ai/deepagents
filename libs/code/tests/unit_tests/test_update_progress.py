@@ -124,7 +124,9 @@ class TestUpgradeProgressLine:
             console.print("notice above the line")
         output = buffer.getvalue()
         notice_at = output.index("notice above the line")
-        assert notice_at < output.index("Installing")
+        # `Live` also redraws on a background timer, so a frame may land before
+        # the notice. What matters is that the line is redrawn below it.
+        assert notice_at < output.rindex("Installing")
         # Transient: the final frame is erased (cursor up + clear line).
         assert output.endswith("\x1b[1A\x1b[2K")
 

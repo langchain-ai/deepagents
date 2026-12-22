@@ -26,7 +26,7 @@ from tests.conftest import RecordingChannel
 from tests.test_host import _config
 from tests.unit_tests.test_browser_sessions import _Clock, _Lease, _Page, _Provider
 from tests.unit_tests.test_hooks import configure_hooks
-from tests.unit_tests.test_research_subagents import ToolModel, _runtime, _write_agent
+from tests.unit_tests.test_workers import ToolModel, _runtime, _write_agent
 
 
 def call(name, **args: object):

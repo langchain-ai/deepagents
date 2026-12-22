@@ -168,7 +168,9 @@ async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
     assert outcome in (completed[0].result or "")
 
 
-async def test_planner_worker_pauses_execution_timer_during_approval_and_handles_expiry() -> None:
+async def test_planner_worker_pauses_execution_timer_during_approval_and_handles_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     executed: list[str] = []
 
     @tool
@@ -214,13 +216,24 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
     assert task_tools._task is not None
 
-    # Execution timeout is 0.12s, but approval wait takes 0.22s — timer must be paused!
+    # The execution budget also has to cover the Worker's real work (graph build, model
+    # turns, checkpoints), which takes arbitrarily long on a loaded machine. So the budget
+    # is generous, and the approval wait outlasts it by advancing the loop clock rather
+    # than by sleeping past a tight wall-clock deadline.
+    execution_budget = 5.0
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    skipped = 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
     saw_awaiting_status = False
 
     async def slow_approve(_request: ToolApprovalRequest) -> ToolApprovalDecision:
-        nonlocal saw_awaiting_status
+        nonlocal saw_awaiting_status, skipped
         saw_awaiting_status = any(j.status == "awaiting_approval" for j in pool.active_jobs())
-        await asyncio.sleep(0.22)
+        # Twice the budget passes while approval is pending — timer must be paused! One
+        # still armed is now overdue and fires during this sleep, timing the Worker out.
+        skipped += execution_budget * 2
+        await asyncio.sleep(0.01)
         return "approve"
 
     completed: list[BackgroundJobInfo] = []
@@ -228,14 +241,15 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
     pool = BackgroundSubagents(
         max_running=2,
         pool_scope="dedicated to Planner Workers",
-        task_timeout=0.12,
+        task_timeout=execution_budget,
     )
     pool.set_completion_handler(lambda info: (completed.append(info), done.set()))
     pool.set_approval_handler(slow_approve)
 
     req = _make_task_request(task_tools._task, "planner:0", description="Slow approval", goal="g1")
     await pool.awrap_tool_call(req, _unused_handler)
-    await asyncio.wait_for(done.wait(), timeout=2.0)
+    # This deadline is on the same clock, so it has to outlast the skipped approval wait.
+    await asyncio.wait_for(done.wait(), timeout=execution_budget * 3)
 
     assert saw_awaiting_status is True
     assert executed == ["prod-3"]
@@ -444,6 +458,21 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
         assert "security-audit" in first_prompt
         assert "Planner Worker `worker` (subagent-1)" in first_prompt
         assert "deploy_fix" in first_prompt
+
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="/planner",
+                sender_id="U_OWNER",
+                metadata={"is_dm": True},
+            ),
+        )
+        status = channel.sent[-1][1]
+        assert "Needs you:" in status
+        assert "security-audit: review deploy_fix" in status
+        assert "prod-a" not in status
+        assert "rotate_key" not in status
 
         # Non-Owner cannot approve via quoted reply or reaction!
         await host.receive_message(

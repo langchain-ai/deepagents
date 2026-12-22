@@ -143,6 +143,7 @@ from deepagents_talon.observability import (
 )
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+    OUTCOME_OWNERSHIP_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
@@ -150,6 +151,7 @@ from deepagents_talon.planner import (
     PLANNER_MESSAGE_HANDLER,
     PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
+    SOURCE_INSTRUCTIONS,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
@@ -440,6 +442,7 @@ class DeepAgentRuntime:
         refresh_tools: Optional callback that supplies replacement runtime tools
             after an external authorization changes their availability.
         reload_tools: Optional callback that reloads runtime tools on demand.
+        mcp_server_statuses: Optional read-only callback for effective MCP server statuses.
         system_prompt: Optional system prompt. When omitted and `assistant_dir`
             is supplied, `AGENTS.md` is loaded from that directory.
         subagents: Optional subagent specs available to the main agent.
@@ -480,6 +483,7 @@ class DeepAgentRuntime:
         | None = None,
         reload_tools: Callable[[], Awaitable[Sequence[BaseTool | Callable[..., object]]]]
         | None = None,
+        mcp_server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
         system_prompt: str | None = None,
         subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         load_subagents: Callable[[], Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent]]
@@ -522,6 +526,7 @@ class DeepAgentRuntime:
         self.tools = tuple(tools)
         self.refresh_tools = refresh_tools
         self.reload_tools = reload_tools
+        self._mcp_server_statuses = mcp_server_statuses
         self.system_prompt = system_prompt
         self.subagents = tuple(subagents) if subagents is not None else None
         self.load_subagents = load_subagents
@@ -712,7 +717,10 @@ class DeepAgentRuntime:
         tools = self._build_tools(runtime_tools)
         tools.extend(self._web_tools_map().values())
         deferred = deferred_mcp_middleware(
-            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+            tools,
+            enabled=self._defer_mcp,
+            eager_tool_limit=self.eager_mcp_tool_limit,
+            server_statuses=self._mcp_server_statuses,
         )
         skill_tools = [
             item
@@ -857,7 +865,6 @@ class DeepAgentRuntime:
         self._bind_main_delegation(
             graph,
             task_tools,
-            local_subagents,
             attachments,
             excluded_tools=frozenset(item.name for item in deferred.tools)
             if deferred
@@ -871,7 +878,6 @@ class DeepAgentRuntime:
         self,
         graph: object,
         task_tools: TaskTools,
-        local_subagents: Sequence[LocalSubAgent],
         attachments: list[Attachment],
         *,
         excluded_tools: frozenset[str],
@@ -891,17 +897,7 @@ class DeepAgentRuntime:
                 if name not in excluded_tools
             }
             if "task" in self._full_tool_catalog:
-                selectable = task_tools.bind(
-                    {
-                        name: item
-                        for name, item in self._full_tool_catalog.items()
-                        if name not in BROWSER_NAMES
-                    }
-                )
-                local_names = {spec["name"] for spec in local_subagents}
-                for attachment in attachments:
-                    if attachment["name"] in local_names:
-                        attachment["selectable_tools"] = selectable
+                task_tools.bind(self._full_tool_catalog, excluded_tools=BROWSER_NAMES)
             else:
                 logger.warning("Delegation is unavailable; per-task tool selection is disabled")
         attachments.insert(
@@ -1025,25 +1021,15 @@ class DeepAgentRuntime:
         )
         return middleware
 
-    def _bind_planner_task_tools(
-        self,
-        graph: object,
-        planner_task_tools: TaskTools,
-        local_subagents: Sequence[LocalSubAgent],
-        attachments: list[Attachment],
-    ) -> None:
+    def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
         node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
         if not isinstance(node, ToolNode) or "task" not in node.tools_by_name:
             return
-        selectable = planner_task_tools.bind(
+        planner_task_tools.bind(
             self._planner_worker_catalog(node.tools_by_name),
             task_tool=node.tools_by_name["task"],
             excluded_tools=_PLANNER_WORKER_EXCLUDED_TOOLS,
         )
-        local_names = {spec["name"] for spec in local_subagents}
-        for attachment in attachments:
-            if attachment["name"] in local_names:
-                attachment["selectable_tools"] = selectable
 
     def _create_planner_graph(self, *, approvals: ApprovalSnapshot | None = None) -> object:
         snapshot = self._approval_snapshot(approvals)
@@ -1093,7 +1079,7 @@ class DeepAgentRuntime:
             state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
         )
-        self._bind_planner_task_tools(graph, planner_task_tools, local_subagents, attachments)
+        self._bind_planner_task_tools(graph, planner_task_tools)
         self._planner_attachments = attachments
         return graph
 
@@ -1793,7 +1779,7 @@ class DeepAgentRuntime:
                         for match in task_tools.search_selectable_tools(query, 10 + len(attached))
                         if match["name"] not in attached
                     ][:10]
-                    if "selectable_tools" in attachment
+                    if task_tools.can_select_tools(name)
                     else None
                 )
             return result
@@ -2216,7 +2202,16 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress, EXTERNAL_CODING_HANDOFF_INSTRUCTIONS]
+        parts = [
+            prompt,
+            OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "Make routine implementation decisions yourself. Deliver promised results, including "
+            "verified links, without waiting for unrelated checks. Distinguish what is delivered "
+            "from what remains pending.",
+            SOURCE_INSTRUCTIONS,
+            progress,
+            EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+        ]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         elif self._uses_default_backend:
@@ -2460,7 +2455,6 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     handler = (
         None
         if request is None
-        or request.metadata.get("trigger") == "cron"
         or (
             (
                 request.metadata.get("background_delivery")
@@ -2836,12 +2830,16 @@ def _contains_marker(text: str, markers: Sequence[str]) -> bool:
 def _silence_allowed(request: AgentRequest, state: object) -> bool:
     """Return whether an empty reply is a silence the unattended turn's prompt allowed.
 
-    A Planner relay may end quietly, and a background delivery may answer the Planner
-    with a `message_planner` receipt instead of chat.
+    A Planner relay may end quietly. Background deliveries and scheduled jobs may
+    also end quietly after queueing a Planner receipt.
     """
     if request.metadata.get("planner_delivery") is True:
         return True
-    return request.metadata.get("background_delivery") is True and _sent_planner_receipt(state)
+    unattended = (
+        request.metadata.get("background_delivery") is True
+        or request.metadata.get("trigger") == "cron"
+    )
+    return unattended and _sent_planner_receipt(state)
 
 
 def _sent_planner_receipt(state: object) -> bool:

@@ -268,10 +268,16 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
 
         Example: `/*.py` matches `top.py` but not `src/app/main.py`.
 
-    Leading-dot names match only when the pattern segment itself starts with
-    `.` (no `DOTMATCH`), and `**` will not descend into dot-directories. A bare
-    pattern is therefore *broader* than its `**/` form: `*.yml` matches
-    `.github/workflows/ci.yml`, while `**/*.yml` does not.
+    A wildcard at the start of a pattern segment does not match a leading dot
+    (no `DOTMATCH`), so `*` does not match `.env`, and `**` will not descend
+    into dot-directories. A bare pattern is therefore *broader* than its `**/`
+    form: `*.yml` matches `.github/workflows/ci.yml`, while `**/*.yml` does not.
+
+    The segment does not have to start with `.` to match such a name, though.
+    A leading `*` may match nothing, and whatever follows it can then match the
+    dot: `*.env` matches `.env` as well as `prod.env`, and `*.venv/pyvenv.cfg`
+    matches `.venv/pyvenv.cfg`. The `*` itself still cannot take the dot, so
+    `*.py` does not match `.hidden.py`.
 
     Exclusion/negation patterns (a leading `!`) are not supported: the `!` is
     treated literally rather than inverting the match, so results for such
@@ -329,6 +335,38 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
             return bool(compiled.match(PurePosixPath(rel_path).name))
 
     return matcher
+
+
+def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
+    """Report whether `pattern` could match a path that has a dot-directory in it.
+
+    Lets a filesystem walk skip dot-directories (`.git`, `.venv`) that
+    `compile_grep_include_glob(pattern)` can never accept anything beneath. The
+    answer is conservative: `False` is a guarantee, `True` only means "maybe".
+
+    A pattern without `/` is matched against the basename alone, so it matches
+    at any depth, dot-directories included. Otherwise directory names are only
+    ever matched by the text before the pattern's last `/`: brace expansion
+    keeps that text in order, so it cannot move anything across that `/`.
+    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`
+    (possibly escaped, or after a `*` that matched nothing) or from a `?`/`[...]`
+    following such a `*`, and `**` never crosses a dot-directory. A backslash
+    is either an escape or, on Windows, a second separator, so any pattern
+    containing one is treated as a "maybe".
+
+    This must stay in step with the flags `compile_grep_include_glob` passes to
+    `wcmatch`; enabling `DOTMATCH` or `EXTGLOB` there would invalidate it.
+
+    Args:
+        pattern: Glob pattern accepted by `compile_grep_include_glob`.
+
+    Returns:
+        `False` only when no path with a dot-directory component can match.
+    """
+    if "/" not in pattern or "\\" in pattern:
+        return True
+    directories = pattern.lstrip("/").rpartition("/")[0]
+    return any(char in directories for char in ".?[")
 
 
 def _normalize_content(file_data: FileData) -> str:
@@ -926,8 +964,8 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         Normalized canonical path starting with `/` and using forward slashes.
 
     Raises:
-        ValueError: If path contains traversal sequences (`..` or `~`), is a
-            Windows absolute path (e.g., `C:/...`), or does not start with an
+        ValueError: If path contains a null character or traversal sequences
+            (`..` or `~`), is a Windows absolute path (e.g., `C:/...`), or does not start with an
             allowed prefix when `allowed_prefixes` is specified.
 
     Example:
@@ -940,6 +978,10 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         validate_path("/etc/file.txt", allowed_prefixes=["/data/"])  # Raises ValueError
         ```
     """
+    if "\0" in path:
+        msg = f"Path contains a null character: {path!r}"
+        raise ValueError(msg)
+
     # Check for traversal as a path component (not substring) to avoid
     # false-positive rejection of legitimate filenames like "foo..bar.txt"
     parts = PurePosixPath(to_posix_path(path)).parts

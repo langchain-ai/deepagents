@@ -43,24 +43,24 @@ async def test_extension_command_bypasses_proxy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Extension provenance goes directly to the local server."""
-    import httpx
+    import httpx2
 
     monkeypatch.setenv(EXPERIMENTAL, "1")
     monkeypatch.setenv("HTTP_PROXY", "http://company-gateway:8080")
     monkeypatch.setenv("http_proxy", "http://company-gateway:8080")
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setenv("no_proxy", "")
-    direct = MagicMock(return_value=httpx.Response(200, json={"registrations": []}))
-    proxy = MagicMock(return_value=httpx.Response(502))
+    direct = MagicMock(return_value=httpx2.Response(200, json={"registrations": []}))
+    proxy = MagicMock(return_value=httpx2.Response(502))
     monkeypatch.setattr(
-        httpx.AsyncClient,
+        httpx2.AsyncClient,
         "_init_transport",
-        MagicMock(return_value=httpx.MockTransport(direct)),
+        MagicMock(return_value=httpx2.MockTransport(direct)),
     )
     monkeypatch.setattr(
-        httpx.AsyncClient,
+        httpx2.AsyncClient,
         "_init_proxy_transport",
-        MagicMock(return_value=httpx.MockTransport(proxy)),
+        MagicMock(return_value=httpx2.MockTransport(proxy)),
     )
     app = object.__new__(DeepAgentsApp)
     monkeypatch.setattr(

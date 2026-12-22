@@ -313,20 +313,38 @@ def is_pinned_skill_message(message: object) -> bool:
     )
 
 
-def _goal_message_metadata(
+def _goal_message(
+    content: str,
     source: Literal["goal_control", "goal_state"],
     kind: Literal["continuation", "state_notice"],
     *,
     event_id: str,
     **metadata: object,
-) -> dict[str, object]:
-    return {
-        "lc_source": source,
-        _GOAL_MESSAGE_SCHEMA_KEY: GOAL_MESSAGE_SCHEMA_VERSION,
-        _GOAL_MESSAGE_KIND_KEY: kind,
-        "event_id": event_id,
-        **metadata,
-    }
+) -> HumanMessage:
+    """Build a goal message labelled as added by the harness.
+
+    The goal fields stay top-level in `additional_kwargs` rather than moving
+    into `lc_data`: saved threads carry them there, under
+    `GOAL_MESSAGE_SCHEMA_VERSION`.
+
+    Returns:
+        Internal message whose `id` is `event_id`.
+    """
+    from langchain_core.messages import HumanMessage, add_notification_metadata
+
+    return add_notification_metadata(
+        HumanMessage(
+            content=content,
+            id=event_id,
+            additional_kwargs={
+                _GOAL_MESSAGE_SCHEMA_KEY: GOAL_MESSAGE_SCHEMA_VERSION,
+                _GOAL_MESSAGE_KIND_KEY: kind,
+                "event_id": event_id,
+                **metadata,
+            },
+        ),
+        source=source,
+    )
 
 
 def build_goal_continuation(
@@ -356,8 +374,6 @@ def build_goal_continuation(
         ValueError: If unsaved text is supplied for a non-creation transition, or
             if criteria are supplied without an objective.
     """
-    from langchain_core.messages import HumanMessage
-
     if unsaved_objective is not None and transition != "created":
         msg = "unsaved objective fallback is only valid for goal creation"
         raise ValueError(msg)
@@ -395,16 +411,13 @@ def build_goal_continuation(
         )
 
     resolved_event_id = event_id or f"goal-control-{uuid.uuid4().hex}"
-    return HumanMessage(
-        content=content,
-        id=resolved_event_id,
-        additional_kwargs=_goal_message_metadata(
-            GOAL_CONTROL_MESSAGE_SOURCE,
-            "continuation",
-            event_id=resolved_event_id,
-            goal_transition=transition,
-            goal_state_persisted=persisted,
-        ),
+    return _goal_message(
+        content,
+        GOAL_CONTROL_MESSAGE_SOURCE,
+        "continuation",
+        event_id=resolved_event_id,
+        goal_transition=transition,
+        goal_state_persisted=persisted,
     )
 
 
@@ -760,8 +773,6 @@ def build_goal_state_notice(
         and tagged. Only a state with neither an actionable goal nor an active
         rubric stays coarse, and it instructs the model not to act on a prior goal.
     """
-    from langchain_core.messages import HumanMessage
-
     projected = project_goal_state(state)
     status = projected["goal_status"] or "not set"
     is_actionable = projected["goal_actionable"]
@@ -882,15 +893,12 @@ def build_goal_state_notice(
         )
 
     resolved_event_id = event_id or f"goal-state-{uuid.uuid4().hex}"
-    return HumanMessage(
-        content=content,
-        id=resolved_event_id,
-        additional_kwargs=_goal_message_metadata(
-            GOAL_STATE_MESSAGE_SOURCE,
-            "state_notice",
-            event_id=resolved_event_id,
-            state_fingerprint=goal_state_fingerprint(state),
-        ),
+    return _goal_message(
+        content,
+        GOAL_STATE_MESSAGE_SOURCE,
+        "state_notice",
+        event_id=resolved_event_id,
+        state_fingerprint=goal_state_fingerprint(state),
     )
 
 
@@ -976,14 +984,14 @@ def superseded_goal_state_placeholder(message: object) -> HumanMessage:
     Returns:
         Internal message that preserves the replaced notice's identifier.
     """
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import HumanMessage, add_notification_metadata
 
-    return HumanMessage(
+    stand_in = HumanMessage(
         content=(
             f"{SYSTEM_MESSAGE_PREFIX} An oversized superseded goal/rubric state "
             "notice was omitted here. The current notice appears later in this "
             "conversation."
         ),
-        additional_kwargs={"lc_source": SUPERSEDED_GOAL_STATE_SOURCE},
         id=getattr(message, "id", None),
     )
+    return add_notification_metadata(stand_in, source=SUPERSEDED_GOAL_STATE_SOURCE)

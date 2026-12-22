@@ -760,6 +760,21 @@ class CronJob:
             return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
         return None
 
+    def next_wake_at(self, *, now: datetime) -> datetime | None:
+        """Return future coverage assuming a due Planner wake succeeds at `now`.
+
+        Args:
+            now: Current scheduler time.
+
+        Returns:
+            Next firing after the current occurrence, or `None` without coverage.
+        """
+        if not self.enabled or self.next_run_at is None:
+            return None
+        if self.next_run_at > now and self.claimed_at is None:
+            return self.next_run_at
+        return _advance_claimed_job(self, now).next_run_at
+
     def upcoming(self, count: int = 3) -> list[datetime]:
         """Return the next few scheduled runs, honoring `until` and the repeat cap.
 
@@ -1042,7 +1057,8 @@ class CronJobStore:
             now: Creation timestamp override for deterministic tests.
 
         Returns:
-            Created Planner Wake record.
+            Created wake, or the recurring wake already covering a same-name,
+            same-Goal one-shot request.
 
         Raises:
             CronJobError: If the schedule violates the 5-minute spacing floor or
@@ -1055,6 +1071,18 @@ class CronJobStore:
             next_run_at = _first_run_at(schedule, current)
             _check_planner_wake_spacing(schedule, current, next_run_at)
             _check_until(schedule, next_run_at, until)
+            goal = normalize_goal(goal)
+            jobs = self.list_jobs()
+            if schedule.kind == "one_shot" and goal is not None:
+                for existing in jobs:
+                    if (
+                        existing.planner_wake
+                        and existing.goal == goal
+                        and existing.name == name
+                        and existing.schedule.kind == "recurring"
+                        and existing.next_wake_at(now=current) is not None
+                    ):
+                        return existing
             job = CronJob(
                 id=uuid.uuid4().hex[:12],
                 assistant_id=self.assistant_id,
@@ -1071,9 +1099,9 @@ class CronJobStore:
                 origin=PLANNER_WAKE_ORIGIN,
                 until=until,
                 planner_wake=True,
-                goal=normalize_goal(goal),
+                goal=goal,
             )
-            self._write_jobs([*self.list_jobs(), job])
+            self._write_jobs([*jobs, job])
             return job
 
     def list_planner_wakes(self, *, goal: str | None = None) -> list[CronJob]:

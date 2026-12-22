@@ -240,8 +240,13 @@ class TestDeepAgentsCLIEndToEnd:
             summarization_input_messages, summarization_response = model.captured_calls[
                 0
             ]
-            system_prompt, *history, summary_instructions = summarization_input_messages
+            # The thread ID notice leads the summary call as it does every
+            # other call, so the summary reuses the conversation's cached prefix.
+            system_prompt, notice, *history, summary_instructions = (
+                summarization_input_messages
+            )
             assert isinstance(system_prompt, SystemMessage)
+            assert f"`{thread_id}`" in notice.content
             assert [message.content for message in history] == [
                 message.content for message in input_messages
             ]
@@ -255,7 +260,8 @@ class TestDeepAgentsCLIEndToEnd:
             summarized_messages, agent_response = model.captured_calls[1]
             assert len(summarized_messages) < len(input_messages)
             assert isinstance(summarized_messages[0], SystemMessage)
-            summary_message = summarized_messages[1]
+            assert f"`{thread_id}`" in summarized_messages[1].content
+            summary_message = summarized_messages[2]
             assert isinstance(summary_message, HumanMessage)
             assert "summary goes here" in summary_message.content
             assert agent_response.generations[0].message.content == "response"

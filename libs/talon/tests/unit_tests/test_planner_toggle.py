@@ -201,6 +201,38 @@ async def test_planner_rejects_non_owner_for_all_subcommands(tmp_path: Path, tex
         await host.stop()
 
 
+async def test_planner_only_shows_owner_requests_in_home_dm(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    channel = _operator_channel("owner", "other")
+    agent = BlockingAgent()
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner", "/planner on"))
+        goals = config.planner_dir / "GOALS.md"
+        goals.write_text(
+            "- build: waiting for CI\n- Needs you: launch: Pick a date?\n", encoding="utf-8"
+        )
+        await host.receive_message(channel, _dm("owner", "/planner"))
+        status = channel.sent[-1][1]
+        assert "Needs you:" in status
+        assert "launch: Pick a date?" in status
+        assert "waiting for CI" not in status
+        for message in (
+            _dm("other", "/planner"),
+            _dm("owner", "/planner", "elsewhere"),
+            _dm("owner", "/planner", metadata={"is_dm": False}),
+        ):
+            await host.receive_message(channel, message)
+            assert "Pick a date?" not in channel.sent[-1][1]
+        goals.write_text("- launch: scheduled", encoding="utf-8")
+        await host.receive_message(channel, _dm("owner", "/planner"))
+        assert "Needs you:" not in channel.sent[-1][1]
+        assert agent.requests == []
+    finally:
+        await host.stop()
+
+
 async def test_planner_off_and_reset_preserve_workspace_markdown_files(tmp_path: Path) -> None:
     config = _config(tmp_path)
     channel = _operator_channel("owner-1")

@@ -21,8 +21,10 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
 )
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langchain_core.tools import StructuredTool
 from langgraph.runtime import Runtime
 
 from deepagents_code._cli_context import CLIContextSchema
@@ -126,6 +128,89 @@ class TestArchiveReadGuard:
 class _BudgetChatModel(FakeListChatModel):
     model_name: str
     max_tokens: int = 1_000
+
+
+def _mcp_tool(index: int) -> StructuredTool:
+    """An MCP-sized tool: about 1,200 tokens of schema."""
+    properties = {
+        f"field_{n}": {"type": "string", "description": "x" * 100} for n in range(40)
+    }
+    return StructuredTool(
+        name=f"lookup_{index}",
+        description="Look up a record.",
+        args_schema={"type": "object", "properties": properties},
+        func=lambda **_: "",
+    )
+
+
+async def _call_with_searched_tools(
+    tmp_path: Path, *, asynchronous: bool, counted: bool
+) -> list[ModelRequest]:
+    """Send one message with 20 MCP tools under a 20,000-token input limit."""
+    from deepagents.backends import FilesystemBackend
+
+    model = _BudgetChatModel(
+        model_name="m", responses=["Found it."], profile={"max_input_tokens": 20_000}
+    )
+    searched = [_mcp_tool(index) for index in range(20)]
+    middleware = CLICompactionMiddleware(
+        create_summarization_middleware(
+            model, FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+        ),
+        searched_tools=[] if counted else searched,
+    )
+    messages: list[AnyMessage] = [HumanMessage("Find record 7.")]
+    request: ModelRequest[Any] = ModelRequest(
+        model=model,
+        messages=messages,
+        tools=list(searched),
+        state={"messages": messages},
+        runtime=Runtime(context=CLIContextSchema()),
+    )
+    received: list[ModelRequest] = []
+
+    def call_model(resolved: ModelRequest) -> ModelResponse:
+        received.append(resolved)
+        return ModelResponse(result=[resolved.model.invoke(resolved.messages)])
+
+    async def acall_model(resolved: ModelRequest) -> ModelResponse:
+        received.append(resolved)
+        return ModelResponse(result=[await resolved.model.ainvoke(resolved.messages)])
+
+    if asynchronous:
+        await middleware.awrap_model_call(request, acall_model)
+    else:
+        middleware.wrap_model_call(request, call_model)
+    return received
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_searched_tools_stay_out_of_the_budget(
+    asynchronous: bool, tmp_path: Path
+) -> None:
+    """Tool search keeps searched schemas out of the prompt, so the budget skips them.
+
+    The model call still gets every tool, so tool search can defer or drop them.
+    """
+    received = await _call_with_searched_tools(
+        tmp_path, asynchronous=asynchronous, counted=False
+    )
+
+    assert len(received) == 1
+    assert [getattr(tool, "name", None) for tool in received[0].tools] == [
+        f"lookup_{index}" for index in range(20)
+    ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_tools_sent_in_full_still_count_against_the_budget(
+    asynchronous: bool, tmp_path: Path
+) -> None:
+    """The same tools sent in full exceed the budget, so the guard refuses them."""
+    with pytest.raises(ContextOverflowError, match="input budget"):
+        await _call_with_searched_tools(
+            tmp_path, asynchronous=asynchronous, counted=True
+        )
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

@@ -16,8 +16,10 @@
 #   --help, -h     Show this help message and exit
 #   --version, -v  Print installer version and exit
 #
-# By default, the installer uses uv's `allow` pre-release strategy so stable
-# deepagents-code releases that pin a pre-release dependency can resolve.
+# By default, the installer uses uv's `if-necessary` pre-release
+# strategy so a stable deepagents-code release that pins a pre-release
+# dependency can resolve without also admitting unrelated pre-releases (such as
+# `httpx` 1.0.dev6).
 # DEEPAGENTS_CODE_VERSION and an explicit DEEPAGENTS_CODE_PRERELEASE are mutually
 # exclusive: an exact pin already selects a single version, so setting both is an
 # error.
@@ -60,8 +62,9 @@
 #     (mutually exclusive with DEEPAGENTS_CODE_PRERELEASE)
 #   DEEPAGENTS_CODE_PRERELEASE — uv pre-release strategy applied when
 #     resolving the latest version: disallow, allow, if-necessary, explicit,
-#     or if-necessary-or-explicit (default: allow; explicitly setting it is
-#     mutually exclusive with DEEPAGENTS_CODE_VERSION)
+#     or if-necessary-or-explicit (default: if-necessary;
+#     explicitly setting it is mutually exclusive with
+#     DEEPAGENTS_CODE_VERSION)
 #   DEEPAGENTS_CODE_PYTHON — Python version to use (default: 3.14)
 #   DEEPAGENTS_CODE_YES — set to 1 to accept an available update without
 #     prompting (assume "yes"). Exists so automated runs that still attach a
@@ -140,8 +143,9 @@ Environment variables:
     (mutually exclusive with DEEPAGENTS_CODE_PRERELEASE)
   DEEPAGENTS_CODE_PRERELEASE — uv pre-release strategy applied when
     resolving the latest version: disallow, allow, if-necessary, explicit,
-    or if-necessary-or-explicit (default: allow; explicitly setting it is
-    mutually exclusive with DEEPAGENTS_CODE_VERSION)
+    or if-necessary-or-explicit (default: if-necessary;
+    explicitly setting it is mutually exclusive with
+    DEEPAGENTS_CODE_VERSION)
   DEEPAGENTS_CODE_PYTHON — Python version to use (default: 3.14)
   DEEPAGENTS_CODE_YES — set to 1 to accept an available update without
     prompting (assume "yes")
@@ -1330,7 +1334,7 @@ if [ -n "$POSITIONAL_TARGET" ]; then
   fi
   VERSION="$POSITIONAL_TARGET"
 fi
-PRERELEASE="${PRERELEASE_REQUESTED:-allow}"
+PRERELEASE="${PRERELEASE_REQUESTED:-if-necessary}"
 PYTHON_REQUESTED=false
 if [[ -n "${DEEPAGENTS_CODE_PYTHON:-}" ]]; then
   PYTHON_REQUESTED=true
@@ -1385,8 +1389,8 @@ fi
 # An exact pin already selects a single version, so an explicitly requested
 # pre-release strategy (which only affects how a range resolves) is redundant at
 # best and contradictory at worst (e.g. an rc pin with "disallow"). Reject only
-# user-provided combinations; the installer's default `if-necessary` strategy is
-# not forwarded when a version is pinned.
+# user-provided combinations; the installer's default
+# `if-necessary` strategy is not forwarded when a version is pinned.
 if [[ -n "$VERSION" && -n "$PRERELEASE_REQUESTED" ]]; then
   log_error "DEEPAGENTS_CODE_VERSION and DEEPAGENTS_CODE_PRERELEASE are mutually exclusive."
   log_error "Pin an exact version, or set a pre-release strategy — not both."

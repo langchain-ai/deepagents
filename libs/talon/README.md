@@ -573,107 +573,6 @@ with an optional `@bot` suffix. On Discord they are additionally registered as
 native slash commands, so typing `/` offers them with autocomplete and the reply
 arrives as that command's own response; see [Discord](#discord) below.
 
-## Browser configuration
-
-Browsing is disabled by default. `/browser status` reads `browser.json` from the
-assistant home (by default, `~/.deepagents/<assistant-id>/browser.json`). If the
-file is missing or omits `provider`, Talon reports browsing as disabled. No
-environment variable changes the provider or timeouts, and Talon does not
-create or migrate the file.
-
-```json
-{
-  "provider": "local",
-  "idle_timeout_seconds": 900,
-  "handoff_timeout_seconds": 3600,
-  "debug": false
-}
-```
-
-Both timeouts are positive integers in seconds; the example shows their defaults.
-Only these four fields are accepted. Do not put credentials in this file.
-For `local`, install `deepagents-talon[browser]` and have Chrome or Chromium on
-`PATH` on Linux or macOS (the standard Google Chrome app location also works on
-macOS). `langsmith` is unsupported and never falls back to `local`.
-
-The local provider needs a desktop session (X11 or XWayland on Linux) and a
-non-root Talon process. It starts headed Chrome on first use with its sandbox
-left enabled. It never uses an everyday Chrome profile: Main state lives in
-`browser-profiles/main` under the assistant home, and each Public task uses a
-separate disposable profile. Windows are not restored after shutdown.
-
-Only a verified chat operator can use these controls. They bypass the model and
-work during an active turn, without interrupting it:
-
-| Command | Exact chat phrase | Effect |
-| --- | --- | --- |
-| `/browser status` | `browser status` | Report provider, availability, Main controller, live instance counts, this chat's Main window and idle time, and pending job handoffs. |
-| `/browser show` | `show the browser` | Present this chat's existing Main window without transferring control. |
-| `/browser pause` | `pause the browser` or `take over the browser` | Stop admitting Talon commands across Main and drain commands already dispatched. |
-| `/browser resume` | `resume the browser` or `give control back to Talon` | Return control from the same operator and handoff window after verification. |
-| `/browser close` | `close the browser` | Close only this chat's idle Main window without transferring control. |
-
-Status uses cached manager state for live counts and handoffs. It does not
-launch or focus a window, query Chrome, or refresh idle time. Active commands
-and Main holds show `held` instead of an idle countdown. The pending count
-counts only live, unclaimed offers and shows the time to the next expiry.
-
-Scheduled jobs default to a fresh Public profile each run. From the job's
-exact originating chat, its configured owner can use `/browser job <job-id> main`
-to opt in persistently, or `/browser job <job-id> public` to revert future runs.
-Main jobs use a dedicated job window and can read, but cannot click, show, or
-take control. External Research delegates still use their own fresh Public
-profiles and cannot hand off for sign-in.
-
-After a Main job reads its window and successfully requests a handoff, Talon
-makes one notice attempt in the originating chat. The window is held until
-`handoff_timeout_seconds` (default 3600), instead of the idle timeout. Use
-`/browser accept <token>` there to take over and `/browser resume <token>` to
-return control on the same verified window. Acceptance cancels expiry. If left
-unclaimed, only the offered window is released. Overlapping occurrences of
-that job are skipped, not replayed.
-
-Wait for takeover confirmation before using the browser. The drain covers Talon
-commands, not browser input or page scripts. If takeover cannot be confirmed,
-Main remains blocked; separate Public tasks can continue. After a confirmed
-return, each Main window needs its own fresh observation before acting. Idle
-collection stops a profile after its last eligible window closes.
-
-A successful browser read yields a status receipt to the conversation and a
-one-use observation to the next model call. Talon does not save or restore the
-observation, even if inference fails, times out, or is cancelled. The private
-call bypasses Talon model tracing and caching. Conclusions and safe public URLs
-can be retained; exact echoes and recognized private URLs are filtered, but
-this is not a guarantee against paraphrased text or image transcription. The
-active model still receives the observation; these Talon controls do not govern
-provider-side retention.
-
-Default browser telemetry records provider, tool, duration, and outcome. To
-include fixed gate phases at DEBUG level, the operator must launch Talon with
-`DEEPAGENTS_TALON_BROWSER_DEBUG=1` and set `debug: true` in `browser.json`. The
-file or log level alone cannot enable debug. This never enables SDK wire
-diagnostics or logs connection or viewer details.
-
-### Local downloads
-
-Downloads are denied unless the operator starts Talon on Linux with
-`DEEPAGENTS_TALON_BROWSER_DOWNLOAD_VOLUME` pointing to a dedicated, private
-(`0700`, owned by the Talon user) tmpfs mount with `nosuid,nodev,noexec`, at
-most 64 MiB and at most 1,024 inodes. Talon does not mount, resize, or fall back
-to an ordinary directory. The mount bounds staging and retrieved files
-**together**, including writes Chrome makes before cancellation can take effect.
-Talon also limits retrieval to 8 MiB per file and 16 MiB and 32 files per scope.
-
-Completed files are retrieved automatically from bound top-level frames while
-Talon controls the window. In a Main chat, `/browser downloads` lists only
-retrieved paths for that chat; no path appears in browser tool receipts.
-Public files are separate per task and deleted with the disposable lease; this
-feature does not transfer them to Main or expose an upload, open, or execute
-operation. Unbound targets and non-chat Main jobs do not collect files.
-Retrieved Main files remain on the local mount after closing the window, but
-are lost on unmount or reboot. After a crash, shut down the owned Chrome before
-clearing any orphaned lease directories to reclaim space.
-
 ## MCP Tools
 
 By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server or searches by keyword. `describe_mcp_tools` returns descriptions and input schemas. `call_mcp_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
@@ -731,15 +630,7 @@ optional.
 
 ## Assistant defaults
 
-Talon also installs the `configuration-hardening` skill and its reference under the
-assistant home's `skills/` directory, preserving existing files. Ask it to review
-tool separation or minimize tools; the default main instructions also trigger a
-placement review when tools or subagents change. The skill proposes scoped changes,
-uses existing confirmation controls, and verifies active attachments after reload.
-Sensitive-action and access reviews are advisory: it never edits HITL/Ask controls.
-Existing customized main instructions need a reviewed update to add this trigger.
-
-Talon also installs a `safety` skill under `skills/`, preserving existing customizations.
+Talon installs a `safety` skill under `skills/`, preserving existing customizations.
 Ask for a safety preflight, or use it when committing, pushing, building/publishing images,
 or adding dependencies. It provides contextual guidance, not enforced tool restrictions or
 automatic approvals; optional scanning tools are not installed automatically.
@@ -749,16 +640,16 @@ Agent can use `fetch_url` directly and select it for Workers. A nonblank
 `TAVILY_API_KEY` also enables `web_search`. Disabling web tools removes both.
 
 Existing assistants keep their local instructions and agent definitions.
+Talon no longer bundles `configuration-hardening`. To retire an existing copy,
+review any customizations, remove its trigger from the assistant home's
+`AGENTS.md`, and move `skills/configuration-hardening/` outside all skill directories.
 To adopt the new defaults, remove unused `internal-research` and
 `external-research` definitions and update any instructions that refer to them.
 Replace `web: true` with explicit entries in `tools` for persistent access to
 `fetch_url` and `web_search`. Configured web tools stay inactive while unavailable.
 
-Prompts are not a sandbox: main filesystem/shell access, injected results, classification
-mistakes, shared runtime/credentials, and retrieval of private destinations remain
-operator-managed risks. The benign fixtures in `tests/unit_tests/fixtures/research_injections.json`
-exercise missing capabilities and approval gates with scripted calls, not model refusal
-or guaranteed public-only retrieval. Evaluate prompt behavior separately with your model.
+Workers share the runtime and may share credentials. Prompt guidance cannot
+enforce isolation or guarantee that a lookup reaches only public destinations.
 
 ## Background Subagents
 
@@ -772,9 +663,14 @@ configuration.
 The Main Agent can work directly or delegate based on complexity, parallelism,
 and context size. The Planner delegates execution. Both use `task`, which defaults
 to a general-purpose `worker` with no tools unless you configure one by that name.
-A Worker can research and perform authorized actions in the same task. For example,
-the Planner can assign one Worker to read release notes and run an authorized
-upgrade. Gated actions still require approval in the Home Conversation.
+
+Both parents consider what data could leave and what actions a source could
+influence. When researching a private ticket, they prefer to give a fresh Worker
+only a sanitized public question and the tools needed to answer it. A Worker can
+check release notes and install the exact version you requested in one task.
+If a source would determine the action or destination, the parent reviews the
+evidence first and handles the action separately. Gated actions still require
+approval in the Home Conversation.
 
 Local Workers start with fresh context and the Main Agent's base instructions.
 Include relevant context in `description`. Use `tools: [fetch_url]` in a custom
@@ -786,8 +682,10 @@ get_agent_tools(query="search")
 task(description="Find the latest release notes", tools=["web_search"])
 ```
 
-Use `get_agent_tools(worker="editor")` to inspect a configured agent. The Main
-Agent can also check inactive edits. `list_subagents` shows launch-time additions.
+Use `get_agent_tools(worker="editor")` to inspect attached tools. The inventory
+no longer repeats `selectable_tools` for each Worker. Pass `query` to search for
+additions in `selectable_matches`. The Main Agent can also check inactive edits.
+`list_subagents` shows launch-time additions.
 
 `task` launches local subagents and `start_async_task` launches remote subagents.
 In a chat conversation both return immediately. The user can continue chatting while

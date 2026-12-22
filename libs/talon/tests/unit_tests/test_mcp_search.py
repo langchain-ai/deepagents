@@ -143,3 +143,39 @@ def test_search_default_and_custom_limits() -> None:
     assert search.invoke({"query": "records", "limit": 2}) == default[:2]
     assert len(search.invoke({"query": "records", "limit": 7})) == 7
     assert search.invoke({"query": "records", "limit": 0}) == []
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_discovery_reports_unavailable_servers(*, loaded: bool) -> None:
+    crm = {"server_name": "crm", "status": "unauthenticated", "reason": "Needs sign-in"}
+    archive = {"server_name": "archive", "status": "error", "reason": "Failed to load"}
+    statuses = (crm, archive)
+    tools = [_catalog_tool("find", "Find records")] if loaded else []
+    assert deferred_mcp_middleware(tools, enabled=False, server_statuses=lambda: statuses) is None
+    middleware = deferred_mcp_middleware(
+        tools, enabled=True, eager_tool_limit=1, server_statuses=lambda: statuses
+    )
+    assert middleware is not None
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        messages=[],
+        tools=[*tools, *middleware.tools],
+    )
+    bound = middleware.bind_request(request).tools
+    assert [item.name for item in bound] == (["find"] if loaded else []) + ["list_mcp_tools"]
+    listing = bound[-1]
+    crm_notice = {"type": "unavailable_server", **crm}
+    archive_notice = {"type": "unavailable_server", **archive}
+    assert listing.invoke({"query": "unknown"}) == [crm_notice, archive_notice]
+    assert listing.invoke({"query": "+CRM records", "limit": 1}) == (
+        [{"name": "find", "summary": "Find records"}, crm_notice]
+        if loaded
+        else [crm_notice, archive_notice]
+    )
+    assert listing.invoke({}) == {
+        "tools_by_server": {"crm": ["find"]} if loaded else {},
+        "unavailable_servers": [crm, archive],
+    }
+    statuses = ()
+    assert middleware.bind_request(request).tools == tools
+    assert listing.invoke({}) == ({"crm": ["find"]} if loaded else {})

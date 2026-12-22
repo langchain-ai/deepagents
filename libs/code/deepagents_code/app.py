@@ -27580,15 +27580,11 @@ class DeepAgentsApp(App):
 
     async def _submit_footer_picker(self, command: str) -> None:
         """Submit a footer picker unless the same request is open or queued."""
-        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
         from deepagents_code.tui.widgets.effort_selector import EffortSelectorScreen
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
-        # A hosted thread answers `/model` with its service's own list.
-        screen_type: type | tuple[type, ...] = (
-            (ModelSelectorScreen, HostedModelsScreen)
-            if command == "/model"
-            else EffortSelectorScreen
+        screen_type = (
+            ModelSelectorScreen if command == "/model" else EffortSelectorScreen
         )
         if (
             command in self._footer_picker_requests

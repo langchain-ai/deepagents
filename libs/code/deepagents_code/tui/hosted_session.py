@@ -20,6 +20,8 @@ from deepagents_code._session_stats import format_cost
 from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.client.hosted_agent import (
         HostedAgent,
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
         HostedModelChoice,
         HostedThread,
     )
+    from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -214,37 +217,64 @@ class HostedSession:
                 was chosen. The effort in effect is kept for the same model;
                 another model starts from the effort its service suggests.
         """
-        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
+        label = self.agent.label
         wanted = wanted.strip()
-        if wanted:
-            asked = wanted.casefold()
-            named = [
-                model
-                for model in choice.models
-                if asked
-                in {
-                    model.model.casefold(),
-                    model.label.casefold(),
-                    model.model.partition(":")[2].casefold(),
-                }
-            ]
-            if len(named) != 1:
-                offered = ", ".join(model.model for model in choice.models)
-                output = (
-                    f"{self.agent.label} offers no model named {wanted}. "
-                    f"It offers: {offered}."
+        if not wanted:
+            catalog = _model_catalog(choice, label)
+
+            async def offered(  # noqa: RUF029 - the selector awaits its loader
+                recommended: Sequence[str], current: str | None
+            ) -> ModelCatalog:
+                del recommended, current
+                return catalog
+
+            # The app's own model selector, listing what the service offers.
+            # The service holds the credentials and keeps no default here, so
+            # the selector checks no provider and offers no Ctrl+S.
+            picked = await self._app._push_screen_wait(
+                ModelSelectorScreen(
+                    title=(
+                        f"Select {label} Model (current: {choice.model})"
+                        if choice.running()
+                        else f"Select {label} Model"
+                    ),
+                    description=(
+                        None
+                        if choice.running()
+                        else f"{label} picks the model for this thread until "
+                        "you choose one."
+                    ),
+                    recommended_models={},
+                    include_recent_models=False,
+                    default_scope=None,
+                    check_provider_requirements=False,
+                    catalog_loader=offered,
                 )
-                await self._app._show_command_output(command, output)
-                return None
-            model = named[0]
-        else:
-            chosen = await self._app._push_screen_wait(
-                HostedModelsScreen(choice, service=self.agent.label)
             )
-            model = next((m for m in choice.models if m.model == chosen), None)
-            if model is None:
+            if picked is None:
                 return None
+            wanted = picked[0]
+        asked = wanted.casefold()
+        named = [
+            model
+            for model in choice.models
+            if asked
+            in {
+                model.model.casefold(),
+                model.label.casefold(),
+                model.model.partition(":")[2].casefold(),
+            }
+        ]
+        if len(named) != 1:
+            offered_models = ", ".join(model.model for model in choice.models)
+            output = (
+                f"{label} offers no model named {wanted}. It offers: {offered_models}."
+            )
+            await self._app._show_command_output(command, output)
+            return None
+        model = named[0]
         kept = model.model == choice.model and choice.effort in model.efforts
         return model, choice.effort if kept else model.default_effort
 
@@ -786,4 +816,41 @@ def _with_link(outcome: str, url: str) -> Content:
     note = TStyle(dim=True, italic=True)
     return Content.assemble(
         (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
+    )
+
+
+def _model_catalog(choice: HostedModelChoice, service: str) -> ModelCatalog:
+    """Describe a hosting service's models the way the model selector lists models.
+
+    Args:
+        choice: The models the service offers and the one in effect.
+        service: Name of the service, which runs the models with its own
+            credentials.
+
+    Returns:
+        The catalog. Each model goes by the name its service gives it, and
+            no provider asks for a key on this machine.
+    """
+    from deepagents_code.model_catalog import (
+        CatalogProfile,
+        CatalogProvider,
+        ModelCatalog,
+    )
+    from deepagents_code.model_config import ProviderAuthState
+
+    run_by_service = CatalogProvider(
+        state=ProviderAuthState.NOT_REQUIRED, detail=f"run by {service}"
+    )
+    return ModelCatalog(
+        models=[model.model for model in choice.models],
+        profiles={
+            model.model: CatalogProfile(
+                profile={"name": model.label}, overridden_keys=[]
+            )
+            for model in choice.models
+        },
+        providers={
+            model.model.partition(":")[0]: run_by_service for model in choice.models
+        },
+        current_spec=choice.model if choice.running() else None,
     )

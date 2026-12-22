@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 import pytest
 from textual.content import Content
 from textual.screen import ModalScreen
-from textual.widgets import Input, OptionList
+from textual.widgets import Input, Static
 
 from deepagents_code.app import (
     DeepAgentsApp,
@@ -1516,7 +1516,7 @@ class TestChooseTheModelOfAHostedThread:
         app: DeepAgentsApp,
         monkeypatch: pytest.MonkeyPatch,
         command: str,
-        answer: str | None = None,
+        answer: object = None,
     ) -> tuple[list[object], str]:
         """Run `command` to its end, answering any list with `answer`.
 
@@ -1526,7 +1526,7 @@ class TestChooseTheModelOfAHostedThread:
         asked: list[object] = []
         said = AsyncMock()
 
-        async def ask(screen: object) -> str | None:  # noqa: RUF029 - replaces an async method
+        async def ask(screen: object) -> object:  # noqa: RUF029 - replaces an async method
             asked.append(screen)
             return answer
 
@@ -1543,14 +1543,15 @@ class TestChooseTheModelOfAHostedThread:
     async def test_the_model_chosen_from_the_services_list_runs_the_thread(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
         agent = _HostedWithModels()
         app = _hosted_app(agent)
 
-        asked, said = await self._run(app, monkeypatch, "/model", "b:fast")
+        asked, said = await self._run(app, monkeypatch, "/model", ("b:fast", "b"))
 
-        assert [type(screen) for screen in asked] == [HostedModelsScreen]
+        # The app's own selector, as `/model` opens on this machine.
+        assert [type(screen) for screen in asked] == [ModelSelectorScreen]
         # Another model starts from the effort its service suggests for it.
         assert agent.chosen == [("b:fast", "low")]
         assert (
@@ -1631,30 +1632,89 @@ class TestChooseTheModelOfAHostedThread:
             app._agent_running = False
             app._agent_worker = None
 
-    async def test_shift_tab_moves_up_the_services_list_of_models(self) -> None:
-        """The app's priority `shift+tab` binding reaches the hosted list.
+    async def test_the_services_models_fill_the_apps_own_selector(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
-        A bare `App` host cannot catch this: in the real app the key belongs
-        to the app, which only hands it to a screen with `action_move_up`.
-        """
-        from deepagents_code.tui.modals.hosted_models import HostedModelsScreen
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(
+            (
+                *_OFFERED,
+                HostedModel("b:plain", "Plain [bold]one[/bold]", ("low",), "low"),
+            ),
+            "a:careful",
+            "high",
+        )
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
 
-        app = _hosted_app(_HostedWithModels())
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            choice = HostedModelChoice(_OFFERED, "a:careful", "high")
-            screen = HostedModelsScreen(choice, service="Elsewhere")
-            app.push_screen(screen)
-            await pilot.pause()
-            rows = screen.query_one(OptionList)
-            await pilot.press("down")
-            await pilot.pause()
-            assert rows.highlighted == 1
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model (current: a:careful)" in shown
+            # Each model goes by the name its service gives it, read as text.
+            assert [spec for spec, _ in screen._filtered_models] == [
+                "a:careful",
+                "b:fast",
+                "b:plain",
+            ]
+            names = [
+                screen._get_model_display_name(s) for s, _ in screen._filtered_models
+            ]
+            assert names == ["Careful", "Fast", "Plain [bold]one[/bold]"]
+            assert any("Plain [bold]one[/bold]" in row for row in shown)
+            # The service runs them: no key is asked for on this machine.
+            assert any("run by Elsewhere" in row for row in shown)
+            assert not any("missing credentials" in row for row in shown)
+            # One list, kept by the service: no shortlist, no default to save.
+            assert not screen.query("#model-selector-info")
+            help_text = str(screen.query_one(".model-selector-help", Static).render())
+            assert "Ctrl+R" not in help_text
+            assert "Ctrl+S" not in help_text
 
-            await pilot.press("shift+tab")
-            await pilot.pause()
+            await pilot.press("down", "enter")
+            for _ in range(5):
+                await pilot.pause()
 
-            assert rows.highlighted == 0
+            assert not isinstance(app.screen, ModelSelectorScreen)
+            assert agent.chosen == [("b:fast", "low")]
+
+    async def test_a_thread_left_to_the_service_says_so(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels(running=("", ""))
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model" in shown
+            assert (
+                "Elsewhere picks the model for this thread until you choose one."
+                in shown
+            )
+
+    async def test_a_name_typed_into_the_selector_is_matched_like_a_named_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+
+        # The selector hands back what was typed when no row matches it.
+        _asked, said = await self._run(app, monkeypatch, "/model", ("c:other", ""))
+
+        assert agent.chosen == []
+        assert said == (
+            "Elsewhere offers no model named c:other. It offers: a:careful, b:fast."
+        )
 
     async def test_a_model_the_service_does_not_offer_is_not_chosen(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1669,9 +1729,9 @@ class TestChooseTheModelOfAHostedThread:
             "Elsewhere offers no model named best. It offers: a:careful, b:fast."
         )
 
-    @pytest.mark.parametrize("answer", [None, "a:careful"])
+    @pytest.mark.parametrize("answer", [None, ("a:careful", "a")])
     async def test_closing_the_list_or_choosing_what_runs_already_changes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, answer: str | None
+        self, monkeypatch: pytest.MonkeyPatch, answer: tuple[str, str] | None
     ) -> None:
         agent = _HostedWithModels()
 

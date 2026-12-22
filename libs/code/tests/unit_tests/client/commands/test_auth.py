@@ -1103,6 +1103,38 @@ class TestLangSmithSignIn:
 
         assert not auth_store.uses_sign_in("langsmith")
 
+    def test_langsmith_may_be_named(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """As every other `auth` command names what it is for."""
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        asked = self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://api.smith.langchain.com"),
+        )
+
+        code = run_auth_command(_ns(auth_command="login", provider="langsmith"))
+
+        assert code == 0
+        assert asked == [{"api_url": None, "open_browser": True}]
+        assert "Signed in to LangSmith" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("command", ["login", "logout"])
+    def test_nothing_else_is_signed_in_to_through_the_browser(
+        self,
+        command: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        asked = self._sign_in_as(monkeypatch, AssertionError("not asked"))
+
+        code = run_auth_command(_ns(auth_command=command, provider="anthropic"))
+
+        assert code == 1
+        assert asked == []
+        assert "auth set anthropic" in capsys.readouterr().err
+
     def test_login_accepts_a_region_and_no_browser(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1291,7 +1323,14 @@ def test_subprocess_login_is_a_real_command(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     result = _run_cli(
-        ["auth", "login", "--no-browser", "--base-url", "http://not-secure.example"],
+        [
+            "auth",
+            "login",
+            "langsmith",
+            "--no-browser",
+            "--base-url",
+            "http://not-secure.example",
+        ],
         home=home,
     )
     assert result.returncode == 1

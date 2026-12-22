@@ -1131,7 +1131,14 @@ def test_run_get_json_non_credential_omits_store_error(stored_auth_dir, capsys):
 def test_run_get_pairs_values_and_health_from_one_managed_snapshot(
     monkeypatch, capsys
 ) -> None:
-    """A config invocation refreshes managed provider state exactly once."""
+    """A config invocation refreshes managed provider state exactly once.
+
+    Bootstrap is marked done first: `_ensure_bootstrap` reads the managed
+    snapshot itself (without a refresh) only on the first call in the process,
+    so without the pin this list depends on which tests ran earlier in the
+    same worker.
+    """
+    from deepagents_code import config as config_mod
     from deepagents_code.configuration import service
     from deepagents_code.configuration.types import (
         ProviderHealth,
@@ -1150,6 +1157,7 @@ def test_run_get_pairs_values_and_health_from_one_managed_snapshot(
         calls.append(refresh)
         return snapshot
 
+    monkeypatch.setattr(config_mod._bootstrap_state, "done", True)
     monkeypatch.setattr(service, "get_managed_snapshot", get_snapshot)
 
     assert _run_get("display.show_header", "json") == 0
@@ -1203,8 +1211,16 @@ def test_run_get_text_warns_on_unreadable_store(stored_auth_dir, capsys):
 
 @pytest.mark.usefixtures("stored_auth_dir")
 def test_run_config_reads_store_once(monkeypatch):
-    """`config` parses the credential store once, not once per option."""
-    from deepagents_code import auth_store
+    """`config` parses the credential store once, not once per option.
+
+    Bootstrap is marked done first: `_ensure_bootstrap` applies stored
+    LangSmith auth (more store reads) only on the first call in the process,
+    so without the pin this count depends on which tests ran earlier in the
+    same worker.
+    """
+    from deepagents_code import auth_store, config as config_mod
+
+    monkeypatch.setattr(config_mod._bootstrap_state, "done", True)
 
     calls = 0
     real_load = auth_store.load_credentials

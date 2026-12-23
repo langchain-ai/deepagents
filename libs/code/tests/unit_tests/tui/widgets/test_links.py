@@ -9,6 +9,7 @@ import pytest
 
 from deepagents_code._env_vars import SHOW_URL_OPEN_TOAST
 from deepagents_code.tui.widgets._links import (
+    _is_network_path,
     event_targets_link,
     open_checked_url_async,
     open_style_link,
@@ -67,6 +68,12 @@ async def test_open_checked_url_async_blocks_suspicious_url() -> None:
     assert "https://example.com/[admin]" in args[0]
     assert kwargs["severity"] == "warning"
     assert kwargs["markup"] is False
+
+
+@pytest.mark.parametrize("prefix", ["//", "\\\\", "/\\", "\\/"])
+def test_network_path_detection_accepts_either_separator(prefix: str) -> None:
+    """Network prefixes are rejected regardless of host platform."""
+    assert _is_network_path(f"{prefix}server/share")
 
 
 _UNSUPPORTED_URLS = [

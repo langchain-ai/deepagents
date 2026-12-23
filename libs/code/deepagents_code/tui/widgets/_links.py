@@ -71,7 +71,7 @@ script, app bundle, or other executable through the OS file handler.
 
 def _is_network_path(text: str) -> bool:
     """Return whether `text` is a UNC or protocol-relative network path."""
-    return text.startswith(("//", "\\\\"))
+    return text[:2].replace("\\", "/") == "//"
 
 
 def _base_dir(app: App | None) -> Path | None:
@@ -173,7 +173,7 @@ def _looks_like_local_file(url: str, candidates: tuple[Path, ...]) -> bool:
         return True
     for candidate in candidates:
         try:
-            if candidate.exists():
+            if not _is_network_path(str(candidate)) and candidate.exists():
                 return True
         except OSError:
             continue

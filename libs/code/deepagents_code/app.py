@@ -1008,12 +1008,10 @@ def _format_mcp_server_changes(
 ) -> str:
     """Format MCP server changes for the `/reload` report.
 
-    Every server in `current` lands in exactly one bucket — loaded, needs
-    approval, failed, unavailable, recovered, status-changed, reconfigured, or
-    still-broken — so a
-    status the app grows later cannot silently fall through into "no changes".
-    Config files whose parse status changed are flagged separately, since they
-    arrive as synthetic entries rather than as servers.
+    Report changes in server availability and configuration, and keep sign-in
+    instructions visible even when a server's metadata hasn't changed. Config
+    files whose parse status changed are flagged separately, since they arrive
+    as synthetic entries rather than as servers.
 
     Same-name servers are diffed on status, transport, and tool count. A server
     can keep its name while recovering from an error or switching transport, so
@@ -1042,7 +1040,20 @@ def _format_mcp_server_changes(
     # Config-load failures arrive as synthetic entries rather than servers;
     # bucketing them under "Loaded" would announce a parse error as a success.
     servers = {s.name: s for s in current if s.transport != "config"}
+    before = {s.name: s for s in (previous or ()) if s.transport != "config"}
     config_errors = sorted(s.name for s in current if s.transport == "config")
+    needs_login = {name for name, s in servers.items() if s.needs_attention()}
+    new_needs_login = needs_login - before.keys() if previous is not None else set()
+    login_hints = []
+    for name in sorted(needs_login):
+        status = (
+            f"Added {name}. Sign-in required."
+            if name in new_needs_login
+            else f"Sign-in required: {name}."
+        )
+        login_hints.append(
+            f"  - {status} Run /mcp login {name}, then choose Reconnect."
+        )
 
     if previous is None:
         # Without a baseline there is no diff to report, but the current state is
@@ -1050,19 +1061,21 @@ def _format_mcp_server_changes(
         # server "loaded" contradicts the rule the bucketing below applies.
         usable = sorted(name for name, s in servers.items() if s.status == "ok")
         unusable = sorted(
-            f"{name} ({s.status})" for name, s in servers.items() if s.status != "ok"
+            f"{name} ({s.status})"
+            for name, s in servers.items()
+            if s.status != "ok" and name not in needs_login
         )
         parts = [f"currently loaded: {', '.join(usable) or 'none'}"]
         if unusable:
             parts.append(f"unavailable: {', '.join(unusable)}")
         if config_errors:
             parts.append(f"config errors: {', '.join(config_errors)}")
-        return (
+        summary = (
             "MCP server changes couldn't be determined (no baseline metadata); "
             f"{'; '.join(parts)}."
         )
+        return "\n".join([summary, *login_hints])
 
-    before = {s.name: s for s in previous if s.transport != "config"}
     before_config_errors = {s.name for s in previous if s.transport == "config"}
 
     # "Loaded" means newly added and actually usable — a new server already
@@ -1096,6 +1109,7 @@ def _format_mcp_server_changes(
         if name not in before
         and server.status not in {"ok", "error"}
         and name not in needs_approval
+        and name not in needs_login
     )
     recovered = sorted(
         name
@@ -1149,8 +1163,7 @@ def _format_mcp_server_changes(
         [
             name
             for name, server in servers.items()
-            if name not in reported
-            and (server.status in {"error", "untrusted"} or server.needs_attention())
+            if name not in reported and server.status in {"error", "untrusted"}
         ]
         # Unrepaired config errors are excluded from `servers` entirely, and are
         # the one thing `/reload` most exists to surface.
@@ -1163,18 +1176,17 @@ def _format_mcp_server_changes(
         or needs_approval
         or failing
         or unavailable
+        or new_needs_login
         or recovered
         or status_changed
         or reconfigured
         or new_config_errors
         or resolved_config_errors
     ):
+        summary = "MCP server changes: no metadata changes detected"
         if stuck:
-            return (
-                "MCP server changes: no metadata changes detected "
-                f"(still needs attention: {', '.join(stuck)}; use /mcp)."
-            )
-        return "MCP server changes: no metadata changes detected."
+            summary += f" (still needs attention: {', '.join(stuck)}; use /mcp)"
+        return "\n".join([f"{summary}.", *login_hints])
 
     lines = ["MCP server changes:"]
     if loaded:
@@ -1220,7 +1232,7 @@ def _format_mcp_server_changes(
         lines.append(f"  - Resolved config errors: {', '.join(resolved_config_errors)}")
     if stuck:
         lines.append(f"  - Still needs attention: {', '.join(stuck)} (use /mcp)")
-    return "\n".join(lines)
+    return "\n".join([*lines, *login_hints])
 
 
 if TYPE_CHECKING:
@@ -31461,13 +31473,6 @@ class DeepAgentsApp(App):
                     server_config=selection.server_config,
                     ui=screen,
                 )
-        except MCPLoginCancelledError:
-            screen.finish(success=False, message="Login cancelled.")
-            await asyncio.wait_for(outcome_future, timeout=5.0)
-            await self._mount_message(
-                AppMessage(f"MCP login for {server_name!r} cancelled."),
-            )
-            return
         except Exception as exc:  # noqa: BLE001  # surface unexpected errors
             login_error = exc
         except BaseException:
@@ -31478,6 +31483,18 @@ class DeepAgentsApp(App):
             if not outcome_future.done():
                 outcome_future.set_result(None)
             raise
+
+        # FastMCP can wrap the callback's cancellation in a RuntimeError.
+        # A browser callback can also succeed after Esc closes the dialog.
+        if isinstance(login_error, MCPLoginCancelledError) or (
+            login_error is not None and screen.is_cancelled
+        ):
+            screen.finish(success=False, message="Login cancelled.")
+            await asyncio.wait_for(outcome_future, timeout=5.0)
+            await self._mount_message(
+                AppMessage(f"MCP login for {server_name!r} cancelled."),
+            )
+            return
 
         if login_error is not None:
             from deepagents_code.mcp_auth import format_login_failure

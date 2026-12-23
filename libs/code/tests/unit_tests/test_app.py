@@ -4354,9 +4354,13 @@ class TestMessageQueue:
             )
             app._pending_messages.append(QueuedMessage("do not lose me", "normal"))
 
-            await app._restore_queue_to_input(
-                "Prompts restored.", empty_notice="No prompts to restore."
+            restart_task = asyncio.create_task(
+                app._restore_queue_to_input(
+                    "Prompts restored.", empty_notice="No prompts to restore."
+                )
             )
+            app._restart_respawn_task = restart_task
+            await restart_task
 
             errors = [str(w._content) for w in app.query(ErrorMessage)]
             assert any("do not lose me" in text for text in errors)
@@ -27403,26 +27407,32 @@ class TestLaunchStatusWatch:
             assert app._pending_mcp_login_reconnect is expected_pending
             assert not app._mcp_logins_during_loading
 
-    async def test_server_ready_clears_previous_mcp_progress(self) -> None:
+    async def test_server_ready_clears_previous_mcp_progress(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            assert app._status_bar is not None
+            set_progress = MagicMock(wraps=app._status_bar.set_mcp_progress)
+            monkeypatch.setattr(app._status_bar, "set_mcp_progress", set_progress)
 
             app.post_message(
                 app.ServerReady(agent=MagicMock(), server_proc=None, mcp_server_info=[])
             )
             await pilot.pause()
 
-            status_bar.set_mcp_progress.assert_any_call(0, 0)
+            set_progress.assert_any_call(0, 0)
 
-    async def test_server_start_failure_clears_mcp_loading(self) -> None:
+    async def test_server_start_failure_clears_mcp_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            assert app._status_bar is not None
+            set_progress = MagicMock(wraps=app._status_bar.set_mcp_progress)
+            monkeypatch.setattr(app._status_bar, "set_mcp_progress", set_progress)
             app._mcp_loading = True
             watch = MagicMock(done=MagicMock(return_value=False))
             app._launch_status_task = watch
@@ -27433,7 +27443,7 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             watch.cancel.assert_called_once()
-            status_bar.set_mcp_progress.assert_called_with(0, 0)
+            set_progress.assert_called_with(0, 0)
 
 
 class TestRespawnServer:

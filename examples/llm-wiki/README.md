@@ -39,7 +39,7 @@ Each run syncs updates to Context Hub so teammates can review changes, comment, 
 ## Requirements
 
 - Python 3.11+
-- `langsmith[sandbox]` with `hub` commands available (installed in the example env by `uv sync`)
+- `langsmith` with `hub` commands available (installed in the example env by `uv sync`)
 - `LANGSMITH_API_KEY` set for `ingest`, `query`, and `lint` modes
 
 ## Setup

@@ -113,6 +113,27 @@ def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
 
 
+@pytest.fixture
+def screen_layouts(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Record every screen layout pass, one entry per pass.
+
+    A layout pass arranges the whole widget tree, so its count is what a test
+    bounds when it asserts that an update stays cheap. Clear the list after
+    setup to count from a known point.
+    """
+    from textual.screen import Screen
+
+    passes: list[None] = []
+    refresh_layout = Screen._refresh_layout
+
+    def counted(self: Screen, *args: object, **kwargs: object) -> None:
+        passes.append(None)
+        refresh_layout(self, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(Screen, "_refresh_layout", counted)
+    return passes
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None
@@ -270,13 +291,16 @@ def _clear_langsmith_env(monkeypatch: pytest.MonkeyPatch) -> None:
     which the server-launch encoder rejects, so tests that spawn the server
     would otherwise depend on whether an earlier test bootstrapped config.
 
-    The deferred-redaction flags are reset as well. A test that runs `cli_main`
-    down the TUI path sets them, and a later `create_model` would then install
-    the redacting client under that test's patched config.
+    The deferred-redaction flags and orphaned-tracing notice are reset as well.
+    A test that runs `cli_main` down the TUI path sets the flags, and a later
+    `create_model` would then install the redacting client under that test's
+    patched config; a test that triggers `_disable_orphaned_tracing` without
+    draining the notice would otherwise toast it in the next app test.
     """
     import deepagents_code.config as config_mod
 
     monkeypatch.setattr(config_mod, "_reconciled_tracing_values", {})
+    monkeypatch.setattr(config_mod, "_orphaned_tracing_disabled_notice", None)
     monkeypatch.setattr(config_mod._bootstrap_state, "defer_redaction", False)
     monkeypatch.setattr(config_mod._bootstrap_state, "redaction_pending", False)
     monkeypatch.setattr(
@@ -497,6 +521,7 @@ def _clear_splash_tips_env(monkeypatch: pytest.MonkeyPatch) -> None:
     StartupTip)` assertion pass vacuously.
     """
     monkeypatch.delenv("DEEPAGENTS_CODE_HIDE_SPLASH_TIPS", raising=False)
+    monkeypatch.delenv("DEEPAGENTS_CODE_DISABLE_MOUSE_CONTROLS", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -820,6 +845,22 @@ def redirect_managed_config(monkeypatch: pytest.MonkeyPatch, path: Path) -> None
             "resolve_managed_path",
             lambda **_kwargs: ResolvedManagedPath(path),
         )
+
+
+def save_warning_option(key: str, value: float) -> None:
+    """Save one `[warnings]` value to the test's `config.toml`.
+
+    Goes through the app's own config writer, which refreshes the shared config
+    generation, so the app sees the value the next time it reads the option.
+    """
+    from deepagents_code.configuration.writer import update_user_config
+
+    def _set(data: dict[str, Any]) -> bool:
+        data.setdefault("warnings", {})[key] = value
+        return True
+
+    result = update_user_config(_set)
+    assert result.ok, result.error
 
 
 @pytest.fixture(autouse=True)

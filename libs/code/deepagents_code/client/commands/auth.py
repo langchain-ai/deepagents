@@ -11,9 +11,11 @@ launching the Textual app:
 - `auth status <provider>` — print the resolution source (`stored`,
     `env: VAR`, `missing`, ...) for one provider.
 - `auth path` — print the resolved `auth.json` path.
-- `auth login [provider]` — interactive sign-in for ACP clients: store a key
-    in a small Textual app, pick a model if none is saved, and exit `0` only
-    when a new session would start.
+- `auth login [langsmith]` — sign in to LangSmith through the browser.
+- `auth login <provider>` — interactive sign-in for ACP clients: store a model
+    provider's key in a small Textual app, pick a model if none is saved, and
+    exit `0` only when a new session would start.
+- `auth logout [langsmith]` — sign out of LangSmith.
 
 Security notes:
 
@@ -128,6 +130,56 @@ def setup_auth_parser(
         action=make_help_action(_lazy_ui_help("show_auth_help")),
     )
 
+    login_parser = auth_sub.add_parser(
+        "login",
+        help="Sign in to LangSmith through the browser, or to a model provider",
+        add_help=False,
+    )
+    login_parser.add_argument(
+        "provider",
+        nargs="?",
+        default=None,
+        help=(
+            "What to sign in to: `langsmith` (the default) or a model provider "
+            "(e.g. anthropic), which stores its key and picks a model"
+        ),
+    )
+    login_parser.add_argument(
+        "--base-url",
+        dest="base_url",
+        metavar="URL",
+        default=None,
+        help="LangSmith to sign in to: the `us`/`eu` region shorthands or a full URL",
+    )
+    login_parser.add_argument(
+        "--no-browser",
+        dest="no_browser",
+        action="store_true",
+        help="Print the sign-in page instead of opening a browser on it",
+    )
+    login_parser.add_argument(
+        "-h",
+        "--help",
+        action=make_help_action(_lazy_ui_help("show_auth_help")),
+    )
+
+    logout_parser = auth_sub.add_parser(
+        "logout",
+        help="Sign out of LangSmith",
+        add_help=False,
+    )
+    logout_parser.add_argument(
+        "provider",
+        nargs="?",
+        default=None,
+        help="What to sign out of. Only `langsmith` so far, so it may be left out",
+    )
+    logout_parser.add_argument(
+        "-h",
+        "--help",
+        action=make_help_action(_lazy_ui_help("show_auth_help")),
+    )
+
     remove_parser = auth_sub.add_parser(
         "remove",
         aliases=["rm", "delete"],
@@ -170,24 +222,6 @@ def setup_auth_parser(
         action=make_help_action(_lazy_ui_help("show_auth_help")),
     )
 
-    login_parser = auth_sub.add_parser(
-        "login",
-        help="Sign in interactively: store a provider key and pick a model",
-        add_help=False,
-    )
-    login_parser.add_argument(
-        "provider",
-        nargs="?",
-        default=None,
-        metavar="provider",
-        help="Provider to highlight first (e.g. anthropic)",
-    )
-    login_parser.add_argument(
-        "-h",
-        "--help",
-        action=make_help_action(_lazy_ui_help("show_auth_help")),
-    )
-
 
 def run_auth_command(args: argparse.Namespace) -> int:
     """Dispatch a parsed `dcode auth` invocation.
@@ -213,6 +247,11 @@ def run_auth_command(args: argparse.Namespace) -> int:
         return _run_path()
     if command == "login":
         return _run_login(args)
+    if command == "logout":
+        if refusal := _no_browser_sign_in(getattr(args, "provider", None)):
+            print(f"Error: {refusal}", file=sys.stderr)  # noqa: T201
+            return 1
+        return _run_logout()
     from deepagents_code.ui import show_auth_help
 
     show_auth_help()
@@ -354,9 +393,40 @@ def _print_rows(providers: list[str]) -> None:
             if is_service(provider)
             else get_provider_auth_status(provider)
         )
-        label = _resolution_label(status)
+        label = _signed_in_label(provider, status) or _resolution_label(status)
         # Plain stdout so rows stay greppable/pipeable, not Rich-styled.
         print(f"{provider.ljust(width)}  {label}")  # noqa: T201
+
+
+def _signed_in_label(provider: str, status: ProviderAuthStatus) -> str | None:
+    """Return the LangSmith row's label when a browser sign-in stands in for a key.
+
+    A configured API key still wins, here as in the LangSmith SDK, so the row
+    keeps its usual label whenever one is set.
+
+    Returns:
+        The label, or `None` when the row should keep its usual one.
+    """
+    from deepagents_code.model_config import ProviderAuthState, is_langsmith
+
+    if not is_langsmith(provider) or status.state is not ProviderAuthState.MISSING:
+        return None
+    from deepagents_code.integrations import langsmith_sign_in
+
+    session = langsmith_sign_in.get_session()
+    if session is None:
+        return None
+    from deepagents_code import _sign_in_tracing
+
+    tracing = "on" if _sign_in_tracing.is_on() else "off"
+    return f"signed in: {_host(session.api_url)} (tracing {tracing})"
+
+
+def _host(url: str) -> str:
+    """Return the host part of `url`, or `url` itself when it has none."""
+    from urllib.parse import urlsplit
+
+    return urlsplit(url).netloc or url
 
 
 def _run_list() -> int:
@@ -539,6 +609,7 @@ def _run_remove(provider: str) -> int:
     from deepagents_code import auth_store
 
     try:
+        was_sign_in = auth_store.uses_sign_in(provider)
         result = auth_store.delete_stored_key(provider)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
@@ -546,7 +617,15 @@ def _run_remove(provider: str) -> int:
     # Surface chmod warnings on the rewritten store, symmetric with `set`.
     for warning in result.warnings:
         print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
-    if result.removed:
+    if result.removed and was_sign_in:
+        from deepagents_code._invocation import invoked_name
+
+        # Nothing secret was stored, only the choice to trace with the sign-in.
+        print(  # noqa: T201
+            f"Tracing with your {provider} sign-in is off. You are still signed "
+            f"in; `{invoked_name()} auth logout` signs you out."
+        )
+    elif result.removed:
         print(f"Removed stored credential for {provider}.")  # noqa: T201
     else:
         print(f"No stored credential for {provider}.")  # noqa: T201
@@ -566,6 +645,36 @@ def _run_path() -> int:
 
 
 def _run_login(args: argparse.Namespace) -> int:
+    """Sign in to LangSmith or, when one is named, to a model provider.
+
+    Returns:
+        Process exit code from the sign-in that ran.
+    """
+    provider = getattr(args, "provider", None)
+    base_url = getattr(args, "base_url", None)
+    no_browser = getattr(args, "no_browser", False)
+    if _is_langsmith(provider):
+        return _run_langsmith_login(base_url=base_url, open_browser=not no_browser)
+    if base_url or no_browser:
+        print(  # noqa: T201
+            "Error: `--base-url` and `--no-browser` only apply to signing in to "
+            f"langsmith, not {provider}.",
+            file=sys.stderr,
+        )
+        return 1
+    return _run_provider_login(args)
+
+
+def _is_langsmith(provider: str | None) -> bool:
+    """Whether `login` or `logout` is for LangSmith, named or implied.
+
+    Returns:
+        `True` when `provider` is left out or is LangSmith.
+    """
+    return provider is None or provider.casefold() == "langsmith"
+
+
+def _run_provider_login(args: argparse.Namespace) -> int:
     """Run the interactive sign-in app and report whether dcode is ready.
 
     ACP clients run this in a terminal and treat exit `0` as signed in, so `0`
@@ -627,3 +736,123 @@ def _launch_options(args: argparse.Namespace) -> LaunchOptions:
         ),
         max_retries=getattr(args, "max_retries", None),
     )
+
+
+def _no_browser_sign_in(provider: str | None) -> str | None:
+    """Say why `provider` cannot be signed in to through the browser.
+
+    Args:
+        provider: The provider named after `logout`, if one was.
+
+    Returns:
+        A sentence for the person, or `None` for LangSmith, named or implied.
+    """
+    if _is_langsmith(provider):
+        return None
+    from deepagents_code._invocation import invoked_name
+
+    return (
+        f"browser sign-in is only for langsmith, not {provider}. "
+        f"Use `{invoked_name()} auth set {provider}` to store an API key."
+    )
+
+
+def _run_langsmith_login(*, base_url: str | None, open_browser: bool) -> int:
+    """Sign in to LangSmith through the browser and trace with the sign-in.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the sign-in did not finish
+            or tracing was not set up, `130` when interrupted).
+    """
+    import asyncio
+
+    from deepagents_code.config import normalize_langsmith_endpoint
+    from deepagents_code.integrations import langsmith_sign_in
+
+    api_url = normalize_langsmith_endpoint(base_url) if base_url else None
+    try:
+        session = asyncio.run(
+            langsmith_sign_in.sign_in(api_url=api_url, open_browser=open_browser)
+        )
+    except langsmith_sign_in.LangSmithSignInError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    except KeyboardInterrupt:
+        print("\nSign-in cancelled.", file=sys.stderr)  # noqa: T201
+        return 130
+    print(f"Signed in to LangSmith ({_host(session.api_url)}).")  # noqa: T201
+    return _trace_with_sign_in()
+
+
+def _trace_with_sign_in() -> int:
+    """Set dcode to trace with the sign-in just made, and say so.
+
+    Signing in here is the same opt-in to tracing as storing a key with
+    `auth set langsmith`. A stored API key is left in place, since the two are
+    alternatives and the key is the one the LangSmith SDK would use.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the choice was not saved).
+    """
+    from deepagents_code import _sign_in_tracing
+    from deepagents_code._invocation import invoked_name
+
+    name = invoked_name()
+    try:
+        warnings = _sign_in_tracing.turn_on()
+    except _sign_in_tracing.StoredApiKeyError:
+        print(  # noqa: T201
+            f"{name} still traces with the stored LangSmith API key. Run "
+            f"`{name} auth remove langsmith`, then `{name} auth login` "
+            "again, to trace with your sign-in instead."
+        )
+        return 0
+    except RuntimeError as exc:
+        print(f"Error: signed in, but tracing was not set up: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
+    print(  # noqa: T201
+        f"Tracing is on: {name} records its sessions to your LangSmith "
+        "workspace. Pause it with DEEPAGENTS_CODE_LANGSMITH_TRACING=false, or "
+        f"turn it off with `{name} auth remove langsmith`."
+    )
+    return 0
+
+
+def _run_logout() -> int:
+    """Sign out of LangSmith.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the session could not be
+            removed).
+    """
+    import asyncio
+
+    from deepagents_code.integrations import langsmith_sign_in
+
+    try:
+        ended = asyncio.run(langsmith_sign_in.sign_out())
+    except langsmith_sign_in.LangSmithSignInError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    print("Signed out of LangSmith." if ended else "Not signed in to LangSmith.")  # noqa: T201
+    return _stop_tracing_with_sign_in()
+
+
+def _stop_tracing_with_sign_in() -> int:
+    """Forget the choice to trace with a sign-in that has just ended.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the choice was not removed).
+    """
+    from deepagents_code import _sign_in_tracing
+
+    try:
+        warnings = _sign_in_tracing.turn_off()
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)  # noqa: T201
+    return 0

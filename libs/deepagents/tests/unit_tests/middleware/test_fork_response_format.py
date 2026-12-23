@@ -76,7 +76,7 @@ def test_fork_response_formats_at_provider(
     assert (parent.get("output_config") == child.get("output_config")) is same_output_config
     if isinstance(parent_format, ToolStrategy) and isinstance(child_format, ToolStrategy):
         assert parent.get("tool_choice") == child.get("tool_choice")
-    assert parent["system"] == child["system"]
+    assert parent.get("system") == child.get("system")
     task_result = next(message for message in result["messages"] if isinstance(message, ToolMessage) and message.tool_call_id == "delegate")
     if isinstance(expected_child, dict):
         assert json.loads(task_result.content) == expected_child

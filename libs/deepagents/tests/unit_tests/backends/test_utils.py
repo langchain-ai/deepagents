@@ -1,5 +1,6 @@
 """Tests for backends/utils.py utility functions."""
 
+import itertools
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from deepagents.backends.utils import (
     InvalidGlobPatternError,
     _get_backend_read_file_type,
     _get_file_type,
+    _glob_can_match_in_hidden_dir,
     _glob_search_files,
     _looks_like_regex,
     compile_grep_include_glob,
@@ -134,6 +136,7 @@ class TestValidatePath:
             ("~/secret.txt", "Path traversal not allowed"),
             ("C:\\Users\\file.txt", "Windows absolute paths are not supported"),
             ("D:/data/file.txt", "Windows absolute paths are not supported"),
+            ("/src/a\x00b.ts", "null character"),
         ],
     )
     def test_invalid_paths_rejected(self, invalid_path: str, error_match: str) -> None:
@@ -327,6 +330,102 @@ class TestCompileGrepIncludeGlobRefusals:
         """`*.{py` and `[a-` compile fine and simply match nothing."""
         for pattern in ("*.{py", "[a-", "a{b,c"):
             assert compile_grep_include_glob(pattern)("a.py") is False
+
+
+class TestCompileGrepIncludeGlobDotNames:
+    """How the shared matcher treats names that start with `.`."""
+
+    @pytest.mark.parametrize(
+        ("pattern", "path", "expected"),
+        [
+            # A wildcard at the start of a segment never takes the dot itself.
+            ("*", ".env", False),
+            ("?env", ".env", False),
+            ("*.py", ".hidden.py", False),
+            ("src/*", "src/.env", False),
+            # A leading `*` may match nothing, so what follows it can match the dot.
+            ("*.env", ".env", True),
+            ("*.env", "prod.env", True),
+            ("src/*.env", "src/.env", True),
+            ("*.venv/pyvenv.cfg", ".venv/pyvenv.cfg", True),
+            # Naming the dot always works.
+            (".env", ".env", True),
+            (".github/**/*.yml", ".github/workflows/ci.yml", True),
+        ],
+    )
+    def test_leading_dot_names(self, pattern: str, path: str, *, expected: bool) -> None:
+        assert compile_grep_include_glob(pattern)(path) is expected
+
+
+class TestGlobCanMatchInHiddenDir:
+    """`_glob_can_match_in_hidden_dir` lets a walk skip dot-directories safely.
+
+    A wrong `False` silently drops matches, so the helper is checked against
+    the real matcher rather than against a description of its rule.
+    """
+
+    _SEGMENTS = (
+        "a",
+        ".a",
+        "*",
+        "**",
+        "*.a",
+        "*?a",
+        "*[.]a",
+        "?a",
+        "[.]a",
+        ".*",
+        "{a,b}",
+        "{.a,b}",
+        "*{,.a}",
+        "{a/,}.a",
+        "{a,b/.a}",
+        "{**/,}.a",
+        "\\.a",
+    )
+    _NAMES = ("a", "b", ".a", ".b", "a.a", ".a.a")
+
+    def test_false_means_no_path_under_a_dot_directory_matches(self) -> None:
+        """Every pattern reported as unable to match in a dot-directory really cannot."""
+        hidden_paths = [
+            "/".join(names)
+            for depth in (2, 3)
+            for names in itertools.product(self._NAMES, repeat=depth)
+            if any(name.startswith(".") for name in names[:-1])
+        ]
+        pairs = list(itertools.product(self._SEGMENTS, repeat=2))
+        patterns = [
+            *self._SEGMENTS,
+            *("/".join(pair) for pair in pairs),
+            *("/" + "/".join(pair) for pair in pairs),
+            *(f"{first}/" + "/".join(pair) for first in ("a", "*", "**") for pair in pairs),
+        ]
+        skippable = [pattern for pattern in patterns if not _glob_can_match_in_hidden_dir(pattern)]
+
+        wrong = [(pattern, path) for pattern in skippable for path in hidden_paths if compile_grep_include_glob(pattern)(path)]
+
+        assert wrong == []
+        # Guard against the check passing vacuously.
+        assert len(skippable) > len(patterns) // 20
+
+    @pytest.mark.parametrize("pattern", ["**/*.py", "src/**/*.{ts,tsx}", "/*.md", "docs/guide/*.md", "**/test_*.py"])
+    def test_common_recursive_patterns_skip_dot_directories(self, pattern: str) -> None:
+        assert _glob_can_match_in_hidden_dir(pattern) is False
+
+    @pytest.mark.parametrize(
+        ("pattern", "path"),
+        [
+            ("*.py", ".venv/lib/site.py"),
+            (".github/**/*.yml", ".github/workflows/ci.yml"),
+            ("**/.cache/*.py", "src/.cache/gen.py"),
+            # `*` may match nothing, so `*.venv` accepts the directory `.venv`.
+            ("**/*.venv/pyvenv.cfg", ".venv/pyvenv.cfg"),
+            ("{src,.git}/**/*.py", ".git/hooks/pre.py"),
+        ],
+    )
+    def test_patterns_that_reach_into_dot_directories_are_not_skipped(self, pattern: str, path: str) -> None:
+        assert compile_grep_include_glob(pattern)(path) is True
+        assert _glob_can_match_in_hidden_dir(pattern) is True
 
 
 class TestGrepIncludeGlob:
@@ -527,6 +626,29 @@ class TestPerformStringReplacement:
         assert isinstance(result, str)
         assert "not found" in result
         assert "old_string ends with a newline" not in result
+
+    def test_crlf_content_matches_lf_old_string_and_keeps_crlf(self) -> None:
+        """`old_string` copied from an LF-normalized read edits a CRLF file in place."""
+        result = perform_string_replacement("a\r\nb\r\nc\r\n", "a\nb\n", "a\nB\nnew\n")
+        assert result == ("a\r\nB\r\nnew\r\nc\r\n", 1)
+
+    def test_mixed_line_endings_match_and_become_lf(self) -> None:
+        result = perform_string_replacement("a\r\nb\nc\rd", "b\nc\n", "X\n")
+        assert result == ("a\nX\nd", 1)
+
+    def test_exact_match_keeps_mixed_line_endings(self) -> None:
+        """An edit that matches the raw text leaves untouched lines as they were."""
+        result = perform_string_replacement("a\r\nb\nc\rd\n", "d", "D")
+        assert result == ("a\r\nb\nc\rD\n", 1)
+
+    def test_exact_match_in_crlf_file_inserts_crlf(self) -> None:
+        result = perform_string_replacement("a\r\nb\r\n", "b", "b\nc")
+        assert result == ("a\r\nb\r\nc\r\n", 1)
+
+    def test_crlf_duplicates_count_as_ambiguous(self) -> None:
+        result = perform_string_replacement("x\r\ny\r\nx\r\ny\r\n", "x\ny", "z")
+        assert isinstance(result, str)
+        assert "appears 2 times" in result
 
 
 class TestSliceReadResponse:

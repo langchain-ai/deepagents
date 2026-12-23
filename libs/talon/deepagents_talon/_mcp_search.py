@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
+_MIN_PREFIX_LENGTH = 4
+
 
 def _tokens(text: str) -> list[str]:
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
@@ -44,23 +46,35 @@ class MCPKeywordIndex:
         required = {
             term for word in query.split() if word.startswith("+") for term in _tokens(word)
         }
-        weights = {
-            term: self._idf(term) for term in set(_tokens(query)) if term in self.frequencies
+        if limit <= 0 or not required <= self.frequencies.keys():
+            return []
+        terms = set(_tokens(query))
+        weights = {term: self._idf(term) for term in terms if term in self.frequencies}
+        prefixes = {
+            term: {token for token in self.frequencies if token != term and token.startswith(term)}
+            for term in terms - required
+            if len(term) >= _MIN_PREFIX_LENGTH
         }
-        if not weights or limit <= 0 or not required <= weights.keys():
+        if not weights and not any(prefixes.values()):
             return []
         matches = []
         for counts, tool in self.documents:
-            if not required <= counts.keys() or not weights.keys() & counts.keys():
+            if not required <= counts.keys():
+                continue
+            prefix_hits = sum(
+                term not in counts and not tokens.isdisjoint(counts)
+                for term, tokens in prefixes.items()
+            )
+            if not prefix_hits and not weights.keys() & counts.keys():
                 continue
             norm = 1.2 * (0.25 + 0.75 * counts.total() / self.average_length)
             score = math.fsum(
                 weight * (2.2 * counts[term]) / (counts[term] + norm)
                 for term, weight in weights.items()
             )
-            matches.append((score, tool.name, tool.description))
-        matches.sort(key=lambda match: (-match[0], match[1]))
+            matches.append((-score, -prefix_hits, tool.name, tool.description))
+        matches.sort(key=lambda match: match[:3])
         return [
             {"name": name, "summary": (description.strip() or name).splitlines()[0].strip()}
-            for _, name, description in matches[:limit]
+            for _, _, name, description in matches[:limit]
         ]

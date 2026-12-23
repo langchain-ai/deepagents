@@ -2141,6 +2141,43 @@ class TestRenderTeardownThreadHints:
         thread_exists_mock.assert_awaited_once()
 
 
+class TestTuiExitCode:
+    """The interactive session's return code reaches the shell."""
+
+    @pytest.mark.parametrize("return_code", [0, 1])
+    def test_tui_return_code_becomes_process_exit_code(self, return_code: int) -> None:
+        """A TUI that exits with an error must not exit the process with 0.
+
+        A worker crash (e.g. a dependency that fails to import) ends the app
+        with return code 1; the shell has to see that, not a clean exit.
+        """
+        launch = AsyncMock(
+            return_value=AppResult(return_code=return_code, thread_id=None)
+        )
+        with (
+            patch("sys.argv", ["dcode"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled", return_value=False
+            ),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=None),
+            patch("deepagents_code.main._check_project_hooks_trust", return_value=None),
+            patch("deepagents_code.main._render_teardown_thread_hints"),
+            patch("deepagents_code.main.run_textual_cli_async", launch),
+        ):
+            if return_code:
+                with pytest.raises(SystemExit) as exc_info:
+                    cli_main()
+                assert exc_info.value.code == return_code
+            else:
+                cli_main()
+
+        launch.assert_awaited_once()
+
+
 class TestTeardownHintsOnCrash:
     """Test crash handling still renders checkpoint-backed resume guidance."""
 
@@ -2498,7 +2535,7 @@ class TestRunTextualCliAsyncMcp:
             ("anthropic:claude-opus-5", "anthropic:claude-sonnet-5-5"),
             ("google_genai:gemini-3.1-pro", "google_genai:gemini-3.8-flash"),
             ("google_vertexai:gemini-3.1-pro", "google_vertexai:gemini-3.8-flash"),
-            ("openai:gpt-5.6-sol", "openai:gpt-5.6-luna"),
+            ("openai:gpt-5.6-sol", "openai:gpt-6-luna"),
             ("openai_codex:gpt-6.1-sol", "openai_codex:gpt-6-luna"),
             ("xai:grok-4.5", None),
         ],
@@ -2528,6 +2565,37 @@ class TestRunTextualCliAsyncMcp:
             await run_textual_cli_async("agent", model_name=main_model)
 
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] == classifier
+        # Even a provider with no default (`None`) marks the classifier as
+        # derived, so switching to a provider that has one picks it up.
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is True
+
+    async def test_configured_auto_classifier_is_not_provider_default(self) -> None:
+        """An env/TOML classifier is a user choice that model switches keep."""
+        app_result = AppResult(return_code=0, thread_id="thread-123")
+        captured_kwargs: dict[str, Any] = {}
+
+        async def _run_textual_app_stub(**kwargs: Any) -> AppResult:
+            captured_kwargs.update(kwargs)
+            await asyncio.sleep(0)
+            return app_result
+
+        with (
+            patch("deepagents_code.app.run_textual_app", new=_run_textual_app_stub),
+            patch(
+                "deepagents_code.config.resolve_auto_classifier_model_with_problem",
+                return_value=("anthropic:claude-sonnet-5-5", None),
+            ),
+            patch(
+                "deepagents_code.main._auto_classifier_spec_problem", return_value=None
+            ),
+        ):
+            await run_textual_cli_async("agent", model_name="openai:gpt-5.6-sol")
+
+        assert (
+            captured_kwargs["server_kwargs"]["auto_classifier_model"]
+            == "anthropic:claude-sonnet-5-5"
+        )
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_unusable_config_does_not_enable_provider_default(self) -> None:
         """A malformed configured classifier keeps the fail-closed inherit fallback."""
@@ -2549,6 +2617,7 @@ class TestRunTextualCliAsyncMcp:
             await run_textual_cli_async("agent", model_name="openai:gpt-5.6-sol")
 
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] is None
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_explicit_auto_classifier_precedes_config(self) -> None:
         """The CLI classifier remains authoritative over env/TOML config."""
@@ -2575,6 +2644,7 @@ class TestRunTextualCliAsyncMcp:
 
         resolve_classifier.assert_not_called()
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] == classifier
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_blank_auto_classifier_flag_overrides_configured_classifier(
         self,
@@ -2615,6 +2685,7 @@ class TestRunTextualCliAsyncMcp:
             captured_kwargs["server_kwargs"]["auto_classifier_model"]
             == INHERIT_CLASSIFIER_MODEL
         )
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_forwards_no_summarization_model_when_unset(self) -> None:
         """An unset spec reaches the app as `None`.

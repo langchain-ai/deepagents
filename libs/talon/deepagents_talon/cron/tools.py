@@ -25,6 +25,7 @@ _UPCOMING_COUNT = 3
 
 SCHEDULE_HELP = """Use `in 30m`, `every 6h`, `at YYYY-MM-DD HH:MM TZ`, `daily at HH:MM TZ`,
 or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_York for TZ.
+One-shot schedules (`in ...` and `at ...`) run once. Omit repeat_times for these schedules.
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
@@ -43,6 +44,8 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+Only jobs from the active Planner Home conversation can send one outcome or blocker
+receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
@@ -81,7 +84,7 @@ class CronTools:
             prompt: Prompt to run when the job fires.
             schedule: Schedule text, in any form `SCHEDULE_HELP` lists.
             name: Optional human-readable label.
-            repeat_times: Optional cap for recurring schedules.
+            repeat_times: Optional recurring run cap. Omit for one-shot schedules.
             until: Optional end time, in the form `UNTIL_HELP` describes.
             deliver_to: Where results post, as `DELIVER_TO_HELP` describes.
             skills: Skills to pin to each run, as `SKILLS_HELP` describes.
@@ -131,7 +134,7 @@ class CronTools:
             schedule: Optional replacement schedule text, in any form
                 `SCHEDULE_HELP` lists.
             enabled: Optional enabled flag.
-            repeat_times: Optional replacement repeat cap for recurring jobs.
+            repeat_times: Optional replacement recurring cap. Omit for one-shot schedules.
             until: Optional replacement end time, in the form `UNTIL_HELP`
                 describes. An empty string removes the end time.
             deliver_to: Optional replacement delivery target.
@@ -274,7 +277,10 @@ Does not run a separate cron LLM turn or post directly to chat.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
 {_WAKE_UNTIL_HELP}
-Tag wakes with a `goal` label so `/planner` groups them by Goal."""
+Tag wakes with a `goal` label so `/planner` groups them by Goal.
+Keep full lookup IDs in the reason so a follow-up Worker can use them.
+A one-shot reuses a recurring wake covering the same Goal and name.
+Use `edit_wake` to change it or a distinct name for a separate follow-up."""
 
 _WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
 Supply only changes. Set enabled to false to pause a Goal's wake or true to resume it.
@@ -306,15 +312,19 @@ class PlannerWakeTools:
         until: str | None = None,
     ) -> dict[str, object]:
         """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
+        requested = CronSchedule.parse(schedule)
         job = self.store.create_planner_wake(
             prompt=reason,
-            schedule=CronSchedule.parse(schedule),
+            schedule=requested,
             goal=goal,
             name=name,
             repeat_times=repeat_times,
             until=parse_until(until) if until else None,
         )
-        return _tool_wake(job, upcoming=True)
+        result = _tool_wake(job, upcoming=True)
+        if requested.kind == "one_shot" and job.schedule.kind == "recurring":
+            result["note"] = "Recurring wake already covers this Goal. Use edit_wake to change it."
+        return result
 
     def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
         """List Planner Wakes, optionally filtered by `goal` label."""

@@ -575,7 +575,11 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
 
-When an agent has more than 10 ordinary MCP tools, the Main Agent and its Workers discover them through Talon's local catalog and load tool schemas after selection, regardless of model provider; smaller sets are bound on the first request. Set `DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT` to change that threshold (`0` always defers). Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` before starting Talon to bind ordinary MCP tools eagerly across agents. Skill-only tools remain outside this catalog.
+By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server or searches by keyword. `describe_mcp_tools` returns descriptions and input schemas. `call_mcp_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
+
+Local Workers receive the full schemas of their attached MCP tools on their first turn, even when the Main Agent defers them.
+
+Schemas stay in conversation history until compaction. To bind small catalogs directly, set `DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT` to the largest catalog size to bind (default `0`). Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` to bind all available MCP tools directly.
 
 Talon loads MCP servers from `~/.deepagents/.mcp.json`. Set `DEEPAGENTS_TALON_MCP_CONFIG` to use a different path. For user-level MCP servers, edit the standard file:
 
@@ -624,48 +628,28 @@ Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatte
 `description` is required, `name` defaults to the directory name, and `model` is
 optional.
 
-## Research defaults
+## Assistant defaults
 
-Talon also installs the `configuration-hardening` skill and its reference under the
-assistant home's `skills/` directory, preserving existing files. Ask it to review
-tool separation or minimize tools; the default main instructions also trigger a
-placement review when tools or subagents change. The skill proposes scoped changes,
-uses existing confirmation controls, and verifies active attachments after reload.
-Sensitive-action and access reviews are advisory: it never edits HITL/Ask controls.
-Existing customized main instructions need a reviewed update to add this trigger.
-
-Talon also installs a `safety` skill under `skills/`, preserving existing customizations.
+Talon installs a `safety` skill under `skills/`, preserving existing customizations.
 Ask for a safety preflight, or use it when committing, pushing, building/publishing images,
 or adding dependencies. It provides contextual guidance, not enforced tool restrictions or
 automatic approvals; optional scanning tools are not installed automatically.
 
-On startup, homes receive any missing `AGENTS.md` files for main, `internal-research`, and
-`external-research`, with defensive prompts. External research declares `web: true` in its
-frontmatter, which is what attaches `fetch_url` and Tavily-backed `web_search` at
-construction; the capability follows the declaration, not the directory name. Search is added
-only when `TAVILY_API_KEY` is nonempty in the runtime environment; without it,
-startup and reload still work and `fetch_url` remains available.
-Main and internal research are constructed without them; disabling web tools leaves
-external research usable without built-in web access. Internal research starts
-with `tools: []`. Main passes additional reads through `task(..., tools=[...])`, such as
-applicable GitHub, Notion, email, and calendar reads internally. No integrations are
-connected automatically. Set persistent tools with standard `tools` frontmatter;
-launch-time additions apply only to that task. Main retains filesystem, action tools, and existing
-approval controls, chooses placement from the workflow, and mediates minimal
-internal-to-external context.
+Talon installs a default Main Agent `AGENTS.md`. With web tools enabled, the Main
+Agent can use `fetch_url` directly and select it for Workers. A nonblank
+`TAVILY_API_KEY` also enables `web_search`. Disabling web tools removes both.
 
-Existing files are unchanged; missing research definitions are installed automatically.
-Review the packaged `deepagents_talon/defaults/` files,
-back up affected instructions, and merge the selected changes without replacing custom
-content. Call `reload_subagent_configuration` and inspect `get_agent_tools`; roll back
-by restoring those files and reloading. Include restored capabilities in the rollback
-review. Running tasks retain their original graphs until finished or canceled.
+Existing assistants keep their local instructions and agent definitions.
+Talon no longer bundles `configuration-hardening`. To retire an existing copy,
+review any customizations, remove its trigger from the assistant home's
+`AGENTS.md`, and move `skills/configuration-hardening/` outside all skill directories.
+To adopt the new defaults, remove unused `internal-research` and
+`external-research` definitions and update any instructions that refer to them.
+Replace `web: true` with explicit entries in `tools` for persistent access to
+`fetch_url` and `web_search`. Configured web tools stay inactive while unavailable.
 
-Prompts are not a sandbox: main filesystem/shell access, injected results, classification
-mistakes, shared runtime/credentials, and retrieval of private destinations remain
-operator-managed risks. The benign fixtures in `tests/unit_tests/fixtures/research_injections.json`
-exercise missing capabilities and approval gates with scripted calls, not model refusal
-or guaranteed public-only retrieval. Evaluate prompt behavior separately with your model.
+Workers share the runtime and may share credentials. Prompt guidance cannot
+enforce isolation or guarantee that a lookup reaches only public destinations.
 
 ## Background Subagents
 
@@ -676,16 +660,32 @@ changes on subsequent turns. Ordinary turns reuse the loaded definitions. Invali
 edits retain the last valid configuration; running subagents keep their original
 configuration.
 
-Subagents use fresh task context; fork is unsupported. Attach local tools with
-`tools: [exact_tool_name]` (omitted means none); named agents start with those configured tools.
-Add `web: true` to grant whichever web tools the runtime has, without naming them; an agent
-without it never receives them, whatever its directory is called.
-There is no automatic general-purpose agent; delegate to a research role or another
-configured agent. Pass a `tools` list to `task` on each launch
-to add capabilities to any local agent for that task, including `execute` for shell access. Supply context and skill
-instructions in `description` or select
-`read_file` to load them. `get_agent_tools` shows available attachments and inactive
-edits; `list_subagents` shows launch-time additions.
+The Main Agent can work directly or delegate based on complexity, parallelism,
+and context size. The Planner delegates execution. Both use `task`, which defaults
+to a general-purpose `worker` with no tools unless you configure one by that name.
+
+Both parents consider what data could leave and what actions a source could
+influence. When researching a private ticket, they prefer to give a fresh Worker
+only a sanitized public question and the tools needed to answer it. A Worker can
+check release notes and install the exact version you requested in one task.
+If a source would determine the action or destination, the parent reviews the
+evidence first and handles the action separately. Gated actions still require
+approval in the Home Conversation.
+
+Local Workers start with fresh context and the Main Agent's base instructions.
+Include relevant context in `description`. Use `tools: [fetch_url]` in a custom
+agent's frontmatter for persistent attachments. Pass `tools` to `task` for one
+invocation. Both parents can search selectable tools or use known names directly.
+
+```python
+get_agent_tools(query="search")
+task(description="Find the latest release notes", tools=["web_search"])
+```
+
+Use `get_agent_tools(worker="editor")` to inspect attached tools. The inventory
+no longer repeats `selectable_tools` for each Worker. Pass `query` to search for
+additions in `selectable_matches`. The Main Agent can also check inactive edits.
+`list_subagents` shows launch-time additions.
 
 `task` launches local subagents and `start_async_task` launches remote subagents.
 In a chat conversation both return immediately. The user can continue chatting while

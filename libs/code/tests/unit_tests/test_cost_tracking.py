@@ -70,6 +70,7 @@ from deepagents_code.cost_tracking import (
     estimate_cost,
 )
 from deepagents_code.model_retry import CodeModelRetryMiddleware
+from unit_tests.conftest import save_warning_option
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -2578,7 +2579,7 @@ def side_cost_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-@pytest.mark.parametrize("outcome", ["automatic", "rejected", "invalid", "switched"])
+@pytest.mark.parametrize("outcome", ["automatic", "explicit", "invalid", "switched"])
 @pytest.mark.usefixtures("side_cost_db")
 async def test_thread_naming_cost_is_durable_and_updates_display(
     recorder: _SessionCostRecorder,
@@ -2623,7 +2624,7 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
     monkeypatch.setattr(app, "push_screen", show_warning)
     app._session_cost_usd = 1.0
     app._provisional_cost_usd = 0.5
-    app._session_cost_warning_threshold_usd = 1.0
+    save_warning_option("session_cost_threshold_usd", 1.0)
 
     # A main request awaiting settlement must not be drained with the title.
     await _fake_model(_message(_usage(), message_id="main")).ainvoke(
@@ -2661,6 +2662,8 @@ async def test_thread_naming_cost_is_durable_and_updates_display(
         assert isinstance(show_warning.call_args.args[0], SessionCostWarningScreen)
     if outcome == "automatic":
         rename.assert_awaited_once_with(THREAD_ID, "Cache repair", only_if_unnamed=True)
+    elif outcome == "explicit":
+        rename.assert_awaited_once_with(THREAD_ID, "Cache repair")
     else:
         rename.assert_not_awaited()
 

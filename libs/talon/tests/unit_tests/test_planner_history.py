@@ -10,22 +10,19 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables.config import set_config_context
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
-from deepagents_talon.archive import (
-    ArchiveCursorError,
-    ArchiveScope,
-    ScanLimitError,
-    conversation_tools,
-)
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
+from deepagents_talon.history.archive import conversation_tools
 from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveCursorError, ArchiveScope, ScanLimitError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -51,8 +48,8 @@ if TYPE_CHECKING:
 
     from langchain_core.runnables import Runnable
 
-    from deepagents_talon.archive import ArchiveEntry, SearchPage
     from deepagents_talon.history.archive import StoreConversationArchive
+    from deepagents_talon.history.records import ArchiveEntry, SearchPage
 
 
 _CONVERSATION_TOOLS = {"search_conversations", "read_conversation", "list_conversations"}
@@ -135,6 +132,7 @@ async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
         runtime.env = {}
         await runtime.start()
         try:
+            home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
             gen0 = planner_thread_id(PlannerState(enabled=True, thread_generation=0))
             gen1 = planner_thread_id(PlannerState(enabled=True, thread_generation=1))
             home_meta = {
@@ -148,13 +146,14 @@ async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
             await runtime.invoke_planner(
                 AgentRequest(gen1, "[worker | goal: cve]\nPatched in v2", metadata=home_meta)
             )
+            with set_config_context({"metadata": {**home_scope}}):
+                await runtime.recover_planner_interrupted(gen1)
         finally:
             await runtime.stop()
 
         sessions = await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)
         assert set(sessions) == {gen0, gen1}
         # Planner turns must not leak into the Home Conversation archive.
-        home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
         assert await saver.archive.sessions(home_scope) == []
 
         page = await saver.archive.search_page(PLANNER_ARCHIVE_SCOPE, query="CVE-2026-0001")
@@ -164,6 +163,7 @@ async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
         entries = await saver.archive.entries(PLANNER_ARCHIVE_SCOPE, session_id=gen1)
         assert any("Patched in v2" in entry["text"] for entry in entries)
         assert any("planned:" in entry["text"] for entry in entries)
+        assert any("Task interrupted by user" in entry["text"] for entry in entries)
         assert PLANNER_HOME_CHECK.get() is None
 
 

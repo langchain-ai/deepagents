@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from langchain_tests.integration_tests import SandboxIntegrationTests
-from langsmith.sandbox import SandboxClient
+from langsmith import Client
+from langsmith.sandbox import Sandboxes
 
 from deepagents.backends.langsmith import LangSmithSandbox
 
@@ -28,7 +29,8 @@ class TestLangSmithSandboxStandard(SandboxIntegrationTests):
             msg = "Missing secrets for LangSmith integration test: set LANGSMITH_API_KEY"
             raise RuntimeError(msg)
 
-        client = SandboxClient(api_key=api_key)
+        ls_client = Client(api_key=api_key, auto_batch_tracing=False)
+        client = Sandboxes(client=ls_client)
 
         # Server-side filter keeps this quick even with many snapshots in the
         # workspace. name_contains is a case-insensitive substring match, so
@@ -47,8 +49,12 @@ class TestLangSmithSandboxStandard(SandboxIntegrationTests):
         try:
             yield backend
         finally:
-            # Never delete the snapshot -- it is shared across test runs.
-            client.delete_sandbox(ls_sandbox.name)
+            try:
+                # Never delete the snapshot -- it is shared across test runs.
+                client.delete_sandbox(ls_sandbox.name)
+            finally:
+                client.close()
+                ls_client.close()
 
     @pytest.mark.xfail(reason="LangSmith runs as root and ignores file permissions")
     def test_download_error_permission_denied(self, sandbox_backend: SandboxBackendProtocol) -> None:

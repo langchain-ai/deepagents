@@ -956,33 +956,6 @@ def _coerce_toml(
     return _INVALID
 
 
-def _resolve_theme(toml_data: dict[str, Any], *, source: str) -> tuple[str, str] | None:
-    """Resolve a theme from one TOML layer.
-
-    Returns:
-        Theme and source, or `None` when unset or invalid.
-    """
-    from deepagents_code.configuration.providers import ranked_theme_toml_value
-    from deepagents_code.configuration.types import (
-        Found,
-        Invalid,
-        ProviderHealth,
-        ProviderStatus,
-    )
-
-    provider = ranked_theme_toml_value(
-        toml_data,
-        rank=0,
-        durable=True,
-        status=ProviderStatus(source, None, ProviderHealth.OK),
-    )
-    if isinstance(provider.result, Found) and isinstance(provider.result.value, str):
-        return provider.result.value, provider.status.name
-    if isinstance(provider.result, Invalid):
-        logger.warning("%s", provider.result.reason)
-    return None
-
-
 def _resolver_for_option_sources(
     *,
     toml_data: dict[str, Any] | None = None,
@@ -1224,6 +1197,7 @@ def _emit_ranked_diagnostics(
     resolved: ResolvedValue[object],
     *,
     warn_masked_cli: bool = True,
+    once_per_generation: bool = False,
 ) -> None:
     """Emit provider rejections encountered before the effective value.
 
@@ -1249,6 +1223,10 @@ def _emit_ranked_diagnostics(
             re-resolve with rejected ranks excluded -- pass `False`, because an
             intermediate resolution can show the CLI tier masked by a value the
             loop is about to reject and honour the flag moments later.
+        once_per_generation: Report every rejection at most once per config
+            generation, not only the file-wide ones. For callers that resolve
+            an option each time it is used, where one warning per resolution
+            would repeat the same line on every message.
     """
     from deepagents_code.configuration.providers import (
         RETAINED_SOURCE_SUFFIX,
@@ -1258,7 +1236,7 @@ def _emit_ranked_diagnostics(
     from deepagents_code.configuration.resolver import CLI_RANK, ENVIRONMENT_RANK
     from deepagents_code.configuration.types import Found, Invalid
 
-    once_per_generation = (
+    file_wide = (
         SHADOWED_TABLE_SUFFIX,
         UNUSABLE_SOURCE_SUFFIX,
         RETAINED_SOURCE_SUFFIX,
@@ -1266,7 +1244,7 @@ def _emit_ranked_diagnostics(
 
     def emit(reason: str) -> None:
         """Log one rejection, at most once per generation when marked."""
-        if any(suffix in reason for suffix in once_per_generation):
+        if once_per_generation or any(suffix in reason for suffix in file_wide):
             warning_key = ("ranked provider", reason)
             if warning_key in _warned_non_table_paths:
                 return
@@ -1411,6 +1389,7 @@ def load_bool_display_preference(
     fallback: bool,
     default: bool | None = None,
     on_rejected: Callable[[str], None] | None = None,
+    once_per_generation: bool = False,
 ) -> bool:
     """Resolve a boolean `Display` option through the config manifest.
 
@@ -1447,6 +1426,9 @@ def load_bool_display_preference(
             that fail toward a merely cosmetic default should omit it — this
             runs during TUI startup for most options, where writing to a
             stream would land on top of the interface.
+        once_per_generation: Log each rejection at most once per config
+            generation. For callers that resolve the option each time it is
+            used rather than once at startup.
 
     Returns:
         The resolved value.
@@ -1473,7 +1455,7 @@ def load_bool_display_preference(
     # because the rejection reasons `on_rejected` needs live on the tier
     # health that pair discards.
     ranked = _resolve_option(option)
-    _emit_ranked_diagnostics(option, ranked)
+    _emit_ranked_diagnostics(option, ranked, once_per_generation=once_per_generation)
     resolved = bool(ranked.value)
     if default is not None and ranked.ranks == (DEFAULT_RANK,):
         resolved = default
@@ -2515,6 +2497,14 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         env_var=_env_vars.SHOW_LANGSMITH_REPLICA_TRACING,
     ),
     ConfigOption(
+        key="display.disable_mouse_controls",
+        group="Display",
+        summary="Hide mouse-only chat input controls and the resize tip.",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.DISABLE_MOUSE_CONTROLS,
+    ),
+    ConfigOption(
         key="display.hide_splash_tips",
         group="Display",
         summary="Hide the startup tip shown above the chat input.",
@@ -2789,8 +2779,8 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         key="models.mcp_tool_search_dispatch",
         group="Tools",
         summary=(
-            "Use experimental client-side MCP search and dispatch on the main agent "
-            "instead of provider-native search."
+            "Use client-side MCP search and dispatch on every model, including "
+            "Anthropic models that support native search."
         ),
         kind=OptionKind.BOOL,
         default=False,
@@ -2802,8 +2792,9 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         key="models.provider_tool_search",
         group="Tools",
         summary=(
-            "Use provider-native MCP tool discovery on supported OpenAI/Anthropic "
-            "models, directly or through LangSmith gateway; other routes stay eager."
+            "Keep MCP tools out of the prompt until needed: Anthropic's native "
+            "search where supported, client-side dispatch elsewhere. Off sends "
+            "every MCP tool in full."
         ),
         kind=OptionKind.BOOL,
         default=True,

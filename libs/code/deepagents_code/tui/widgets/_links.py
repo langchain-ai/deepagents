@@ -1,4 +1,4 @@
-"""Shared link-click handling for Textual widgets."""
+"""Shared link handling for Textual widgets."""
 
 from __future__ import annotations
 
@@ -6,14 +6,23 @@ import ast
 import asyncio
 import logging
 import webbrowser
+from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
-from deepagents_code.unicode_security import check_url_safety, strip_dangerous_unicode
+from textual.content import Content
+
+from deepagents_code.unicode_security import (
+    check_url_safety,
+    sanitize_control_chars,
+    strip_dangerous_unicode,
+)
 
 if TYPE_CHECKING:
+    from rich.style import Style
     from textual.app import App
     from textual.events import Click, MouseMove
+    from textual.widget import Widget
 
 
 def _event_app(event: object, app: App | None = None) -> App | None:
@@ -39,30 +48,219 @@ only after review.
 """
 
 
-def _reject_unsupported_scheme(url: str, app: App | None) -> bool:
-    """Block a URL whose scheme is not in `_ALLOWED_URL_SCHEMES`.
+_LOCAL_FILE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".gif",
+        ".htm",
+        ".html",
+        ".jpeg",
+        ".jpg",
+        ".pdf",
+        ".png",
+        ".svg",
+        ".webp",
+    }
+)
+"""File types a local path or `file://` link may open, as a `file://` URL.
+
+Agents often write reports or previews to disk and link to them. Opening is
+limited to existing files a browser can render, so a link cannot launch a
+script, app bundle, or other executable through the OS file handler.
+"""
+
+
+def _is_network_path(text: str) -> bool:
+    """Return whether `text` is a UNC or protocol-relative network path."""
+    return text[:2].replace("\\", "/") == "//"
+
+
+def _base_dir(app: App | None) -> Path | None:
+    """Return the workspace directory used to anchor relative links."""
+    raw_cwd = getattr(app, "_cwd", None)
+    if isinstance(raw_cwd, (str, Path)) and str(raw_cwd):
+        return Path(raw_cwd).expanduser()
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+def _parse_local_link(url: str) -> Path:
+    """Parse a `file://` URL or a path string, expanding a leading `~`.
 
     Args:
-        url: The URL about to be opened.
+        url: The link target to parse.
+
+    Returns:
+        The parsed path, which may still be relative.
+    """
+    if url.lower().startswith("file:"):
+        from urllib.request import url2pathname
+
+        return Path(url2pathname(url, require_scheme=True))
+    return Path(url).expanduser()
+
+
+def _explicit_local_candidates(url: str) -> tuple[Path, ...] | None:
+    """Return candidate absolute paths for an absolute, `~/`, or `file://` link.
+
+    Args:
+        url: An absolute path, a `~/` path, or a `file://` URL.
+
+    Returns:
+        Candidate absolute paths before any existence check, or `None` for any
+            other link. Network (UNC) paths are rejected so a link cannot make
+            the OS contact a remote host.
+    """
+    try:
+        path = _parse_local_link(url)
+    except (OSError, RuntimeError, ValueError, UnicodeError) as exc:
+        logger.debug("Could not parse local link %s: %s", url, exc)
+        return None
+    if _is_network_path(str(path)) or not path.is_absolute():
+        return None
+    candidates: list[Path] = [path]
+    decoded = unquote(str(path))
+    if decoded != str(path) and not _is_network_path(decoded):
+        candidates.append(Path(decoded))
+    return tuple(candidates)
+
+
+def _relative_local_candidates(url: str, app: App | None) -> tuple[Path, ...] | None:
+    """Return candidate absolute paths for a relative local path link.
+
+    Args:
+        url: A schemeless link target.
+        app: App whose working directory anchors relative paths, or `None`.
+
+    Returns:
+        Candidate paths anchored at the app's working directory, or `None` when
+            `url` carries a scheme, authority, fragment-only target, or network
+            prefix.
+    """
+    if (
+        not url
+        or not url.strip()
+        or _is_network_path(url)
+        or url.startswith(("#", "?"))
+    ):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme or parsed.netloc:
+        return None
+    base = _base_dir(app)
+    if base is None:
+        return None
+    candidates: list[Path] = [base / url]
+    decoded = unquote(url)
+    if (
+        decoded != url
+        and not _is_network_path(decoded)
+        and not Path(decoded).is_absolute()
+    ):
+        candidates.append(base / decoded)
+    return tuple(candidates)
+
+
+def _looks_like_local_file(url: str, candidates: tuple[Path, ...]) -> bool:
+    """Return whether an unopenable relative link should report a local-file block."""
+    if url.startswith(("./", "../", ".\\", "..\\")):
+        return True
+    if Path(url).suffix.lower() in _LOCAL_FILE_SUFFIXES:
+        return True
+    for candidate in candidates:
+        try:
+            if not _is_network_path(str(candidate)) and candidate.exists():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _local_file_url(candidates: tuple[Path, ...]) -> str | None:
+    """Return a `file://` URL for the first existing renderable local file.
+
+    Args:
+        candidates: Candidate absolute paths to check in order.
+
+    Returns:
+        The `file://` URL of the resolved file when it exists and has a
+            suffix in `_LOCAL_FILE_SUFFIXES`.
+    """
+    for candidate in candidates:
+        if _is_network_path(str(candidate)):
+            continue
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError, RuntimeError:
+            continue
+        if resolved.is_file() and resolved.suffix.lower() in _LOCAL_FILE_SUFFIXES:
+            return resolved.as_uri()
+    return None
+
+
+def _openable_url(url: str, app: App | None) -> str | None:
+    """Return the URL to hand to `webbrowser.open`, or `None` when blocked.
+
+    Web links pass through unchanged. Local file links (absolute, `~/`,
+    `file://`, or relative to the working directory) become `file://` URLs
+    when they point at a renderable file. Anything else is blocked with a
+    warning toast.
+
+    Args:
+        url: The link target about to be opened.
         app: App used to post the warning toast, or `None`.
 
     Returns:
-        `True` when the URL was blocked and a warning toast was posted.
+        The URL to open, or `None` after a warning toast was posted.
     """
+    explicit = _explicit_local_candidates(url)
+    if explicit is not None:
+        file_url = _local_file_url(explicit)
+        if file_url is None:
+            _block_local_file(url, app)
+        return file_url
     try:
         scheme = urlsplit(url).scheme.lower()
     except ValueError:
         scheme = ""
     if scheme in _ALLOWED_URL_SCHEMES:
-        return False
+        return url
+    relative = _relative_local_candidates(url, app)
+    if relative is not None:
+        if (file_url := _local_file_url(relative)) is not None:
+            return file_url
+        if _looks_like_local_file(url, relative):
+            _block_local_file(url, app)
+            return None
+    _block_unsupported_scheme(url, app)
+    return None
+
+
+def _block_unsupported_scheme(url: str, app: App | None) -> None:
+    """Warn that a link uses a scheme that cannot be opened."""
     logger.warning("Blocked URL with unsupported scheme: %s", url)
     _notify(
         app,
         f"Blocked link with unsupported scheme: {strip_dangerous_unicode(url)}\n"
-        "Only http and https links can be opened.",
+        "Only http and https links and local HTML, PDF, or image files can be "
+        "opened.",
         severity="warning",
     )
-    return True
+
+
+def _block_local_file(url: str, app: App | None) -> None:
+    """Warn that a local file link is missing or not a renderable type."""
+    logger.warning("Blocked local file link: %s", url)
+    _notify(
+        app,
+        f"Blocked local file link: {strip_dangerous_unicode(url)}\n"
+        "Only existing HTML, PDF, and image files can be opened.",
+        severity="warning",
+    )
 
 
 def _notify(
@@ -173,6 +371,24 @@ def event_targets_link(event: MouseMove) -> bool:
     return _style_url(event.style) is not None
 
 
+def update_link_tooltip(widget: Widget, hover_style: Style) -> None:
+    """Reset Textual's tooltip delay when the hovered link destination changes.
+
+    Args:
+        widget: The widget that rendered the link span.
+        hover_style: The style of the cell under the pointer.
+    """
+    url = _style_url(hover_style)
+    tooltip = (
+        Content(sanitize_control_chars(url, collapse_whitespace=False)) if url else None
+    )
+    if tooltip == widget.tooltip:
+        return
+    widget.tooltip = None
+    if tooltip is not None:
+        widget.tooltip = tooltip
+
+
 async def open_checked_url_async(
     url: str, *, app: App, notify_on_success: bool = False
 ) -> bool:
@@ -220,12 +436,14 @@ async def open_url_async(
     Returns:
         `True` when the browser accepted the URL; `False` otherwise
             (in which case a warning toast has already been posted).
-            URLs with a scheme other than `http` or `https` are never opened.
+            Only `http`/`https` URLs and local HTML, PDF, or image files
+            are opened.
     """
-    if _reject_unsupported_scheme(url, app):
+    target = _openable_url(url, app)
+    if target is None:
         return False
     try:
-        opened = await asyncio.to_thread(webbrowser.open, url)
+        opened = await asyncio.to_thread(webbrowser.open, target)
     except (webbrowser.Error, OSError) as exc:
         logger.warning("webbrowser.open failed for %s: %s", url, exc, exc_info=True)
         opened = False
@@ -250,9 +468,9 @@ def open_style_link(event: Click, *, app: App | None = None) -> None:
     click, matching the behavior of links in the Markdown widget.
 
     URLs that fail the safety check (e.g. containing hidden Unicode or
-    homograph domains) or use a scheme other than `http` or `https` are
-    blocked and not opened; the event bubbles and a warning is logged and
-    displayed as a Textual notification.
+    homograph domains) or are neither `http`/`https` links nor local HTML,
+    PDF, or image files are blocked and not opened; the event bubbles and a
+    warning is logged and displayed as a Textual notification.
 
     On success the event is stopped so it does not bubble further and, unless
     the user has opted out, a best-effort informational toast reports the URL
@@ -280,11 +498,12 @@ def open_style_link(event: Click, *, app: App | None = None) -> None:
             severity="warning",
         )
         return
-    if _reject_unsupported_scheme(url, notify_app):
+    target = _openable_url(url, notify_app)
+    if target is None:
         return
 
     try:
-        opened = webbrowser.open(url)
+        opened = webbrowser.open(target)
     except (webbrowser.Error, OSError) as exc:
         logger.warning("webbrowser.open failed for %s: %s", url, exc, exc_info=True)
         opened = False

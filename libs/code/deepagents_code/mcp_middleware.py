@@ -14,6 +14,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware import wrap_tool_call
+from langchain.agents.middleware.types import TracePolicy, omit_payload
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
 
@@ -167,6 +168,9 @@ def mcp_tool_middleware(
                 status="error",
             )
 
+    # The hook runs on every tool call, and its span would otherwise record the
+    # whole conversation state each time.
+    _wrap.trace_policy = TracePolicy(process_inputs=omit_payload)
     return _wrap
 
 

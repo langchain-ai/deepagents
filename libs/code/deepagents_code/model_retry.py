@@ -21,6 +21,7 @@ the loop here.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
 import random
@@ -30,6 +31,7 @@ from contextlib import contextmanager
 from copy import copy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import cache
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -132,6 +134,22 @@ TERMINAL_ATTEMPT_MARKER = (
     "The model request failed; the partial response above is incomplete."
 )
 """Marker for partial output left behind by an exhausted retry budget."""
+_PROFILE_RETRY_MIDDLEWARE = "ModelRateLimitRetryMiddleware"
+"""Name of the rate-limit retry the SDK's Nemotron harness profile installs."""
+_PROFILE_RETRY_MODEL_SPECS: tuple[str, ...] = (
+    "NVIDIA:nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia:nvidia/nemotron-3-ultra-550b-a55b",
+    "fireworks:accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+    "fireworks:accounts/fireworks/models/nemotron-3-ultra-bf16",
+    "openrouter:nvidia/nemotron-3-ultra-550b-a55b",
+    "nebius:nvidia/Nemotron-3-Ultra-550b-a55b",
+    "together:nvidia/nemotron-3-ultra-550b-a55b",
+)
+"""Model specs whose SDK harness profile installs its own rate-limit retry.
+
+Mirrors the keys of the SDK's Nemotron 3 Ultra profile, which the SDK does not
+expose publicly. A spec the profile gains must be added here too.
+"""
 _ATTEMPT_PHASES = frozenset({"start", "complete"})
 _CALL_ID_MAX_LENGTH = 64
 _CALL_ID_CHARS = frozenset(
@@ -343,7 +361,10 @@ def _backoff_delay(
     jitter: bool,
 ) -> float:
     """Return a capped exponential delay, with optional post-cap jitter."""
-    delay = min(initial * (factor**attempt), max_delay)
+    try:
+        delay = min(initial * (factor**attempt), max_delay)
+    except OverflowError:
+        delay = max_delay
     if jitter and delay > 0:
         jitter_amount = delay * _JITTER_FRACTION
         delay = max(0.0, delay + random.uniform(-jitter_amount, jitter_amount))  # noqa: S311  # backoff jitter, not security-sensitive
@@ -389,30 +410,33 @@ def _is_transient_sdk_error(exc: Exception) -> bool:
 
 def _is_http_transport_error(exc: BaseException) -> bool:
     """Return whether `exc` is a transient HTTP response transport failure."""
-    # Optional dependency: httpx ships with the HTTP-based providers but keep the
-    # import lazy so classification never forces it at startup.
+    # Optional dependencies: provider SDKs ship `httpx` (older releases) or
+    # `httpx2` (newer releases), and the two have separate exception classes.
+    # Keep the imports lazy so classification never forces them at startup.
     httpx_transient: tuple[type[BaseException], ...] = ()
-    try:
-        import httpx
-    except ImportError:
-        # Raised for a genuinely absent httpx and for a broken sub-import
-        # (h11, certifi). The latter silently disables the classification this
-        # module exists for, so leave a trace.
-        logger.debug(
-            "httpx unavailable; its transport errors will not be classified "
-            "as retryable",
-            exc_info=True,
-        )
-    else:
+    for module_name in ("httpx", "httpx2"):
+        try:
+            client = importlib.import_module(module_name)
+        except ImportError:
+            # Raised for a genuinely absent client and for a broken sub-import
+            # (h11, certifi). The latter silently disables the classification
+            # this module exists for, so leave a trace.
+            logger.debug(
+                "%s unavailable; its transport errors will not be classified "
+                "as retryable",
+                module_name,
+                exc_info=True,
+            )
+            continue
         # Deliberately narrower than `TransportError`, whose subclasses include
         # permanent faults: `UnsupportedProtocol` (a mistyped base_url scheme),
         # `LocalProtocolError` (a malformed request), and `ProxyError` (a
         # misconfigured proxy). Retrying those burns the whole budget on an
         # error that was knowable on the first attempt.
-        httpx_transient = (
-            httpx.TimeoutException,
-            httpx.NetworkError,
-            httpx.RemoteProtocolError,
+        httpx_transient += (
+            client.TimeoutException,
+            client.NetworkError,
+            client.RemoteProtocolError,
         )
 
     if isinstance(exc, httpx_transient):
@@ -1086,6 +1110,24 @@ def model_attempt_from_event(
         "call_id": call_id,
         "attempt": attempt,
     }
+
+
+@cache
+def disable_profile_model_retries() -> None:
+    """Drop the retry loop an SDK harness profile adds inside this one.
+
+    A profile's retry sits inside `CodeModelRetryMiddleware`, so every attempt
+    made here would repeat it in full: attempts multiply, and its waits pass
+    without the retry status the terminal shows. The exclusion merges into the
+    built-in profile and leaves the rest of its middleware in place.
+    """
+    from deepagents import HarnessProfile, register_harness_profile
+
+    exclusion = HarnessProfile(
+        excluded_middleware=frozenset({_PROFILE_RETRY_MIDDLEWARE})
+    )
+    for spec in _PROFILE_RETRY_MODEL_SPECS:
+        register_harness_profile(spec, exclusion)
 
 
 class CodeModelRetryMiddleware(AgentMiddleware):

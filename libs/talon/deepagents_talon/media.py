@@ -26,30 +26,20 @@ def build_inbound_text(text: str, metadata: dict[str, object]) -> str:
     Returns:
         Message text enriched with document path notices or media fallback text.
     """
-    media_paths = _media_paths(metadata)
-    if not media_paths:
-        if metadata.get("media_error"):
-            return "\n\n".join(
-                part for part in (text, "_(Attachment was unavailable.)_") if part.strip()
-            )
-        return text
-
     media_type = _normalized_media_type(metadata)
+    documents, media_paths = _partition_media_paths(metadata, media_type)
     parts = [text] if text.strip() else []
-
-    documents = _document_paths(metadata)
     parts.extend(_document_parts(documents))
-    media_paths = [path for path in media_paths if path not in documents]
     if metadata.get("media_error"):
         parts.append("_(Attachment was unavailable.)_")
     if media_type == "image":
         parts.extend(_image_fallback_parts(media_paths))
     elif media_type == "video":
         parts.extend(_binary_media_parts(media_paths, media_type="video"))
-    elif media_type not in {"document", "voice", "audio"}:
+    elif media_type not in {"document", "voice"}:
         parts.extend(_binary_media_parts(media_paths, media_type="media"))
 
-    return "\n\n".join(part for part in parts if part.strip()) or text
+    return "\n\n".join(parts) or text
 
 
 def build_model_content(text: str, metadata: dict[str, object]) -> str | list[ContentBlock]:
@@ -129,17 +119,27 @@ def resolve_bounded_media_path(path: Path, root: Path) -> Path:
 
 
 def _document_paths(metadata: dict[str, object]) -> list[Path]:
+    documents, _ = _partition_media_paths(metadata, _normalized_media_type(metadata))
+    return documents
+
+
+def _partition_media_paths(
+    metadata: dict[str, object], media_type: str
+) -> tuple[list[Path], list[Path]]:
     paths = _media_paths(metadata)
-    if _normalized_media_type(metadata) == "document":
-        return paths
+    if not paths or media_type == "document":
+        return paths, []
     mimes = _media_mime_types(metadata)
     if len(mimes) != len(paths):
-        return []
-    return [
-        path
-        for path, mime in zip(paths, mimes, strict=True)
-        if not mime.startswith(("image/", "audio/", "video/"))
-    ]
+        return [], paths
+    documents: list[Path] = []
+    media: list[Path] = []
+    for path, mime in zip(paths, mimes, strict=True):
+        if mime.startswith(("image/", "audio/", "video/")):
+            media.append(path)
+        else:
+            documents.append(path)
+    return documents, media
 
 
 def _document_parts(paths: list[Path]) -> list[str]:

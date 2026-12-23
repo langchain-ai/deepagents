@@ -151,10 +151,13 @@ def _validate_category_map_keys(category_map: dict[str, dict]) -> None:
 _validate_category_map_keys(CATEGORY_MAP)
 ALL_GRAPHS = _load_registry_graphs(_LANGGRAPH_JSON)
 KNOWN_AGENT_IMPLS, CODE_AGENT_IMPLS = derive_impl_sets(ALL_GRAPHS, CATEGORY_MAP)
+# Providers each native harness is known to run. Other providers still run,
+# with a warning, since the model input is free text and a pairing may work.
 HARBOR_AGENT_PROVIDERS = {
-    "codex": {"openai"},
-    "claude-code": {"anthropic"},
-    "pi": {"openai", "anthropic"},
+    "codex": {"openai", "fireworks"},
+    "claude-code": {"anthropic", "fireworks"},
+    "pi": {"openai", "anthropic", "fireworks"},
+    "copilot-cli": {"openai", "anthropic", "fireworks"},
 }
 CODE_AGENT_IMPLS |= HARBOR_AGENT_PROVIDERS.keys()
 KNOWN_AGENT_IMPLS |= HARBOR_AGENT_PROVIDERS.keys()
@@ -605,9 +608,11 @@ def main(argv: list[str] | None = None) -> int:
     for model in model_specs:
         for impl in native_impls:
             if provider_of(model) not in HARBOR_AGENT_PROVIDERS[impl]:
-                raise SystemExit(f"{impl} requires an {sorted(HARBOR_AGENT_PROVIDERS[impl])} model, got {model}")
-    if "claude-code" in native_impls and os.environ.get("UNIFIED_REASONING_EFFORT") == "minimal":
-        raise SystemExit("claude-code does not support reasoning_effort=minimal")
+                known = ", ".join(sorted(HARBOR_AGENT_PROVIDERS[impl]))
+                print(f"::warning::{impl} is known to run {known} models, not {model}; it may fail")
+    no_minimal = sorted(native_impls & {"claude-code", "copilot-cli"})
+    if no_minimal and os.environ.get("UNIFIED_REASONING_EFFORT") == "minimal":
+        raise SystemExit(f"{', '.join(no_minimal)} does not support reasoning_effort=minimal")
 
     # Resolve the per-category task lists.
     if profile == "lite":

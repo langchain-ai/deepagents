@@ -22,9 +22,10 @@ from pydantic import TypeAdapter, ValidationError
 from deepagents_code.mcp_tools import _MCP_STAND_IN_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Sequence
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain_anthropic import ChatAnthropic
     from langchain_core.messages import AnyMessage
 
 _STATE_KEY = "_mcp_tool_changes"
@@ -49,12 +50,15 @@ class MCPToolChangesState(AgentState):
 _CHANGES = TypeAdapter(list[ToolChange])
 
 
-def _seen_tool_names(messages: Sequence[AnyMessage]) -> set[str]:
-    """Return tools the model has called or had surfaced by tool search."""
+def _seen_tool_names(
+    messages: Sequence[AnyMessage], *, include_calls: bool = True
+) -> set[str]:
+    """Return tool references and, optionally, tools the model has called."""
     names: set[str] = set()
     for message in messages:
-        if isinstance(message, AIMessage):
+        if include_calls and isinstance(message, AIMessage):
             names.update(call["name"] for call in message.tool_calls)
+        if not isinstance(message, SystemMessage):
             _collect_tool_references(message.content, names)
     return names
 
@@ -97,6 +101,27 @@ def _declared_names(
     return declared
 
 
+def missing_tool_definitions(
+    messages: Sequence[AnyMessage], tools: Sequence[BaseTool | dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Return placeholders Anthropic requires for missing tools in history."""
+    referenced = _seen_tool_names(messages, include_calls=False)
+    if not referenced:
+        return []
+    missing = referenced - _declared_names(tools, referenced)
+    extras = (tool.extras if isinstance(tool, BaseTool) else tool for tool in tools)
+    defer = any(not (extra or {}).get("defer_loading") for extra in extras)
+    return [
+        {
+            "name": name,
+            "description": "No longer available. Do not call this tool.",
+            "input_schema": {"type": "object"},
+            **({"defer_loading": True} if defer else {}),
+        }
+        for name in sorted(missing)
+    ]
+
+
 def _replay(
     stored: Sequence[ToolChange], messages: Sequence[AnyMessage], declared: set[str]
 ) -> tuple[list[ToolChange], set[str]]:
@@ -122,6 +147,8 @@ def plan_tool_changes(
     stored: Sequence[ToolChange],
     messages: Sequence[AnyMessage],
     tools: Sequence[BaseTool | dict[str, Any]],
+    *,
+    unavailable: Collection[str] = (),
 ) -> list[ToolChange]:
     """Return changes to withdraw visible stand-ins and re-offer live tools."""
     stand_ins = {
@@ -129,6 +156,7 @@ def plan_tool_changes(
         for tool in tools
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(_MCP_STAND_IN_KEY)
     }
+    stand_ins.update(unavailable)
     if not stand_ins and not stored:
         return []
     named = {name for change in stored for name in change["removed"] + change["added"]}
@@ -186,11 +214,18 @@ def _block(kind: str, name: str) -> dict[str, Any]:
     return {"type": kind, "tool": {"type": "tool_reference", "name": name}}
 
 
-def supports_tool_changes(model: object) -> bool:
-    """Return whether `model` takes `tool_removal` and `tool_addition` in place."""
+def _anthropic_model(model: object) -> ChatAnthropic | None:
     chat_model = model.bound if isinstance(model, RunnableBinding) else model
     anthropic = sys.modules.get("langchain_anthropic.chat_models")
     if anthropic is None or not isinstance(chat_model, anthropic.ChatAnthropic):
+        return None
+    return chat_model
+
+
+def supports_tool_changes(model: object) -> bool:
+    """Return whether `model` takes `tool_removal` and `tool_addition` in place."""
+    chat_model = _anthropic_model(model)
+    if chat_model is None:
         return False
     profile = chat_model.profile or {}
     return bool(
@@ -231,6 +266,11 @@ def _prepare(
     request: ModelRequest[Any],
 ) -> tuple[ModelRequest[Any], list[ToolChange] | None]:
     """Return the request to send, and the changes to record if they changed."""
+    if _anthropic_model(request.model) is None:
+        return request, None
+    missing = missing_tool_definitions(request.messages, request.tools)
+    if missing:
+        request = request.override(tools=[*request.tools, *missing])
     if not supports_tool_changes(request.model):
         return request, None
     try:
@@ -239,7 +279,12 @@ def _prepare(
         )
     except ValidationError:
         stored = []
-    changes = plan_tool_changes(stored, request.messages, request.tools)
+    changes = plan_tool_changes(
+        stored,
+        request.messages,
+        request.tools,
+        unavailable=[tool["name"] for tool in missing],
+    )
     if changes:
         request = request.override(
             messages=insert_tool_changes(request.messages, changes)

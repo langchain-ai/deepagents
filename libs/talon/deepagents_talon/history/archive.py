@@ -24,6 +24,7 @@ from pydantic import Field, create_model
 
 from deepagents_talon.history.records import (
     CHUNK_SIZE,
+    PLANNER_GOALS_SOURCE,
     ArchiveCursorError,
     ArchiveEntry,
     ConversationSummary,
@@ -106,11 +107,13 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
             "list_planner_history",
         }:
             continue
+        source = message.additional_kwargs.get("talon_history_source", "user")
+        if source == PLANNER_GOALS_SOURCE:
+            continue
         text = message.text
         if isinstance(message, AIMessage) and message.tool_calls:
             text += "\nTool calls: " + json.dumps(message.tool_calls, ensure_ascii=False)
         revision = hashlib.sha256(text.encode()).hexdigest()
-        source = message.additional_kwargs.get("talon_history_source", "user")
         for part, start in enumerate(range(0, len(text), CHUNK_SIZE)):
             yield {
                 "message_id": message.id or f"talon-history:{timestamp}:{index}",

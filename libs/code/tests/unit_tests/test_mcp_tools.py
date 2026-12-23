@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from deepagents_code import mcp_tool_cache, model_config
@@ -45,6 +45,7 @@ from deepagents_code.mcp_tools import (
     MCPServerInfo,
     MCPSessionManager,
     MCPToolInfo,
+    ProjectServerSummary,
     _apply_tool_filter,
     _build_transport,
     _check_stdio_server,
@@ -1822,8 +1823,8 @@ class TestLoadToolsFromConfigOAuth:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A 401 OAuth challenge during discovery is surfaced as unauthenticated."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(
             401,
             headers={
                 "WWW-Authenticate": (
@@ -1833,7 +1834,7 @@ class TestLoadToolsFromConfigOAuth:
             },
             request=request,
         )
-        challenge = httpx.HTTPStatusError("boom", request=request, response=response)
+        challenge = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         caplog.set_level(logging.DEBUG, logger="deepagents_code.mcp_tools")
 
@@ -1878,9 +1879,9 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_without_challenge_stays_error(self) -> None:
         """A 401 lacking `WWW-Authenticate` is not treated as an OAuth challenge."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(401, request=request)
-        error = httpx.HTTPStatusError("boom", request=request, response=response)
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(401, request=request)
+        error = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(error):
             config = {
@@ -1900,13 +1901,13 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_basic_challenge_stays_error(self) -> None:
         """A non-OAuth auth challenge is not treated as an MCP login prompt."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(
             401,
             headers={"WWW-Authenticate": 'Basic realm="mcp"'},
             request=request,
         )
-        error = httpx.HTTPStatusError("boom", request=request, response=response)
+        error = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(error):
             config = {
@@ -1926,8 +1927,8 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_challenge_marks_unauthenticated_sse(self) -> None:
         """The 401 challenge classification also applies to SSE transports."""
-        request = httpx.Request("GET", "https://mcp.notion.com/sse")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/sse")
+        response = httpx2.Response(
             401,
             headers={
                 "WWW-Authenticate": (
@@ -1937,7 +1938,7 @@ class TestLoadToolsFromConfigOAuth:
             },
             request=request,
         )
-        challenge = httpx.HTTPStatusError("boom", request=request, response=response)
+        challenge = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(challenge):
             config = {
@@ -2476,12 +2477,12 @@ class TestHealthChecks:
         """Resolved URL credentials never reach discovery status or debug logs."""
         secret = "discovery-url-token-must-not-leak"
         monkeypatch.setenv("MCP_TOKEN", secret)
-        request = httpx.Request(
+        request = httpx2.Request(
             "POST",
             f"https://mcp.example.com/mcp?token={secret}",
         )
-        response = httpx.Response(500, request=request)
-        discovery_error = httpx.HTTPStatusError(
+        response = httpx2.Response(500, request=request)
+        discovery_error = httpx2.HTTPStatusError(
             f"server error for URL {request.url}",
             request=request,
             response=response,
@@ -2670,7 +2671,7 @@ class TestLoadToolsConcurrency:
             patch.object(FileTokenStorage, "get_tokens", get_tokens),
             patch.object(StatefulProxyClient, "list_tools", discover),
             patch(
-                "httpx.AsyncClient.head", side_effect=AssertionError("unexpected HEAD")
+                "httpx2.AsyncClient.head", side_effect=AssertionError("unexpected HEAD")
             ),
         ):
             task = asyncio.create_task(_load_tools_from_config(config))
@@ -3053,8 +3054,8 @@ class TestLoadToolsConcurrency:
         mcp_servers.register("healthy", "tool")
         clients: dict[str, StatefulProxyClient] = {}
         list_tools = StatefulProxyClient.list_tools
-        request = httpx.Request("POST", "https://example.invalid/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("POST", "https://example.invalid/mcp")
+        response = httpx2.Response(
             401 if status == "unauthenticated" else 503,
             request=request,
             headers={
@@ -3067,7 +3068,7 @@ class TestLoadToolsConcurrency:
             clients[tools[0].name] = client
             if tools[0].name == "fail":
                 msg = "discovery failed"
-                raise httpx.HTTPStatusError(msg, request=request, response=response)
+                raise httpx2.HTTPStatusError(msg, request=request, response=response)
             return tools
 
         with patch.object(StatefulProxyClient, "list_tools", discover):
@@ -4929,7 +4930,10 @@ class TestDiscoveryDeadline:
             patch.object(
                 module,
                 "_server_startup_timeouts",
-                lambda _items: {"slow": 0.05, "ready": 5.0},
+                # Long enough for a loaded machine to reach the server, which
+                # takes tens of milliseconds on an idle one. A deadline that
+                # passes first leaves no attempt to check was closed.
+                lambda _items: {"slow": 0.5, "ready": 5.0},
             ),
         ):
             tools, manager, infos = await asyncio.wait_for(
@@ -4941,7 +4945,7 @@ class TestDiscoveryDeadline:
             by_name = {info.name: info for info in infos}
             assert by_name["ready"].status == "ok"
             assert by_name["slow"].status == "error"
-            assert "within 0.05s" in (by_name["slow"].error or "")
+            assert "within 0.5s" in (by_name["slow"].error or "")
             assert "startupTimeout" in (by_name["slow"].error or "")
             assert isinstance(by_name["slow"].duration_ms, int)
             assert (progress.mcp_settled, progress.mcp_total) == (2, 2)
@@ -5027,7 +5031,9 @@ class TestDiscoveryDeadline:
             patch.object(
                 module,
                 "_server_startup_timeouts",
-                lambda _items: {"stuck": 0.05, "next": 30.0},
+                # Long enough to reach the server on a loaded machine: a
+                # deadline that passes first leaves nothing unwinding.
+                lambda _items: {"stuck": 0.5, "next": 30.0},
             ),
         ):
             _tools, manager, infos = await asyncio.wait_for(
@@ -5129,19 +5135,17 @@ class TestDiscoveryDeadline:
         mcp_servers.register("stuck", "tool")
         release = asyncio.Event()
 
-        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+        async def stubborn(client: StatefulProxyClient) -> StatefulProxyClient:
             try:
                 await asyncio.Event().wait()
             finally:
                 await release.wait()
-            return []
+            return client
 
         with (
             patch("deepagents_code.mcp_tools._check_stdio_server"),
-            patch.object(StatefulProxyClient, "list_tools", stubborn),
-            patch.object(
-                module, "_server_startup_timeouts", lambda _i: {"stuck": 0.05}
-            ),
+            patch.object(StatefulProxyClient, "__aenter__", stubborn),
+            patch.object(module, "_server_startup_timeouts", lambda _i: {"stuck": 0.5}),
         ):
             _tools, manager, infos = await asyncio.wait_for(
                 _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}}),
@@ -5314,3 +5318,32 @@ def test_write_failure_is_logged_not_raised(
         [mcp_tool_cache.CachedServer(1, "db", "id", ())]
     )
     assert "Could not write MCP tool cache" in caplog.text
+
+
+def test_extract_project_server_summaries_handles_non_string_stdio_args() -> None:
+    """Unvalidated configs with non-string or non-list args must not crash."""
+    config = {
+        "mcpServers": {
+            "mixed_list": {"command": "npx", "args": [123, True, None, {"k": 1}]},
+            "str_args": {"command": "uvx", "args": "my-server"},
+            "int_args": {"command": "uvx", "args": 42},
+            "bool_args": {"command": "uvx", "args": False},
+            "dict_args": {"command": "uvx", "args": {"flag": True}},
+            "empty_str_args": {"command": "uvx", "args": ""},
+            "non_str_cmd": {"command": 123, "args": ["a"]},
+            "none_cmd_with_args": {"command": None, "args": ["only-arg"]},
+            "none_cmd": {"command": None, "args": None},
+        }
+    }
+
+    assert extract_project_server_summaries(config) == [
+        ProjectServerSummary("mixed_list", "stdio", "npx 123 True None {'k': 1}"),
+        ProjectServerSummary("str_args", "stdio", "uvx my-server"),
+        ProjectServerSummary("int_args", "stdio", "uvx 42"),
+        ProjectServerSummary("bool_args", "stdio", "uvx False"),
+        ProjectServerSummary("dict_args", "stdio", "uvx {'flag': True}"),
+        ProjectServerSummary("empty_str_args", "stdio", "uvx"),
+        ProjectServerSummary("non_str_cmd", "stdio", "123 a"),
+        ProjectServerSummary("none_cmd_with_args", "stdio", "only-arg"),
+        ProjectServerSummary("none_cmd", "stdio", ""),
+    ]

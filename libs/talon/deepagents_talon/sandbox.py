@@ -112,12 +112,12 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
     Returns:
         Composite backend for `DeepAgentRuntime`.
     """
-    from deepagents.backends import (  # noqa: PLC0415  # keep CLI startup light
-        CompositeBackend,
-        FilesystemBackend,
-    )
+    from deepagents.backends import FilesystemBackend  # noqa: PLC0415  # keep CLI startup light
     from deepagents.backends.protocol import GlobResult, GrepResult  # noqa: PLC0415
 
+    from deepagents_talon.memory_backend import (  # noqa: PLC0415  # keep CLI startup light
+        ProtectedMemoryBackend,
+    )
     from deepagents_talon.planner import can_access_planner_workspace  # noqa: PLC0415
 
     class PlannerFilesystemBackend(FilesystemBackend):
@@ -165,7 +165,7 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
     blobs = assistant_dir / "artifacts" / "blobs"
     blobs.mkdir(mode=0o700, parents=True, exist_ok=True)
     routes["/blobs/"] = FilesystemBackend(root_dir=blobs, virtual_mode=True)
-    return CompositeBackend(default=sandbox, routes=routes)
+    return ProtectedMemoryBackend(assistant_dir=assistant_dir, default=sandbox, routes=routes)
 
 
 class _Handoff:

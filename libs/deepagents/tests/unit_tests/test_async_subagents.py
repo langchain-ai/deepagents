@@ -7,6 +7,7 @@ import urllib.parse
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -215,6 +216,48 @@ class TestTasksReducer:
         assert len(result) == 2
         assert "t1" in result
         assert "t2" in result
+
+    def test_ignores_observation_of_superseded_run(self) -> None:
+        current: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "revision",
+            "status": "pending",
+            "superseded_run_ids": ["draft"],
+        }
+        stale: AsyncTask = {**current, "run_id": "draft", "status": "running"}
+        stale.pop("superseded_run_ids")
+        result = _tasks_reducer({"t": current}, {"t": stale})
+        assert result["t"]["run_id"] == "revision"
+        assert result["t"]["status"] == "pending"
+        assert result["t"]["superseded_run_ids"] == ["draft"]
+
+    def test_preserves_cancelled_task_against_same_run_observation(self) -> None:
+        cancelled: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": "cancelled",
+        }
+        stale: AsyncTask = {**cancelled, "status": "running"}
+        result = _tasks_reducer({"t": cancelled}, {"t": stale})
+        assert result["t"]["status"] == "cancelled"
+        assert result["t"]["run_id"] == "r1"
+
+    def test_new_run_id_revives_cancelled_task(self) -> None:
+        cancelled: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": "cancelled",
+        }
+        revived: AsyncTask = {**cancelled, "run_id": "r2", "status": "running"}
+        result = _tasks_reducer({"t": cancelled}, {"t": revived})
+        assert result["t"]["run_id"] == "r2"
+        assert result["t"]["status"] == "running"
 
 
 class TestBuildAsyncSubagentTools:
@@ -2519,3 +2562,259 @@ class TestQueuedUpdates:
     def test_invalid_strategy(self, strategy: str | None) -> None:
         with pytest.raises(ValueError, match="invalid update_strategy"):
             AsyncSubAgentMiddleware(async_subagents=[_make_spec(update_strategy=strategy)])
+
+
+def _call(name: str, **args: Any) -> dict[str, Any]:
+    return {"id": name, "name": name, "args": args}
+
+
+def _writer_spec(strategy: str | None = None) -> AsyncSubAgent:
+    extra = {"update_strategy": strategy} if strategy is not None else {}
+    return _make_spec("writer", description="Writes reports", graph_id="writer", url="https://example.invalid", **extra)
+
+
+def _sdk_client(*, asynchronous: bool) -> MagicMock:
+    client = MagicMock()
+    if asynchronous:
+        client.threads.create = AsyncMock()
+        client.runs.create = AsyncMock()
+        client.runs.get = AsyncMock()
+        client.runs.cancel = AsyncMock()
+        client.runs.list = AsyncMock(return_value=[])
+        client.threads.get = AsyncMock()
+        client.threads.search = AsyncMock(return_value=[])
+    else:
+        client.runs.list.return_value = []
+        client.threads.search.return_value = []
+    return client
+
+
+async def _invoke_parent(agent: Any, payload: dict[str, Any], config: dict[str, Any], *, asynchronous: bool) -> Any:  # noqa: ANN401
+    if asynchronous:
+        return await agent.ainvoke(payload, config)
+    return agent.invoke(payload, config)
+
+
+class TestSameTurnTaskMutations:
+    @pytest.mark.parametrize("strategy", ["enqueue", "interrupt"])
+    @pytest.mark.parametrize("observer", ["list_async_tasks", "check_async_task"])
+    @pytest.mark.parametrize("mutation_first", [True, False])
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_update_keeps_new_run_when_listed_or_checked_in_the_same_turn(
+        self,
+        strategy: str,
+        observer: str,
+        *,
+        mutation_first: bool,
+        asynchronous: bool,
+    ) -> None:
+        draft = {"run_id": "draft", "status": "running"}
+        revision = {"run_id": "revision", "status": "pending" if strategy == "enqueue" else "running"}
+        client = _sdk_client(asynchronous=asynchronous)
+        client.threads.create.return_value = {"thread_id": "report"}
+        client.runs.create.side_effect = [draft, revision]
+        client.runs.get.side_effect = lambda **kwargs: {"draft": draft, "revision": revision}[kwargs["run_id"]]
+        update = _call("update_async_task", task_id="report", message="Add a summary")
+        observe = _call(observer) if observer == "list_async_tasks" else _call(observer, task_id="report")
+        batch = [update, observe] if mutation_first else [observe, update]
+        model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[_call("start_async_task", subagent_type="writer", description="Draft the report")]),
+                    AIMessage(content="", tool_calls=batch),
+                    AIMessage(content="Queued"),
+                    AIMessage(content="", tool_calls=[_call("cancel_async_task", task_id="report")]),
+                    AIMessage(content="Stopped"),
+                ]
+            )
+        )
+        config = {"configurable": {"thread_id": "parent"}}
+        patch_target = "deepagents.middleware.async_subagents.get_client" if asynchronous else "deepagents.middleware.async_subagents.get_sync_client"
+        with patch(patch_target, return_value=client):
+            agent = create_deep_agent(model, subagents=[_writer_spec(strategy)], checkpointer=InMemorySaver())
+            state = await _invoke_parent(agent, {"messages": [("user", "Draft and revise the report")]}, config, asynchronous=asynchronous)
+            task = agent.get_state(config).values["async_tasks"]["report"]
+            await _invoke_parent(agent, {"messages": [("user", "Stop work on the report")]}, config, asynchronous=asynchronous)
+        cancelled = [call.kwargs["run_id"] for call in client.runs.cancel.call_args_list]
+        assert any(isinstance(message, ToolMessage) for message in state["messages"])
+        assert task["run_id"] == "revision"
+        if strategy == "enqueue":
+            assert task["status"] == "pending"
+            assert task.get("superseded_run_ids") == ["draft"]
+            assert cancelled == ["revision", "draft"]
+        else:
+            assert task["status"] == "running"
+            assert "superseded_run_ids" not in task
+            assert cancelled == ["revision"]
+
+    @pytest.mark.parametrize("observer", ["list_async_tasks", "check_async_task"])
+    @pytest.mark.parametrize("mutation_first", [True, False])
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_cancel_stays_cancelled_when_listed_or_checked_in_the_same_turn(
+        self,
+        observer: str,
+        *,
+        mutation_first: bool,
+        asynchronous: bool,
+    ) -> None:
+        remote = {"run_id": "r1", "status": "running"}
+        observed = asyncio.Event() if asynchronous else Event()
+        client = _sdk_client(asynchronous=asynchronous)
+        client.threads.create.return_value = {"thread_id": "report"}
+        client.runs.create.return_value = remote.copy()
+        stop = _call("cancel_async_task", task_id="report")
+        observe = _call(observer) if observer == "list_async_tasks" else _call(observer, task_id="report")
+        batch = [stop, observe] if mutation_first else [observe, stop]
+
+        if asynchronous:
+
+            async def get_run(**_kwargs: Any) -> dict[str, str]:
+                snapshot = remote.copy()
+                observed.set()
+                return snapshot
+
+            async def cancel_run(**_kwargs: Any) -> None:
+                await asyncio.wait_for(observed.wait(), 5)
+                remote["status"] = "interrupted"
+
+            client.runs.get.side_effect = get_run
+            client.runs.cancel.side_effect = cancel_run
+        else:
+
+            def get_run(**_kwargs: Any) -> dict[str, str]:
+                snapshot = remote.copy()
+                observed.set()
+                return snapshot
+
+            def cancel_run(**_kwargs: Any) -> None:
+                assert observed.wait(5)
+                remote["status"] = "interrupted"
+
+            client.runs.get.side_effect = get_run
+            client.runs.cancel.side_effect = cancel_run
+
+        model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[_call("start_async_task", subagent_type="writer", description="Draft report")]),
+                    AIMessage(content="", tool_calls=batch),
+                    AIMessage(content="Done"),
+                ]
+            )
+        )
+        config = {"configurable": {"thread_id": "parent"}}
+        patch_target = "deepagents.middleware.async_subagents.get_client" if asynchronous else "deepagents.middleware.async_subagents.get_sync_client"
+        with patch(patch_target, return_value=client):
+            agent = create_deep_agent(model, subagents=[_writer_spec()], checkpointer=InMemorySaver())
+            state = await _invoke_parent(agent, {"messages": [("user", "Start and stop the report")]}, config, asynchronous=asynchronous)
+            task = agent.get_state(config).values["async_tasks"]["report"]
+        assert any(isinstance(message, ToolMessage) and message.content == "Cancelled async subagent task: report" for message in state["messages"])
+        assert remote["status"] == "interrupted"
+        assert task["status"] == "cancelled"
+        assert task["run_id"] == "r1"
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_list_still_updates_tasks_that_were_not_mutated(self, *, asynchronous: bool) -> None:
+        client = _sdk_client(asynchronous=asynchronous)
+        client.runs.get.side_effect = lambda **kwargs: {
+            "run_report": {"run_id": "run_report", "status": "running"},
+            "run_notes": {"run_id": "run_notes", "status": "success"},
+        }[kwargs["run_id"]]
+        client.threads.get.return_value = {"status": "idle", "values": {"messages": [{"content": "notes done"}]}, "interrupts": {}}
+        client.runs.create.return_value = {"run_id": "run_followup", "status": "pending"}
+        turn = AIMessage(
+            content="",
+            tool_calls=[
+                _call("update_async_task", task_id="report", message="Add a summary"),
+                _call("list_async_tasks"),
+            ],
+        )
+        tasks: dict[str, AsyncTask] = {
+            "report": {
+                "task_id": "report",
+                "agent_name": "writer",
+                "thread_id": "report",
+                "run_id": "run_report",
+                "status": "running",
+                "created_at": "2024-01-15T10:30:00Z",
+                "last_checked_at": "2024-01-15T10:30:00Z",
+                "last_updated_at": "2024-01-15T10:30:00Z",
+            },
+            "notes": {
+                "task_id": "notes",
+                "agent_name": "writer",
+                "thread_id": "notes",
+                "run_id": "run_notes",
+                "status": "running",
+                "created_at": "2024-01-15T10:31:00Z",
+                "last_checked_at": "2024-01-15T10:31:00Z",
+                "last_updated_at": "2024-01-15T10:31:00Z",
+            },
+        }
+        runtime = ToolRuntime(
+            state={"async_tasks": tasks, "messages": [turn]},
+            context=None,
+            tool_call_id="list_async_tasks",
+            store=None,
+            stream_writer=lambda _: None,
+            config={},
+        )
+        listing = _get_tool(_build_async_subagent_tools([_make_spec("writer", update_strategy="enqueue")]), "list_async_tasks")
+        patch_target = "deepagents.middleware.async_subagents.get_client" if asynchronous else "deepagents.middleware.async_subagents.get_sync_client"
+        with patch(patch_target, return_value=client):
+            result = await listing.coroutine(runtime=runtime) if asynchronous else listing.func(runtime=runtime)
+        assert "2 tracked task(s)" in result.update["messages"][0].content
+        assert "report" not in result.update["async_tasks"]
+        assert result.update["async_tasks"]["notes"]["status"] == "success"
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_update_revives_a_cancelled_task(self, *, asynchronous: bool) -> None:
+        client = _sdk_client(asynchronous=asynchronous)
+        client.threads.create.return_value = {"thread_id": "report"}
+        client.runs.create.side_effect = [{"run_id": "r1", "status": "running"}, {"run_id": "r2", "status": "running"}]
+        client.runs.get.side_effect = lambda **kwargs: {"run_id": kwargs["run_id"], "status": "running"}
+        model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[_call("start_async_task", subagent_type="writer", description="Draft report")]),
+                    AIMessage(content="", tool_calls=[_call("cancel_async_task", task_id="report")]),
+                    AIMessage(content="Stopped"),
+                    AIMessage(content="", tool_calls=[_call("update_async_task", task_id="report", message="Try again")]),
+                    AIMessage(content="Restarted"),
+                ]
+            )
+        )
+        config = {"configurable": {"thread_id": "parent"}}
+        patch_target = "deepagents.middleware.async_subagents.get_client" if asynchronous else "deepagents.middleware.async_subagents.get_sync_client"
+        with patch(patch_target, return_value=client):
+            agent = create_deep_agent(model, subagents=[_writer_spec()], checkpointer=InMemorySaver())
+            await _invoke_parent(agent, {"messages": [("user", "Start and stop the report")]}, config, asynchronous=asynchronous)
+            cancelled = agent.get_state(config).values["async_tasks"]["report"]
+            await _invoke_parent(agent, {"messages": [("user", "Resume the report")]}, config, asynchronous=asynchronous)
+            revived = agent.get_state(config).values["async_tasks"]["report"]
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["run_id"] == "r1"
+        assert revived["run_id"] == "r2"
+        assert revived["status"] == "running"
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_observer_omits_mutated_task_id_with_surrounding_whitespace(self, *, asynchronous: bool) -> None:
+        client = _sdk_client(asynchronous=asynchronous)
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "running"}
+        turn = AIMessage(
+            content="",
+            tool_calls=[
+                _call("cancel_async_task", task_id=" thread_abc "),
+                _call("check_async_task", task_id="thread_abc"),
+            ],
+        )
+        runtime = _make_runtime_with_task()
+        runtime.state["messages"] = [turn]
+        check = _get_tool(_build_async_subagent_tools([_make_spec()]), "check_async_task")
+        patch_target = "deepagents.middleware.async_subagents.get_client" if asynchronous else "deepagents.middleware.async_subagents.get_sync_client"
+        with patch(patch_target, return_value=client):
+            result = (
+                await check.coroutine(task_id="thread_abc", runtime=runtime) if asynchronous else check.func(task_id="thread_abc", runtime=runtime)
+            )
+        assert json.loads(result.update["messages"][0].content)["status"] == "running"
+        assert result.update["async_tasks"] == {}

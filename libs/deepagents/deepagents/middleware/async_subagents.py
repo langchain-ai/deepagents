@@ -246,13 +246,29 @@ class AsyncTask(TypedDict):
     """
 
 
+def _keep_existing_task(existing: AsyncTask, incoming: AsyncTask) -> bool:
+    """Whether a stale observation must not replace the task already in state.
+
+    A superseded run is an earlier run of the same task, and a cancelled task
+    stays cancelled for that same run. A later follow-up uses a new `run_id`,
+    so it can still revive a cancelled task.
+    """
+    if incoming["run_id"] in existing.get("superseded_run_ids", []):
+        return True
+    return existing["status"] == "cancelled" and incoming["run_id"] == existing["run_id"]
+
+
 def _tasks_reducer(
     existing: dict[str, AsyncTask] | None,
     update: dict[str, AsyncTask],
 ) -> dict[str, AsyncTask]:
     """Merge task updates into the existing tasks dict."""
     merged = dict(existing or {})
-    merged.update(update)
+    for task_id, incoming in update.items():
+        current = merged.get(task_id)
+        if current is not None and _keep_existing_task(current, incoming):
+            continue
+        merged[task_id] = incoming
     return merged
 
 
@@ -1088,6 +1104,39 @@ def _keep_cancelled(task: AsyncTask, result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+_MUTATING_TASK_TOOLS = frozenset({"update_async_task", "cancel_async_task"})
+"""Tools that change a task's run or status; observers in the same turn must not overwrite them."""
+
+
+def _same_turn_mutated_task_ids(runtime: ToolRuntime) -> set[str]:
+    """Task IDs that `update_async_task` or `cancel_async_task` target in the current model turn."""
+    messages = runtime.state.get("messages") or []
+    turn = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+    mutated: set[str] = set()
+    for call in turn.tool_calls if turn else []:
+        if call["name"] not in _MUTATING_TASK_TOOLS:
+            continue
+        task_id = str(call["args"].get("task_id", "")).strip()
+        if task_id:
+            mutated.add(task_id)
+    return mutated
+
+
+def _without_same_turn_mutations(command: Command, runtime: ToolRuntime) -> Command:
+    """Drop `async_tasks` writes for tasks another tool call in this turn is mutating.
+
+    Parallel tool calls share the pre-turn state, so a list or check would otherwise
+    persist a stale run or status over the mutation. The observer still returns its
+    `ToolMessage`, and still records live updates for tasks that were not mutated.
+    """
+    mutated = _same_turn_mutated_task_ids(runtime)
+    update = command.update
+    if not mutated or not isinstance(update, dict) or "async_tasks" not in update:
+        return command
+    tasks = {task_id: task for task_id, task in update["async_tasks"].items() if task_id not in mutated}
+    return Command(update={**update, "async_tasks": tasks})
+
+
 def _resolve_tracked_task(
     task_id: str,
     runtime: ToolRuntime,
@@ -1125,7 +1174,7 @@ def _build_check_tool(
         except Exception as e:  # noqa: BLE001  # get_sync() may raise ValueError; SDK raises untyped errors
             return f"Failed to get run status: {e}"
         result = _keep_cancelled(task, _build_check_result(run, task["thread_id"], thread))
-        return _build_check_command(result, task, run["run_id"], runtime.tool_call_id)
+        return _without_same_turn_mutations(_build_check_command(result, task, run["run_id"], runtime.tool_call_id), runtime)
 
     async def acheck_async_task(
         task_id: str,
@@ -1139,7 +1188,7 @@ def _build_check_tool(
         except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
             return f"Failed to get run status: {e}"
         result = _keep_cancelled(task, _build_check_result(run, task["thread_id"], thread))
-        return _build_check_command(result, task, run["run_id"], runtime.tool_call_id)
+        return _without_same_turn_mutations(_build_check_command(result, task, run["run_id"], runtime.tool_call_id), runtime)
 
     return StructuredTool.from_function(
         name="check_async_task",
@@ -1507,7 +1556,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
         if not filtered:
             return "No async subagent tasks tracked."
         live = [_fetch_live_status(clients, task) for task in filtered]
-        return _build_list_command(filtered, live, runtime.tool_call_id)
+        return _without_same_turn_mutations(_build_list_command(filtered, live, runtime.tool_call_id), runtime)
 
     async def alist_async_tasks(
         runtime: ToolRuntime,
@@ -1518,7 +1567,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
         if not filtered:
             return "No async subagent tasks tracked."
         live = await asyncio.gather(*(_afetch_live_status(clients, task) for task in filtered))
-        return _build_list_command(filtered, list(live), runtime.tool_call_id)
+        return _without_same_turn_mutations(_build_list_command(filtered, list(live), runtime.tool_call_id), runtime)
 
     return StructuredTool.from_function(
         name="list_async_tasks",

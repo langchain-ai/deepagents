@@ -124,6 +124,43 @@ def setup_auth_parser(
         action=make_help_action(_lazy_ui_help("show_auth_help")),
     )
 
+    login_parser = auth_sub.add_parser(
+        "login",
+        help="Sign in to LangSmith through the browser",
+        add_help=False,
+    )
+    login_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
+    login_parser.add_argument(
+        "--base-url",
+        dest="base_url",
+        metavar="URL",
+        default=None,
+        help="LangSmith to sign in to: the `us`/`eu` region shorthands or a full URL",
+    )
+    login_parser.add_argument(
+        "--no-browser",
+        dest="no_browser",
+        action="store_true",
+        help="Print the sign-in page instead of opening a browser on it",
+    )
+    login_parser.add_argument(
+        "-h",
+        "--help",
+        action=make_help_action(_lazy_ui_help("show_auth_help")),
+    )
+
+    logout_parser = auth_sub.add_parser(
+        "logout",
+        help="Sign out of LangSmith",
+        add_help=False,
+    )
+    logout_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
+    logout_parser.add_argument(
+        "-h",
+        "--help",
+        action=make_help_action(_lazy_ui_help("show_auth_help")),
+    )
+
     remove_parser = auth_sub.add_parser(
         "remove",
         aliases=["rm", "delete"],
@@ -189,6 +226,18 @@ def run_auth_command(args: argparse.Namespace) -> int:
         return _run_status(getattr(args, "provider", None))
     if command == "path":
         return _run_path()
+    if command in {"login", "logout"} and (
+        refusal := _no_browser_sign_in(getattr(args, "provider", None))
+    ):
+        print(f"Error: {refusal}", file=sys.stderr)  # noqa: T201
+        return 1
+    if command == "login":
+        return _run_login(
+            base_url=getattr(args, "base_url", None),
+            open_browser=not getattr(args, "no_browser", False),
+        )
+    if command == "logout":
+        return _run_logout()
     from deepagents_code.ui import show_auth_help
 
     show_auth_help()
@@ -330,9 +379,37 @@ def _print_rows(providers: list[str]) -> None:
             if is_service(provider)
             else get_provider_auth_status(provider)
         )
-        label = _resolution_label(status)
+        label = _signed_in_label(provider, status) or _resolution_label(status)
         # Plain stdout so rows stay greppable/pipeable, not Rich-styled.
         print(f"{provider.ljust(width)}  {label}")  # noqa: T201
+
+
+def _signed_in_label(provider: str, status: ProviderAuthStatus) -> str | None:
+    """Return the LangSmith row's label when a browser sign-in stands in for a key.
+
+    A configured API key still wins, here as in the LangSmith SDK, so the row
+    keeps its usual label whenever one is set.
+
+    Returns:
+        The label, or `None` when the row should keep its usual one.
+    """
+    from deepagents_code.model_config import ProviderAuthState, is_langsmith
+
+    if not is_langsmith(provider) or status.state is not ProviderAuthState.MISSING:
+        return None
+    from deepagents_code.integrations import langsmith_sign_in
+
+    session = langsmith_sign_in.get_session()
+    if session is None:
+        return None
+    return f"signed in: {_host(session.api_url)}"
+
+
+def _host(url: str) -> str:
+    """Return the host part of `url`, or `url` itself when it has none."""
+    from urllib.parse import urlsplit
+
+    return urlsplit(url).netloc or url
 
 
 def _run_list() -> int:
@@ -538,4 +615,74 @@ def _run_path() -> int:
     from deepagents_code import auth_store
 
     print(auth_store.auth_path())  # noqa: T201
+    return 0
+
+
+_SIGNS_IN = "What to sign in to. Only `langsmith` so far, so it may be left out"
+"""Help for the optional provider of `auth login` and `auth logout`."""
+
+
+def _no_browser_sign_in(provider: str | None) -> str | None:
+    """Say why `provider` cannot be signed in to through the browser.
+
+    Args:
+        provider: The provider named after `login` or `logout`, if one was.
+
+    Returns:
+        A sentence for the person, or `None` for LangSmith, named or implied.
+    """
+    if provider is None or provider.casefold() == "langsmith":
+        return None
+    from deepagents_code._invocation import invoked_name
+
+    return (
+        f"browser sign-in is only for langsmith, not {provider}. "
+        f"Use `{invoked_name()} auth set {provider}` to store an API key."
+    )
+
+
+def _run_login(*, base_url: str | None, open_browser: bool) -> int:
+    """Sign in to LangSmith through the browser.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the sign-in did not finish,
+            `130` when interrupted).
+    """
+    import asyncio
+
+    from deepagents_code.config import normalize_langsmith_endpoint
+    from deepagents_code.integrations import langsmith_sign_in
+
+    api_url = normalize_langsmith_endpoint(base_url) if base_url else None
+    try:
+        session = asyncio.run(
+            langsmith_sign_in.sign_in(api_url=api_url, open_browser=open_browser)
+        )
+    except langsmith_sign_in.LangSmithSignInError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    except KeyboardInterrupt:
+        print("\nSign-in cancelled.", file=sys.stderr)  # noqa: T201
+        return 130
+    print(f"Signed in to LangSmith ({_host(session.api_url)}).")  # noqa: T201
+    return 0
+
+
+def _run_logout() -> int:
+    """Sign out of LangSmith.
+
+    Returns:
+        Process exit code (`0` on success, `1` when the session could not be
+            removed).
+    """
+    import asyncio
+
+    from deepagents_code.integrations import langsmith_sign_in
+
+    try:
+        ended = asyncio.run(langsmith_sign_in.sign_out())
+    except langsmith_sign_in.LangSmithSignInError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    print("Signed out of LangSmith." if ended else "Not signed in to LangSmith.")  # noqa: T201
     return 0

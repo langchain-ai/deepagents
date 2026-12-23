@@ -4,16 +4,14 @@
 
 ## [0.7.56](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.55...deepagents==0.7.56) (2026-12-23)
 
-
 ### Bug Fixes
 
-* **sdk:** apply filesystem read permissions to pinned skills ([#8684](https://github.com/langchain-ai/deepagents/issues/8684)) ([81b3b4d](https://github.com/langchain-ai/deepagents/commit/81b3b4d2ac8cb6d28e57b6f44c67b9066f0814bd))
-* **sdk:** make client-side tool search work with skills and subagents ([#8108](https://github.com/langchain-ai/deepagents/issues/8108)) ([39253ef](https://github.com/langchain-ai/deepagents/commit/39253eff9083845ed76131db9779825f27a6a080))
-
+- Apply filesystem read permissions to pinned skills ([#8684](https://github.com/langchain-ai/deepagents/pull/8684)).
+- Fix client-side tool search with skills and subagents ([#8108](https://github.com/langchain-ai/deepagents/pull/8108)).
 
 ### Performance Improvements
 
-* **sdk:** resolve each virtual glob match once ([#8207](https://github.com/langchain-ai/deepagents/issues/8207)) ([5071b93](https://github.com/langchain-ai/deepagents/commit/5071b938ab28043e96f392651303a80a540f760f))
+- Avoid redundant resolution of virtual glob matches by resolving each match only once ([#8207](https://github.com/langchain-ai/deepagents/pull/8207)).
 
 ## [0.7.55](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.54...deepagents==0.7.55) (2026-12-22)
 

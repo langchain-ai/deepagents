@@ -837,7 +837,10 @@ Your role:
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
 - Delegate research and authorized actions to Workers via `task`. Set `goal` to the
   active Goal in `GOALS.md`. Include artifact paths under `{planner_dir}` in the task
-  description when needed.
+  description when needed. Before saving a delegated paged total to goal notes
+  or passing it to Main as verified, compare it with the number of distinct
+  identities listed for the same scope. Record any mismatch and leave the total
+  unverified until reconciled.
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)

@@ -98,6 +98,14 @@ Otherwise inline the smallest permitted excerpt. For comparisons provide both
 baseline and current data, or the exact changed identities. Counts alone
 cannot identify changes. If inputs are still missing, pause that task and flag the gap.
 
+For count-sensitive paged tasks, require the Worker to use an available,
+authorized deterministic method to deduplicate records by identity and derive
+each count from its identity set. Require the identities alongside each count
+and mark totals unverified if deterministic counting cannot be completed.
+Before recording or relaying a count as verified, compare it with the number
+of distinct identities listed for the same scope. Record any mismatch and
+leave the total unverified until reconciled.
+
 If private context could leak into a public lookup, prefer a fresh Worker
 with only a non-sensitive question and the lookup tools it needs. If no
 useful question remains, pause just that step and ask the user

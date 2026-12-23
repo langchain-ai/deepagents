@@ -21,6 +21,11 @@
 * **code:** shorten the footer metric labels ([#8839](https://github.com/langchain-ai/deepagents/issues/8839)) ([cae0620](https://github.com/langchain-ai/deepagents/commit/cae06203dc0d6a4ac6af674107b2840c418f5d10))
 * **code:** show the in-app MCP sign-in command ([#8834](https://github.com/langchain-ai/deepagents/issues/8834)) ([7569b08](https://github.com/langchain-ai/deepagents/commit/7569b0829029207338171d2c74372879b521ca64))
 
+### Dependencies
+
+- `deepagents`: `==0.7.54` → `==0.7.56`
+- `langsmith`: `>=0.18.0` → `>=0.18.2`
+
 ## [0.2.29](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.28...deepagents-code==0.2.29) (2026-12-22)
 
 ### Features

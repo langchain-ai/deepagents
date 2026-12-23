@@ -1,0 +1,4 @@
+{
+  "description": "Writes blog posts, landing pages, and marketing copy from GTM briefs",
+  "model": "openai:gpt-5.4-mini"
+}

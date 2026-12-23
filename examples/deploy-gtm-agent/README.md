@@ -1,8 +1,8 @@
 # deploy-gtm-agent
 
-A go-to-market strategy agent deployed with `deepagents deploy`. Given a product or feature, it coordinates a **sync** market-researcher subagent and an **async** content-writer subagent to produce a full GTM plan with supporting marketing materials.
+A go-to-market strategy agent deployed with `deepagents deploy`. Given a product or feature, it delegates to a market-researcher subagent and a content-writer subagent to produce a full GTM plan with supporting marketing materials.
 
-This example demonstrates the sync/async subagent pattern: market research blocks on results before strategy is written, while content creation runs in the background and is integrated when ready.
+This example demonstrates delegating to specialized subagents: the agent gathers market research, builds the strategy from the findings, and delegates the supporting marketing content to a second subagent.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ This example demonstrates the sync/async subagent pattern: market research block
 | `OPENAI_API_KEY` | Model access (gpt-5.4-nano) |
 | `LANGSMITH_API_KEY` | Required for deploy |
 
-Copy `.env` and fill in your keys.
+Copy `.env.example` to `.env` and fill in your keys.
 
 ## Deploy
 
@@ -29,7 +29,7 @@ Once deployed, open the agent in LangSmith and send it prompts like:
 - `"Help us position our vector database product against Pinecone and Weaviate"`
 - `"We're targeting mid-market engineering teams — what channels should we prioritize?"`
 
-The agent will kick off market research, synthesize a strategy, and produce content briefs in parallel.
+The agent will gather market research, synthesize a strategy, and delegate content briefs to the content-writer subagent.
 
 ## Query via SDK
 
@@ -54,14 +54,17 @@ Find your deployment URL in LangSmith under **Deployments**. See the [LangGraph 
 ```
 deploy-gtm-agent/
 ├── AGENTS.md              # Supervisor agent instructions
-├── deepagents.toml        # Deploy config (model)
-├── mcp.json               # MCP server config
+├── agent.json             # Deploy config (name, model)
+├── .env.example           # Required environment variables
 ├── skills/
 │   └── competitor-analysis/   # Competitor analysis skill
 └── subagents/
-    └── market-researcher/     # Sync subagent for market research
+    ├── content-writer/        # Subagent for marketing content
+    │   ├── AGENTS.md
+    │   └── agent.json
+    └── market-researcher/     # Subagent for market research
         ├── AGENTS.md
-        ├── deepagents.toml
+        ├── agent.json
         └── skills/
             └── analyze-market/
 ```

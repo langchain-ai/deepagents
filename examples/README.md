@@ -83,7 +83,7 @@ Production agents powered by the LangChain stack:
 | Example | Description |
 |---|---|
 | [**Content Writer**](deploy-content-writer/) | Content writer with per-user memory and Supabase auth |
-| [**GTM Strategist**](deploy-gtm-agent/) | GTM strategy agent coordinating sync and async subagents |
+| [**GTM Strategist**](deploy-gtm-agent/) | GTM strategy agent coordinating market research and content subagents |
 | [**Async Subagent Server**](async-subagent-server/) | Self-hosted Agent Protocol server exposing a researcher as an async subagent |
 
 ### Advanced patterns

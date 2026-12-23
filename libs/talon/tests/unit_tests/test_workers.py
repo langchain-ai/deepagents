@@ -1022,7 +1022,24 @@ async def test_task_reports_model_refusals(tmp_path, monkeypatch, dynamic, backg
 
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize("background", [False, True])
-async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dynamic, background):
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        ({}, "answer"),
+        (
+            {"response_metadata": {"incomplete_details": {"reason": "max_output_tokens"}}},
+            "Worker failed because it reached its output limit.",
+        ),
+        (
+            {"invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}]},
+            "Worker failed because it generated a malformed tool call.",
+        ),
+    ],
+)
+async def test_task_reports_terminal_worker_outcome(
+    tmp_path, monkeypatch, dynamic, background, outcome
+):
+    ending, expected = outcome
     _write_agent(tmp_path)
     child = ToolModel(
         responses=[
@@ -1030,7 +1047,8 @@ async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dyna
                 content=[
                     {"type": "reasoning", "encrypted_content": "secret"},
                     {"type": "text", "text": "answer"},
-                ]
+                ],
+                **ending,
             )
         ]
     )
@@ -1057,7 +1075,7 @@ async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dyna
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         if background:
             delivered = next(iter(runtime.background.results("chat").values()))
-            assert "<subagent_result>\nanswer\n</subagent_result>" in delivered
+            assert f"<subagent_result>\n{expected}\n</subagent_result>" in delivered
             assert "encrypted_content" not in delivered
             assert "'type': 'text'" not in delivered
             await runtime.invoke(AgentRequest("chat", "Read the result"))
@@ -1066,14 +1084,14 @@ async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dyna
                 for message in parent._seen[-1]
                 if isinstance(message, ToolMessage) and message.name == "list_subagents"
             )
-            assert json.loads(listing.content)[0]["result"] == "answer"
+            assert json.loads(listing.content)[0]["result"] == expected
         else:
             result = next(
                 message
                 for message in parent._seen[-1]
                 if isinstance(message, ToolMessage) and message.name == "task"
             )
-            assert result.content == "answer"
+            assert result.content == expected
         assert "encrypted_content" not in str(parent._seen)
     finally:
         await runtime.stop()

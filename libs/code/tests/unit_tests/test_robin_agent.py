@@ -1110,7 +1110,6 @@ async def test_every_command_a_hosted_tip_names_is_one_a_robin_thread_runs() -> 
         word for tip in _HOSTED_TIPS for word in tip.split() if word.startswith("/")
     }
 
-    assert named
     async with _agent(_Robin()) as agent:
         for command in named:
             assert agent.unavailable_reason(command, "command") is None

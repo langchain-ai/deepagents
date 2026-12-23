@@ -1480,9 +1480,8 @@ class FilesystemBackend(BackendProtocol):
           (e.g. `'*.py'` matches nested files).
         - Patterns containing `/` match paths relative to `path`, with `**`
           support. A leading `/` anchors to the search root.
-        - A wildcard at the start of a pattern segment does not match a leading
-          dot: `'*'` does not match `.env`. A leading `*` may match nothing,
-          though, so `'*.env'` matches `.env` as well as `prod.env`.
+        - A pattern segment must start with a literal dot to match a leading
+          dot. `'*.env'` matches `prod.env`; use `'.env'` or `'.*env'` to match `.env`.
         - `**` does not descend into dot-directories, so `'*.yml'` matches
           `.github/workflows/ci.yml` while `'**/*.yml'` does not.
 

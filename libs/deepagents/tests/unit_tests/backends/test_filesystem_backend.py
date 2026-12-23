@@ -907,6 +907,25 @@ def test_grep_ripgrep_glob_virtual_mode(tmp_path: Path, monkeypatch: pytest.Monk
     assert not any("notes" in p for p in matched_paths), f"glob should have excluded notes.md but matched {matched_paths}"
 
 
+@pytest.mark.parametrize("use_ripgrep", [True, False], ids=["ripgrep", "python"])
+def test_grep_explicit_dotfile_glob(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, use_ripgrep: bool) -> None:
+    if use_ripgrep:
+        require_ripgrep()
+    else:
+        monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+
+    # An explicit leading dot works in both engines, unlike a wildcard that
+    # relies on the engine's implicit rules for hidden names.
+    (tmp_path / ".settings.fixture").write_text("match me\n")
+    (tmp_path / "settings.fixture").write_text("match me\n")
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    result = backend.grep("match me", glob=".*.fixture")
+
+    assert result.matches is not None
+    assert [match["path"] for match in result.matches] == ["/.settings.fixture"]
+
+
 def test_grep_ignore_case_python_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`ignore_case=True` finds every capitalization via the Python fallback (#6889)."""
     monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))

@@ -7,6 +7,8 @@ import concurrent.futures
 import contextlib
 import contextvars
 import mimetypes
+import os
+import re
 import threading
 import uuid
 import warnings
@@ -14,9 +16,11 @@ from binascii import Error as BinasciiError
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, Literal, NotRequired, cast
 
+import bracex
 import wcmatch.glob as wcglob
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -179,6 +183,45 @@ _FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
 `deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
 semantics (see `backends/utils.py`), where a leading wildcard does not match a leading dot.
 """
+
+_PERMISSION_GLOB_LIMIT = 1000
+_PERMISSION_GLOBSTAR_END = re.compile(r"\*\*(?:\\?/|\\\\)+\Z" if os.name == "nt" else r"\*\*(?:\\?/)+\Z")
+
+
+def _normalize_permission_globstar(pattern: str) -> str:
+    tail = _PERMISSION_GLOBSTAR_END.search(pattern)
+    if tail is None:
+        return pattern
+    prefix = pattern[: tail.start()]
+    if prefix and not prefix.endswith("/"):
+        # In Windows-style wcmatch patterns, an escaped backslash is also a
+        # separator. An odd run of backslashes escapes the first star instead.
+        backslashes = len(prefix) - len(prefix.rstrip("\\"))
+        if os.name != "nt" or not backslashes or backslashes % 2:
+            return pattern
+    return pattern[: tail.start() + 2]
+
+
+@lru_cache(maxsize=256)
+def _compile_permission_glob(pattern: str) -> wcglob.WcMatcher[str]:
+    """Preserve permission matching for terminal `/**/` after upgrading wcmatch.
+
+    wcmatch 13 only matches `/**/` against paths with a trailing separator, but
+    permission checks use canonical paths. Keep the old interpretation of `/**/`
+    as `/**` for permissions only. Expand braces first so the same rule applies
+    to each alternative, without changing regular directory-only patterns.
+    """
+    if "**" in pattern or "{" in pattern:
+        try:
+            expanded = bracex.expand(pattern, keep_escapes=True, limit=_PERMISSION_GLOB_LIMIT, return_empty=True)
+        except bracex.ExpansionLimitException as exc:
+            msg = f"Permission path pattern exceeds the {_PERMISSION_GLOB_LIMIT} expansion limit: {pattern!r}"
+            raise ValueError(msg) from exc
+        normalized = [_normalize_permission_globstar(alt) for alt in expanded]
+        if normalized != expanded:
+            return wcglob.compile(normalized, flags=_FS_WCMATCH_FLAGS & ~wcglob.BRACE, limit=_PERMISSION_GLOB_LIMIT)
+    return wcglob.compile(pattern, flags=_FS_WCMATCH_FLAGS, limit=_PERMISSION_GLOB_LIMIT)
+
 
 _SYNC_GLOB_WORKERS = 4
 """Thread-pool size for synchronous glob operations."""
@@ -458,7 +501,7 @@ def _check_fs_permission(
     for rule in rules:
         if operation not in rule.operations:
             continue
-        if any(wcglob.globmatch(path, pattern, flags=_FS_WCMATCH_FLAGS) for pattern in rule.paths):
+        if any(_compile_permission_glob(pattern).match(path) for pattern in rule.paths):
             return rule.mode
     return "allow"
 
@@ -601,7 +644,7 @@ def _wildcard_delete_overlap(pattern: str, anchor: str, target: str) -> bool:
     if anchor == "/":
         return True
     # Target directly matches the glob: block.
-    if wcglob.globmatch(target, pattern, flags=_FS_WCMATCH_FLAGS):
+    if _compile_permission_glob(pattern).match(target):
         return True
     # Anchor is inside the delete subtree: recursive delete would remove
     # matching descendants — block.
@@ -625,14 +668,8 @@ def _wildcard_delete_overlap(pattern: str, anchor: str, target: str) -> bool:
     # matches the glob. If so, the target is inside a denied directory's
     # subtree.
     target_parts = PurePosixPath(target).parts
-    return any(
-        wcglob.globmatch(
-            str(PurePosixPath(*target_parts[:depth])),
-            pattern,
-            flags=_FS_WCMATCH_FLAGS,
-        )
-        for depth in range(len(anchor_parts), len(target_parts))
-    )
+    compiled = _compile_permission_glob(pattern)
+    return any(compiled.match(str(PurePosixPath(*target_parts[:depth]))) for depth in range(len(anchor_parts), len(target_parts)))
 
 
 def _leaf_from_parent_listing(ls_result: LsResult, target: str) -> bool:
@@ -704,7 +741,7 @@ def _find_delete_deny_patterns_for_leaf(rules: list[FilesystemPermission], targe
     for rule in rules:
         if "write" not in rule.operations:
             continue
-        matched = [pattern for pattern in rule.paths if wcglob.globmatch(target, pattern, flags=_FS_WCMATCH_FLAGS)]
+        matched = [pattern for pattern in rule.paths if _compile_permission_glob(pattern).match(target)]
         if not matched:
             continue
         return matched if rule.mode == "deny" else []
@@ -1684,7 +1721,7 @@ Supports `*` (any characters within a path segment), `**` (any directories), `?`
 
 A pattern without `/` matches the file name at any depth under the search root (`*.py` matches `src/app/main.py`). A pattern containing `/` matches the search-root-relative path (`src/**/*.py`). A leading `/` anchors to the search root (`/*.py` matches only top-level Python files).
 
-Wildcards never match a leading dot, so `*` skips `.env` and `**` skips dot-directories; write the dot to reach those names (`.env`, `.github/**/*.yml`). A `*` may match nothing, so `*.env` matches `.env` as well as `prod.env`. Because `**` will not descend into dot-directories, the bare form `*.yml` is *broader* than `**/*.yml` and is usually what you want."""
+To match a leading dot, start the pattern segment with a literal dot. Use `.env` or `.*env` to find `.env`; `*.env` only finds names like `prod.env`. Because `**` will not descend into dot-directories, the bare form `*.yml` is *broader* than `**/*.yml` and is usually what you want. Use `.github/**/*.yml` to search explicitly inside `.github`."""
 
 # Carries its own leading newline so the empty-string substitution below drops
 # the whole line cleanly, with no blank line left behind.

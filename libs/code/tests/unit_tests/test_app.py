@@ -26856,7 +26856,6 @@ class TestFormatMcpServerChanges:
     @pytest.mark.parametrize(
         ("status", "error"),
         [
-            ("unauthenticated", "sign in required"),
             ("disabled", "disabled by user"),
             ("awaiting_reconnect", "reconnect required"),
         ],
@@ -26983,22 +26982,43 @@ class TestFormatMcpServerChanges:
             "(still needs attention: notion; use /mcp)."
         )
 
-    def test_qualifies_no_changes_for_a_server_awaiting_login(self) -> None:
-        """The attention qualifier covers logins, not just hard errors."""
+    @pytest.mark.parametrize(
+        ("baseline", "summary", "status"),
+        [
+            ("new", "MCP server changes:", "Added datadog. Sign-in required."),
+            (
+                "unchanged",
+                "MCP server changes: no metadata changes detected.",
+                "Sign-in required: datadog.",
+            ),
+            (
+                "missing",
+                (
+                    "MCP server changes couldn't be determined (no baseline metadata); "
+                    "currently loaded: none."
+                ),
+                "Sign-in required: datadog.",
+            ),
+        ],
+    )
+    def test_reports_sign_in_for_a_server_awaiting_login(
+        self, baseline: str, summary: str, status: str
+    ) -> None:
+        """Report an addition only if the server was absent from the old snapshot."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         servers = [
             MCPServerInfo(
-                name="notion",
-                transport="stdio",
+                name="datadog",
+                transport="http",
                 status="unauthenticated",
                 error="sign in required",
             ),
         ]
+        previous = {"new": [], "unchanged": servers, "missing": None}[baseline]
 
-        assert _format_mcp_server_changes(servers, servers) == (
-            "MCP server changes: no metadata changes detected "
-            "(still needs attention: notion; use /mcp)."
+        assert _format_mcp_server_changes(previous, servers) == (
+            f"{summary}\n  - {status} Run /mcp login datadog, then choose Reconnect."
         )
 
     def test_qualifies_no_changes_for_an_unrepaired_config_error(self) -> None:
@@ -27038,9 +27058,7 @@ class TestFormatMcpServerChanges:
             "  - Still needs attention: github (use /mcp)"
         )
 
-    def test_reports_a_new_unavailable_server_alongside_a_successful_load(
-        self,
-    ) -> None:
+    def test_reports_sign_in_alongside_a_successful_load(self) -> None:
         """The server needing action must not vanish because another loaded."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
@@ -27059,7 +27077,8 @@ class TestFormatMcpServerChanges:
         assert _format_mcp_server_changes(previous, current) == (
             "MCP server changes:\n"
             "  - Loaded: slack\n"
-            "  - Unavailable: github (unauthenticated) (use /mcp for details)"
+            "  - Added github. Sign-in required. Run /mcp login github, "
+            "then choose Reconnect."
         )
 
     def test_reports_a_transport_change_under_an_unchanged_name(self) -> None:

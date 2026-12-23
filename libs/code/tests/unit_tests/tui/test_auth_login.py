@@ -126,6 +126,7 @@ async def test_save_key_then_choose_model_exits_ready() -> None:
         await _save_anthropic_key(pilot)
         rows = await _wait_for_models(pilot)
         await pilot.press("enter")
+        await _wait_until(pilot, lambda: app.return_value is not None)
 
     assert {row.model_spec.partition(":")[0] for row in rows} == {"anthropic"}
     outcome = app.return_value
@@ -186,6 +187,7 @@ async def test_signing_in_to_another_provider_than_the_default_finishes() -> Non
         await _save_anthropic_key(pilot)
         await _wait_for_models(pilot)
         await pilot.press("enter")
+        await _wait_until(pilot, lambda: app.return_value is not None)
 
     outcome = app.return_value
     assert isinstance(outcome, Ready)
@@ -319,6 +321,7 @@ async def test_existing_env_key_goes_straight_to_model_step(
         await _wait_for_models(pilot)
         screens = list(app.screen_stack)
         await pilot.press("enter")
+        await _wait_until(pilot, lambda: app.return_value is not None)
 
     assert not any(isinstance(screen, AuthManagerScreen) for screen in screens)
     outcome = app.return_value
@@ -363,6 +366,7 @@ async def test_escape_on_key_step_continues_when_a_key_appeared(
         await pilot.press("escape")
         await _wait_for_models(pilot)
         await pilot.press("enter")
+        await _wait_until(pilot, lambda: app.return_value is not None)
 
     assert isinstance(app.return_value, Ready)
 
@@ -380,6 +384,7 @@ async def test_escape_on_key_step_exits_ready_when_already_ready(
     async with app.run_test() as pilot:
         await _wait_until(pilot, lambda: isinstance(app.screen, AuthManagerScreen))
         await pilot.press("escape")
+        await _wait_until(pilot, lambda: app.return_value is not None)
 
     assert app.return_value == Ready(model_spec="openai:gpt-test", provider="openai")
 

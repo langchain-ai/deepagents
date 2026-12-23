@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "deepagents>=0.7.54",
+    "deepagents>=0.7.56",
     "agent-client-protocol>=1.0.0,<2.0.0",
     "python-dotenv>=1.2.2",
 ]

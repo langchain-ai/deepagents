@@ -24872,6 +24872,61 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
+    async def test_mcp_login_worker_reports_wrapped_cancellation(self) -> None:
+        """Escape reports a cancellation even when FastMCP wraps the exception."""
+        from deepagents_code.mcp_login_service import ConfigResolution
+        from deepagents_code.tui.widgets.mcp_login import (
+            MCPLoginCancelledError,
+            MCPLoginScreen,
+        )
+
+        async def login(*, ui: MCPLoginScreen, **_: object) -> None:
+            try:
+                await ui.request_callback_url()
+            except MCPLoginCancelledError as exc:
+                cause = MCPLoginCancelledError(str(exc))
+                cause.__cause__ = ExceptionGroup("MCP transport task failed", [exc])
+                msg = "MCP client connection failed"
+                raise RuntimeError(msg) from cause
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            app._mcp_preload_kwargs = {"mcp_config_path": None}
+            resolution = ConfigResolution(
+                config={
+                    "mcpServers": {
+                        "datadog": {"type": "http", "url": "https://example.com/mcp"},
+                    },
+                },
+                used_paths=(Path("/tmp/mcp.json"),),
+            )
+            with (
+                patch(
+                    "deepagents_code.mcp_login_service.resolve_mcp_config",
+                    return_value=resolution,
+                ),
+                patch("deepagents_code.mcp_auth.login", login),
+                patch.object(
+                    app, "_prompt_mcp_reconnect", new_callable=AsyncMock
+                ) as reconnect,
+            ):
+                task = asyncio.create_task(app._run_mcp_login_worker("datadog"))
+                await pilot.pause()
+                assert app.screen.query_one("#ml-input").display
+                await pilot.press("escape")
+                await asyncio.wait_for(task, timeout=5)
+                await pilot.pause()
+                reconnect.assert_not_awaited()
+
+            assert any(
+                str(w._content) == "MCP login for 'datadog' cancelled."
+                for w in app.query(AppMessage)
+            )
+            assert not any(
+                "MCP login for 'datadog' failed" in str(w._content)
+                for w in app.query(ErrorMessage)
+            )
+
     async def test_mcp_login_worker_does_not_leak_unknown_exception_message(
         self,
     ) -> None:
@@ -24989,13 +25044,11 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
-    async def test_mcp_login_success_invokes_reconnect_prompt(self) -> None:
-        """A successful login routes through `_prompt_mcp_reconnect`.
-
-        The worker no longer auto-restarts the LangGraph server: the user
-        is given the choice via a modal so multiple back-to-back logins
-        can be batched into a single reconnect.
-        """
+    @pytest.mark.parametrize("dismiss_dialog", [False, True])
+    async def test_mcp_login_success_invokes_reconnect_prompt(
+        self, *, dismiss_dialog: bool
+    ) -> None:
+        """A successful login offers reconnect even if Esc closed the dialog."""
         from pathlib import Path as _Path
 
         from deepagents_code.mcp_login_service import (
@@ -25026,7 +25079,9 @@ class TestMCPLoginCommand:
             )
 
             async def _ok_login(**_: object) -> None:
-                await asyncio.sleep(0)
+                if dismiss_dialog:
+                    # A browser callback can still succeed after the dialog closes.
+                    await pilot.press("escape")
 
             with (
                 patch(
@@ -26856,7 +26911,6 @@ class TestFormatMcpServerChanges:
     @pytest.mark.parametrize(
         ("status", "error"),
         [
-            ("unauthenticated", "sign in required"),
             ("disabled", "disabled by user"),
             ("awaiting_reconnect", "reconnect required"),
         ],
@@ -26983,22 +27037,43 @@ class TestFormatMcpServerChanges:
             "(still needs attention: notion; use /mcp)."
         )
 
-    def test_qualifies_no_changes_for_a_server_awaiting_login(self) -> None:
-        """The attention qualifier covers logins, not just hard errors."""
+    @pytest.mark.parametrize(
+        ("baseline", "summary", "status"),
+        [
+            ("new", "MCP server changes:", "Added datadog. Sign-in required."),
+            (
+                "unchanged",
+                "MCP server changes: no metadata changes detected.",
+                "Sign-in required: datadog.",
+            ),
+            (
+                "missing",
+                (
+                    "MCP server changes couldn't be determined (no baseline metadata); "
+                    "currently loaded: none."
+                ),
+                "Sign-in required: datadog.",
+            ),
+        ],
+    )
+    def test_reports_sign_in_for_a_server_awaiting_login(
+        self, baseline: str, summary: str, status: str
+    ) -> None:
+        """Report an addition only if the server was absent from the old snapshot."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         servers = [
             MCPServerInfo(
-                name="notion",
-                transport="stdio",
+                name="datadog",
+                transport="http",
                 status="unauthenticated",
                 error="sign in required",
             ),
         ]
+        previous = {"new": [], "unchanged": servers, "missing": None}[baseline]
 
-        assert _format_mcp_server_changes(servers, servers) == (
-            "MCP server changes: no metadata changes detected "
-            "(still needs attention: notion; use /mcp)."
+        assert _format_mcp_server_changes(previous, servers) == (
+            f"{summary}\n  - {status} Run /mcp login datadog, then choose Reconnect."
         )
 
     def test_qualifies_no_changes_for_an_unrepaired_config_error(self) -> None:
@@ -27038,9 +27113,7 @@ class TestFormatMcpServerChanges:
             "  - Still needs attention: github (use /mcp)"
         )
 
-    def test_reports_a_new_unavailable_server_alongside_a_successful_load(
-        self,
-    ) -> None:
+    def test_reports_sign_in_alongside_a_successful_load(self) -> None:
         """The server needing action must not vanish because another loaded."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
@@ -27059,7 +27132,8 @@ class TestFormatMcpServerChanges:
         assert _format_mcp_server_changes(previous, current) == (
             "MCP server changes:\n"
             "  - Loaded: slack\n"
-            "  - Unavailable: github (unauthenticated) (use /mcp for details)"
+            "  - Added github. Sign-in required. Run /mcp login github, "
+            "then choose Reconnect."
         )
 
     def test_reports_a_transport_change_under_an_unchanged_name(self) -> None:

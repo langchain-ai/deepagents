@@ -431,6 +431,7 @@ name = "deepagents"
 version = "0.7.55"
 source = { editable = "../deepagents" }
 dependencies = [
+    { name = "bracex" },
     { name = "langchain" },
     { name = "langchain-anthropic" },
     { name = "langchain-core" },
@@ -444,6 +445,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "av", marker = "extra == 'video'", specifier = ">=18.0.0" },
+    { name = "bracex", specifier = ">=3.2.3" },
     { name = "langchain", specifier = ">=1.7.1,<2.0.0" },
     { name = "langchain-anthropic", specifier = ">=1.9.2,<2.0.0" },
     { name = "langchain-aws", marker = "extra == 'aws'", specifier = ">=1.10.4,<2.0.0" },
@@ -454,7 +456,7 @@ requires-dist = [
     { name = "langsmith", specifier = ">=0.18.2" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
-    { name = "wcmatch", specifier = ">=11.0" },
+    { name = "wcmatch", specifier = ">=13.0" },
 ]
 provides-extras = ["aws", "quickjs", "video"]
 

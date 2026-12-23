@@ -29,6 +29,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
+from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.effort import ACTIVE_EFFORT
@@ -464,6 +465,47 @@ def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any
     return apply_effort
 
 
+def _bound_worker_output(model: BaseChatModel, *, from_spec: bool) -> BaseChatModel:
+    fields = type(model).model_fields
+    limits = ("max_completion_tokens", "max_output_tokens", "max_tokens")
+    options = getattr(model, "model_kwargs", None) or {}
+    if any(
+        (
+            not from_spec
+            and name in model.model_fields_set
+            and getattr(model, name, None) is not None
+        )
+        or options.get(name) is not None
+        for name in limits
+    ):
+        return model
+    for name in limits:
+        if name in fields:
+            return model.model_copy(update={name: min(getattr(model, name) or 16_384, 16_384)})
+    return model
+
+
+def _worker_failure(result: dict[str, object]) -> str | None:
+    messages = result.get("messages")
+    if result.get("__interrupt__") or not isinstance(messages, list) or not messages:
+        return None
+    terminal = messages[-1]
+    if not isinstance(terminal, AIMessage):
+        return None
+    truncation = output_truncation(terminal)
+    metadata = terminal.response_metadata
+    details = metadata.get("incomplete_details")
+    if (
+        metadata.get("normalized_finish_reason") == "length"
+        or (truncation is not None and truncation.reason == MAX_OUTPUT_TOKENS)
+        or (isinstance(details, dict) and details.get("reason") == MAX_OUTPUT_TOKENS)
+    ):
+        return "Worker failed because it reached its output limit."
+    if terminal.invalid_tool_calls and not terminal.tool_calls:
+        return "Worker failed because it generated a malformed tool call."
+    return None
+
+
 def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model settings explicit
     spec: LocalSubAgent,
     model: str | BaseChatModel,
@@ -493,7 +535,9 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
         effective_model = (ACTIVE_MODEL.get() if inherit else None) or spec.get("model", model)
         settings = ACTIVE_EFFORT.get() if inherit else None
         if isinstance(effective_model, str):
-            effective_model = init_chat_model(effective_model)
+            effective_model = _bound_worker_output(init_chat_model(effective_model), from_spec=True)
+        else:
+            effective_model = _bound_worker_output(effective_model, from_spec=False)
         parent = ACTIVE_HOOKS.get()
         hooks = parent.child(spec["name"]) if parent is not None else None
         hook_middleware: list[AgentMiddleware[Any, Any, Any]] = (
@@ -536,13 +580,17 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
         ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
         with DEFERRED_MCP_TURN.set(None):
-            return await _invoke_fresh_graph(
+            result = await _invoke_fresh_graph(
                 graph,
                 state,
                 hooks=hooks,
                 checkpointer=effective_checkpointer,
                 thread_id=worker_thread_id if (checkpointer is not None or hooks is None) else None,
             )
+
+        if failure := _worker_failure(result):
+            return {**result, "messages": [AIMessage(content=failure)]}
+        return result
 
     return {
         "name": spec["name"],

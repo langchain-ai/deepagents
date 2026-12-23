@@ -1222,11 +1222,11 @@ class StatusBar(Vertical):
             count_text = f"{_compact_tokens(count)}{suffix}"
         muted = theme.get_theme_colors(self).muted
         return Content.assemble(
-            Content.styled("Context:", muted),
+            Content.styled("Ctx:", muted),
             " ",
             percent_content,
             " / ",
-            Content.styled("Tokens:", muted),
+            Content.styled("Tks:", muted),
             f" {count_text}",
         )
 
@@ -1248,7 +1248,7 @@ class StatusBar(Vertical):
                 color = colors.warning
             else:
                 color = colors.muted
-            hit_rate = Content.styled(f"{percent:.0f}% hit", color)
+            hit_rate = Content.styled(f"{percent:.0f}%", color)
         elif not self.cache_read_tokens and not self.cache_write_tokens:
             return (
                 Content.assemble(Content.styled("Cache", colors.muted), " ", timing)
@@ -1260,7 +1260,7 @@ class StatusBar(Vertical):
             f" / {_compact_tokens(self.cache_write_tokens)} write"
         )
         return Content.assemble(
-            Content.styled("Cache", colors.muted),
+            Content.styled("CH" if hit_rate.plain else "Cache", colors.muted),
             " ",
             hit_rate,
             f" {get_glyphs().bullet} " if hit_rate.plain else "",

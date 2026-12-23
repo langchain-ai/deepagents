@@ -1040,12 +1040,20 @@ def _format_mcp_server_changes(
     # Config-load failures arrive as synthetic entries rather than servers;
     # bucketing them under "Loaded" would announce a parse error as a success.
     servers = {s.name: s for s in current if s.transport != "config"}
+    before = {s.name: s for s in (previous or ()) if s.transport != "config"}
     config_errors = sorted(s.name for s in current if s.transport == "config")
     needs_login = {name for name, s in servers.items() if s.needs_attention()}
-    login_hints = [
-        f"  - Sign-in required: {name}. Run /mcp login {name}, then choose Reconnect."
-        for name in sorted(needs_login)
-    ]
+    new_needs_login = needs_login - before.keys() if previous is not None else set()
+    login_hints = []
+    for name in sorted(needs_login):
+        status = (
+            f"Added {name}. Sign-in required."
+            if name in new_needs_login
+            else f"Sign-in required: {name}."
+        )
+        login_hints.append(
+            f"  - {status} Run /mcp login {name}, then choose Reconnect."
+        )
 
     if previous is None:
         # Without a baseline there is no diff to report, but the current state is
@@ -1068,7 +1076,6 @@ def _format_mcp_server_changes(
         )
         return "\n".join([summary, *login_hints])
 
-    before = {s.name: s for s in previous if s.transport != "config"}
     before_config_errors = {s.name for s in previous if s.transport == "config"}
 
     # "Loaded" means newly added and actually usable — a new server already
@@ -1169,7 +1176,7 @@ def _format_mcp_server_changes(
         or needs_approval
         or failing
         or unavailable
-        or needs_login - before.keys()
+        or new_needs_login
         or recovered
         or status_changed
         or reconfigured

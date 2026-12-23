@@ -26983,23 +26983,28 @@ class TestFormatMcpServerChanges:
         )
 
     @pytest.mark.parametrize(
-        ("baseline", "summary"),
+        ("baseline", "summary", "status"),
         [
-            ("new", "MCP server changes:"),
-            ("unchanged", "MCP server changes: no metadata changes detected."),
+            ("new", "MCP server changes:", "Added datadog. Sign-in required."),
+            (
+                "unchanged",
+                "MCP server changes: no metadata changes detected.",
+                "Sign-in required: datadog.",
+            ),
             (
                 "missing",
                 (
                     "MCP server changes couldn't be determined (no baseline metadata); "
                     "currently loaded: none."
                 ),
+                "Sign-in required: datadog.",
             ),
         ],
     )
     def test_reports_sign_in_for_a_server_awaiting_login(
-        self, baseline: str, summary: str
+        self, baseline: str, summary: str, status: str
     ) -> None:
-        """The login command remains visible on repeat reloads or without a diff."""
+        """Report an addition only if the server was absent from the old snapshot."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         servers = [
@@ -27013,9 +27018,7 @@ class TestFormatMcpServerChanges:
         previous = {"new": [], "unchanged": servers, "missing": None}[baseline]
 
         assert _format_mcp_server_changes(previous, servers) == (
-            f"{summary}\n"
-            "  - Sign-in required: datadog. Run /mcp login datadog, "
-            "then choose Reconnect."
+            f"{summary}\n  - {status} Run /mcp login datadog, then choose Reconnect."
         )
 
     def test_qualifies_no_changes_for_an_unrepaired_config_error(self) -> None:
@@ -27074,7 +27077,7 @@ class TestFormatMcpServerChanges:
         assert _format_mcp_server_changes(previous, current) == (
             "MCP server changes:\n"
             "  - Loaded: slack\n"
-            "  - Sign-in required: github. Run /mcp login github, "
+            "  - Added github. Sign-in required. Run /mcp login github, "
             "then choose Reconnect."
         )
 

@@ -798,7 +798,8 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
     "answers to Planner questions. A queued handoff or scheduled wake is not work started. "
-    "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals. "
+    "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals, "
+    "and have Planner preserve the Owner standing rules during ordinary refreshes. "
     "Planner Workers are authorized to execute concrete tasks directly—including scoped "
     "actions and writes under existing approval controls—with only the minimal tools attached; "
     "do not restrict Planner to read-only checks or pull routine actions onto Main. "
@@ -817,7 +818,8 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "as historical and unverified, give the last verified time if known, and omit those "
     "items from the current action list. "
     "When the Owner rescinds a condition affecting a Goal, relay the correction to Planner "
-    "so it can update the goal notes and `GOALS.md`."
+    "so it can update the goal notes and `GOALS.md`. Relay explicit Owner additions, changes, "
+    "and rescissions of standing rules to Planner for the `## Owner standing rules` section."
 )
 
 _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestrator.
@@ -830,6 +832,11 @@ Your role:
 - Track all Owner-directed Goals and plan bounded self-directed work aligned with those Goals.
 - Keep `{goals_path}` as a concise index (slug, status, focus, next step, per-goal link); store
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
+  Keep an `## Owner standing rules` section near the top for Owner-set scope limits, permissions,
+  approval requirements, and holds. Before refreshing, move any standing Owner rules from
+  elsewhere in the index into that section verbatim. Preserve the section verbatim on every
+  refresh, including whole-file rewrites. When the Owner explicitly adds, changes, or rescinds
+  a rule, update only that rule and preserve all other rules verbatim.
   For each unresolved decision only the Owner can make, include a separate line in that index:
   `{owner_request}<goal-slug>: <short question>`. Remove it when answered or superseded.
   Do not mark tool approvals (shown automatically), CI, external reviews, or progress.

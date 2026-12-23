@@ -4,22 +4,18 @@
 
 ## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
 
-
 ### Features
 
-* **code:** propose project skills for repeated corrections in `/remember` ([#8564](https://github.com/langchain-ai/deepagents/issues/8564)) ([55619a8](https://github.com/langchain-ai/deepagents/commit/55619a8eca55d6928739d08dfc42d927f6c8072b))
-
+- `/remember` now proposes project skills for repeated corrections. ([#8564](https://github.com/langchain-ai/deepagents/pull/8564))
 
 ### Bug Fixes
 
-* **code:** bridge whitespace gaps in diff word-emphasis highlights ([#8838](https://github.com/langchain-ai/deepagents/issues/8838)) ([c7eadb9](https://github.com/langchain-ai/deepagents/commit/c7eadb9ca234749c93d5af996f13976e9e6fc72e))
-* **code:** hide mouse-only composer controls on opt-out ([#8827](https://github.com/langchain-ai/deepagents/issues/8827)) ([d853f6a](https://github.com/langchain-ai/deepagents/commit/d853f6ab424ab365196cfe1d16d3dce16e19c735))
-* **code:** keep a short thread at the top after leaving a long one ([#8825](https://github.com/langchain-ai/deepagents/issues/8825)) ([202b225](https://github.com/langchain-ai/deepagents/commit/202b22570f457bf7d4a1e68d643b1ff0d72132f3))
-* **code:** keep the highlighted thread when the list reloads ([#8828](https://github.com/langchain-ai/deepagents/issues/8828)) ([9e2cc55](https://github.com/langchain-ai/deepagents/commit/9e2cc55ed500f47f80373adccd47ea72d2c7b5a8))
-* **code:** open relative local HTML, PDF, and image links from the TUI ([#8837](https://github.com/langchain-ai/deepagents/issues/8837)) ([29e7d7c](https://github.com/langchain-ai/deepagents/commit/29e7d7c2e32e24320e345ceb5e32a1d791c8803e))
-* **code:** report cancelled MCP OAuth logins ([#8835](https://github.com/langchain-ai/deepagents/issues/8835)) ([10bd387](https://github.com/langchain-ai/deepagents/commit/10bd387ec70858c09e3c12cf4e03484b1bc26cf1))
-* **code:** shorten the footer metric labels ([#8839](https://github.com/langchain-ai/deepagents/issues/8839)) ([cae0620](https://github.com/langchain-ai/deepagents/commit/cae06203dc0d6a4ac6af674107b2840c418f5d10))
-* **code:** show the in-app MCP sign-in command ([#8834](https://github.com/langchain-ai/deepagents/issues/8834)) ([7569b08](https://github.com/langchain-ai/deepagents/commit/7569b0829029207338171d2c74372879b521ca64))
+- Fixed opening relative links to local HTML files, PDFs, and images from the TUI. ([#8837](https://github.com/langchain-ai/deepagents/pull/8837))
+- Fixed thread navigation to keep short threads at the top after leaving a long one and preserve the highlighted thread when the list reloads. ([#8825](https://github.com/langchain-ai/deepagents/pull/8825), [#8828](https://github.com/langchain-ai/deepagents/pull/8828))
+- Improved MCP sign-in feedback by showing the in-app sign-in command and reporting cancelled OAuth logins. ([#8834](https://github.com/langchain-ai/deepagents/pull/8834), [#8835](https://github.com/langchain-ai/deepagents/pull/8835))
+- Fixed mouse-only composer controls remaining visible when mouse support is disabled. ([#8827](https://github.com/langchain-ai/deepagents/pull/8827))
+- Fixed whitespace gaps in word-level diff highlights. ([#8838](https://github.com/langchain-ai/deepagents/pull/8838))
+- Shortened footer metric labels. ([#8839](https://github.com/langchain-ai/deepagents/pull/8839))
 
 ### Dependencies
 

@@ -343,11 +343,11 @@ class TestCompileGrepIncludeGlobDotNames:
             ("?env", ".env", False),
             ("*.py", ".hidden.py", False),
             ("src/*", "src/.env", False),
-            # A leading `*` may match nothing, so what follows it can match the dot.
-            ("*.env", ".env", True),
+            # Without DOTMATCH, a leading `*` cannot match empty to expose `.`.
+            ("*.env", ".env", False),
             ("*.env", "prod.env", True),
-            ("src/*.env", "src/.env", True),
-            ("*.venv/pyvenv.cfg", ".venv/pyvenv.cfg", True),
+            ("src/*.env", "src/.env", False),
+            ("*.venv/pyvenv.cfg", ".venv/pyvenv.cfg", False),
             # Naming the dot always works.
             (".env", ".env", True),
             (".github/**/*.yml", ".github/workflows/ci.yml", True),
@@ -418,8 +418,7 @@ class TestGlobCanMatchInHiddenDir:
             ("*.py", ".venv/lib/site.py"),
             (".github/**/*.yml", ".github/workflows/ci.yml"),
             ("**/.cache/*.py", "src/.cache/gen.py"),
-            # `*` may match nothing, so `*.venv` accepts the directory `.venv`.
-            ("**/*.venv/pyvenv.cfg", ".venv/pyvenv.cfg"),
+            ("**/.venv/pyvenv.cfg", ".venv/pyvenv.cfg"),
             ("{src,.git}/**/*.py", ".git/hooks/pre.py"),
         ],
     )

@@ -348,11 +348,10 @@ def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
     at any depth, dot-directories included. Otherwise directory names are only
     ever matched by the text before the pattern's last `/`: brace expansion
     keeps that text in order, so it cannot move anything across that `/`.
-    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`
-    (possibly escaped, or after a `*` that matched nothing) or from a `?`/`[...]`
-    following such a `*`, and `**` never crosses a dot-directory. A backslash
-    is either an escape or, on Windows, a second separator, so any pattern
-    containing one is treated as a "maybe".
+    Without `DOTMATCH`, a segment accepts a leading dot only from an explicit
+    literal `.` (possibly escaped), and `**` never crosses a dot-directory. A
+    backslash is either an escape or, on Windows, a second separator, so any
+    pattern containing one is treated as a "maybe".
 
     This must stay in step with the flags `compile_grep_include_glob` passes to
     `wcmatch`; enabling `DOTMATCH` or `EXTGLOB` there would invalidate it.
@@ -366,7 +365,7 @@ def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
     if "/" not in pattern or "\\" in pattern:
         return True
     directories = pattern.lstrip("/").rpartition("/")[0]
-    return any(char in directories for char in ".?[")
+    return "." in directories
 
 
 def _normalize_content(file_data: FileData) -> str:

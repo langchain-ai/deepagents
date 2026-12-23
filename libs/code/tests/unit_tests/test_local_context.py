@@ -1167,7 +1167,9 @@ class TestBuildMcpContext:
         result = _build_mcp_context([server])
         assert "NEEDS LOGIN" in result
         assert "OAuth login required" in result
-        assert "/mcp" in result
+        assert "`/mcp login slack` in the interactive session" in result
+        assert "choose Reconnect after signing in" in result
+        assert "Do not attempt the login through a shell tool" in result
         # An auth-pending server has not failed and is not benignly empty.
         assert "FAILED TO LOAD" not in result
         assert "(no tools registered)" not in result

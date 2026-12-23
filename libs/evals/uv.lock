@@ -543,7 +543,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.55"
+version = "0.7.56"
 source = { editable = "../deepagents" }
 dependencies = [
     { name = "langchain" },
@@ -631,7 +631,7 @@ test = [
 
 [[package]]
 name = "deepagents-code"
-version = "0.2.29"
+version = "0.2.30"
 source = { directory = "../code" }
 dependencies = [
     { name = "aiosqlite" },

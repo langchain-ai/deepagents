@@ -349,7 +349,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.55"
+version = "0.7.56"
 source = { editable = "../../libs/deepagents" }
 dependencies = [
     { name = "langchain" },

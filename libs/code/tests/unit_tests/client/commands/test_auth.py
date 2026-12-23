@@ -1067,9 +1067,41 @@ class TestLangSmithSignIn:
 
         assert code == 0
         assert asked == [{"api_url": None, "open_browser": True}]
-        assert "Signed in to LangSmith (api.smith.langchain.com)." in (
-            capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Signed in to LangSmith (api.smith.langchain.com)." in out
+        assert "Tracing is on" in out
+        assert "DEEPAGENTS_CODE_LANGSMITH_TRACING=false" in out
+        assert auth_store.uses_sign_in("langsmith")
+
+    def test_login_leaves_a_stored_api_key_in_charge(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        auth_store.set_stored_key("langsmith", "lsv2_kept")
+        self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://api.smith.langchain.com"),
         )
+
+        code = run_auth_command(_ns(auth_command="login"))
+
+        assert code == 0
+        assert auth_store.get_stored_key("langsmith") == "lsv2_kept"
+        out = capsys.readouterr().out
+        assert "still traces with the stored LangSmith API key" in out
+        assert "lsv2_kept" not in out
+
+    def test_a_failed_login_does_not_turn_tracing_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+
+        self._sign_in_as(monkeypatch, LangSmithSignInError("declined"))
+
+        run_auth_command(_ns(auth_command="login"))
+
+        assert not auth_store.uses_sign_in("langsmith")
 
     def test_langsmith_may_be_named(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -1162,6 +1194,57 @@ class TestLangSmithSignIn:
         assert "Signed out of LangSmith." in capsys.readouterr().out
         assert langsmith_sign_in.get_session() is None
 
+    def test_logout_stops_tracing_with_the_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        async def _unreachable(_profile: object) -> None:
+            """Skip the revoke request; unit tests have no network."""
+
+        monkeypatch.setattr(langsmith_sign_in, "_revoke", _unreachable)
+
+        assert run_auth_command(_ns(auth_command="logout")) == 0
+
+        assert not auth_store.uses_sign_in("langsmith")
+
+    def test_logout_keeps_a_stored_api_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_stored_key("langsmith", "lsv2_kept")
+
+        async def _unreachable(_profile: object) -> None:
+            """Skip the revoke request; unit tests have no network."""
+
+        monkeypatch.setattr(langsmith_sign_in, "_revoke", _unreachable)
+
+        assert run_auth_command(_ns(auth_command="logout")) == 0
+
+        assert auth_store.get_stored_key("langsmith") == "lsv2_kept"
+
+    def test_remove_turns_tracing_off_but_stays_signed_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        code = run_auth_command(_ns(auth_command="remove", provider="langsmith"))
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "Tracing with your langsmith sign-in is off" in out
+        assert "auth logout" in out
+        assert not auth_store.uses_sign_in("langsmith")
+        assert langsmith_sign_in.get_session() is not None
+
     def test_logout_when_not_signed_in(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1191,8 +1274,18 @@ class TestLangSmithSignIn:
 
         assert code == 0
         out = capsys.readouterr().out
-        assert "signed in: eu.api.smith.langchain.com" in out
+        assert "signed in: eu.api.smith.langchain.com (tracing off)" in out
         assert "secret" not in out
+
+    def test_status_says_when_the_sign_in_traces(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        run_auth_command(_ns(auth_command="status", provider="langsmith"))
+
+        assert "(tracing on)" in capsys.readouterr().out
 
     def test_status_prefers_a_stored_key_over_a_browser_sign_in(
         self, capsys: pytest.CaptureFixture[str]

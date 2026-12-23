@@ -1162,11 +1162,11 @@ class StatusBar(Vertical):
             count_text = f"{_compact_tokens(count)}{suffix}"
         muted = theme.get_theme_colors(self).muted
         return Content.assemble(
-            Content.styled("Context:", muted),
+            Content.styled("Ctx:", muted),
             " ",
             percent_content,
             " / ",
-            Content.styled("Tokens:", muted),
+            Content.styled("Tks:", muted),
             f" {count_text}",
         )
 

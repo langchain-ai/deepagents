@@ -31162,7 +31162,10 @@ class DeepAgentsApp(App):
             raise
 
         # FastMCP can wrap the callback's cancellation in a RuntimeError.
-        if screen.is_cancelled or isinstance(login_error, MCPLoginCancelledError):
+        # A browser callback can also succeed after Esc closes the dialog.
+        if isinstance(login_error, MCPLoginCancelledError) or (
+            login_error is not None and screen.is_cancelled
+        ):
             screen.finish(success=False, message="Login cancelled.")
             await asyncio.wait_for(outcome_future, timeout=5.0)
             await self._mount_message(

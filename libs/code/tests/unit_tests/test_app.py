@@ -25044,13 +25044,11 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
-    async def test_mcp_login_success_invokes_reconnect_prompt(self) -> None:
-        """A successful login routes through `_prompt_mcp_reconnect`.
-
-        The worker no longer auto-restarts the LangGraph server: the user
-        is given the choice via a modal so multiple back-to-back logins
-        can be batched into a single reconnect.
-        """
+    @pytest.mark.parametrize("dismiss_dialog", [False, True])
+    async def test_mcp_login_success_invokes_reconnect_prompt(
+        self, *, dismiss_dialog: bool
+    ) -> None:
+        """A successful login offers reconnect even if Esc closed the dialog."""
         from pathlib import Path as _Path
 
         from deepagents_code.mcp_login_service import (
@@ -25081,7 +25079,9 @@ class TestMCPLoginCommand:
             )
 
             async def _ok_login(**_: object) -> None:
-                await asyncio.sleep(0)
+                if dismiss_dialog:
+                    # A browser callback can still succeed after the dialog closes.
+                    await pilot.press("escape")
 
             with (
                 patch(

@@ -317,16 +317,16 @@ class TestHostedThread:
             bar.set_tokens(12_000)
             await pilot.pause()
             metrics = app.query_one("#tokens-display", MetricsLine)
-            assert str(metrics.render()).startswith("Context: -- / Tokens: 12K")
+            assert str(metrics.render()).startswith("Ctx: -- / Tks: 12K")
 
             bar.set_context_limit(200_000)
             await pilot.pause()
-            assert str(metrics.render()).startswith("Context: 6% / Tokens: 12K")
+            assert str(metrics.render()).startswith("Ctx: 6% / Tks: 12K")
 
             # A thread nothing was counted in, such as a new one, shows none.
             bar.set_tokens(0)
             await pilot.pause()
-            assert "Context" not in str(metrics.render())
+            assert "Ctx:" not in str(metrics.render())
 
     async def test_a_thread_without_a_repository_shows_no_branch(self) -> None:
         async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:

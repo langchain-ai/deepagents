@@ -620,9 +620,7 @@ class TestHostedAgent:
 
             meter = str(app.query_one("#tokens-display", MetricsLine).render())
             assert meter.startswith(
-                "Context: 25% / Tokens: 100K"
-                if window
-                else "Context: -- / Tokens: 100K"
+                "Ctx: 25% / Tks: 100K" if window else "Ctx: -- / Tks: 100K"
             )
             answer = await _run_command(app, "/tokens", monkeypatch)
 
@@ -645,7 +643,7 @@ class TestHostedAgent:
             app._on_tokens_update(100_000)
             await pilot.pause()
             meter = app.query_one("#tokens-display", MetricsLine)
-            assert str(meter.render()).startswith("Context: 25% / Tokens: 100K")
+            assert str(meter.render()).startswith("Ctx: 25% / Tks: 100K")
 
             # The next thread's service has not said what its model holds yet.
             monkeypatch.setattr(session, "refresh_thread", MagicMock())
@@ -653,7 +651,7 @@ class TestHostedAgent:
             session.thread_changed(opened=True)
             await pilot.pause()
 
-            assert str(meter.render()).startswith("Context: -- / Tokens: 100K")
+            assert str(meter.render()).startswith("Ctx: -- / Tks: 100K")
 
     async def test_tokens_before_anything_was_counted_says_so(
         self, monkeypatch: pytest.MonkeyPatch

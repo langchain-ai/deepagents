@@ -341,7 +341,9 @@ class TestTokenDisplay:
             bar.set_tokens(5000)
             await pilot.pause()
             display = pilot.app.query_one("#tokens-display")
-            assert "5K" in str(display.render())
+            rendered = str(display.render())
+            assert rendered.startswith("Ctx: ")
+            assert " / Tks: 5K" in rendered
 
     async def test_approximate_after_pending_restores_with_plus(self) -> None:
         """Interrupted restore: same value + approximate should show count with '+'."""
@@ -449,6 +451,9 @@ class TestCacheTimingDisplay:
                 await pilot.pause()
                 display = pilot.app.query_one("#cache-display")
                 rendered = str(display.render())
+                assert rendered.startswith(
+                    f"CH 33% {get_glyphs().bullet} 1K read / 2K write"
+                )
                 assert f"wrote {written_at.astimezone():%H:%M:%S}" in rendered
                 assert before in rendered
 

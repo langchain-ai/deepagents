@@ -384,6 +384,9 @@ class TestCacheTimingDisplay:
                 await pilot.pause()
                 display = pilot.app.query_one("#cache-display")
                 rendered = str(display.render())
+                assert rendered.startswith(
+                    f"CH 33% {get_glyphs().bullet} 1K read / 2K write"
+                )
                 assert f"wrote {written_at.astimezone():%H:%M:%S}" in rendered
                 assert before in rendered
 

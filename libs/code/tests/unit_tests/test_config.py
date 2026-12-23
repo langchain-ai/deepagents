@@ -3536,6 +3536,26 @@ class TestLangsmithSecretRedaction:
         assert secret not in redacted
         assert "[SECRET_DETECTED]" in redacted
 
+    def test_secret_anonymizer_caches_across_runs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Redaction reuses earlier results, since each run resends the history."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "lsv2_test")
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_TRACING", "true")
+
+        with (
+            patch("deepagents_code.config_manifest.load_config_toml", return_value={}),
+            patch("langsmith.Client") as client_cls,
+            patch("langsmith.configure"),
+            patch("langsmith.anonymizer.create_secret_anonymizer") as factory,
+        ):
+            assert configure_langsmith_secret_redaction() is True
+
+        factory.assert_called_once_with(cache=True)
+        _, kwargs = client_cls.call_args
+        assert kwargs["anonymizer"] is factory.return_value
+
     def test_workspace_environment_configures_redaction(self) -> None:
         """Workspace-only tracing settings configure the SDK client."""
         from deepagents_code.config import use_environment

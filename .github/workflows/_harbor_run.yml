@@ -425,8 +425,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ startsWith(matrix.model, 'anthropic:') && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
           FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
-          # No fallback to the direct Google key when the gateway is selected.
-          GOOGLE_API_KEY: ${{ (inputs.use_neon_vertex_gateway && matrix.model == 'google_genai:gemini-4-neon' && secrets.LANGSMITH_GATEWAY_API_KEY) || (!inputs.use_neon_vertex_gateway && startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY) || '' }}
+          GOOGLE_API_KEY: ${{ !inputs.use_neon_vertex_gateway && startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           NVIDIA_API_KEY: ${{ startsWith(matrix.model, 'nvidia:') && secrets.NVIDIA_API_KEY || '' }}
@@ -446,7 +445,6 @@ jobs:
           HARBOR_BENCHMARK: ${{ inputs.benchmark }}
         run: |
           missing=()
-          google_key_name=GOOGLE_API_KEY
           if [ "$HARBOR_USE_NEON_VERTEX_GATEWAY" = true ]; then
             case "$HARBOR_AGENT_IMPL:$HARBOR_MODEL" in
               bare:google_genai:gemini-4-neon|antigravity:google_genai:gemini-4-neon) ;;
@@ -456,7 +454,6 @@ jobs:
               echo "::error::use_neon_vertex_gateway cannot publish benchmark results; use dataset_override to run outside a benchmark preset"
               exit 1
             fi
-            google_key_name=LANGSMITH_GATEWAY_API_KEY
           fi
 
           # LangSmith is always required (experiment tracking)
@@ -480,7 +477,11 @@ jobs:
           case "$model_provider" in
             anthropic)    [ -z "$ANTHROPIC_API_KEY" ] && missing+=("ANTHROPIC_API_KEY") ;;
             openai)       [ -z "$OPENAI_API_KEY" ] && missing+=("OPENAI_API_KEY") ;;
-            google_genai) [ -z "$GOOGLE_API_KEY" ] && missing+=("$google_key_name") ;;
+            google_genai)
+              if [ "$HARBOR_USE_NEON_VERTEX_GATEWAY" != true ] && [ -z "$GOOGLE_API_KEY" ]; then
+                missing+=("GOOGLE_API_KEY")
+              fi
+              ;;
             openrouter)   [ -z "$OPENROUTER_API_KEY" ] && missing+=("OPENROUTER_API_KEY") ;;
             baseten)      [ -z "$BASETEN_API_KEY" ] && missing+=("BASETEN_API_KEY") ;;
             fireworks)    [ -z "$FIREWORKS_API_KEY" ] && missing+=("FIREWORKS_API_KEY") ;;
@@ -742,8 +743,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ (startsWith(matrix.model, 'anthropic:') || startsWith(matrix.dataset || inputs.dataset, 'harveyai/')) && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
           FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
-          # No fallback to the direct Google key when the gateway is selected.
-          GOOGLE_API_KEY: ${{ (inputs.use_neon_vertex_gateway && matrix.model == 'google_genai:gemini-4-neon' && secrets.LANGSMITH_GATEWAY_API_KEY) || (!inputs.use_neon_vertex_gateway && startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY) || '' }}
+          GOOGLE_API_KEY: ${{ !inputs.use_neon_vertex_gateway && startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           NVIDIA_API_KEY: ${{ startsWith(matrix.model, 'nvidia:') && secrets.NVIDIA_API_KEY || '' }}
@@ -1169,8 +1169,9 @@ jobs:
             anthropic)    agent_env_args+=(--agent-env 'ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}') ;;
             openai)       agent_env_args+=(--agent-env 'OPENAI_API_KEY=${OPENAI_API_KEY}') ;;
             google_genai)
-              agent_env_args+=(--agent-env 'GOOGLE_API_KEY=${GOOGLE_API_KEY}')
               if [ "$HARBOR_USE_NEON_VERTEX_GATEWAY" = true ]; then
+                # Leave the key as a placeholder for Harbor to resolve.
+                agent_env_args+=(--agent-env "GOOGLE_API_KEY=\${LANGSMITH_API_KEY}")
                 # The /vertex alias accepts Gemini-format requests from both clients.
                 vertex_gateway=https://gateway.smith.langchain.com/vertex
                 if [ "$HARBOR_AGENT_IMPL" = antigravity ]; then
@@ -1181,6 +1182,8 @@ jobs:
                     (if $effort == "" then {} else {thinking_level: $effort} end)')
                   reasoning_args=(--agent-kwarg "model_kwargs=$gemini_kwargs")
                 fi
+              else
+                agent_env_args+=(--agent-env 'GOOGLE_API_KEY=${GOOGLE_API_KEY}')
               fi
               ;;
             openrouter)   agent_env_args+=(--agent-env 'OPENROUTER_API_KEY=${OPENROUTER_API_KEY}') ;;

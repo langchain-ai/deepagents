@@ -69,25 +69,20 @@ script, app bundle, or other executable through the OS file handler.
 """
 
 
-def _local_link_path(url: str) -> Path | None:
-    """Return the path a local link names, or `None` for any other link.
+def _is_network_path(text: str) -> bool:
+    """Return whether `text` is a UNC or protocol-relative network path."""
+    return text.startswith(("//", "\\\\"))
 
-    Args:
-        url: An absolute path, a `~/` path, or a `file://` URL.
 
-    Returns:
-        The absolute path the link names, before any existence check.
-            Network (UNC) paths are rejected so a link cannot make the OS
-            contact a remote host.
-    """
+def _base_dir(app: App | None) -> Path | None:
+    """Return the workspace directory used to anchor relative links."""
+    raw_cwd = getattr(app, "_cwd", None)
+    if isinstance(raw_cwd, (str, Path)) and str(raw_cwd):
+        return Path(raw_cwd).expanduser()
     try:
-        path = _parse_local_link(url)
-    except (OSError, RuntimeError, ValueError, UnicodeError) as exc:
-        logger.debug("Could not parse local link %s: %s", url, exc)
+        return Path.cwd()
+    except OSError:
         return None
-    if str(path).startswith(("//", "\\\\")):
-        return None
-    return path if path.is_absolute() else None
 
 
 def _parse_local_link(url: str) -> Path:
@@ -106,20 +101,98 @@ def _parse_local_link(url: str) -> Path:
     return Path(url).expanduser()
 
 
-def _local_file_url(path: Path) -> str | None:
-    """Return a `file://` URL for a renderable local file, or `None`.
-
-    Markdown links keep their URL encoding, so a missing path is retried
-    percent-decoded before giving up.
+def _explicit_local_candidates(url: str) -> tuple[Path, ...] | None:
+    """Return candidate absolute paths for an absolute, `~/`, or `file://` link.
 
     Args:
-        path: The absolute path a local link names.
+        url: An absolute path, a `~/` path, or a `file://` URL.
+
+    Returns:
+        Candidate absolute paths before any existence check, or `None` for any
+            other link. Network (UNC) paths are rejected so a link cannot make
+            the OS contact a remote host.
+    """
+    try:
+        path = _parse_local_link(url)
+    except (OSError, RuntimeError, ValueError, UnicodeError) as exc:
+        logger.debug("Could not parse local link %s: %s", url, exc)
+        return None
+    if _is_network_path(str(path)) or not path.is_absolute():
+        return None
+    candidates: list[Path] = [path]
+    decoded = unquote(str(path))
+    if decoded != str(path) and not _is_network_path(decoded):
+        candidates.append(Path(decoded))
+    return tuple(candidates)
+
+
+def _relative_local_candidates(url: str, app: App | None) -> tuple[Path, ...] | None:
+    """Return candidate absolute paths for a relative local path link.
+
+    Args:
+        url: A schemeless link target.
+        app: App whose working directory anchors relative paths, or `None`.
+
+    Returns:
+        Candidate paths anchored at the app's working directory, or `None` when
+            `url` carries a scheme, authority, fragment-only target, or network
+            prefix.
+    """
+    if (
+        not url
+        or not url.strip()
+        or _is_network_path(url)
+        or url.startswith(("#", "?"))
+    ):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme or parsed.netloc:
+        return None
+    base = _base_dir(app)
+    if base is None:
+        return None
+    candidates: list[Path] = [base / url]
+    decoded = unquote(url)
+    if (
+        decoded != url
+        and not _is_network_path(decoded)
+        and not Path(decoded).is_absolute()
+    ):
+        candidates.append(base / decoded)
+    return tuple(candidates)
+
+
+def _looks_like_local_file(url: str, candidates: tuple[Path, ...]) -> bool:
+    """Return whether an unopenable relative link should report a local-file block."""
+    if url.startswith(("./", "../", ".\\", "..\\")):
+        return True
+    if Path(url).suffix.lower() in _LOCAL_FILE_SUFFIXES:
+        return True
+    for candidate in candidates:
+        try:
+            if candidate.exists():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _local_file_url(candidates: tuple[Path, ...]) -> str | None:
+    """Return a `file://` URL for the first existing renderable local file.
+
+    Args:
+        candidates: Candidate absolute paths to check in order.
 
     Returns:
         The `file://` URL of the resolved file when it exists and has a
             suffix in `_LOCAL_FILE_SUFFIXES`.
     """
-    for candidate in dict.fromkeys((path, Path(unquote(str(path))))):
+    for candidate in candidates:
+        if _is_network_path(str(candidate)):
+            continue
         try:
             resolved = candidate.resolve(strict=True)
         except OSError, RuntimeError:
@@ -132,7 +205,8 @@ def _local_file_url(path: Path) -> str | None:
 def _openable_url(url: str, app: App | None) -> str | None:
     """Return the URL to hand to `webbrowser.open`, or `None` when blocked.
 
-    Web links pass through unchanged. Local file links become `file://` URLs
+    Web links pass through unchanged. Local file links (absolute, `~/`,
+    `file://`, or relative to the working directory) become `file://` URLs
     when they point at a renderable file. Anything else is blocked with a
     warning toast.
 
@@ -143,9 +217,9 @@ def _openable_url(url: str, app: App | None) -> str | None:
     Returns:
         The URL to open, or `None` after a warning toast was posted.
     """
-    path = _local_link_path(url)
-    if path is not None:
-        file_url = _local_file_url(path)
+    explicit = _explicit_local_candidates(url)
+    if explicit is not None:
+        file_url = _local_file_url(explicit)
         if file_url is None:
             _block_local_file(url, app)
         return file_url
@@ -155,6 +229,19 @@ def _openable_url(url: str, app: App | None) -> str | None:
         scheme = ""
     if scheme in _ALLOWED_URL_SCHEMES:
         return url
+    relative = _relative_local_candidates(url, app)
+    if relative is not None:
+        if (file_url := _local_file_url(relative)) is not None:
+            return file_url
+        if _looks_like_local_file(url, relative):
+            _block_local_file(url, app)
+            return None
+    _block_unsupported_scheme(url, app)
+    return None
+
+
+def _block_unsupported_scheme(url: str, app: App | None) -> None:
+    """Warn that a link uses a scheme that cannot be opened."""
     logger.warning("Blocked URL with unsupported scheme: %s", url)
     _notify(
         app,
@@ -163,7 +250,6 @@ def _openable_url(url: str, app: App | None) -> str | None:
         "opened.",
         severity="warning",
     )
-    return None
 
 
 def _block_local_file(url: str, app: App | None) -> None:

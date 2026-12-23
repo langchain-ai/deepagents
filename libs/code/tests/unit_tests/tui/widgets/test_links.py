@@ -77,7 +77,9 @@ _UNSUPPORTED_URLS = [
     "MAILTO:test@example.com",
     "example.com",
     "file://attacker.example/share/report.html",
+    "file:relative/report.html",
     "//attacker.example/share/report.html",
+    "#section",
 ]
 
 
@@ -152,6 +154,118 @@ def test_open_style_link_opens_local_html_file(tmp_path: Path) -> None:
 
     mock_open.assert_called_once_with(report.resolve().as_uri())
     event.stop.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "relative_link",
+    [
+        "deepagents-mcp-login-cancellation/pr-8835-screenshots/after.png",
+        "./deepagents-mcp-login-cancellation/pr-8835-screenshots/after.png",
+        "nested/../deepagents-mcp-login-cancellation/pr-8835-screenshots/after.png",
+        "deepagents-mcp-login-cancellation/pr%208835/after%20shot.png",
+    ],
+    ids=["bare-relative", "dot-slash", "parent-traversal", "percent-encoded"],
+)
+async def test_open_checked_url_async_opens_relative_local_image(
+    tmp_path: Path, relative_link: str
+) -> None:
+    """Relative local links resolve against `app._cwd` and open as `file://` URLs."""
+    plain = (
+        tmp_path
+        / "deepagents-mcp-login-cancellation"
+        / "pr-8835-screenshots"
+        / "after.png"
+    )
+    plain.parent.mkdir(parents=True, exist_ok=True)
+    plain.write_bytes(b"\x89PNG\r\n\x1a\n")
+    spaced = (
+        tmp_path / "deepagents-mcp-login-cancellation" / "pr 8835" / "after shot.png"
+    )
+    spaced.parent.mkdir(parents=True, exist_ok=True)
+    spaced.write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "nested").mkdir(exist_ok=True)
+
+    expected = spaced if "%20" in relative_link else plain
+    app = cast("App[None]", SimpleNamespace(notify=MagicMock(), _cwd=str(tmp_path)))
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        opened = await open_checked_url_async(relative_link, app=app)
+
+    assert opened is True
+    mock_open.assert_called_once_with(expected.resolve().as_uri())
+
+
+def test_open_style_link_opens_relative_local_file_from_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative style links fall back to process cwd when `app._cwd` is absent."""
+    shot = tmp_path / "screenshots" / "after.png"
+    shot.parent.mkdir()
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.chdir(tmp_path)
+    event = _event_with_link("screenshots/after.png")
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        open_style_link(event)  # ty: ignore
+
+    mock_open.assert_called_once_with(shot.resolve().as_uri())
+    event.stop.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "relative_link",
+    [
+        "run.sh",
+        "./run.sh",
+        "screenshots/missing.png",
+        "./missing.html",
+        "fake.png",
+    ],
+)
+async def test_open_url_async_blocks_unrenderable_relative_local_file(
+    tmp_path: Path, relative_link: str
+) -> None:
+    """Relative links to missing files, scripts, or script symlinks are blocked."""
+    script = tmp_path / "run.sh"
+    script.write_text("echo hi", encoding="utf-8")
+    (tmp_path / "fake.png").symlink_to(script)
+    notify = MagicMock()
+    app = cast("App[None]", SimpleNamespace(notify=notify, _cwd=str(tmp_path)))
+
+    with patch("deepagents_code.tui.widgets._links.webbrowser.open") as mock_open:
+        opened = await open_url_async(relative_link, app=app)
+
+    assert opened is False
+    mock_open.assert_not_called()
+    notify.assert_called_once()
+    assert "Blocked local file link" in notify.call_args.args[0]
+    assert notify.call_args.kwargs["markup"] is False
+
+
+async def test_open_url_async_blocks_percent_encoded_escape_from_relative_link(
+    tmp_path: Path,
+) -> None:
+    """Percent-encoded leading slashes cannot escape `app._cwd` or smuggle UNC paths."""
+    outside = tmp_path / "outside.html"
+    outside.write_text("<p>hi</p>", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    app = cast("App[None]", SimpleNamespace(notify=MagicMock(), _cwd=str(workspace)))
+
+    escaped_abs = "%2F" + str(outside).lstrip("/")
+    for url in (
+        escaped_abs,
+        "%2F%2Fattacker.example%2Fshare%2Freport.html",
+        "/%2Fattacker.example/share/report.html",
+    ):
+        with patch("deepagents_code.tui.widgets._links.webbrowser.open") as mock_open:
+            opened = await open_url_async(url, app=app)
+        assert opened is False
+        mock_open.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["run.sh", "missing.html", "notes"])

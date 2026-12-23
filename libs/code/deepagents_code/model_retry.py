@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from copy import copy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import cache
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -133,6 +134,22 @@ TERMINAL_ATTEMPT_MARKER = (
     "The model request failed; the partial response above is incomplete."
 )
 """Marker for partial output left behind by an exhausted retry budget."""
+_PROFILE_RETRY_MIDDLEWARE = "ModelRateLimitRetryMiddleware"
+"""Name of the rate-limit retry the SDK's Nemotron harness profile installs."""
+_PROFILE_RETRY_MODEL_SPECS: tuple[str, ...] = (
+    "NVIDIA:nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia:nvidia/nemotron-3-ultra-550b-a55b",
+    "fireworks:accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+    "fireworks:accounts/fireworks/models/nemotron-3-ultra-bf16",
+    "openrouter:nvidia/nemotron-3-ultra-550b-a55b",
+    "nebius:nvidia/Nemotron-3-Ultra-550b-a55b",
+    "together:nvidia/nemotron-3-ultra-550b-a55b",
+)
+"""Model specs whose SDK harness profile installs its own rate-limit retry.
+
+Mirrors the keys of the SDK's Nemotron 3 Ultra profile, which the SDK does not
+expose publicly. A spec the profile gains must be added here too.
+"""
 _ATTEMPT_PHASES = frozenset({"start", "complete"})
 _CALL_ID_MAX_LENGTH = 64
 _CALL_ID_CHARS = frozenset(
@@ -1093,6 +1110,24 @@ def model_attempt_from_event(
         "call_id": call_id,
         "attempt": attempt,
     }
+
+
+@cache
+def disable_profile_model_retries() -> None:
+    """Drop the retry loop an SDK harness profile adds inside this one.
+
+    A profile's retry sits inside `CodeModelRetryMiddleware`, so every attempt
+    made here would repeat it in full: attempts multiply, and its waits pass
+    without the retry status the terminal shows. The exclusion merges into the
+    built-in profile and leaves the rest of its middleware in place.
+    """
+    from deepagents import HarnessProfile, register_harness_profile
+
+    exclusion = HarnessProfile(
+        excluded_middleware=frozenset({_PROFILE_RETRY_MIDDLEWARE})
+    )
+    for spec in _PROFILE_RETRY_MODEL_SPECS:
+        register_harness_profile(spec, exclusion)
 
 
 class CodeModelRetryMiddleware(AgentMiddleware):

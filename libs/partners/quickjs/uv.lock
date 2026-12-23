@@ -503,7 +503,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.53"
+version = "0.7.56"
 source = { editable = "../../deepagents" }
 dependencies = [
     { name = "langchain" },
@@ -519,14 +519,14 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "av", marker = "extra == 'video'", specifier = ">=18.0.0" },
-    { name = "langchain", specifier = ">=1.7.0,<2.0.0" },
-    { name = "langchain-anthropic", specifier = ">=1.9.1,<2.0.0" },
+    { name = "langchain", specifier = ">=1.7.1,<2.0.0" },
+    { name = "langchain-anthropic", specifier = ">=1.9.2,<2.0.0" },
     { name = "langchain-aws", marker = "extra == 'aws'", specifier = ">=1.10.4,<2.0.0" },
-    { name = "langchain-core", specifier = ">=1.9.5,<2.0.0" },
+    { name = "langchain-core", specifier = ">=1.9.6,<2.0.0" },
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-quickjs", marker = "extra == 'quickjs'", specifier = ">=0.4.3" },
     { name = "langgraph", specifier = ">=1.3.5,<2.0.0" },
-    { name = "langsmith", specifier = ">=0.18.0" },
+    { name = "langsmith", specifier = ">=0.18.2" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
     { name = "wcmatch", specifier = ">=11.0" },
@@ -589,11 +589,11 @@ wheels = [
 
 [[package]]
 name = "docutils"
-version = "0.22.4"
+version = "0.23.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ae/b6/03bb70946330e88ffec97aefd3ea75ba575cb2e762061e0e62a213befee8/docutils-0.22.4.tar.gz", hash = "sha256:4db53b1fde9abecbb74d91230d32ab626d94f6badfc575d6db9194a49df29968", size = 2291750, upload-time = "2025-12-18T19:00:26.443Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/ff/f2b6db8d41a56842f480de6ee43f5112f5b40981d99327d3733731b1c376/docutils-0.23.1.tar.gz", hash = "sha256:8a83ac8810e41228b6f20e96a183abd2460a1757f78e2603e3d4b31fe7d29622", size = 2304939, upload-time = "2026-12-01T15:56:28.485Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl", hash = "sha256:d0013f540772d1420576855455d050a2180186c91c15779301ac2ccb3eeb68de", size = 633196, upload-time = "2025-12-18T19:00:18.077Z" },
+    { url = "https://files.pythonhosted.org/packages/be/fd/feddc9e9b09e73ae49bca0e684b3ac24527e8d14b19acdebb5d9ca25599d/docutils-0.23.1-py3-none-any.whl", hash = "sha256:08633ce67a7bf227823a363043f0b0e7b6d731e473276349f3a44f5cba39b0e4", size = 634982, upload-time = "2026-12-01T15:56:22.876Z" },
 ]
 
 [[package]]
@@ -947,35 +947,35 @@ wheels = [
 
 [[package]]
 name = "langchain"
-version = "1.7.0"
+version = "1.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "langgraph" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/75/a1/0fd122b43291056eafa256d407711f693ec5c2594ded380722f1d77f82ca/langchain-1.7.0.tar.gz", hash = "sha256:3bc542540004ad1af9390593f774e16601068eb6e82e1f36364a3b89ef5d74d4", size = 756447, upload-time = "2026-12-15T00:01:13.203Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/c7/45904e7289783b3c4b25e8115b1ef6df8d52c6fd46f65c1a81ced609cec8/langchain-1.7.1.tar.gz", hash = "sha256:764a3f4827b328217d213df3f3e984bc3af2ea74644a3a9bcffecf6329931cd1", size = 807754, upload-time = "2026-12-21T06:49:44.359Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a4/ae/ed36e09dd08013b2b84fd723eeab04e4b7d49518543390aeb32bf463e9ba/langchain-1.7.0-py3-none-any.whl", hash = "sha256:5ba88989e2d3f06e25f82f71bbf9f62f1a7813a9363ff532416f21d23552c89e", size = 192789, upload-time = "2026-12-15T00:01:11.119Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/60/69fe7376f889c43d2c99e7368eaaeefdb9a908ebababc3861c902fd98050/langchain-1.7.1-py3-none-any.whl", hash = "sha256:23d3d32b8e8b1eb0409f14d27acf0edbfd606831ee3cfc43ed9e5cfc56cec9fa", size = 193896, upload-time = "2026-12-21T06:49:43.033Z" },
 ]
 
 [[package]]
 name = "langchain-anthropic"
-version = "1.9.1"
+version = "1.9.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
     { name = "langchain-core" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/69/dd/e53678d30304f480637bcc2777db2b9e087874ccd0246cacdac2733fc760/langchain_anthropic-1.9.1.tar.gz", hash = "sha256:ca04bf4c97425cff45474333fc045811dd523f077e1b3a28e9125e1079def098", size = 762068, upload-time = "2026-12-11T23:07:44.626Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2d/aa/cfdfe444358e1544fe2082861248571cc90e90a7f689f3c3d9f6bd8ea893/langchain_anthropic-1.9.2.tar.gz", hash = "sha256:d682d1bccb09e42d8fe3e13ff0eb0b92fc8c36066efa9ce881a526c9990200a0", size = 813857, upload-time = "2026-12-21T06:51:16.6Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/0b/cda0733f11a50a0d2cc7eed28811f5027573b567f9efe3e9935dffdc0442/langchain_anthropic-1.9.1-py3-none-any.whl", hash = "sha256:228546f3526b4155c112b7b973e259721f158375f5919c29f907301fb0f69a1b", size = 75388, upload-time = "2026-12-11T23:07:43.124Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/4e/fc69411886be84a7efaa59185cd0797df35f58712144990b4afd16d32b44/langchain_anthropic-1.9.2-py3-none-any.whl", hash = "sha256:6771dcebd700faf550ac755d9a17f2af2c1c661f74d2ace3538a86bdef4128cd", size = 75395, upload-time = "2026-12-21T06:51:15.463Z" },
 ]
 
 [[package]]
 name = "langchain-core"
-version = "1.9.5"
+version = "1.9.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -991,9 +991,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/4b/bf36b942e66edc5431fca80d1530a57957fff819d6c3494fce8373d52493/langchain_core-1.9.5.tar.gz", hash = "sha256:85b500f1b685dcd2999b4a34e5764d46f2bcd51c8c1266e1157f61dc8169b7a2", size = 1040486, upload-time = "2026-12-14T21:09:32.574Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/10/89255e189bf69f923d73f2c3a31755282c2f564359f08c11555a2b7080cf/langchain_core-1.9.6.tar.gz", hash = "sha256:da9ae579615a3b4fc03f98d8df7be08d5889efad06a08eb9fc96ab2020fb62ec", size = 1100344, upload-time = "2026-12-21T06:45:27.339Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/8f/1041557ebf6acb3a9e11e802216e2a79479a951409165fa11eb0f46a2b36/langchain_core-1.9.5-py3-none-any.whl", hash = "sha256:4547d020187d68b430185647b6ab07ae9005a422e42e4d7198b50b9e4e33be3f", size = 597468, upload-time = "2026-12-14T21:09:31.089Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/93/d5b02dc907926feacdf92d2d934e578c302d0ee67e7a48de523d01ff48f6/langchain_core-1.9.6-py3-none-any.whl", hash = "sha256:d9ea6c5c1740cebb045b0f9d7bf05108d751ffcc97864ace27de62507048d275", size = 598515, upload-time = "2026-12-21T06:45:26.009Z" },
 ]
 
 [[package]]
@@ -1060,8 +1060,8 @@ test = [
 requires-dist = [
     { name = "bsdiff4", specifier = ">=1.3.0" },
     { name = "deepagents", editable = "../../deepagents" },
-    { name = "langchain", specifier = ">=1.7.0,<2.0.0" },
-    { name = "langchain-core", specifier = ">=1.9.5,<2.0.0" },
+    { name = "langchain", specifier = ">=1.7.1,<2.0.0" },
+    { name = "langchain-core", specifier = ">=1.9.6,<2.0.0" },
     { name = "langgraph", specifier = ">=1.3.5,<2.0.0" },
     { name = "quickjs-rs", specifier = ">=0.3.0,<0.4.0" },
 ]
@@ -1162,7 +1162,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.18.0"
+version = "0.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1180,9 +1180,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/3a/657f30495cc02cc80b66a4b2fd1ab49a34921af9d0764be78e26af70c07c/langsmith-0.18.0.tar.gz", hash = "sha256:10def7d947a0003d59ef183df32f3c31ae68e77334a43e1ca5d010405dc39477", size = 5286335, upload-time = "2026-12-17T14:51:57.272Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/48/22ee1172eeb9002a9071fe3e3c3caaf21cfa7ebf92abee809eb3baa5529e/langsmith-0.18.2.tar.gz", hash = "sha256:ecc1bf3518153a445e76380699470c3b8a3c60a7e9908e72d638403b02ed7dfd", size = 5345777, upload-time = "2026-12-21T17:03:24.524Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/0e/2f525f7172e8b44fd7d6af5575135fe7607d376c98fed9d56e537241839d/langsmith-0.18.0-py3-none-any.whl", hash = "sha256:60af85be6e2386dcb54f006ef2836e81639e38a6f7ddf7e81a28c06012b6d103", size = 1200903, upload-time = "2026-12-17T14:51:54.978Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/d5/a07c4e5572c2c126290ca853d74e5b26caace7fe36d5cddd4fb8e7677bc6/langsmith-0.18.2-py3-none-any.whl", hash = "sha256:12085357910e4380220bb053cea2fa67269d11fe37fb2bfe2e3eb7c2740b8237", size = 1256838, upload-time = "2026-12-21T17:03:21.687Z" },
 ]
 
 [[package]]
@@ -2235,14 +2235,14 @@ wheels = [
 
 [[package]]
 name = "wcmatch"
-version = "11.2"
+version = "13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bracex" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bd/07/b7a9162a804bc0f7d03fe84c93e374d3e1c4d828043d5f9b797f7d4e30e0/wcmatch-11.2.tar.gz", hash = "sha256:1605bde546fbde4c063628c7d89eda486909fd4337e51d73a873987fbcb2554c", size = 134939, upload-time = "2026-10-22T00:37:57.622Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/95/a3da8f664ecc0700479de06a9e32178e53bd2c1166e77bf7d19fd43c4c89/wcmatch-13.0.tar.gz", hash = "sha256:ca57423a80aed39b7fb7f8b5def379df1eeab7b7a9c413e34f5a45c8a119e70c", size = 189360, upload-time = "2026-12-01T15:24:00.979Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/96/b6cebd4bd75320743a291fed494c79f07c01b58fa9b187d12aeb5110f002/wcmatch-11.2-py3-none-any.whl", hash = "sha256:952bab83c75c233836007a69550a3a8753cf06964c1eb3b84ff11ad5bff1c272", size = 44361, upload-time = "2026-10-22T00:37:56.293Z" },
+    { url = "https://files.pythonhosted.org/packages/71/05/d987383e0da4b35e9c17010d616ef8fd978c462874cbed0c6795e198b6a6/wcmatch-13.0-py3-none-any.whl", hash = "sha256:361b2da2edc9bc70dc0ca2ac4b7c5b7d2739f922b6e340e711a53dfdd3f89822", size = 57413, upload-time = "2026-12-01T15:23:59.885Z" },
 ]
 
 [[package]]

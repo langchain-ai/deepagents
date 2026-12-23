@@ -141,8 +141,9 @@ def test_comment_compares_each_run_and_says_how_to_publish(
     assert "`abcdef1` on `me/evals/x`" in comment
 
 
-def _trial(task: str, reward: float | str | None, error: str | None = None) -> dict:
-    return {"task": task, "reward": reward, "error_type": error}
+def _trial(task: str, score: float | str | None) -> dict:
+    """A trial as the comparison sees it; an errored trial has no score."""
+    return {"task": task, "score": score}
 
 
 def test_baseline_carries_the_published_trials_of_its_run(
@@ -150,8 +151,8 @@ def test_baseline_carries_the_published_trials_of_its_run(
 ) -> None:
     published = [_published(run_id="7", run_attempt="2")]
     trials = [
-        {"run_id": run_id, "run_attempt": attempt, **_trial(task, reward)}
-        for run_id, attempt, task, reward in (
+        {"run_id": run_id, "run_attempt": attempt, **_trial(task, score)}
+        for run_id, attempt, task, score in (
             ("7", "2", "a", "1"),
             ("7", "1", "a", "0"),  # an earlier attempt of the same run
             ("8", "2", "b", "0"),
@@ -176,9 +177,7 @@ def test_baseline_carries_the_published_trials_of_its_run(
         ]
     )
 
-    assert json.loads(out.read_text())["trials"] == [
-        {"task": "a", "reward": "1", "error_type": None}
-    ]
+    assert json.loads(out.read_text())["trials"] == [{"task": "a", "score": "1"}]
 
 
 def test_same_tasks_scores_only_tasks_both_runs_finished(mod: ModuleType) -> None:
@@ -186,13 +185,13 @@ def test_same_tasks_scores_only_tasks_both_runs_finished(mod: ModuleType) -> Non
         _trial("a", 1.0),
         _trial("a", 0.0),  # a: 0.5
         _trial("b", 1.0),
-        _trial("c", None, "AgentTimeoutError"),  # c: only errored here
+        _trial("c", None),  # c: only errored here
         _trial("d", 1.0),  # d: not in the baseline
     ]
     base_trials = [
         _trial("a", "1"),  # `bq head` prints numbers as strings
         _trial("b", "0"),
-        _trial("b", "1", "NonZeroAgentExitCodeError"),  # errored, dropped
+        _trial("b", None),  # errored, dropped
         _trial("c", "1"),
     ]
 

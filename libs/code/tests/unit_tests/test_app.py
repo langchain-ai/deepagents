@@ -14,7 +14,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 if TYPE_CHECKING:
@@ -67,6 +67,7 @@ from deepagents_code._paths import PATHS
 from deepagents_code._session_stats import SessionStats
 from deepagents_code._version import __version__
 from deepagents_code.app import (
+    _SHELL_CONTEXT_MAX_CHARS,
     DeepAgentsApp,
     DeferredAction,
     ExternalInput,
@@ -90,6 +91,7 @@ from deepagents_code.cold_cache import (
     RewarmEstimate,
 )
 from deepagents_code.config import get_glyphs, runtime_state
+from deepagents_code.config_manifest import MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT
 from deepagents_code.event_bus import ExternalEvent
 from deepagents_code.goal_state_limits import (
     GOAL_APPLICATION_CHAR_LIMIT,
@@ -135,6 +137,7 @@ from deepagents_code.tui.widgets.messages import (
 )
 from deepagents_code.tui.widgets.startup_tip import StartupTip
 from deepagents_code.update_check import ExtraInstallOutcome
+from unit_tests.conftest import save_warning_option
 
 
 @pytest.mark.parametrize("hidden_count", [0, 2])
@@ -2730,7 +2733,7 @@ class TestCacheHandoffInterrupt:
         process = AsyncMock()
         monkeypatch.setattr(app, "_remote_agent", lambda: remote)
         monkeypatch.setattr(app, "_process_message", process)
-        monkeypatch.setattr(app, "_cold_cache_opted_out", AsyncMock(return_value=False))
+        monkeypatch.setattr(app, "_cold_cache_opted_out", MagicMock(return_value=False))
         monkeypatch.setattr(
             "deepagents_code.app._load_cache_prompt_mode", lambda: "expiry"
         )
@@ -5522,6 +5525,42 @@ class TestLoadingSpinnerLifecycle:
                 await hide_task
 
             assert app._loading_widget is None
+
+    @pytest.mark.parametrize(
+        ("model_params", "expected"),
+        [
+            ({"effort": "high"}, "(high effort, 0s, esc to interrupt)"),
+            ({}, "(0s, esc to interrupt)"),
+            (None, "(0s, esc to interrupt)"),
+        ],
+    )
+    async def test_thinking_spinner_names_selected_effort(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        model_params: dict[str, str] | None,
+        expected: str,
+    ) -> None:
+        """The spinner hint names the reasoning effort when one is selected."""
+        app = DeepAgentsApp()
+        monkeypatch.setattr(
+            app, "_effective_model_spec", lambda: "anthropic:claude-opus-5-5"
+        )
+        app._model_params_override = model_params
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._set_spinner("Thinking")
+            await pilot.pause()
+
+            widget = app._loading_widget
+            assert widget is not None
+            assert widget._status == "Thinking"
+            assert widget._hint_text(0) == expected
+
+            # A later `/effort` change reaches the already-mounted spinner.
+            app._model_params_override = {"effort": "low"}
+            await app._set_spinner("Thinking")
+            assert widget._hint_text(0) == "(low effort, 0s, esc to interrupt)"
 
     async def test_reposition_preserves_spinner_state(self) -> None:
         """Repositioning should reorder without disturbing widget state.
@@ -14263,6 +14302,33 @@ class TestShellCommandInterrupt:
 
         assert "(no output)" in app._pending_shell_messages[0].content
 
+    async def test_buffer_shell_caps_large_output(self) -> None:
+        """Very large output is saved for the model with its middle omitted."""
+        limit = _SHELL_CONTEXT_MAX_CHARS
+        output = "START" + "x" * (limit * 3) + "END"
+        app = DeepAgentsApp()
+        app._buffer_shell_for_model_context("cat big.log", output, 0)
+
+        content = app._pending_shell_messages[0].content
+        omitted = len(output) - limit
+        assert len(content) < limit + 500
+        assert "Output:\nSTART" in content
+        assert "END\n</result>" in content
+        assert (
+            f"[{omitted:,} characters omitted from the middle of this output]"
+            in content
+        )
+
+    async def test_buffer_shell_keeps_output_at_the_limit(self) -> None:
+        """Output that fits is saved unchanged."""
+        output = "x" * _SHELL_CONTEXT_MAX_CHARS
+        app = DeepAgentsApp()
+        app._buffer_shell_for_model_context("cat ok.log", output, 0)
+
+        content = app._pending_shell_messages[0].content
+        assert f"Output:\n{output}\n</result>" in content
+        assert "omitted" not in content
+
     async def test_buffer_shell_zero_exit_records_status(self) -> None:
         """A successful `!` command records the exit code in the structured result."""
         app = DeepAgentsApp()
@@ -17596,8 +17662,7 @@ class TestDispatchModelSwitch:
             app._server_proc = proc
             app._server_kwargs = {"no_mcp": True}
             app._lc_thread_id = "original-thread"
-            app._context_tokens = 150_000
-            app._model_switch_warning_threshold = 100_000
+            app._context_tokens = MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT + 50_000
             app._agent_running = True
             await app._install_extra_then_switch("baseten", "baseten:test-model")
             app._defer_action(
@@ -24807,6 +24872,61 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
+    async def test_mcp_login_worker_reports_wrapped_cancellation(self) -> None:
+        """Escape reports a cancellation even when FastMCP wraps the exception."""
+        from deepagents_code.mcp_login_service import ConfigResolution
+        from deepagents_code.tui.widgets.mcp_login import (
+            MCPLoginCancelledError,
+            MCPLoginScreen,
+        )
+
+        async def login(*, ui: MCPLoginScreen, **_: object) -> None:
+            try:
+                await ui.request_callback_url()
+            except MCPLoginCancelledError as exc:
+                cause = MCPLoginCancelledError(str(exc))
+                cause.__cause__ = ExceptionGroup("MCP transport task failed", [exc])
+                msg = "MCP client connection failed"
+                raise RuntimeError(msg) from cause
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            app._mcp_preload_kwargs = {"mcp_config_path": None}
+            resolution = ConfigResolution(
+                config={
+                    "mcpServers": {
+                        "datadog": {"type": "http", "url": "https://example.com/mcp"},
+                    },
+                },
+                used_paths=(Path("/tmp/mcp.json"),),
+            )
+            with (
+                patch(
+                    "deepagents_code.mcp_login_service.resolve_mcp_config",
+                    return_value=resolution,
+                ),
+                patch("deepagents_code.mcp_auth.login", login),
+                patch.object(
+                    app, "_prompt_mcp_reconnect", new_callable=AsyncMock
+                ) as reconnect,
+            ):
+                task = asyncio.create_task(app._run_mcp_login_worker("datadog"))
+                await pilot.pause()
+                assert app.screen.query_one("#ml-input").display
+                await pilot.press("escape")
+                await asyncio.wait_for(task, timeout=5)
+                await pilot.pause()
+                reconnect.assert_not_awaited()
+
+            assert any(
+                str(w._content) == "MCP login for 'datadog' cancelled."
+                for w in app.query(AppMessage)
+            )
+            assert not any(
+                "MCP login for 'datadog' failed" in str(w._content)
+                for w in app.query(ErrorMessage)
+            )
+
     async def test_mcp_login_worker_does_not_leak_unknown_exception_message(
         self,
     ) -> None:
@@ -24924,13 +25044,11 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
-    async def test_mcp_login_success_invokes_reconnect_prompt(self) -> None:
-        """A successful login routes through `_prompt_mcp_reconnect`.
-
-        The worker no longer auto-restarts the LangGraph server: the user
-        is given the choice via a modal so multiple back-to-back logins
-        can be batched into a single reconnect.
-        """
+    @pytest.mark.parametrize("dismiss_dialog", [False, True])
+    async def test_mcp_login_success_invokes_reconnect_prompt(
+        self, *, dismiss_dialog: bool
+    ) -> None:
+        """A successful login offers reconnect even if Esc closed the dialog."""
         from pathlib import Path as _Path
 
         from deepagents_code.mcp_login_service import (
@@ -24961,7 +25079,9 @@ class TestMCPLoginCommand:
             )
 
             async def _ok_login(**_: object) -> None:
-                await asyncio.sleep(0)
+                if dismiss_dialog:
+                    # A browser callback can still succeed after the dialog closes.
+                    await pilot.press("escape")
 
             with (
                 patch(
@@ -26791,7 +26911,6 @@ class TestFormatMcpServerChanges:
     @pytest.mark.parametrize(
         ("status", "error"),
         [
-            ("unauthenticated", "sign in required"),
             ("disabled", "disabled by user"),
             ("awaiting_reconnect", "reconnect required"),
         ],
@@ -26918,22 +27037,43 @@ class TestFormatMcpServerChanges:
             "(still needs attention: notion; use /mcp)."
         )
 
-    def test_qualifies_no_changes_for_a_server_awaiting_login(self) -> None:
-        """The attention qualifier covers logins, not just hard errors."""
+    @pytest.mark.parametrize(
+        ("baseline", "summary", "status"),
+        [
+            ("new", "MCP server changes:", "Added datadog. Sign-in required."),
+            (
+                "unchanged",
+                "MCP server changes: no metadata changes detected.",
+                "Sign-in required: datadog.",
+            ),
+            (
+                "missing",
+                (
+                    "MCP server changes couldn't be determined (no baseline metadata); "
+                    "currently loaded: none."
+                ),
+                "Sign-in required: datadog.",
+            ),
+        ],
+    )
+    def test_reports_sign_in_for_a_server_awaiting_login(
+        self, baseline: str, summary: str, status: str
+    ) -> None:
+        """Report an addition only if the server was absent from the old snapshot."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         servers = [
             MCPServerInfo(
-                name="notion",
-                transport="stdio",
+                name="datadog",
+                transport="http",
                 status="unauthenticated",
                 error="sign in required",
             ),
         ]
+        previous = {"new": [], "unchanged": servers, "missing": None}[baseline]
 
-        assert _format_mcp_server_changes(servers, servers) == (
-            "MCP server changes: no metadata changes detected "
-            "(still needs attention: notion; use /mcp)."
+        assert _format_mcp_server_changes(previous, servers) == (
+            f"{summary}\n  - {status} Run /mcp login datadog, then choose Reconnect."
         )
 
     def test_qualifies_no_changes_for_an_unrepaired_config_error(self) -> None:
@@ -26973,9 +27113,7 @@ class TestFormatMcpServerChanges:
             "  - Still needs attention: github (use /mcp)"
         )
 
-    def test_reports_a_new_unavailable_server_alongside_a_successful_load(
-        self,
-    ) -> None:
+    def test_reports_sign_in_alongside_a_successful_load(self) -> None:
         """The server needing action must not vanish because another loaded."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
@@ -26994,7 +27132,8 @@ class TestFormatMcpServerChanges:
         assert _format_mcp_server_changes(previous, current) == (
             "MCP server changes:\n"
             "  - Loaded: slack\n"
-            "  - Unavailable: github (unauthenticated) (use /mcp for details)"
+            "  - Added github. Sign-in required. Run /mcp login github, "
+            "then choose Reconnect."
         )
 
     def test_reports_a_transport_change_under_an_unchanged_name(self) -> None:
@@ -28256,6 +28395,37 @@ class TestChatScrollAnchoring:
 
             assert chat.is_anchored
             assert chat.scroll_y == chat.max_scroll_y
+
+    @pytest.mark.parametrize("scrolled_up", [False, True])
+    async def test_short_transcript_after_a_long_one_stays_at_the_top(
+        self, *, scrolled_up: bool
+    ) -> None:
+        """Leaving an anchored transcript for a short one keeps the banner on top."""
+        app = _ChatScrollTestApp()
+
+        async with app.run_test() as pilot:
+            chat = app.query_one("#chat", _ChatScroll)
+            long = Static("\n".join(f"line {i}" for i in range(20)))
+            await chat.mount(long)
+            await pilot.pause()
+            chat.anchor()
+            await pilot.pause()
+            assert chat.is_anchored
+            if scrolled_up:
+                chat.scroll_up(animate=False)
+                await pilot.pause()
+
+            # A thread switch: the transcript is replaced by one that fits, and
+            # the history load scrolls to its end once.
+            await long.remove()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.max_scroll_y == 0
+            assert chat.scroll_y == 0
+            assert not chat.is_anchored
+            assert app.query_one("#welcome").region.y == 0
 
 
 class TestThreadSwitchPaint:
@@ -32669,7 +32839,7 @@ def _cold_cache_app(*, last_spec: str = "openai:gpt-5.6") -> DeepAgentsApp:
     app._last_cache_model_params = None
     app._last_model_request_at = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
     app._context_tokens = 50_000
-    app._cold_cache_warning_threshold_usd = 0.10
+    save_warning_option("cold_cache_min_delta_usd", 0.10)
     return app
 
 
@@ -32677,8 +32847,16 @@ async def _run_cold_cache_gate(
     app: DeepAgentsApp,
     *,
     message: QueuedMessage | None = None,
+    configured_opt_out: bool = False,
 ) -> ColdCacheWarning | None:
-    """Run the gate with pricing pinned to a $0.35 cold / $0.10 warm turn."""
+    """Run the gate with pricing pinned to a $0.35 cold / $0.10 warm turn.
+
+    Args:
+        app: App whose gate to run.
+        message: Message to submit instead of the default one.
+        configured_opt_out: Read the persistent opt-out from the test's real
+            configuration instead of pinning it to "not suppressed".
+    """
     config = MagicMock()
     config.get_base_url.return_value = None
 
@@ -32688,17 +32866,41 @@ async def _run_cold_cache_gate(
         details = usage.get("input_token_details", {})
         return 0.10 if "cache_read" in details else 0.35
 
-    with (
-        patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
-        patch(
+    opt_out = (
+        contextlib.nullcontext()
+        if configured_opt_out
+        else patch(
             "deepagents_code.model_config.is_warning_suppressed",
             return_value=False,
-        ),
+        )
+    )
+    with (
+        patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
+        opt_out,
         patch("deepagents_code.cost_tracking.estimate_cost", estimate),
     ):
         return await app._cold_cache_warning_for(
             message or QueuedMessage("continue", "normal")
         )
+
+
+def _record_toml_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the file name of every TOML file parsed from this point on.
+
+    Returns:
+        A list that grows as files are parsed, on any thread.
+    """
+    import tomllib
+
+    parsed: list[str] = []
+    real_load = tomllib.load
+
+    def load(handle: BinaryIO, /) -> dict[str, Any]:
+        parsed.append(Path(handle.name).name)
+        return real_load(handle)
+
+    monkeypatch.setattr(tomllib, "load", load)
+    return parsed
 
 
 _COLD_CACHE_EVAL_FAILURE_LOG = "Could not evaluate the cold prompt-cache warning"
@@ -32734,7 +32936,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_effective_kwargs.return_value = {
             "base_url": "https://api.openai.com/v1",
@@ -32776,7 +32978,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=31)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw"
 
@@ -32847,7 +33049,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_params = {"reasoning_effort": "medium"}
         app._last_model_request_at = datetime.now(UTC).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         provider, _, model_name = model_spec.partition(":")
         config = ModelConfig(
             providers={
@@ -32904,7 +33106,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_endpoint = "default"
         app._last_model_request_at = datetime.now(UTC).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw/"
 
@@ -32976,7 +33178,7 @@ class TestColdCacheWarningFlow:
                 datetime.now(UTC) - timedelta(minutes=31)
             ).isoformat()
             app._context_tokens = 50_000
-            app._cold_cache_warning_threshold_usd = 0.10
+            save_warning_option("cold_cache_min_delta_usd", 0.10)
             with (
                 patch(
                     "deepagents_code.model_config.ModelConfig.load",
@@ -33030,7 +33232,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = None
 
@@ -33097,7 +33299,7 @@ class TestColdCacheWarningFlow:
                 datetime.now(UTC) - timedelta(minutes=2)
             ).isoformat()
             app._context_tokens = 50_000
-            app._cold_cache_warning_threshold_usd = 0.10
+            save_warning_option("cold_cache_min_delta_usd", 0.10)
             with (
                 patch(
                     "deepagents_code.model_config.ModelConfig.load",
@@ -33185,7 +33387,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=2)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         with (
             patch("deepagents_code.model_config.ModelConfig.load", return_value=config),
             patch(
@@ -33241,7 +33443,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=45)
         ).isoformat()
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = base_url
 
@@ -33317,7 +33519,7 @@ class TestColdCacheWarningFlow:
             datetime.now(UTC) - timedelta(minutes=31)
         ).isoformat()
         app._context_tokens = 150_000
-        app._cold_cache_warning_threshold_usd = 0.50
+        save_warning_option("cold_cache_min_delta_usd", 0.50)
         config = MagicMock()
         config.get_base_url.return_value = "https://smith.langchain.com/gw"
 
@@ -33355,7 +33557,7 @@ class TestColdCacheWarningFlow:
         monkeypatch.setenv("DEEPAGENTS_CODE_DEBUG_COLD_CACHE", "1")
         app = DeepAgentsApp()
         app._model_override = "openai:gpt-5.6"
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         app._context_tokens = 50_000
 
         external = await app._cold_cache_warning_for(
@@ -33466,7 +33668,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
         app._last_model_request_at = "2026-08-11T12:30:00+00:00"
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
 
         with patch(
             "deepagents_code.model_config.ModelConfig.load",
@@ -33555,7 +33757,7 @@ class TestColdCacheWarningFlow:
         # And the gate actually honors it, with the debug override off.
         app._model_override = "anthropic:claude-sonnet-4-6"
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         app._context_tokens = 50_000
         app._last_model_request_at = "2026-08-11T12:30:00+00:00"
         config = MagicMock()
@@ -33568,6 +33770,50 @@ class TestColdCacheWarningFlow:
                 await app._cold_cache_warning_for(QueuedMessage("continue", "normal"))
                 is None
             )
+
+    async def test_sends_do_not_reparse_config_files(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Checking the opt-out on each send must not read config files again.
+
+        The check runs between Enter and the request to the agent, so a file
+        read there is paid on every message.
+        """
+        (tmp_path / "config.toml").write_text(
+            '[warnings]\nsuppress = ["ripgrep"]\n', encoding="utf-8"
+        )
+        app = _cold_cache_app()
+        # The first read may build the shared configuration; later ones reuse it.
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
+        parsed = _record_toml_parses(monkeypatch)
+
+        warnings = [
+            await _run_cold_cache_gate(app, configured_opt_out=True) for _ in range(5)
+        ]
+
+        # Each send still consulted the opt-out and found the warning enabled.
+        assert all(warning is not None for warning in warnings)
+        assert parsed == []
+
+    async def test_never_warn_again_applies_to_the_next_send(self) -> None:
+        """A saved opt-out, or its removal, is honored by the very next send."""
+        from deepagents_code.cold_cache import COLD_CACHE_WARNING_KEY
+        from deepagents_code.model_config import unsuppress_warning
+
+        app = _cold_cache_app()
+        app.notify = MagicMock()  # ty: ignore
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
+
+        await app._suppress_cold_cache_warning()
+
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is None
+
+        # What unchecking the box in `/notifications` does.
+        assert unsuppress_warning(COLD_CACHE_WARNING_KEY) is True
+
+        assert await _run_cold_cache_gate(app, configured_opt_out=True) is not None
 
     async def test_modal_that_cannot_be_shown_does_not_send(
         self,
@@ -33836,7 +34082,7 @@ class TestColdCacheWarningFlow:
         app._last_cache_model_spec = "anthropic:claude-sonnet-4-6"
         app._last_model_request_at = None
         app._context_tokens = 50_000
-        app._cold_cache_warning_threshold_usd = 0.10
+        save_warning_option("cold_cache_min_delta_usd", 0.10)
         config = MagicMock()
         config.get_base_url.return_value = None
         with patch(
@@ -34458,7 +34704,7 @@ class TestSessionCostWarning:
         from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             app._set_session_cost(5.0)
@@ -34484,11 +34730,42 @@ class TestSessionCostWarning:
             assert isinstance(app.screen, SessionCostWarningScreen)
             await pilot.press(dismiss_key)
 
+    async def test_raised_limit_warns_again(self) -> None:
+        """Raising the limit after a warning re-arms it at the new value."""
+        from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
+
+        app = DeepAgentsApp()
+        save_warning_option("session_cost_threshold_usd", 5.0)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._set_session_cost(6.0)
+            await pilot.pause()
+            assert isinstance(app.screen, SessionCostWarningScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            save_warning_option("session_cost_threshold_usd", 20.0)
+            app._set_session_cost(19.0)
+            await pilot.pause()
+            assert not isinstance(app.screen, SessionCostWarningScreen)
+
+            app._set_session_cost(21.0)
+            await pilot.pause()
+            assert isinstance(app.screen, SessionCostWarningScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            # A lower limit that the cost already passed does not warn again.
+            save_warning_option("session_cost_threshold_usd", 10.0)
+            app._set_session_cost(22.0)
+            await pilot.pause()
+            assert not isinstance(app.screen, SessionCostWarningScreen)
+
     async def test_restored_cost_does_not_stack_with_compaction(self) -> None:
         from deepagents_code.tui.modals.resume_compact import ResumeCompactPromptScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen
@@ -34519,7 +34796,7 @@ class TestSessionCostWarning:
         from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen
@@ -34539,7 +34816,7 @@ class TestSessionCostWarning:
     @pytest.mark.parametrize("dismiss_key", ["enter", "escape"])
     async def test_dismiss_preserves_running_agent(self, dismiss_key: str) -> None:
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 5.0
+        save_warning_option("session_cost_threshold_usd", 5.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             app._set_agent_running(True)
@@ -34559,7 +34836,7 @@ class TestSessionCostWarning:
 
     async def test_zero_threshold_disables_warning(self) -> None:
         app = DeepAgentsApp()
-        app._session_cost_warning_threshold_usd = 0.0
+        save_warning_option("session_cost_threshold_usd", 0.0)
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen

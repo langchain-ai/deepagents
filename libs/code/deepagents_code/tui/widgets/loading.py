@@ -54,7 +54,7 @@ class Spinner:
 class LoadingWidget(Static):
     """Animated loading indicator with status text and elapsed time.
 
-    Displays: <spinner> Thinking... (3s, esc to interrupt)
+    Displays: <spinner> Thinking... (high effort, 3s, esc to interrupt)
     """
 
     DEFAULT_CSS = """
@@ -87,7 +87,11 @@ class LoadingWidget(Static):
     """
 
     def __init__(
-        self, status: str = "Thinking", *, started_at: float | None = None
+        self,
+        status: str = "Thinking",
+        *,
+        started_at: float | None = None,
+        effort: str | None = None,
     ) -> None:
         """Initialize loading widget.
 
@@ -97,9 +101,12 @@ class LoadingWidget(Static):
                 elapsed counter counts from. Pass the time the user's prompt
                 was accepted so the counter includes pre-stream setup;
                 defaults to widget mount.
+            effort: Selected reasoning effort to name in the hint, or `None`
+                to leave it out.
         """
         super().__init__()
         self._status = status
+        self._effort = effort
         self._spinner = Spinner()
         self._start_time = started_at
         self._spinner_widget: Static | None = None
@@ -126,7 +133,7 @@ class LoadingWidget(Static):
             )
             yield self._status_widget
 
-            self._hint_widget = Static("(0s, esc to interrupt)", classes="loading-hint")
+            self._hint_widget = Static(self._hint_text(0), classes="loading-hint")
             yield self._hint_widget
 
     def on_mount(self) -> None:
@@ -171,9 +178,29 @@ class LoadingWidget(Static):
 
         if self._hint_widget and self._start_time is not None:
             elapsed = int(time() - self._start_time)
-            update_in_place(
-                self._hint_widget, f"({format_duration(elapsed)}, esc to interrupt)"
-            )
+            update_in_place(self._hint_widget, self._hint_text(elapsed))
+
+    def _hint_text(self, elapsed: int) -> str:
+        """Build the running hint, leading with the effort when one is set.
+
+        Args:
+            elapsed: Seconds since the turn started.
+
+        Returns:
+            Hint text such as `(high effort, 3s, esc to interrupt)`.
+        """
+        effort = f"{self._effort} effort, " if self._effort else ""
+        return f"({effort}{format_duration(elapsed)}, esc to interrupt)"
+
+    def set_effort(self, effort: str | None) -> None:
+        """Update the reasoning effort named in the hint.
+
+        The hint text refreshes on the next animation tick.
+
+        Args:
+            effort: Selected reasoning effort, or `None` to leave it out.
+        """
+        self._effort = effort
 
     def set_status(self, status: str) -> None:
         """Update the status text.
@@ -183,7 +210,9 @@ class LoadingWidget(Static):
         """
         self._status = status
         if self._status_widget:
-            self._status_widget.update(f" {self._status}... ")
+            # `_set_spinner` repeats the current status after every tool call,
+            # and `Static.update` would relayout the whole screen each time.
+            update_in_place(self._status_widget, f" {self._status}... ")
 
     def pause(self, status: str = "Awaiting decision") -> None:
         """Pause the animation and update status.

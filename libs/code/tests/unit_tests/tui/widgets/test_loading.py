@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 from textual.app import App, ComposeResult
 
@@ -84,3 +86,58 @@ class TestLoadingWidget:
             text = "(1m 0s, esc to interrupt)"
             assert str(hint.render()) == text
             assert hint.size.width == len(text) > narrow
+
+    async def test_repeated_status_neither_updates_nor_relayouts(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        screen_layouts: list[None],
+    ) -> None:
+        """The app repeats the current status after every tool call."""
+        monkeypatch.setattr("deepagents_code.tui.widgets.loading.time", lambda: 100.0)
+        async with LoadingWidgetApp().run_test() as pilot:
+            widget = pilot.app.query_one("#loading", LoadingWidget)
+            status = widget._status_widget
+            assert status is not None
+            await pilot.pause()
+            update = MagicMock(wraps=status.update)
+            monkeypatch.setattr(status, "update", update)
+            screen_layouts.clear()
+
+            widget.set_status("Thinking")
+            await pilot.pause()
+
+            update.assert_not_called()
+            assert screen_layouts == []
+            assert str(status.render()) == " Thinking... "
+
+    async def test_new_status_resizes_to_its_text(self) -> None:
+        """A status of another length must relayout, not paint into the old width."""
+        async with LoadingWidgetApp().run_test() as pilot:
+            widget = pilot.app.query_one("#loading", LoadingWidget)
+            status = widget._status_widget
+            assert status is not None
+            await pilot.pause()
+
+            widget.set_status("Offloading")
+            await pilot.pause()
+
+            text = " Offloading... "
+            assert str(status.render()) == text
+            assert status.size.width == len(text)
+
+    async def test_status_repeated_after_pause_restores_the_text(self) -> None:
+        """Resuming and repeating the status must not leave the paused text."""
+        async with LoadingWidgetApp().run_test() as pilot:
+            widget = pilot.app.query_one("#loading", LoadingWidget)
+            status = widget._status_widget
+            assert status is not None
+            widget.pause()
+            await pilot.pause()
+
+            widget.resume()
+            widget.set_status("Thinking")
+            await pilot.pause()
+
+            text = " Thinking... "
+            assert str(status.render()) == text
+            assert status.size.width == len(text)

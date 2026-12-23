@@ -266,6 +266,15 @@ class TestSandboxGlobScriptMatrix:
             (".hidden/*.py", {".hidden/x.py"}),
             (".hidden/**/*.py", {".hidden/x.py", ".hidden/nested/y.py"}),
             (".github/**/*.yml", {".github/workflows/ci.yml"}),
+            # A leading `*` may match nothing, leaving the rest of the segment
+            # to match the dot. The `*` itself still cannot take it.
+            ("*.hidden.py", {".hidden.py"}),
+            ("*?hidden.py", {".hidden.py"}),
+            ("*.hidden/x.py", {".hidden/x.py"}),
+            ("**/*.github/**/*.yml", {".github/workflows/ci.yml"}),
+            ("*hidden.py", set()),
+            ("?hidden.py", set()),
+            ("[.]hidden.py", set()),
         ],
     )
     def test_hidden_dirs(
@@ -302,6 +311,18 @@ class TestSandboxGlobScriptMatrix:
             "sub/",
             "*.py/",
             "a//b.py",
+            "*.hidden.py",
+            "**.hidden.py",
+            "*?hidden.py",
+            "*[.]hidden.py",
+            "*[!a]hidden.py",
+            "?hidden.py",
+            "[.]hidden.py",
+            "*.*",
+            "*.hidden/*.py",
+            "*.github/**/*.yml",
+            "**/*.hidden.py",
+            "*{.hidden.py,.md}",
         ],
     )
     def test_matches_filesystem_backend(self, tmp_path: Path, pattern: str) -> None:

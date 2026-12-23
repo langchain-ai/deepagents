@@ -7,13 +7,14 @@ import functools
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
 import threading
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -64,8 +65,24 @@ returns partial results before that outer net abandons the call; the ordering is
 guarded by `test_glob_backend_budget_below_middleware_deadline`.
 """
 
+_RIPGREP_EXCLUDED_DIRS = (".git", ".hg", ".svn", ".jj")
+"""Version-control metadata directories ripgrep never searches.
+
+ripgrep runs with `--hidden` so dot-files and dot-directories are searched, and
+these are the hidden directories that hold repository internals, not project
+files. ripgrep does not skip them by itself once `--hidden` is set.
+"""
+
 _RIPGREP_STDERR_CAPTURE_LIMIT = 500
 """Maximum stderr characters retained for ripgrep error diagnostics."""
+
+_RIPGREP_PATH_ERROR = re.compile(r"rg: (?P<path>.+): .+ \(os error \d+\)")
+"""A ripgrep stderr line reporting one path it could not read.
+
+ripgrep prints these for a directory it cannot list or a file it cannot open,
+then carries on with the rest of the tree. Startup failures (a malformed glob,
+a bad argument) have a different shape and stop the search.
+"""
 
 _RIPGREP_STDERR_READ_SIZE = 8192
 """Number of stderr characters read per chunk while draining ripgrep."""
@@ -109,7 +126,7 @@ def _list_directory(directory: str) -> list[os.DirEntry[str]]:
         with os.scandir(directory) as entries:
             return list(entries)
     except OSError as exc:
-        logger.debug("Skipping unreadable directory during glob: %s (%s)", directory, type(exc).__name__)
+        logger.debug("Skipping unreadable directory during walk: %s (%s)", directory, type(exc).__name__)
         return []
 
 
@@ -1017,7 +1034,8 @@ class FilesystemBackend(BackendProtocol):
                 of `(line_number, line_text)` tuples, or is `None` when ripgrep
                 is unavailable, hard-errored, or timed out before emitting any
                 output — in each case the caller should fall back to the Python
-                search. `truncated` is `True` when ripgrep hit the `max_count`
+                search. Paths ripgrep could not read are not a hard error: the
+                matches from the rest of the tree are returned. `truncated` is `True` when ripgrep hit the `max_count`
                 cap, or timed out but had already emitted partial output
                 (returned here instead of falling back). Results whose resolved
                 path lies outside `base_full` are silently filtered regardless
@@ -1027,7 +1045,13 @@ class FilesystemBackend(BackendProtocol):
         if rg_path is None:
             return None, False
 
-        cmd = [rg_path, "--json", "-F"]  # -F enables fixed-string (literal) mode
+        # -F enables fixed-string (literal) mode. --hidden searches dot-files and
+        # dot-directories (`.github/`, `.env.example`), which ripgrep skips by
+        # default; ignore files (`.gitignore`) still apply. --no-require-git
+        # applies them outside a git repository too: without it, a `.venv/` or
+        # tool cache that ignores itself with its own `.gitignore` is searched
+        # in any directory that is not a repository.
+        cmd = [rg_path, "--json", "-F", "--hidden", "--no-require-git"]
         if ignore_case:
             cmd.append("-i")
         if max_count is not None:
@@ -1040,6 +1064,10 @@ class FilesystemBackend(BackendProtocol):
             cmd.extend(["-m", str(max_count + 1)])
         if include_glob:
             cmd.extend(["--glob", include_glob])
+        # After the include glob: ripgrep lets a later glob override an earlier
+        # one, so an include such as `*` cannot bring these directories back.
+        for excluded in _RIPGREP_EXCLUDED_DIRS:
+            cmd.extend(["--glob", f"!{excluded}"])
         # When rg is given an absolute search path, directory-component
         # globs (e.g. "docs/*.md") silently match nothing if the process cwd
         # != search root (#2732). For a directory, set `cwd=base_full` and
@@ -1134,15 +1162,46 @@ class FilesystemBackend(BackendProtocol):
             # Hit the total match cap; `results` is intentionally incomplete.
             return results, True
 
-        # Ripgrep exits 0 on match, 1 on no-match (both expected), 2+ on a hard
-        # error (invalid pattern, unreadable directory, malformed glob, etc.).
-        # Returning matches gathered before a hard error would present an
-        # incomplete search as complete, so fall back to the Python search.
+        # Ripgrep exits 0 on match, 1 on no-match (both expected), 2+ on any
+        # error. When every error is a path it could not read, it still
+        # searched the rest of the tree, and the Python search would skip those
+        # same paths, so its results stand. Anything else (invalid pattern,
+        # malformed glob) may have stopped the search early: returning those
+        # matches would present an incomplete search as complete, so fall back.
         if proc.returncode not in (0, 1):
+            if self._ripgrep_only_skipped_paths(stderr, "." if rg_cwd else str(base_full)):
+                logger.warning("ripgrep could not read some paths (stderr=%r); returning matches from the rest", stderr.strip()[:500])
+                return results, truncated
             logger.warning("ripgrep exited %d (stderr=%r); using Python grep fallback", proc.returncode, stderr.strip()[:500])
             return None, False
 
         return results, truncated
+
+    @staticmethod
+    def _ripgrep_only_skipped_paths(stderr: str, search_path: str) -> bool:
+        """Whether ripgrep's errors are all paths below the search root it could not read.
+
+        Args:
+            stderr: Captured ripgrep stderr, possibly cut at the capture limit.
+            search_path: The path ripgrep was asked to search, as passed to it.
+
+        Returns:
+            `True` when every reported error names one unreadable path, and none
+                of them is the search root itself.
+        """
+        lines = stderr.splitlines()
+        if len(stderr) >= _RIPGREP_STDERR_CAPTURE_LIMIT and not stderr.endswith("\n"):
+            # The capture stopped mid-line. Startup failures are printed first,
+            # so the complete lines before the cut are enough to rule them out.
+            lines = lines[:-1]
+        if not lines:
+            return False
+        for line in lines:
+            match = _RIPGREP_PATH_ERROR.fullmatch(line.strip())
+            # An error on the search path itself means nothing was searched.
+            if match is None or match["path"] == search_path:
+                return False
+        return True
 
     def _parse_rg_match(  # noqa: PLR0911  # one early return per skip reason reads clearer than nesting the checks
         self,
@@ -1258,7 +1317,9 @@ class FilesystemBackend(BackendProtocol):
         """Fallback search using Python when ripgrep is unavailable.
 
         Recursively searches files, respecting `max_file_size_bytes` limit
-        and a wall-clock timeout.
+        and a wall-clock timeout. The tree is walked the same way `glob` walks
+        it: symlinked directories are not followed, and a directory that cannot
+        be listed is skipped.
 
         Args:
             pattern: Literal string to search for (substring match, not regex).
@@ -1278,7 +1339,7 @@ class FilesystemBackend(BackendProtocol):
                 reached, leaving `results` valid but incomplete. `error` is
                 `None` on a clean walk, otherwise a human-readable message when
                 at least one file could not be opened or fully read, or the walk
-                aborted early (e.g., a directory entry was removed mid-walk).
+                aborted early.
         """
         deadline = time.monotonic() + timeout
         glob_matcher = compile_grep_include_glob(include_glob) if include_glob else None
@@ -1306,8 +1367,7 @@ class FilesystemBackend(BackendProtocol):
             # real filename/path, so for those surface only `strerror` (the
             # path-free reason). `UnicodeDecodeError` exposes `.reason`. In
             # virtual mode, generic exception text can still contain the real
-            # root path (for example from `Path.rglob`), so keep it out of
-            # agent-visible errors.
+            # root path, so keep it out of agent-visible errors.
             if isinstance(exc, OSError):
                 detail = exc.strerror
             else:
@@ -1318,20 +1378,27 @@ class FilesystemBackend(BackendProtocol):
 
         try:
             needle = pattern.casefold() if ignore_case else pattern
-            files = root.rglob("*") if base_full == root else (base_full,)
-            for fp in files:
+            entries: Iterable[tuple[str, str, bool]]
+            if base_full == root:
+                # Same walk as `glob`. Dot-directories are skipped only when the
+                # include glob provably cannot match inside one, so the set of
+                # files searched does not change.
+                skip_hidden_dirs = bool(include_glob and not _glob_can_match_in_hidden_dir(include_glob))
+                entries = _walk_tree(root, skip_hidden_dirs=skip_hidden_dirs)
+            else:
+                entries = [(base_full.name, str(base_full), False)]
+            for rel_path, entry_path, is_dir in entries:
                 if time.monotonic() > deadline:
                     _log_timeout()
                     return results, True, None
+                if is_dir or (glob_matcher is not None and not glob_matcher(rel_path)):
+                    continue
+                fp = Path(entry_path)
                 try:
                     if not fp.is_file():
                         continue
                 except (PermissionError, OSError, RuntimeError):
                     continue
-                if glob_matcher is not None:
-                    rel_path = fp.relative_to(root).as_posix()
-                    if not glob_matcher(rel_path):
-                        continue
                 try:
                     if fp.stat().st_size > self.max_file_size_bytes:
                         continue
@@ -1390,14 +1457,13 @@ class FilesystemBackend(BackendProtocol):
                     logger.debug("Could not fully read %s in grep fallback", fp, exc_info=True)
                     continue
         except (OSError, RuntimeError) as e:
-            # `rglob` raised mid-iteration. `OSError` covers the common case
-            # where a directory entry is unlinked or renamed during the walk
-            # (the original `FileNotFoundError` report). `RuntimeError` covers
-            # symlink-loop detection on older Python versions. Return the
-            # matches already accumulated and surface the abort so callers
-            # don't treat the result as complete.
+            # The walk raised mid-iteration. `_walk_tree` skips a directory it
+            # cannot list (unreadable, or removed during the walk), so this is
+            # a safety net for anything else. Return the matches already
+            # accumulated and surface the abort so callers don't treat the
+            # result as complete.
             # `_display_path`/`_safe_detail` keep the real `root_dir` out of the
-            # agent-visible error (the raw `rglob` exception can embed it too).
+            # agent-visible error (the raw exception can embed it too).
             msg = f"Grep of '{self._display_path(base_full)}' aborted after {len(results)} matching file(s): {_safe_detail(e)}"
             logger.warning("%s", msg, exc_info=True)
             return results, False, msg
@@ -1414,8 +1480,10 @@ class FilesystemBackend(BackendProtocol):
           (e.g. `'*.py'` matches nested files).
         - Patterns containing `/` match paths relative to `path`, with `**`
           support. A leading `/` anchors to the search root.
-        - Leading-dot names need an explicit leading `.` in the pattern segment.
-          `**` does not descend into dot-directories, so `'*.yml'` matches
+        - A wildcard at the start of a pattern segment does not match a leading
+          dot: `'*'` does not match `.env`. A leading `*` may match nothing,
+          though, so `'*.env'` matches `.env` as well as `prod.env`.
+        - `**` does not descend into dot-directories, so `'*.yml'` matches
           `.github/workflows/ci.yml` while `'**/*.yml'` does not.
 
         Args:
@@ -1462,7 +1530,8 @@ class FilesystemBackend(BackendProtocol):
         # ever checking the deadline. `_walk_tree` yields on every entry, letting
         # us honour the deadline while applying the shared glob contract
         # ourselves -- which is deliberately *not* `rglob` semantics: bare
-        # patterns are basename-scoped and dotfiles need an explicit leading `.`.
+        # patterns are basename-scoped and a leading wildcard does not match a
+        # leading `.`.
         # Dot-directories (`.git`, `.venv`) often hold most of a tree, so they
         # are skipped whenever the pattern provably cannot match inside one.
         skip_hidden_dirs = not _glob_can_match_in_hidden_dir(pattern)
@@ -1486,11 +1555,6 @@ class FilesystemBackend(BackendProtocol):
                     continue
                 if not is_file:
                     continue
-                if self.virtual_mode:
-                    try:
-                        matched_path.resolve().relative_to(self.cwd)
-                    except (OSError, RuntimeError, ValueError):
-                        continue
                 abs_path = str(matched_path)
                 if not self.virtual_mode:
                     try:

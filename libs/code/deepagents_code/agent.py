@@ -2642,10 +2642,7 @@ def create_cli_agent(
     mcp_tools = tuple(mcp_tools or ())
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
-    from deepagents_code.provider_tool_search import (
-        MCPProviderToolSearchMiddleware,
-        mcp_dispatch_middleware,
-    )
+    from deepagents_code.provider_tool_search import mcp_dispatch_middleware
 
     if mcp_tools:
         from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
@@ -2664,6 +2661,38 @@ def create_cli_agent(
         .resolve_options((dispatch_option,))[dispatch_option.key]
         .value
     )
+
+    def _searched_mcp_tools() -> list[BaseTool]:
+        """Return the registered MCP tools that tool search keeps out of the prompt.
+
+        Native search defers them and dispatch drops them, so the model never
+        receives their schemas.
+
+        Returns:
+            The searched MCP tools, or none when tool search is off.
+        """
+        if not (mcp_tool_search_dispatch or (provider_tool_search and mcp_tools)):
+            return []
+        registered = {id(tool) for tool in tools}
+        return [tool for tool in mcp_tools if id(tool) in registered]
+
+    def _mcp_tool_search_middleware() -> list[AgentMiddleware[Any, Any]]:
+        """Build MCP tool search for one agent; the main agent and subagents match.
+
+        By default each request picks: Anthropic's native search where the model
+        supports it, client-side dispatch everywhere else. The dispatch option
+        forces dispatch on every model. Subagents inherit the main agent's tools,
+        so they search the same MCP tools.
+
+        Returns:
+            The middleware to add, or none when tool search is off or no MCP tool
+            is registered.
+        """
+        searchable = _searched_mcp_tools()
+        if not searchable:
+            return []
+        return mcp_dispatch_middleware(searchable, auto=not mcp_tool_search_dispatch)
+
     skill_tools = tuple(
         item
         for item in mcp_tools
@@ -2858,8 +2887,7 @@ def create_cli_agent(
                     can_execute_scripts=can_execute_skill_scripts,
                 ),
             )
-        if provider_tool_search and mcp_tools:
-            middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        middleware.extend(_mcp_tool_search_middleware())
         if mcp_tools:
             middleware.append(MCPToolChangesMiddleware())
         return middleware
@@ -2994,10 +3022,10 @@ def create_cli_agent(
 
         agent_middleware.append(HeadlessMCPGuardMiddleware(headless_mcp_names))
 
-    # Resume state: declares private checkpoint channels used on resume.
-    # `ResumeStateMiddleware.after_model` writes `_context_tokens`; model metadata
-    # is written by `ConfigurableModelMiddleware` from the actual completed model
-    # request. `CostTrackingMiddleware` is the sole writer of the cumulative
+    # Resume state: `CostState` declares the private checkpoint channels used on
+    # resume. `ConfigurableModelMiddleware` writes `_context_tokens` and model
+    # metadata from the actual completed model request.
+    # `CostTrackingMiddleware` is the sole writer of the cumulative
     # thread cost, pricing every model request recorded for this thread —
     # including subagent, offload, and Auto classifier calls that never reach
     # `after_model` — so thread-keyed draining makes that
@@ -3011,11 +3039,8 @@ def create_cli_agent(
     # criteria while they are live, so the model needs no goal/rubric read tool.
     from deepagents_code.cost_tracking import CostTrackingMiddleware
     from deepagents_code.goal_tools import GoalToolsMiddleware
-    from deepagents_code.resume_state import ResumeStateMiddleware
 
-    agent_middleware.extend(
-        [ResumeStateMiddleware(), CostTrackingMiddleware(), GoalToolsMiddleware()]
-    )
+    agent_middleware.extend([CostTrackingMiddleware(), GoalToolsMiddleware()])
 
     # Add ask_user middleware (must be early so its tool is available)
     trusted_ask_user_tool: BaseTool | None = None
@@ -3122,23 +3147,8 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
-    if mcp_tool_search_dispatch or (provider_tool_search and mcp_tools):
-        registered = {id(tool) for tool in tools}
-        searchable = [tool for tool in mcp_tools if id(tool) in registered]
-        # By default each request picks: Anthropic's native search where the
-        # model supports it, client-side dispatch everywhere else. The dispatch
-        # option forces dispatch on every model.
-        try:
-            if searchable:
-                agent_middleware.extend(
-                    mcp_dispatch_middleware(
-                        searchable, auto=not mcp_tool_search_dispatch
-                    )
-                )
-        except ValueError:
-            logger.warning("Client-side MCP tool search is unavailable", exc_info=True)
-            if provider_tool_search:
-                agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+    mcp_tool_search_index = len(agent_middleware)
+    agent_middleware.extend(_mcp_tool_search_middleware())
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
 
@@ -3320,6 +3330,7 @@ def create_cli_agent(
         cli_max_retries=cli_max_retries,
         summarization_model_spec=summarization_model,
         environ=environment,
+        searched_tools=_searched_mcp_tools(),
     )
     if auto_mode_config is not None and resolved_interrupt_on is not None:
         from deepagents_code.auto_mode import AutoModeHITLMiddleware
@@ -3335,7 +3346,10 @@ def create_cli_agent(
             if auto_classifier_model is not None
             else resolve_auto_classifier_model()
         )
-        agent_middleware.append(
+        # Auto must wrap tool search so it reviews the resolved MCP name, not
+        # the `call_tool` wrapper that the model emits.
+        agent_middleware.insert(
+            mcp_tool_search_index,
             AutoModeHITLMiddleware(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
@@ -3346,7 +3360,7 @@ def create_cli_agent(
                 classifier_timeout_seconds=resolve_auto_classifier_timeout(),
                 trusted_ask_user_tool=trusted_ask_user_tool,
                 trusted_compaction_tool=compaction_middleware.tools[0],
-            )
+            ),
         )
     elif resolved_interrupt_on is not None:
         # `AutoModeHITLMiddleware` reports the same `HumanInTheLoopMiddleware`
@@ -3622,6 +3636,10 @@ def create_cli_agent(
                 ],
             )
     _ensure_glm_5p2_profile_registered()
+    from deepagents_code.model_retry import disable_profile_model_retries
+
+    # dcode owns the model retry budget; see `disable_profile_model_retries`.
+    disable_profile_model_retries()
     from deepagents_code.config_manifest import resolve_recursion_limit
 
     effective_recursion_limit = (

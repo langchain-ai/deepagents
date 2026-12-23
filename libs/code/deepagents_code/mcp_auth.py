@@ -126,22 +126,23 @@ _EXPECTED_REAUTH_REFRESH_STATUS_CODES = frozenset(
 
 
 class _ExpectedReauthLogFilter(logging.Filter):
-    """Drop SDK OAuth log records that are replaced by our reauth hint."""
+    """Drop SDK OAuth log records that our own login messages replace."""
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
         """Return whether the SDK OAuth log record should be emitted."""
-        if not _SUPPRESS_EXPECTED_REAUTH_LOGS.get():
-            return True
         message = record.getMessage()
-        if message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
-            status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
-            if status in _EXPECTED_REAUTH_REFRESH_STATUSES:
-                return False
+        suppress_reauth = _SUPPRESS_EXPECTED_REAUTH_LOGS.get()
         if message == "OAuth flow error" and record.exc_info is not None:
             exc = record.exc_info[1]
-            if exc is not None and find_reauth_required(exc) is not None:
-                return False
+            if exc is not None:
+                return not (
+                    _is_login_aborted(exc)
+                    or (suppress_reauth and find_reauth_required(exc) is not None)
+                )
+        if suppress_reauth and message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
+            status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
+            return status not in _EXPECTED_REAUTH_REFRESH_STATUSES
         return True
 
 
@@ -1837,7 +1838,7 @@ def build_oauth_provider(
         interactive: Whether the provider may prompt on stdin.
         ui: Interaction surface used for URL display and paste-back
             input in interactive mode.
-        oauth: Validated Slack app credentials from the server configuration.
+        oauth: Validated OAuth client settings from the server configuration.
 
     Returns:
         A configured `OAuthClientProvider`.
@@ -2092,9 +2093,10 @@ def format_login_failure(
     if slack_setup is not None:
         return slack_setup
 
-    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
     from deepagents_code.mcp_tools import MCPConfigError
 
+    if _is_login_aborted(exc):
+        return "MCP login aborted."
     if isinstance(exc, MCPConfigError):
         # Config-interpolation errors are our own and are raised before the
         # OAuth handshake, so they carry no token material and their
@@ -2113,12 +2115,8 @@ def format_login_failure(
     visited: set[int] = set()
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        if isinstance(current, MCPLoginAbortedError):
-            return "MCP login aborted."
         parts.append(type(current).__name__)
         if isinstance(current, BaseExceptionGroup):
-            if current.subgroup(MCPLoginAbortedError) is not None:
-                return "MCP login aborted."
             parts.append(
                 "[" + ", ".join(type(e).__name__ for e in current.exceptions[:5]) + "]"
             )
@@ -2178,6 +2176,22 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
     Returns:
         The nested `MCPReauthRequiredError`, or `None` if not present.
     """
+    return _find_nested(exc, MCPReauthRequiredError)
+
+
+def _is_login_aborted(exc: BaseException) -> bool:
+    """Return whether `exc`'s tree holds a user abort of browser login."""
+    from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
+
+    return _find_nested(exc, MCPLoginAbortedError) is not None
+
+
+def _find_nested[E: BaseException](exc: BaseException, kind: type[E]) -> E | None:
+    """Search a group or chain without revisiting exceptions.
+
+    Returns:
+        The first matching exception, or `None`.
+    """
     visited: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -2185,7 +2199,7 @@ def find_reauth_required(exc: BaseException) -> MCPReauthRequiredError | None:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, MCPReauthRequiredError):
+        if isinstance(current, kind):
             return current
         if isinstance(current, BaseExceptionGroup):
             stack.extend(current.exceptions)

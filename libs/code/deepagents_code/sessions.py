@@ -1009,7 +1009,7 @@ async def _load_prompts_and_summaries(
         Latest checkpoint summaries, for counts that they inline.
     """
     # `initial_prompt` cannot be recovered from the latest checkpoint alone:
-    # `after_model` middleware (e.g., `ResumeStateMiddleware`) writes partial
+    # `after_model` middleware (e.g., `CostTrackingMiddleware`) writes partial
     # checkpoints whose `channel_values` omit `messages`. Read the very first
     # write to the `messages` channel from the `writes` table instead — that
     # row holds the user's original input.

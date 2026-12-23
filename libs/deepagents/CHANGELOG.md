@@ -2,6 +2,56 @@
 
 # Deep Agents Changelog
 
+## [0.7.56](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.55...deepagents==0.7.56) (2026-12-23)
+
+### Bug Fixes
+
+- Apply filesystem read permissions to pinned skills ([#8684](https://github.com/langchain-ai/deepagents/pull/8684)).
+- Fix client-side tool search with skills and subagents ([#8108](https://github.com/langchain-ai/deepagents/pull/8108)).
+
+### Performance Improvements
+
+- Avoid redundant resolution of virtual glob matches by resolving each match only once ([#8207](https://github.com/langchain-ai/deepagents/pull/8207)).
+
+## [0.7.55](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.54...deepagents==0.7.55) (2026-12-22)
+
+### Performance Improvements
+
+- List skill sources concurrently in `abefore_agent` ([#8784](https://github.com/langchain-ai/deepagents/pull/8784)).
+
+### Dependencies
+
+- `langsmith`: `>=0.18.0` → `>=0.18.2`
+
+## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-21)
+
+### Bug Fixes
+
+- Keep CRLF files editable and searchable across backends. ([#8553](https://github.com/langchain-ai/deepagents/pull/8553))
+- Stop shortening `write_file` and `edit_file` arguments by default. ([#8463](https://github.com/langchain-ai/deepagents/pull/8463))
+- Ensure forked agents inherit the parent's automatically created async subagent tools. ([#7738](https://github.com/langchain-ai/deepagents/pull/7738))
+- Correctly offload oversized prompts when followed by a notification. ([#8641](https://github.com/langchain-ai/deepagents/pull/8641))
+- Fix local `grep` to search dot-prefixed files and directories and honor ignore files outside Git repositories. ([#8669](https://github.com/langchain-ai/deepagents/pull/8669), [#8675](https://github.com/langchain-ai/deepagents/pull/8675))
+- Align sandbox `glob` matching of dot-prefixed names with local behavior and correct the tool's description. ([#8667](https://github.com/langchain-ai/deepagents/pull/8667), [#8672](https://github.com/langchain-ai/deepagents/pull/8672))
+- Let agents choose filesystem search tools. ([#8507](https://github.com/langchain-ai/deepagents/pull/8507))
+- Reject null characters in file paths. ([#8122](https://github.com/langchain-ai/deepagents/pull/8122))
+
+### Performance Improvements
+
+- Preserve ripgrep results in local `grep` when a path is unreadable. ([#8670](https://github.com/langchain-ai/deepagents/pull/8670))
+- Skip hidden directories that cannot match the `glob` pattern. ([#8635](https://github.com/langchain-ai/deepagents/pull/8635))
+- Use the same directory traversal approach as `glob` in the `grep` fallback. ([#8663](https://github.com/langchain-ai/deepagents/pull/8663))
+
+### Dependencies
+
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.1,<2.0.0`
+- `langchain-anthropic`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.6,<2.0.0`
+- `langchain-quickjs`: `>=0.4.2` → `>=0.4.3` (`quickjs` extra)
+- `langgraph`: `>=1.3.3,<2.0.0` → `>=1.3.5,<2.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.18.0`
+
 ## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
 
 ### Bug Fixes

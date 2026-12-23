@@ -246,6 +246,37 @@ class TestComposeDiffLines:
                 f"{token} paired with the wrong row"
             )
 
+    def test_multi_word_replacement_merges_whitespace_gaps(self) -> None:
+        """Adjacent changed words highlight as one span instead of per-word islands."""
+        diff = (
+            "@@ -1 +1 @@\n"
+            "-# A trailing slash means directory-only, and only regular files are\n"
+            "+# A trailing slash means directory-only, even after '**'. This tool"
+        )
+        rendered = _rendered(diff)
+        removed = next(w for w in rendered if "regular files" in _plain(w))
+        added = next(w for w in rendered if "even after" in _plain(w))
+        assert _emphasized(removed, "on $error 30%") == ["and only regular files are"]
+        assert _emphasized(added, "on $success 30%") == ["even after '**'. This tool"]
+
+    def test_unchanged_token_between_edits_is_not_merged(self) -> None:
+        """Unchanged code between edits stays clear; only whitespace bridges."""
+        diff = "@@ -1 +1 @@\n-return old_a + old_b\n+return new_a + new_b"
+        rendered = _rendered(diff)
+        removed = next(w for w in rendered if "old_a" in _plain(w))
+        added = next(w for w in rendered if "new_a" in _plain(w))
+        assert _emphasized(removed, "on $error 30%") == ["old_a", "old_b"]
+        assert _emphasized(added, "on $success 30%") == ["new_a", "new_b"]
+
+    def test_whitespace_only_alignment_drops_emphasis(self) -> None:
+        """Lines whose only matched token is whitespace do not tint whole lines."""
+        diff = "@@ -1 +1 @@\n-x  a\n+a  y"
+        rendered = _rendered(diff)
+        removed = next(w for w in rendered if "x  a" in _plain(w))
+        added = next(w for w in rendered if "a  y" in _plain(w))
+        assert _emphasized(removed, "on $error 30%") == []
+        assert _emphasized(added, "on $success 30%") == []
+
     def test_an_expected_lexer_failure_degrades_and_is_not_retried(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

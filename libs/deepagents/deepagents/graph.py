@@ -213,11 +213,47 @@ def _passed_skills_sources(middleware: Sequence[AgentMiddleware[Any, Any, Any]])
     return next((m.sources for m in middleware if isinstance(m, SkillsMiddleware) and m.name == "SkillsMiddleware"), None)
 
 
+def _passed_tool_search(middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> list[AgentMiddleware[Any, Any, Any]]:
+    """Tool search middleware passed in `middleware`, matched by name as the stack's other slots are."""
+    return [m for m in middleware if m.name == "ToolSearchMiddleware"]
+
+
+def _reject_fork_async_middleware(spec: SubAgent, parent_middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> None:
+    """Reject an `AsyncSubAgentMiddleware` that only a fork's own spec lists.
+
+    A declarative fork can't start async tasks, so that middleware could never launch one,
+    and its tools would stop the fork from reusing the parent's cached prompt.
+    Listing an instance the parent also passes is allowed: the fork inherits it
+    anyway.
+    """
+    inherited = {id(m) for m in parent_middleware}
+    if any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in spec.get("middleware", [])):
+        msg = (
+            f"SubAgent '{spec['name']}' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'; "
+            "a declarative fork cannot start async tasks. Remove it from the subagent's `middleware`."
+        )
+        raise ValueError(msg)
+
+
 def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend: BackendProtocol) -> None:
     """Give `backend` to each middleware that asks for the agent's backend."""
     for m in middleware:
         if isinstance(m, BackendConsumer):
             m.bind_backend(backend)
+
+
+def _inherit_permissions(
+    permissions: Sequence[FilesystemPermission],
+    middleware: AgentMiddleware[Any, Any, Any],
+) -> AgentMiddleware[Any, Any, Any]:
+    """Give `middleware` the agent's permission rules if it takes them and has none."""
+    for cls in (FilesystemMiddleware, SkillsMiddleware):
+        if isinstance(middleware, cls) and permissions:
+            if middleware._permissions and middleware._permissions != list(permissions):
+                msg = f"{cls.__name__} permissions conflict with the agent permissions; use the same rules or omit middleware permissions."
+                raise ValueError(msg)
+            return middleware._with_permissions(list(permissions))
+    return middleware
 
 
 def _apply_custom_middleware(
@@ -244,16 +280,14 @@ def _apply_custom_middleware(
             replacements[m.name] = m
         else:
             to_append.append(m)
+    # Every custom `FilesystemMiddleware` or `SkillsMiddleware` gets the stack's
+    # rules, whether it replaces a default by name or lands as a new entry.
+    agent_permissions = next((m._permissions for m in base if isinstance(m, FilesystemMiddleware) and m._permissions), [])
     result = list(base)
     for i, m in enumerate(result):
         if m.name in replacements:
-            replacement = replacements[m.name]
-            if isinstance(m, FilesystemMiddleware) and m._permissions and isinstance(replacement, FilesystemMiddleware):
-                if replacement._permissions and replacement._permissions != m._permissions:
-                    msg = "FilesystemMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions."
-                    raise ValueError(msg)
-                replacement = replacement._with_permissions(m._permissions)
-            result[i] = replacement
+            result[i] = _inherit_permissions(agent_permissions, replacements[m.name])
+    to_append = [_inherit_permissions(agent_permissions, m) for m in to_append]
     if to_append and core_names is not None:
         # Land new middleware after the last core entry, ahead of the tail.
         pos = max((i for i, m in enumerate(result) if m.name in core_names), default=len(result) - 1) + 1
@@ -388,9 +422,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             See [Prompt assembly](https://docs.langchain.com/oss/deepagents/customization#prompt-assembly)
             for the full case-by-case breakdown.
         middleware: Additional middleware to apply after the base stack
-            but before the tail middleware. Replacement `FilesystemMiddleware`
-            inherits agent permissions when unconfigured; conflicting non-empty
-            rules raise `ValueError`. The full ordering is:
+            but before the tail middleware. A custom `FilesystemMiddleware` or
+            `SkillsMiddleware`, including a subclass under another name, inherits
+            agent permissions when unconfigured; conflicting non-empty rules raise
+            `ValueError`. The full ordering is:
 
             Base stack:
 
@@ -410,6 +445,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             - Harness profile `extra_middleware` (if any)
             - [`SkillsMiddleware`][deepagents.middleware.skills.SkillsMiddleware] (if `skills` is provided)
+            - `ToolSearchMiddleware` (if passed here)
             - [`AnthropicPromptCachingMiddleware`][langchain_anthropic.middleware.AnthropicPromptCachingMiddleware] (unconditional; no-ops for
                 non-Anthropic models)
             - [`BedrockPromptCachingMiddleware`](https://reference.langchain.com/python/langchain-aws/middleware/prompt_caching/BedrockPromptCachingMiddleware)
@@ -430,6 +466,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `before_model`, and can't edit the skills section of the system
             prompt in `wrap_model_call`. Passing a middleware whose `name` is
             `"SkillsMiddleware"` still replaces it in place.
+
+            A middleware whose `name` is `"ToolSearchMiddleware"` is the
+            exception: it runs after `SkillsMiddleware`, so reading a skill
+            still discloses a searchable tool the skill names. It is also
+            given to the general-purpose subagent, and to each declarative
+            subagent that sets no `tools` of its own.
 
             After assembly, any entries in the profile's
             `excluded_middleware` are filtered from the final stack. Class
@@ -468,7 +510,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Setting `mode="fork"` on a `SubAgent` is experimental. A fork
             continues the parent's conversation and rebuilds its system prompt
             instead of starting isolated; its own `system_prompt` is sent with the
-            task, and it cannot define `skills`. It does not inherit the parent's
+            task, and it cannot define `skills` or its own
+            `AsyncSubAgentMiddleware`. It does not inherit the parent's
             `response_format`. To align structured-output settings when the fork
             should also return structured data, set the same format on its spec;
             otherwise the provider requests may differ and reduce cache reuse.
@@ -766,11 +809,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # override, and so its middleware stack (including any factory-based
     # `extra_middleware`) isn't built and then discarded.
     inline_subagents: list[SubAgent | CompiledSubAgent] = []
-    async_subagents: list[AsyncSubAgent] = []
+    async_subagents = [cast("AsyncSubAgent", spec) for spec in subagents or [] if "graph_id" in spec]
+    async_middleware = AsyncSubAgentMiddleware(async_subagents=async_subagents) if async_subagents else None
     for spec in subagents or []:
         if "graph_id" in spec:
-            # Then spec is an AsyncSubAgent
-            async_subagents.append(cast("AsyncSubAgent", spec))
             continue
         if _is_compiled_subagent(spec):
             # CompiledSubAgent - use as-is
@@ -778,6 +820,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         else:
             # Declarative subagent - fill in defaults and prepend base middleware
             is_forked = _is_forked_subagent(spec)
+            if is_forked:
+                _reject_fork_async_middleware(spec, middleware or ())
             raw_subagent_model = spec.get("model", model)
             subagent_model = resolve_model(raw_subagent_model)
 
@@ -794,6 +838,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             if subagent_skills is None:
                 subagent_skills = _passed_skills_sources(spec.get("middleware", []))
 
+            # The parent's tool search goes wherever the parent's searchable tools
+            # go: to a fork, and to a subagent that declares no `tools` of its own.
+            subagent_tool_search = _passed_tool_search(spec.get("middleware", []))
+            if not subagent_tool_search and (is_forked or "tools" not in spec):
+                subagent_tool_search = _passed_tool_search(middleware or ())
+
             # Build middleware: base stack + user's middleware + profile + skills (if specified).
             # A fork also mirrors the parent's prompt-producing middleware, in the
             # parent's order, so its own stack rebuilds the parent's system message
@@ -807,6 +857,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
             ]
+            if is_forked and async_middleware is not None:
+                subagent_middleware.append(async_middleware)
             # Core names captured before the tail so new spec middleware (and a
             # fork's inherited parent middleware) splices in ahead of it,
             # including ahead of Skills.
@@ -814,7 +866,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             # Harness-profile middleware for this subagent's model
             subagent_middleware.extend(_subagent_profile.materialize_extra_middleware())
             if subagent_skills is not None:
-                subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills))
+                subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills, permissions=subagent_permissions))
+            subagent_middleware.extend(subagent_tool_search)
 
             append_prompt_caching_middleware(subagent_middleware)
             if is_forked and memory is not None:
@@ -913,7 +966,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # Add harness-profile middleware, if any
         gp_middleware.extend(_profile.materialize_extra_middleware())
         if skills is not None:
-            gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+            gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills, permissions=permissions))
+        # It is given every main-agent tool, so it needs the tool search that
+        # hides the searchable ones.
+        gp_middleware.extend(_passed_tool_search(middleware or ()))
 
         append_prompt_caching_middleware(gp_middleware)
         gp_middleware.append(ModelRefusalMiddleware())
@@ -995,10 +1051,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         ]
     )
 
-    if async_subagents:
+    if async_middleware is not None:
         # Async here means that we run these subagents in a non-blocking manner.
         # Currently this supports agents deployed via LangSmith deployments.
-        deepagent_middleware.append(AsyncSubAgentMiddleware(async_subagents=async_subagents))
+        deepagent_middleware.append(async_middleware)
 
     # Names of the core stack, captured before the tail is appended so new user
     # middleware can splice in ahead of the profile/prompt-caching/memory tail.
@@ -1012,7 +1068,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # conversation and the model actually called (after user fallback or
         # routing middleware). Kept out of `_main_core_names` so novel user
         # middleware still lands ahead of it.
-        deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+        deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills, permissions=permissions))
+    # Tool search removes searchable tools from the request, so it runs inside
+    # Skills, which can only disclose a tool a skill names while it is still there.
+    deepagent_middleware.extend(_passed_tool_search(middleware or ()))
     append_prompt_caching_middleware(deepagent_middleware)
     if memory is not None:
         # MemoryMiddleware applies the cache_control breakpoint only when the

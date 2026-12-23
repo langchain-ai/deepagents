@@ -181,9 +181,10 @@ def _build_mcp_context(servers: list[MCPServerInfo]) -> str:
                 lines.append(
                     f"- **{server.name}** ({server.transport}): "
                     f"NEEDS LOGIN — <error>{detail}</error>. "
-                    "This integration requires authentication before its "
-                    "tools are available; tell the user and suggest running "
-                    "`/mcp` to log in."
+                    "Tell the user to run "
+                    f"`/mcp login {server.name}` in the interactive session, "
+                    "then choose Reconnect after signing in to load its tools. "
+                    "Do not attempt the login through a shell tool."
                 )
             elif server.status == "disabled":
                 lines.append(

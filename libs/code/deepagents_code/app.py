@@ -46,7 +46,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
 from textual.errors import NoWidget
-from textual.events import Click, Key
+from textual.events import Click, InputEvent, Key, Paste
 from textual.message import Message
 from textual.notifications import Notification as _Notification, Notify as _Notify
 from textual.screen import ModalScreen, Screen
@@ -63,6 +63,7 @@ from deepagents_code import (
     _textual_patches,  # noqa: F401
     theme,
 )
+from deepagents_code._app_focus_styles import restyle_for_app_focus
 from deepagents_code._cli_context import (
     INHERIT_CLASSIFIER_MODEL,
     INHERIT_SUMMARIZATION_MODEL,
@@ -112,7 +113,6 @@ from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.configuration.theme_resolution import (
     as_toml_table as _as_toml_table,
     resolve_terminal_mapping as _resolve_terminal_mapping,
-    resolve_theme_name as _resolve_theme_name,
 )
 from deepagents_code.formatting import format_duration, format_message_timestamp
 from deepagents_code.goal_state_limits import (
@@ -153,11 +153,13 @@ from deepagents_code.notifications import (
     UpdateAvailablePayload,
 )
 from deepagents_code.tool_display import is_skill_read
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._links import open_url_async
 from deepagents_code.tui.widgets.chat_input import ChatInput
 from deepagents_code.tui.widgets.context_usage import ContextUsageScreen
 from deepagents_code.tui.widgets.goal_status import GoalStatusPanel
 from deepagents_code.tui.widgets.loading import LoadingWidget
+from deepagents_code.tui.widgets.message_list import MessageList
 from deepagents_code.tui.widgets.message_store import (
     MessageData,
     MessageStore,
@@ -527,6 +529,18 @@ def _read_text_file_expanding_user(path_arg: str) -> tuple[Path, str]:
     return path, path.read_text(encoding="utf-8")
 
 
+@functools.cache
+def _warn_invalid_option(label: str, value: str) -> None:
+    """Log an out-of-range option value once per value.
+
+    The warning thresholds are resolved each time they are used, so an
+    unguarded warning would repeat on every message. A value of the wrong type
+    is rejected earlier, by the resolver, and reported once per config
+    generation through `_emit_ranked_diagnostics`.
+    """
+    logger.warning("Invalid %s %s; using the default", label, value)
+
+
 def _load_non_negative_int_option(key: str, default: int, *, label: str) -> int:
     """Resolve a non-negative integer config option.
 
@@ -541,10 +555,10 @@ def _load_non_negative_int_option(key: str, default: int, *, label: str) -> int:
         logger.warning("Unknown config option %r; using the default", key)
         return default
     resolved = get_config_resolver().get(option)
-    _emit_ranked_diagnostics(option, resolved)
+    _emit_ranked_diagnostics(option, resolved, once_per_generation=True)
     value = resolved.value
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        logger.warning("Invalid %s %r; using the default", label, value)
+        _warn_invalid_option(label, repr(value))
         return default
     return value
 
@@ -600,14 +614,14 @@ def _load_float_option(
         logger.warning("Unknown config option %r; using the default", key)
         return default
     resolved = get_config_resolver().get(option)
-    _emit_ranked_diagnostics(option, resolved)
+    _emit_ranked_diagnostics(option, resolved, once_per_generation=True)
     value = resolved.value
     if (
         not isinstance(value, float)
         or not math.isfinite(value)
         or (minimum is not None and value < minimum)
     ):
-        logger.warning("Invalid %s %r; using the default", label, value)
+        _warn_invalid_option(label, repr(value))
         return default
     return value
 
@@ -994,12 +1008,10 @@ def _format_mcp_server_changes(
 ) -> str:
     """Format MCP server changes for the `/reload` report.
 
-    Every server in `current` lands in exactly one bucket — loaded, needs
-    approval, failed, unavailable, recovered, status-changed, reconfigured, or
-    still-broken — so a
-    status the app grows later cannot silently fall through into "no changes".
-    Config files whose parse status changed are flagged separately, since they
-    arrive as synthetic entries rather than as servers.
+    Report changes in server availability and configuration, and keep sign-in
+    instructions visible even when a server's metadata hasn't changed. Config
+    files whose parse status changed are flagged separately, since they arrive
+    as synthetic entries rather than as servers.
 
     Same-name servers are diffed on status, transport, and tool count. A server
     can keep its name while recovering from an error or switching transport, so
@@ -1028,7 +1040,20 @@ def _format_mcp_server_changes(
     # Config-load failures arrive as synthetic entries rather than servers;
     # bucketing them under "Loaded" would announce a parse error as a success.
     servers = {s.name: s for s in current if s.transport != "config"}
+    before = {s.name: s for s in (previous or ()) if s.transport != "config"}
     config_errors = sorted(s.name for s in current if s.transport == "config")
+    needs_login = {name for name, s in servers.items() if s.needs_attention()}
+    new_needs_login = needs_login - before.keys() if previous is not None else set()
+    login_hints = []
+    for name in sorted(needs_login):
+        status = (
+            f"Added {name}. Sign-in required."
+            if name in new_needs_login
+            else f"Sign-in required: {name}."
+        )
+        login_hints.append(
+            f"  - {status} Run /mcp login {name}, then choose Reconnect."
+        )
 
     if previous is None:
         # Without a baseline there is no diff to report, but the current state is
@@ -1036,19 +1061,21 @@ def _format_mcp_server_changes(
         # server "loaded" contradicts the rule the bucketing below applies.
         usable = sorted(name for name, s in servers.items() if s.status == "ok")
         unusable = sorted(
-            f"{name} ({s.status})" for name, s in servers.items() if s.status != "ok"
+            f"{name} ({s.status})"
+            for name, s in servers.items()
+            if s.status != "ok" and name not in needs_login
         )
         parts = [f"currently loaded: {', '.join(usable) or 'none'}"]
         if unusable:
             parts.append(f"unavailable: {', '.join(unusable)}")
         if config_errors:
             parts.append(f"config errors: {', '.join(config_errors)}")
-        return (
+        summary = (
             "MCP server changes couldn't be determined (no baseline metadata); "
             f"{'; '.join(parts)}."
         )
+        return "\n".join([summary, *login_hints])
 
-    before = {s.name: s for s in previous if s.transport != "config"}
     before_config_errors = {s.name for s in previous if s.transport == "config"}
 
     # "Loaded" means newly added and actually usable — a new server already
@@ -1082,6 +1109,7 @@ def _format_mcp_server_changes(
         if name not in before
         and server.status not in {"ok", "error"}
         and name not in needs_approval
+        and name not in needs_login
     )
     recovered = sorted(
         name
@@ -1135,8 +1163,7 @@ def _format_mcp_server_changes(
         [
             name
             for name, server in servers.items()
-            if name not in reported
-            and (server.status in {"error", "untrusted"} or server.needs_attention())
+            if name not in reported and server.status in {"error", "untrusted"}
         ]
         # Unrepaired config errors are excluded from `servers` entirely, and are
         # the one thing `/reload` most exists to surface.
@@ -1149,18 +1176,17 @@ def _format_mcp_server_changes(
         or needs_approval
         or failing
         or unavailable
+        or new_needs_login
         or recovered
         or status_changed
         or reconfigured
         or new_config_errors
         or resolved_config_errors
     ):
+        summary = "MCP server changes: no metadata changes detected"
         if stuck:
-            return (
-                "MCP server changes: no metadata changes detected "
-                f"(still needs attention: {', '.join(stuck)}; use /mcp)."
-            )
-        return "MCP server changes: no metadata changes detected."
+            summary += f" (still needs attention: {', '.join(stuck)}; use /mcp)"
+        return "\n".join([f"{summary}.", *login_hints])
 
     lines = ["MCP server changes:"]
     if loaded:
@@ -1206,7 +1232,7 @@ def _format_mcp_server_changes(
         lines.append(f"  - Resolved config errors: {', '.join(resolved_config_errors)}")
     if stuck:
         lines.append(f"  - Still needs attention: {', '.join(stuck)} (use /mcp)")
-    return "\n".join(lines)
+    return "\n".join([*lines, *login_hints])
 
 
 if TYPE_CHECKING:
@@ -1225,7 +1251,8 @@ if TYPE_CHECKING:
     from langgraph.pregel import Pregel
     from rich.console import RenderableType
     from textual.app import ComposeResult
-    from textual.events import Event, MouseUp, Paste, Resize
+    from textual.dom import DOMNode
+    from textual.events import Event, MouseUp, Resize
     from textual.geometry import Size
     from textual.layout import DockArrangeResult
     from textual.timer import Timer
@@ -1246,6 +1273,7 @@ if TYPE_CHECKING:
         ColdCacheWarning,
         PromptCachePolicy,
     )
+    from deepagents_code.command_registry import CommandEntry
     from deepagents_code.config_manifest import CursorStyle
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.cost_tracking import CostState
@@ -1384,11 +1412,16 @@ class _PluginFingerprint(NamedTuple):
 def _load_terminal_default() -> str | None:
     """Return the saved default theme for the current `TERM_PROGRAM`.
 
-    Reads `[ui.terminal_themes][TERM_PROGRAM]` from managed config merged over
-    `config.toml` and resolves the value via `_resolve_theme_name`, so labels
-    and case variants are accepted. A managed mapping still applies when the
-    user file is unusable. Used by `ThemeSelectorScreen` to badge the matching
-    option with `(default)`.
+    Resolves `[ui.terminal_themes]` through the shared config generation, with
+    managed policy merged over `config.toml`, and maps the entry for the
+    running terminal via `resolve_theme_name`, so labels and case variants are
+    accepted. A managed mapping still applies when the user file is unusable.
+    Used by `ThemeSelectorScreen` to badge the matching option with
+    `(default)`.
+
+    The theme picker saves a mapping through the shared writer, which refreshes
+    the generation, so its own choice shows on the next open. A hand edit to
+    `config.toml` needs `/reload`.
 
     Returns:
         The canonical registry key, or `None` if `TERM_PROGRAM` is unset,
@@ -1399,34 +1432,17 @@ def _load_terminal_default() -> str | None:
     if not os.environ.get("TERM_PROGRAM", "").strip():
         return None
 
-    from deepagents_code.configuration.service import get_config_sources
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
 
-    sources = get_config_sources()
-    if not sources.user.status.usable:
-        logger.warning(
-            "Could not read config for terminal theme default: %s",
-            sources.user.status.detail or sources.user.status.health.value,
-        )
-        # Managed policy parsed cleanly and must still apply, so keep
-        # going with the merged data (managed-only when the user file
-        # failed) instead of discarding it with the user's file.
-    dropped = sources.dropped_managed_detail()
-    if dropped is not None:
-        logger.error(
-            "Managed policy from %s is not being applied: %s",
-            sources.managed.status.path,
-            dropped,
-        )
-    data, _ = sources.merged()
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        if ui is not None:
-            logger.warning(
-                "[ui] should be a table; got %s while loading terminal theme default",
-                type(ui).__name__,
-            )
+    option = get_option("display.terminal_themes")
+    if option is None:
         return None
-    return _resolve_terminal_mapping(ui)
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    if resolved.value is None:
+        return None
+    return _resolve_terminal_mapping({"terminal_themes": resolved.value})
 
 
 def _managed_source_health_note(
@@ -1507,31 +1523,23 @@ def _load_theme_preference() -> str:
     3. User `[ui.terminal_themes]` or `[ui].theme` preference.
     4. `theme.DEFAULT_THEME`.
 
+    Resolves through the shared config generation, like `_managed_theme_note`
+    and `dcode config`, so the theme the app applies is the one they report. A
+    `config.toml` that stops parsing therefore keeps the saved theme instead
+    of dropping to the default.
+
     Returns:
         A Textual theme name (e.g., `'langchain'`, `'langchain-light'`).
     """
-    from deepagents_code._env_vars import THEME
-    from deepagents_code.config_manifest import (
-        _resolve_theme,
-        load_config_toml,
-        load_managed_config_toml,
-    )
+    from deepagents_code.config_manifest import _emit_ranked_diagnostics, get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
 
-    managed = _resolve_theme(load_managed_config_toml(), source="managed config")
-    if managed is not None:
-        return managed[0]
-    env_name = os.environ.get(THEME)
-    if env_name is not None:
-        resolved = _resolve_theme_name(env_name)
-        if resolved is not None:
-            return resolved
-        logger.warning(
-            "Unknown theme '%s' in %s; falling through to config.toml",
-            env_name,
-            THEME,
-        )
-    user = _resolve_theme(load_config_toml(), source="config.toml")
-    return user[0] if user is not None else theme.DEFAULT_THEME
+    option = get_option("display.theme")
+    if option is None:
+        return theme.DEFAULT_THEME
+    resolved = get_config_resolver().get(option)
+    _emit_ranked_diagnostics(option, resolved)
+    return resolved.value if isinstance(resolved.value, str) else theme.DEFAULT_THEME
 
 
 def _load_bool_display_preference(key: str, *, fallback: bool) -> bool:
@@ -2295,6 +2303,18 @@ Two seconds balances responsiveness with avoiding accidental approval
 key presses.
 """
 
+_FULL_COLLECTION_QUIET_SECONDS: float = 2.0
+"""Seconds without a key press, mouse event, or paste after which the user
+counts as idle for the garbage collection that scans the whole heap.
+
+That collection stops the UI thread for hundreds of milliseconds in a long
+session. Two seconds is longer than a pause between words, and short enough
+that the collection is over before most users type the next message.
+
+The app looks for input once per period, not per key press. The collection
+therefore starts between one and two periods after the last input.
+"""
+
 _IDLE_COMPACTION_LEAD_SECONDS = 120
 """Lead time for automatic idle context compaction."""
 
@@ -2714,6 +2734,31 @@ def _truncate(text: str, *, limit: int) -> str:
         return text
     ellipsis = get_glyphs().ellipsis
     return text[: limit - len(ellipsis)].rstrip() + ellipsis
+
+
+_SHELL_CONTEXT_MAX_CHARS = 80_000
+"""Most characters of one `!` command's output saved for the model.
+
+About 20,000 tokens, the size past which the SDK stops keeping a tool result
+in context in full. The transcript still shows the whole output.
+"""
+
+
+def _cap_shell_output_for_model(output: str) -> str:
+    """Return *output* with its middle dropped when it is too long for the model.
+
+    The start and the end are both kept: a command's errors and summary are
+    usually at the end.
+    """
+    if len(output) <= _SHELL_CONTEXT_MAX_CHARS:
+        return output
+    half = _SHELL_CONTEXT_MAX_CHARS // 2
+    omitted = len(output) - 2 * half
+    return (
+        f"{output[:half]}\n\n"
+        f"... [{omitted:,} characters omitted from the middle of this output] ...\n\n"
+        f"{output[-half:]}"
+    )
 
 
 def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -3374,6 +3419,7 @@ class _TranscriptSpacer(Static):
         return self._rows
 
 
+@lays_out_once(unless_resized=True)
 class _ChatScroll(VerticalScroll):
     """Chat scroll container that doesn't steal focus when clicked.
 
@@ -3461,13 +3507,18 @@ class _ChatScroll(VerticalScroll):
             Widget placement information for the arranged children.
         """
         result = super().arrange(size, optimal=optimal)
-        if not self._follow_bottom_when_scrollable or self._anchor_released:
-            return result
-
         viewport_height = self.container_size.height - self.scrollbar_size_horizontal
-        if result.spatial_map.total_region.bottom > viewport_height:
-            self._anchored = True
-        else:
+        overflows = result.spatial_map.total_region.bottom > viewport_height
+        follows = self._follow_bottom_when_scrollable and not self._anchor_released
+        if overflows:
+            if follows:
+                self._anchored = True
+        elif follows or self._anchored:
+            # The second case is an anchor that outlived its transcript:
+            # scrolling by hand drops the bottom-follow intent but leaves the
+            # base anchor set, and the next scroll to the end re-arms it. A
+            # thread switch can then put a transcript that fits under it, which
+            # the compositor would align to the bottom.
             self._anchored = False
             # Reset the scroll offset without firing `watch_scroll_y`, matching
             # how the compositor mutates scroll state mid-arrange (avoids a
@@ -3483,11 +3534,39 @@ class _ChatScroll(VerticalScroll):
             old_value: Previous vertical scroll offset.
             new_value: New vertical scroll offset.
         """
+        self._sync_hidden_scrollbar(new_value)
         super().watch_scroll_y(old_value, new_value)
         # Guard on `is_attached` (mirrors `ThreadControlsScroll.watch_scroll_y`)
         # so mount/teardown offset changes don't post to a detached widget.
         if old_value != new_value and self.is_attached:
             self.post_message(self.Scrolled())
+
+    def _sync_hidden_scrollbar(self, offset: float) -> None:
+        """Record the scroll offset on a zero-width scrollbar without a repaint.
+
+        The base `watch_scroll_y` assigns the offset to the scrollbar's
+        `position`, which refreshes the scrollbar. The chat scrollbar is zero
+        columns wide unless the user turns it on, so the compositor never
+        places it. A refresh of a widget the compositor has not placed makes
+        it lay out every mounted widget again to look for it, once per scroll
+        step. Storing the same value first makes the base assignment a no-op.
+
+        A scrollbar with a width keeps the stock path. Textual refreshes it
+        when the width changes, so it shows the stored offset once it is
+        turned on. Validated against Textual 8.2.8.
+
+        Args:
+            offset: New vertical scroll offset.
+        """
+        if not self.show_vertical_scrollbar or self.styles.scrollbar_size_vertical:
+            return
+        from textual.scrollbar import ScrollBar
+
+        scrollbar = self.vertical_scrollbar
+        # `set_reactive` skips `validate_position`, and the base assignment
+        # compares against the validated value.
+        position = scrollbar.validate_position(offset)
+        scrollbar.set_reactive(ScrollBar.position, position)
 
     def _is_scrollable(self) -> bool:
         """Return whether current chat content overflows the viewport."""
@@ -4558,15 +4637,6 @@ class DeepAgentsApp(App):
         `[ui].show_scrollbar` and re-persisted on toggle. Off by default.
         """
 
-        self._ask_about_selection = _load_bool_display_preference(
-            "display.ask_about_selection", fallback=True
-        )
-        """Whether selecting conversation text shows "Ask about this".
-
-        Read at startup and on `/reload` from `DEEPAGENTS_CODE_ASK_ABOUT_SELECTION`
-        or `[ui].ask_about_selection`. On by default.
-        """
-
         self._selection_action: SelectionAction | None = None
         """The mounted "Ask about this" action, if one is showing."""
 
@@ -4668,6 +4738,15 @@ class DeepAgentsApp(App):
 
         self._turn_heap = TurnHeap()
         """Freezes the garbage collector's heap after startup and around each turn."""
+
+        self._full_collection_timer: Timer | None = None
+        """Timer for one quiet period before the whole-heap collection.
+
+        Runs only while `TurnHeap.full_collection_due` is true."""
+
+        self._input_in_quiet_period = False
+        """Whether a key press, mouse event, or paste arrived since
+        `_full_collection_timer` started. Set by `on_event`."""
 
         self._footer_picker_requests: set[str] = set()
         """Footer picker commands currently being submitted."""
@@ -5009,37 +5088,6 @@ class DeepAgentsApp(App):
         self._session_cost_breakdown: Mapping[str, Any] | None = None
         """Authoritative thread-wide structured detail when checkpoints provide it."""
 
-        from deepagents_code.config_manifest import (
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
-            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
-            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
-        )
-
-        self._model_switch_warning_threshold = _load_non_negative_int_option(
-            "warnings.model_switch_token_threshold",
-            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
-            label="model-switch token threshold",
-        )
-        """Context size above which interactive model switches require confirmation."""
-
-        self._session_cost_warning_threshold_usd = _load_float_option(
-            "warnings.session_cost_threshold_usd",
-            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
-            label="session cost warning threshold",
-        )
-        """Configured soft limit for the active thread's estimated cost."""
-
-        # Negative is rejected here but accepted above: the manifest documents
-        # a negative session-cost threshold as "disabled", while a negative
-        # cold-cache delta has no meaning -- every delta would clear it.
-        self._cold_cache_warning_threshold_usd = _load_float_option(
-            "warnings.cold_cache_min_delta_usd",
-            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
-            label="cold-cache warning threshold",
-            minimum=0.0,
-        )
-        """Minimum estimated cold-versus-warm cost delta that opens the modal."""
-
         self._idle_compaction_seen: dict[str, datetime] = {}
         self._cache_expiring_seen: dict[str, datetime] = {}
         self._cache_expiring_worker: Worker[None] | None = None
@@ -5069,8 +5117,12 @@ class DeepAgentsApp(App):
         bypasses it so the modal stays reachable while developing.
         """
 
-        self._session_cost_warning_shown = False
-        """Whether the active thread has already crossed its cost soft limit."""
+        self._session_cost_warned_threshold_usd = 0.0
+        """Highest cost soft limit the active thread was already warned about.
+
+        `0.0` means no warning yet. Keeping the limit, not a flag, lets a limit
+        raised after a warning warn again once the cost passes the new value.
+        """
 
         self._provisional_cost_usd: float = 0.0
         """Streamed spend the graph has not reported a total for yet.
@@ -5342,6 +5394,25 @@ class DeepAgentsApp(App):
 
         return self._agent if isinstance(self._agent, RemoteAgent) else None
 
+    def _command_menu(self, *, skills: bool = True) -> list[CommandEntry]:
+        """List the slash commands this session offers.
+
+        Args:
+            skills: Whether to include the `/skill:` commands discovered so far.
+
+        Returns:
+            The entries for autocomplete and `/help`.
+        """
+        from deepagents_code.command_registry import (
+            build_skill_commands,
+            get_slash_commands,
+        )
+
+        entries = get_slash_commands()
+        if skills and self._discovered_skills:
+            entries += build_skill_commands(self._discovered_skills)
+        return entries
+
     def get_theme_variable_defaults(self) -> dict[str, str]:
         """Return custom CSS variable defaults for the current theme.
 
@@ -5441,7 +5512,7 @@ class DeepAgentsApp(App):
                 mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
-            yield Container(id="messages")
+            yield MessageList(id="messages")
         with _BottomChrome(id="bottom-app-container"):
             # Live fan-out panel for subagents spawned from js_eval. Hidden
             # until the first spawn event; sits at the top of the bottom
@@ -5511,14 +5582,7 @@ class DeepAgentsApp(App):
 
         # Apply any skill commands discovered before the widget was mounted
         if self._discovered_skills:
-            from deepagents_code.command_registry import (
-                build_skill_commands,
-                get_slash_commands,
-            )
-
-            cmds = build_skill_commands(self._discovered_skills)
-            merged = list(get_slash_commands()) + cmds
-            self._chat_input.update_slash_commands(merged)
+            self._chat_input.update_slash_commands(self._command_menu())
 
         self._status_bar.set_approval_mode(self._approval_mode.value)
         if self._approval_mode.value == "auto":
@@ -6537,11 +6601,6 @@ class DeepAgentsApp(App):
             don't care (fire-and-forget startup/agent-switch workers)
             simply ignore the result.
         """
-        from deepagents_code.command_registry import (
-            build_skill_commands,
-            get_slash_commands,
-        )
-
         try:
             # Discovery and prewarm import overlapping parts of the Deep Agents
             # graph in separate workers. Let prewarm finish first so CPython's
@@ -6577,10 +6636,8 @@ class DeepAgentsApp(App):
 
         self._discovered_skills = skills
         if skills:
-            skill_commands = build_skill_commands(skills)
             if self._chat_input:
-                merged = list(get_slash_commands()) + skill_commands
-                self._chat_input.update_slash_commands(merged)
+                self._chat_input.update_slash_commands(self._command_menu())
             else:
                 logger.debug(
                     "Skill discovery completed (%d skills) but chat input "
@@ -10098,12 +10155,12 @@ class DeepAgentsApp(App):
         self._refresh_session_cost_display()
         threshold = self._session_cost_warning_threshold_usd
         if (
-            not self._session_cost_warning_shown
+            threshold > self._session_cost_warned_threshold_usd
             and 0 < threshold < self._session_cost_usd
         ):
             from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
 
-            self._session_cost_warning_shown = True
+            self._session_cost_warned_threshold_usd = threshold
             self.push_screen(
                 SessionCostWarningScreen(
                     cost_usd=self._session_cost_usd, threshold=threshold
@@ -10240,10 +10297,10 @@ class DeepAgentsApp(App):
         if self._status_bar is not None:
             self._status_bar.set_cache_timing(None)
         self._refresh_cache_display()
-        self._session_cost_warning_shown = (
-            0
-            < self._session_cost_warning_threshold_usd
-            < self._thread_restored_cost_usd
+        # A thread restored above its limit counts as already warned.
+        threshold = self._session_cost_warning_threshold_usd
+        self._session_cost_warned_threshold_usd = (
+            threshold if 0 < threshold < self._thread_restored_cost_usd else 0.0
         )
         self._settled_provisional_request_ids.clear()
         self._set_session_cost(self._thread_restored_cost_usd)
@@ -11060,12 +11117,17 @@ class DeepAgentsApp(App):
             if choice is ColdCacheChoice.HANDOFF:
                 await self._set_spinner(None)
 
-    async def _cold_cache_opted_out(self) -> bool:
+    def _cold_cache_opted_out(self) -> bool:
         """Check whether the user asked not to be warned about cold caches.
 
         Honors a disabled cost threshold, "don't warn again this session", and
         "never warn again", so the handoff prompt does not replace a warning
         the user already turned off.
+
+        Synchronous because it runs on every message submit, ahead of the
+        request to the agent. The persistent opt-out resolves from the shared
+        config generation, which is an in-memory lookup; handing it to a worker
+        thread would cost more than the read itself.
 
         Returns:
             Whether cold-cache prompts are suppressed.
@@ -11078,7 +11140,7 @@ class DeepAgentsApp(App):
         from deepagents_code.cold_cache import COLD_CACHE_WARNING_KEY
         from deepagents_code.model_config import is_warning_suppressed
 
-        return await asyncio.to_thread(is_warning_suppressed, COLD_CACHE_WARNING_KEY)
+        return is_warning_suppressed(COLD_CACHE_WARNING_KEY)
 
     async def _should_offer_cache_handoff(self) -> bool:
         """Honor opt-outs and the minimum cost for idle and send-time prompts.
@@ -11090,7 +11152,7 @@ class DeepAgentsApp(App):
         from deepagents_code._env_vars import DEBUG_COLD_CACHE, is_env_truthy
         from deepagents_code.cold_cache import ColdCacheSkip
 
-        if await self._cold_cache_opted_out():
+        if self._cold_cache_opted_out():
             return False
         try:
             warning = await self._cold_cache_estimate()
@@ -12258,11 +12320,14 @@ class DeepAgentsApp(App):
             # silently so the streaming loop doesn't crash.
             return
 
+        effort = self._selected_effort()
         if self._loading_widget is None or not self._loading_widget.is_attached:
             # Mount once per turn. `_mount_before_queued` keeps new messages
             # *above* the spinner, so it stays pinned at the bottom and never
             # needs repositioning (which flickered) as tools stream in.
-            self._loading_widget = LoadingWidget(status, started_at=started_at)
+            self._loading_widget = LoadingWidget(
+                status, started_at=started_at, effort=effort
+            )
             await self._mount_before_queued(messages, self._loading_widget)
         else:
             # A fresh status update means the agent is active again, so
@@ -12271,12 +12336,27 @@ class DeepAgentsApp(App):
             # no-op when the spinner is not paused.
             self._loading_widget.resume()
             self._loading_widget.set_status(status)
+            self._loading_widget.set_effort(effort)
             # Safety fallback: messages now mount above the spinner so it should
             # already be in place, but reposition if something left it stranded.
             if not self._is_spinner_at_correct_position(messages):
                 self._reposition_spinner(messages)
         # NOTE: Don't call anchor() here - it would re-anchor and drag user back
         # to bottom if they've scrolled away during streaming
+
+    def _selected_effort(self) -> str | None:
+        """Return the reasoning effort selected for the active model.
+
+        Returns:
+            The effort set via `/effort`, `--model-params`, or a resumed
+                thread, or `None` when none is set (the model's default is
+                not reported).
+        """
+        from deepagents_code.reasoning_effort import current_effort_from_model_params
+
+        return current_effort_from_model_params(
+            self._effective_model_spec(), self._model_params_override
+        )
 
     def _reposition_spinner(self, container: Container) -> None:
         """Move the spinner to its correct position without resetting state.
@@ -14211,7 +14291,7 @@ class DeepAgentsApp(App):
             return None
         debug_forced = is_env_truthy(DEBUG_COLD_CACHE)
         try:
-            if not debug_forced and await self._cold_cache_opted_out():
+            if not debug_forced and self._cold_cache_opted_out():
                 return None
             request_at = self._last_model_request_at
             warning = await self._cold_cache_estimate()
@@ -15195,7 +15275,8 @@ class DeepAgentsApp(App):
         on output the user may never reference), the command/output are queued
         here as a structured `HumanMessage` and flushed when the user sends
         their next message or accepts a cache handoff. `!!` (incognito)
-        callers skip this and stay local-only.
+        callers skip this and stay local-only. Output longer than
+        `_SHELL_CONTEXT_MAX_CHARS` is saved with its middle omitted.
 
         Args:
             command: The shell command that was run (without the `!` prefix).
@@ -15205,7 +15286,8 @@ class DeepAgentsApp(App):
         from langchain_core.messages import HumanMessage, add_notification_metadata
 
         code = returncode if returncode is not None else "unknown"
-        body = output or "(no output)"
+        # Uncapped, a large log stays in context for every later model call.
+        body = _cap_shell_output_for_model(output) if output else "(no output)"
         content = (
             "<user_shell_command>\n"
             "<command>\n"
@@ -15365,31 +15447,41 @@ class DeepAgentsApp(App):
         """
         url = _COMMAND_URLS[cmd]
         webbrowser.open(url)
-
-        if self._agent_running or self._shell_running:
-            queued_widget = QueuedUserMessage(command)
-            self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
-
-            async def _mount_output() -> None:
-                # Remove the ephemeral queued widget, then mount real output.
-                if queued_widget in self._queued_widgets:
-                    self._queued_widgets.remove(queued_widget)
-                with suppress(Exception):
-                    await queued_widget.remove()
-                await self._mount_message(UserMessage(command))
-                link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-                await self._mount_message(AppMessage(link))
-
-            # Append directly — no dedup; each URL command gets its own output.
-            self._deferred_actions.append(
-                DeferredAction(kind="chat_output", execute=_mount_output),
-            )
-            return
-
-        await self._mount_message(UserMessage(command))
         link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-        await self._mount_message(AppMessage(link))
+        await self._show_command_output(command, link)
+
+    async def _show_command_output(self, command: str, output: str | Content) -> None:
+        """Show what a command did, once the chat is free to take it.
+
+        While the agent or a shell command is running, a queued indicator
+        stands in, and the command with its output replaces it when that work
+        finishes.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            output: What to show under it.
+        """
+        if not (self._agent_running or self._shell_running):
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+            return
+        queued_widget = QueuedUserMessage(command)
+        self._queued_widgets.append(queued_widget)
+        await self._mount_message(queued_widget)
+
+        async def _mount_output() -> None:
+            # Remove the ephemeral queued widget, then mount real output.
+            if queued_widget in self._queued_widgets:
+                self._queued_widgets.remove(queued_widget)
+            with suppress(Exception):
+                await queued_widget.remove()
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+
+        # Append directly — no dedup; each command gets its own output.
+        self._deferred_actions.append(
+            DeferredAction(kind="chat_output", execute=_mount_output),
+        )
 
     @staticmethod
     def _thread_links_configured() -> bool:
@@ -18949,12 +19041,11 @@ class DeepAgentsApp(App):
             self.exit()
         elif cmd == "/help":
             await self._mount_message(UserMessage(command))
-            from deepagents_code.command_registry import get_slash_commands
             from deepagents_code.editor import editor_display_name
 
             command_names = ", ".join(
                 f"{entry.name} {entry.argument_hint}".rstrip()
-                for entry in get_slash_commands()
+                for entry in self._command_menu(skills=False)
             )
             editor = editor_display_name()
             editor_help = (
@@ -19648,6 +19739,75 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             await self._run_reload_unlocked()
 
+    @property
+    def _model_switch_warning_threshold(self) -> int:
+        """Context size above which interactive model switches require confirmation.
+
+        Resolved from the current config generation on each read, like the
+        other `[warnings]` options. The app keeps no copy, so no path that
+        advances the generation can leave a stale one behind.
+        """
+        from deepagents_code.config_manifest import (
+            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
+        )
+
+        return _load_non_negative_int_option(
+            "warnings.model_switch_token_threshold",
+            MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT,
+            label="model-switch token threshold",
+        )
+
+    @property
+    def _session_cost_warning_threshold_usd(self) -> float:
+        """Configured soft limit for the active thread's estimated cost.
+
+        Resolved from the current config generation on each read.
+        """
+        from deepagents_code.config_manifest import (
+            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        return _load_float_option(
+            "warnings.session_cost_threshold_usd",
+            SESSION_COST_WARNING_THRESHOLD_USD_DEFAULT,
+            label="session cost warning threshold",
+        )
+
+    @property
+    def _cold_cache_warning_threshold_usd(self) -> float:
+        """Minimum estimated cold-versus-warm cost delta that opens the modal.
+
+        Resolved from the current config generation on each read.
+        """
+        from deepagents_code.config_manifest import (
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        # Negative is rejected here but accepted for the session cost: the
+        # manifest documents a negative session-cost threshold as "disabled",
+        # while a negative cold-cache delta has no meaning -- every delta
+        # would clear it.
+        return _load_float_option(
+            "warnings.cold_cache_min_delta_usd",
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+            label="cold-cache warning threshold",
+            minimum=0.0,
+        )
+
+    @property
+    def _ask_about_selection(self) -> bool:
+        """Whether selecting conversation text shows "Ask about this".
+
+        Resolved on each read from `DEEPAGENTS_CODE_ASK_ABOUT_SELECTION` or
+        `[ui].ask_about_selection` in the current config generation. On by
+        default.
+        """
+        from deepagents_code.config_manifest import load_bool_display_preference
+
+        return load_bool_display_preference(
+            "display.ask_about_selection", fallback=True, once_per_generation=True
+        )
+
     @staticmethod
     async def _reload_settings_from_environment(
         *, start_path: Path | None = None
@@ -19718,9 +19878,6 @@ class DeepAgentsApp(App):
 
                 clear_caches()
                 self._sync_status_model()
-                self._ask_about_selection = _load_bool_display_preference(
-                    "display.ask_about_selection", fallback=True
-                )
                 if not self._ask_about_selection:
                     self._dismiss_selection_action()
             except OSError, ValueError:
@@ -20970,7 +21127,7 @@ class DeepAgentsApp(App):
         Prefers a per-session `/model` override; otherwise falls back to the
         startup-resolved model from `runtime_state`. Returns `None` when neither
         yields a usable spec (e.g. credentials not yet configured), so
-        `ResumeStateMiddleware` records nothing rather than a malformed spec.
+        `ConfigurableModelMiddleware` records nothing rather than a malformed spec.
         """
         if self._model_override:
             return self._model_override
@@ -21838,6 +21995,64 @@ class DeepAgentsApp(App):
             # only delay the exit.
             return
         self._turn_heap.settle()
+        if self._turn_heap.full_collection_due:
+            self._start_full_collection_quiet_period()
+
+    def _start_full_collection_quiet_period(self) -> None:
+        """Start the quiet period before the whole-heap collection, or start it again.
+
+        `_collect_whole_heap_when_idle` runs when the period ends.
+        """
+        if self._full_collection_timer is not None:
+            self._full_collection_timer.stop()
+        self._input_in_quiet_period = False
+        self._full_collection_timer = self.set_timer(
+            _FULL_COLLECTION_QUIET_SECONDS, self._collect_whole_heap_when_idle
+        )
+
+    def _collect_whole_heap_when_idle(self) -> None:
+        """Run the whole-heap collection if the quiet period found the user idle.
+
+        The collection stops the UI thread for hundreds of milliseconds in a
+        long session, so it must not run where the user sees or types
+        something. After a period with input, or one that ends while the app
+        is busy, another period starts.
+        """
+        self._full_collection_timer = None
+        if self._exiting or not self._turn_heap.full_collection_due:
+            return
+        if self._input_in_quiet_period or self._busy_for_full_collection():
+            self._start_full_collection_quiet_period()
+            return
+        self._turn_heap.collect_whole_heap()
+
+    def _busy_for_full_collection(self) -> bool:
+        """Return whether a long pause now would delay work or expected input.
+
+        Returns:
+            `True` while a turn or a shell command runs or ends, a message
+                waits in the queue, a thread loads, the server connects, or a
+                prompt or a modal waits for the user.
+        """
+        return bool(
+            self._agent_running
+            or self._agent_reconciling
+            or self._goal_state_mutating
+            or self._shell_running
+            or self._processing_pending
+            or self._pending_messages
+            or self._thread_switching
+            or self._startup_sequence_running
+            or self._hydration_scheduled
+            or self._connecting
+            or self._restart_in_flight
+            or self._reloading
+            or self._pending_approval_widget is not None
+            or self._pending_ask_user_widget is not None
+            or self._pending_goal_review_widget is not None
+            or self._modal_command_running()
+            or isinstance(self.screen, ModalScreen)
+        )
 
     async def _process_next_from_queue(self) -> None:
         """Process the next message from the queue if any exist.
@@ -26901,6 +27116,56 @@ class DeepAgentsApp(App):
         self._chat_input._notify_app_blur()
         self._chat_input.set_cursor_blink(blink=False)
 
+    _app_focus_restyle_pending: bool = False
+    """Set while Textual's focus watcher has yet to request its restyle."""
+
+    def _watch_app_focus(self, focus: bool) -> None:
+        """Respond to a change of terminal focus without restyling every node.
+
+        Textual's watcher first re-applies the stylesheet to the whole active
+        screen, so with a long transcript the first key after switching back to
+        the terminal waits for it. The flag set here lets `update_styles`
+        narrow that one restyle. Everything else the watcher does, such as
+        saving and restoring the focused widget, runs unchanged.
+
+        Shadows Textual's private `App._watch_app_focus`. Validated against
+        Textual 8.2.8. If the watcher is renamed, Textual runs its own and this
+        one does nothing. If it stops asking for the restyle first, the flag
+        narrows nothing.
+
+        Args:
+            focus: Whether the terminal now has focus.
+        """
+        stock = getattr(super(), "_watch_app_focus", None)
+        if stock is None:
+            return
+        self._app_focus_restyle_pending = True
+        try:
+            stock(focus)
+        finally:
+            self._app_focus_restyle_pending = False
+
+    def update_styles(self, node: DOMNode, animate: bool = True) -> None:
+        """Update the styles of `node` and its descendants.
+
+        The first request from Textual's focus watcher, when it is for a
+        screen, restyles only the nodes whose styles can depend on terminal
+        focus. Every other request is Textual's own, and so is that one
+        whenever the stylesheet has a rule that `restyle_for_app_focus` cannot
+        analyze.
+
+        Args:
+            node: Node to update.
+            animate: Whether to animate the changed styles.
+        """
+        if self._app_focus_restyle_pending:
+            self._app_focus_restyle_pending = False
+            if isinstance(node, Screen) and restyle_for_app_focus(
+                self, node, animate=animate
+            ):
+                return
+        super().update_styles(node, animate)
+
     def on_click(self, event: Click) -> None:
         """Handle clicks anywhere in the terminal.
 
@@ -27070,11 +27335,16 @@ class DeepAgentsApp(App):
             action.remove()
 
     async def on_event(self, event: Event) -> None:
-        """Dismiss the "Ask about this" action on any key before it is dispatched.
+        """Record input and dismiss the "Ask about this" action on any key.
 
-        The focused chat input stops most keys, including ordinary typing,
-        before they bubble, so an `on_key` handler on the app would miss them.
+        Both happen before the event is dispatched. The focused chat input
+        stops most keys, including ordinary typing, before they bubble, so an
+        `on_key` handler on the app would miss them.
         """
+        if isinstance(event, (InputEvent, Paste)):
+            # Every key press, mouse event, and paste passes here, so keep this
+            # to one write. `_collect_whole_heap_when_idle` reads it.
+            self._input_in_quiet_period = True
         if self._selection_action is not None and isinstance(event, Key):
             self._dismiss_selection_action()
         await super().on_event(event)
@@ -30907,13 +31177,6 @@ class DeepAgentsApp(App):
                     server_config=selection.server_config,
                     ui=screen,
                 )
-        except MCPLoginCancelledError:
-            screen.finish(success=False, message="Login cancelled.")
-            await asyncio.wait_for(outcome_future, timeout=5.0)
-            await self._mount_message(
-                AppMessage(f"MCP login for {server_name!r} cancelled."),
-            )
-            return
         except Exception as exc:  # noqa: BLE001  # surface unexpected errors
             login_error = exc
         except BaseException:
@@ -30924,6 +31187,18 @@ class DeepAgentsApp(App):
             if not outcome_future.done():
                 outcome_future.set_result(None)
             raise
+
+        # FastMCP can wrap the callback's cancellation in a RuntimeError.
+        # A browser callback can also succeed after Esc closes the dialog.
+        if isinstance(login_error, MCPLoginCancelledError) or (
+            login_error is not None and screen.is_cancelled
+        ):
+            screen.finish(success=False, message="Login cancelled.")
+            await asyncio.wait_for(outcome_future, timeout=5.0)
+            await self._mount_message(
+                AppMessage(f"MCP login for {server_name!r} cancelled."),
+            )
+            return
 
         if login_error is not None:
             from deepagents_code.mcp_auth import format_login_failure

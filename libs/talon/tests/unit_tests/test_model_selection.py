@@ -911,13 +911,24 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
     assert details["cache_read"] == 60
 
 
-async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("summary", "valid"),
+    [
+        ("## SESSION INTENT\nHelp the user.\n## SUMMARY\nReviewed the issue.", True),
+        ("I reviewed the issue.", False),
+        ("## SESSION INTENT\nHelp the user.\nThe ## SUMMARY is ready.", False),
+        ("## session intent\nHelp the user.\n## SUMMARY\nReviewed the issue.", False),
+    ],
+)
+async def test_idle_compaction_saves_inline_photos_it_summarizes(
+    tmp_path: Path, summary: str, *, valid: bool
+) -> None:
     prompts: list[str] = []
 
     class Model(FakeMessagesListChatModel):
         async def ainvoke(self, prompt: object, *_args: object, **_kwargs: object) -> AIMessage:
             prompts.append(str(prompt))
-            return AIMessage("summary")
+            return AIMessage(summary)
 
     model = Model(responses=[], profile={"max_input_tokens": 1_000})
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
@@ -934,6 +945,6 @@ async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path)
 
     update = await SelectedModelSummarization(lambda: model, backend).acompact(state)
 
-    assert update is not None
+    assert (update is not None) is valid
     rendered = prompts[0].rsplit("<messages>", 1)[-1]
     assert '<image url="' in rendered

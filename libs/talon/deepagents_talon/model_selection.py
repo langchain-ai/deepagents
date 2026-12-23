@@ -542,18 +542,7 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         )
 
     async def acompact(self, state: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Summarize history older than the retention window outside a turn.
-
-        Uses the same summarizer, retention policy, and history offload as
-        automatic compaction, but ignores the trigger threshold.
-
-        Args:
-            state: Checkpointed main-agent state.
-
-        Returns:
-            The state update recording the new summary, or `None` when nothing
-                falls outside the retention window or the history could not be saved.
-        """
+        """Summarize older history outside a turn when it can be safely archived."""
         # Deep Agents compacts only inside a model call, so this repeats its in-turn steps.
         s = self._summarizer(ACTIVE_MODEL.get())
         messages = list(state.get("messages") or [])
@@ -569,6 +558,10 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         if failed:
             return None
         summary = await s._acreate_summary(to_summarize)  # noqa: SLF001
+        lines = {line.rstrip() for line in summary.splitlines()}
+        if not {"## SESSION INTENT", "## SUMMARY"} <= lines:
+            logger.warning("Skipping idle compaction: summary is missing required headings")
+            return None
         path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)  # noqa: SLF001
         # Optional compaction must not hide history it could not save.
         if path is None:

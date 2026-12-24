@@ -31,6 +31,15 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
+from deepagents_talon.browser_inference import BrowserInference
+from deepagents_talon.browser_tools import (
+    BROWSER_NAMES,
+    BrowserBoundary,
+    browser_approval_policy,
+    browser_scope,
+    deny_browser_fallback,
+    external_browser_scope,
+)
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
@@ -445,10 +454,23 @@ async def _invoke_fresh_graph(
         return result
 
     approval = ACTIVE_SUBAGENT_APPROVAL.get() if checkpointer is not False else None
+
+    async def resolve(interrupts: Sequence[object]) -> dict[str, object]:
+        if approval is None:
+            return {}
+        result = await approval.resolve(interrupts)
+        if any(
+            isinstance(payload, dict)
+            and any(decision.get("type") == "reject" for decision in payload.get("decisions", ()))
+            for payload in result.values()
+        ):
+            deny_browser_fallback()
+        return result
+
     return await resume_interrupts(
         await invoke(task),
         hooks,
-        approval.resolve if approval else None,
+        resolve if approval else None,
         invoke,
     )
 
@@ -482,8 +504,18 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             "allowed_decisions": ["approve", "reject"],
             "when": hook_approval_required,
         }
+    has_browser = bool(BROWSER_NAMES.intersection(available))
+    if has_browser:
+        approvals.update(
+            {
+                name: policy
+                for name, policy in browser_approval_policy(set(approvals)).items()
+                if name in available
+            }
+        )
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
         SubagentControlMiddleware(),
+        *([BrowserBoundary()] if has_browser else []),
     ]
     if approvals:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))
@@ -523,6 +555,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             AnthropicPromptCachingMiddleware(ttl="5m", unsupported_model_behavior="ignore"),
             talon_mcp_middleware(),
             UnsupportedContentMiddleware(),
+            *([BrowserInference()] if has_browser else []),
         ]
         graph = create_agent(
             model=effective_model,
@@ -535,14 +568,17 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             checkpointer=effective_checkpointer,
         ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
-        with DEFERRED_MCP_TURN.set(None):
-            return await _invoke_fresh_graph(
-                graph,
-                state,
-                hooks=hooks,
-                checkpointer=effective_checkpointer,
-                thread_id=worker_thread_id if (checkpointer is not None or hooks is None) else None,
-            )
+        async with browser_scope(external_browser_scope(spec["name"], enabled=has_browser)):
+            with DEFERRED_MCP_TURN.set(None):
+                return await _invoke_fresh_graph(
+                    graph,
+                    state,
+                    hooks=hooks,
+                    checkpointer=effective_checkpointer,
+                    thread_id=worker_thread_id
+                    if (checkpointer is not None or hooks is None)
+                    else None,
+                )
 
     return {
         "name": spec["name"],

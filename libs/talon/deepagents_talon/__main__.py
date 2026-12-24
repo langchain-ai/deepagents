@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from deepagents_talon.async_subagents import load_async_subagents
@@ -321,6 +322,7 @@ async def _run_host_with_agent(
         host.scheduler = PersistentCronScheduler(
             store=cron_store,
             run_job=host.run_scheduled_job,
+            skip_overlap=host.scheduled_browser_overlap,
             deliver_result=partial(host.deliver_scheduled_result, None),
         )
     if args.once:
@@ -335,6 +337,10 @@ async def _agent_runtime(
     checkpointer: Checkpointer | None = None,
     sandbox: SandboxSession | None = None,
 ) -> AgentRuntime:
+    from deepagents_talon.browser_config import (  # noqa: PLC0415
+        BrowserConfigError,
+        load_browser_config,
+    )
     from deepagents_talon.runtime import (  # noqa: PLC0415
         DeepAgentRuntime,
         EchoAgentRuntime,
@@ -351,7 +357,30 @@ async def _agent_runtime(
             logger.warning("MCP server %s failed: %s", server.name, server.error)
         else:
             logger.info("MCP server %s loaded %d tool(s)", server.name, len(server.tools))
+    browser = None
+    try:
+        browser_config = load_browser_config(
+            config.home, operator_debug=os.environ.get("DEEPAGENTS_TALON_BROWSER_DEBUG") == "1"
+        )
+    except BrowserConfigError:
+        pass
+    else:
+        if browser_config.provider == "local":
+            from deepagents_talon.browser_local import LocalBrowserProvider  # noqa: PLC0415
+            from deepagents_talon.browser_sessions import BrowserSessionManager  # noqa: PLC0415
+
+            owner = object()
+            volume = os.environ.get("DEEPAGENTS_TALON_BROWSER_DOWNLOAD_VOLUME")
+            manager = BrowserSessionManager(
+                config=browser_config,
+                provider=LocalBrowserProvider(
+                    config.home, download_volume=Path(volume) if volume else None
+                ),
+                owner=owner,
+            )
+            browser = (manager, owner)
     return DeepAgentRuntime(
+        browser=browser,
         model=config.model,
         tools=mcp.tools,
         refresh_tools=mcp_provider.refresh_if_needed,

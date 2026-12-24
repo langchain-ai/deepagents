@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
 
@@ -53,6 +54,17 @@ from deepagents_talon.background import (
     _track_consumed_results,
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
+from deepagents_talon.browser_inference import BrowserInference, browser_replay_blocked
+from deepagents_talon.browser_tools import (
+    BROWSER_NAMES,
+    EXTERNAL_RESEARCH,
+    BrowserBoundary,
+    BrowserInvocation,
+    browser_approval_policy,
+    browser_scope,
+    browser_tools,
+    deny_browser_fallback,
+)
 from deepagents_talon.channels.base import max_media_bytes_from_env
 from deepagents_talon.claude_sessions import (
     SEND_TOOL,
@@ -69,6 +81,7 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
 from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -180,6 +193,8 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer, Command
     from langsmith.run_trees import RunTree
 
+    from deepagents_talon.browser_sessions import BrowserSessionManager
+    from deepagents_talon.commands import BrowserCommand
     from deepagents_talon.questions import QuestionHandler
 
 logger = logging.getLogger(__name__)
@@ -487,8 +502,13 @@ class DeepAgentRuntime:
         max_continuations: int = DEFAULT_MAX_CONTINUATIONS,
         env: Mapping[str, str] | None = None,
         sandbox_working_dir: str | None = None,
+        browser: tuple[BrowserSessionManager, object] | None = None,
     ) -> None:
-        """Initialize without constructing the graph."""
+        """Initialize without constructing the graph.
+
+        Browser setup and the allowlist of scheduled Main job IDs are owner startup inputs.
+        Jobs not explicitly listed get disposable Public state.
+        """
         values = os.environ if env is None else env
         resolved_recursion_limit = _recursion_limit_from_env(values, recursion_limit)
         if resolved_recursion_limit <= 0:
@@ -513,6 +533,8 @@ class DeepAgentRuntime:
         self._resolved_subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] = []
         self.assistant_dir = assistant_dir
         self.cron_store = cron_store
+        self._browser = browser
+        self._browser_sweeper: tuple[asyncio.Event, asyncio.Task[None]] | None = None
         self.env = dict(os.environ if env is None else env)
         self._uses_default_backend = backend is None
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
@@ -595,6 +617,93 @@ class DeepAgentRuntime:
         snapshot = self.approval_store.ensure()
         self._graph = self._create_graph(approvals=snapshot)
         self._active_approvals = snapshot
+        if self._browser is not None and self._browser_sweeper is None:
+            manager, owner = self._browser
+            stopped = asyncio.Event()
+            task = asyncio.create_task(
+                manager.sweep_idle(owner, stopped), context=contextvars.Context()
+            )
+            self._browser_sweeper = stopped, task
+
+    def browser_status(self, conversation_id: str) -> str:
+        """Report cached browser activity with windows scoped to this conversation."""
+        if self._browser is None:
+            return ""
+        return self._browser[0].status(f"chat:{conversation_id}")
+
+    async def browser_control(
+        self,
+        conversation_id: str,
+        action: BrowserCommand,
+        *,
+        actor: str,
+        can_continue: Callable[[], bool],
+    ) -> str:
+        """Control only the existing, current Main binding for this chat."""
+        if self._browser is None or not can_continue():
+            return "Browser controls unavailable."
+        manager, owner = self._browser
+        if action == "downloads":
+            paths = manager.retrieved_downloads(owner, f"chat:{conversation_id}")
+            return "\n".join(str(path) for path in paths) or "No completed local downloads."
+        session = manager.main_binding(owner, f"chat:{conversation_id}")
+        if session is None:
+            return "Main window: not bound."
+        blocked = "Main browser control blocked."
+        match action:
+            case "show":
+                outcome = await manager.show(owner, session, can_continue=can_continue)
+                reply = (
+                    "Main window shown; command control unchanged." if outcome == "ok" else blocked
+                )
+            case "pause":
+                confirmed = await manager.suspend(
+                    owner, session, actor=actor, direct=True, can_continue=can_continue
+                )
+                reply = (
+                    "Main Talon commands drained; you have control."
+                    if confirmed
+                    else "Main takeover not confirmed."
+                )
+            case "resume":
+                resumed = await manager.return_verified(
+                    owner, session, actor=actor, direct=True, can_continue=can_continue
+                )
+                reply = (
+                    "Talon has control; each Main window needs a fresh observation."
+                    if resumed
+                    else blocked
+                )
+            case _:
+                closed = action == "close" and await manager.release(
+                    owner, session, can_continue=can_continue
+                )
+                reply = "Main window closed." if closed else blocked
+        return reply
+
+    def scheduled_browser_overlap(self, job_id: str, *, lateness: float | None) -> bool:
+        """Report overlap without opening or refreshing a browser window."""
+        return self._browser is not None and self._browser[0].job_overlap(job_id, lateness=lateness)
+
+    async def scheduled_browser_control(
+        self,
+        token: str,
+        *,
+        accept: bool,
+        route: tuple[str, str],
+        can_continue: Callable[[], bool],
+    ) -> str:
+        """Apply exact owner acceptance or verified return without invoking the model."""
+        if self._browser is None:
+            return "Browser controls unavailable."
+        manager, owner = self._browser
+        if not await manager.control_job_handoff(
+            owner, token, route=route, accept=accept, can_continue=can_continue
+        ):
+            return "Scheduled browser control not confirmed."
+        if accept:
+            return "Main Talon commands drained; you have control."
+        return "Talon has control; each Main window needs a fresh observation."
 
     def _create_graph(
         self,
@@ -632,6 +741,8 @@ class DeepAgentRuntime:
         catalog = _tool_map(attachments_tools)
         for spec in local_subagents:
             _resolve_local_tools(spec, catalog)
+            if self._browser is not None and spec["name"] == EXTERNAL_RESEARCH:
+                spec["tools"] = [*spec.get("tools", []), *browser_tools(external=True)]
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
             resolved,
@@ -662,6 +773,9 @@ class DeepAgentRuntime:
         main_interrupt_on = self._interrupt_on(
             snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
         )
+        if self._browser is not None:
+            main_interrupt_on.update(browser_approval_policy(set(main_interrupt_on)))
+            middleware.append(BrowserBoundary(main=True))
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
@@ -735,6 +849,8 @@ class DeepAgentRuntime:
             )
         )
         middleware.append(_CronModelBoundary())
+        if self._browser is not None:
+            middleware.append(BrowserInference())
         graph = create_deep_agent(
             model=model,
             tools=tools,
@@ -781,7 +897,7 @@ class DeepAgentRuntime:
                 if name not in excluded_tools
             }
             if "task" in self._full_tool_catalog:
-                task_tools.bind(self._full_tool_catalog)
+                task_tools.bind(self._full_tool_catalog, excluded_tools=BROWSER_NAMES)
             else:
                 logger.warning("Delegation is unavailable; per-task tool selection is disabled")
         attachments.insert(
@@ -820,7 +936,9 @@ class DeepAgentRuntime:
     def _planner_worker_catalog(self, fallback: Mapping[str, BaseTool]) -> dict[str, BaseTool]:
         base = self._full_tool_catalog or dict(fallback)
         return {
-            name: item for name, item in base.items() if name not in _PLANNER_WORKER_EXCLUDED_TOOLS
+            name: item
+            for name, item in base.items()
+            if name not in _PLANNER_WORKER_EXCLUDED_TOOLS | BROWSER_NAMES
         }
 
     def _worker_definitions(
@@ -1095,6 +1213,15 @@ class DeepAgentRuntime:
         if not await self.background.cancel() or not await self.planner_background.cancel():
             msg = "Background subagents did not stop; runtime resources remain open"
             raise RuntimeError(msg)
+        if self._browser_sweeper is not None:
+            stopped, task = self._browser_sweeper
+            stopped.set()
+            await task
+            self._browser_sweeper = None
+        browser_clean = True
+        if self._browser is not None:
+            manager, owner = self._browser
+            browser_clean = await manager.restart(owner)
         self._graph = None
         self._planner_state_cache = (None, None)
         cleanup = getattr(self.checkpointer, "close", None)
@@ -1102,6 +1229,9 @@ class DeepAgentRuntime:
             result = cleanup()
             if isinstance(result, Awaitable):
                 await result
+        if not browser_clean:
+            msg = "Browser shutdown could not be confirmed"
+            raise RuntimeError(msg)
 
     async def has_tool_activity(self, conversation_id: str) -> bool:
         """Report checkpointed tool results since the latest user message."""
@@ -1273,11 +1403,15 @@ class DeepAgentRuntime:
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            with (
-                _track_consumed_results(request.conversation_id, pending),
-                _CRON_EVIDENCE.set(self._cron_evidence(request)),
-            ):
-                text = await self._run_main_turns(request, activity, pending)
+            access = self._browser_invocation(request)
+            async with browser_scope(access):
+                with (
+                    _track_consumed_results(request.conversation_id, pending),
+                    _CRON_EVIDENCE.set(self._cron_evidence(request)),
+                ):
+                    text = await self._run_main_turns(request, activity, pending)
+                if await self._offer_scheduled_browser_handoff(access):
+                    text = SILENT_SENTINEL
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1291,6 +1425,58 @@ class DeepAgentRuntime:
         # model consumed them, not that the user heard about them. Only the host
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
+
+    @staticmethod
+    async def _offer_scheduled_browser_handoff(access: BrowserInvocation | None) -> bool:
+        if (
+            access is None
+            or not access.handoff_requested
+            or access.denial.is_set()
+            or (scheduled := access.scheduled) is None
+            or access.session is None
+            or not scheduled.can_continue()
+        ):
+            return False
+        offer = access.manager.offer_job_handoff(
+            access.owner, access.session, route=scheduled.route
+        )
+        if offer is None:
+            return False
+        started = monotonic()
+        try:
+            async with asyncio.timeout(5):
+                await scheduled.notify(*offer)
+        except Exception:  # noqa: BLE001 - delivery may be uncertain; never retry or log the token.
+            logger.info(
+                "provider=local tool=scheduled_notice duration=%.3f outcome=unconfirmed",
+                monotonic() - started,
+            )
+        return True
+
+    def _browser_invocation(self, request: AgentRequest) -> BrowserInvocation | None:
+        if self._browser is None:
+            return None
+        manager, owner = self._browser
+        if (job := request.scheduled_browser_job_id) is not None:
+            scheduled = request.scheduled_browser
+            if scheduled is not None and not scheduled.can_continue():
+                scheduled = None
+            return BrowserInvocation(
+                manager,
+                owner,
+                f"job:{job}",
+                scheduled=scheduled,
+                public_task=None if scheduled is not None else uuid4().hex,
+            )
+        if not request.browser_operator or request.can_continue is None:
+            return None
+        return BrowserInvocation(
+            manager,
+            owner,
+            f"chat:{request.conversation_id}",
+            interactive=request.can_continue,
+            actor=request.browser_actor,
+        )
 
     def _cron_evidence(self, request: AgentRequest) -> _CronEvidence | None:
         if request.metadata.get("trigger") != "cron" or not request.metadata.get(
@@ -1453,7 +1639,10 @@ class DeepAgentRuntime:
                 },
                 planner=True,
             ) as turn:
-                async with self._turn_scope(request, graph, snapshot, planner=True):
+                async with (
+                    browser_scope(None),
+                    self._turn_scope(request, graph, snapshot, planner=True),
+                ):
                     await self._recover_graph_interrupted(
                         graph,
                         request.conversation_id,
@@ -1920,7 +2109,11 @@ class DeepAgentRuntime:
                 if evidence is not None:
                     _raise_cron_failure(evidence, exc)
                     raise
-                if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
+                if (
+                    browser_replay_blocked()
+                    or not _is_retryable(exc)
+                    or attempt + 1 >= self.max_retries
+                ):
                     raise
                 backoff = min(2**attempt, 10)
                 logger.warning(
@@ -1964,6 +2157,8 @@ class DeepAgentRuntime:
         self, request: AgentRequest, interrupts: Sequence[object]
     ) -> dict[str, object]:
         batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
+        if batch.other_responses:
+            deny_browser_fallback()
         if not batch.actions:
             if batch.other_responses and _CRON_EVIDENCE.get() is not None:
                 msg = "Owner action required: handle the MCP request from an interactive chat."
@@ -1983,6 +2178,8 @@ class DeepAgentRuntime:
         )
         for audit in audits:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
+        if decision == "reject":
+            deny_browser_fallback()
         return batch.resume(decision, reject_message)
 
     def _resolve_system_prompt(self, prompt: str | None = None) -> str:

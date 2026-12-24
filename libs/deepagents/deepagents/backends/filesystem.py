@@ -65,12 +65,13 @@ returns partial results before that outer net abandons the call; the ordering is
 guarded by `test_glob_backend_budget_below_middleware_deadline`.
 """
 
-_RIPGREP_EXCLUDED_DIRS = (".git", ".hg", ".svn", ".jj")
-"""Version-control metadata directories ripgrep never searches.
+_GREP_EXCLUDED_DIRS = (".git", ".hg", ".svn", ".jj")
+"""Version-control metadata directories local `grep` never searches.
 
-ripgrep runs with `--hidden` so dot-files and dot-directories are searched, and
-these are the hidden directories that hold repository internals, not project
-files. ripgrep does not skip them by itself once `--hidden` is set.
+They hold repository internals, not project files. ripgrep runs with `--hidden`
+and the Python fallback walks dot-directories, so both engines leave these names
+out explicitly, at any depth; a `.git` file, as in a submodule, is left out too.
+A search rooted at one of these directories still searches it.
 """
 
 _RIPGREP_STDERR_CAPTURE_LIMIT = 500
@@ -145,7 +146,7 @@ def _is_real_directory(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _walk_tree(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
+def _walk_tree(root: Path, *, skip_hidden_dirs: bool, skip_names: tuple[str, ...] = ()) -> Iterator[tuple[str, str, bool]]:
     """Yield every entry beneath `root`, as `Path.rglob("*")` would visit them.
 
     Hidden entries are included and symlinks are yielded but never descended
@@ -157,6 +158,9 @@ def _walk_tree(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str
         root: Directory to walk.
         skip_hidden_dirs: Do not descend into directories whose name starts with
             `.`. Such a directory is still yielded itself.
+        skip_names: Entry names left out at any depth: a matching file is not
+            yielded, and a matching directory is neither yielded nor descended
+            into. `root` itself is walked whatever its name.
 
     Yields:
         `(relative, path, is_dir)` per entry: the POSIX path relative to `root`,
@@ -167,6 +171,8 @@ def _walk_tree(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str
         prefix, directory = pending.pop()
         for entry in _list_directory(directory):
             name = entry.name
+            if name in skip_names:
+                continue
             is_dir = _is_real_directory(entry)
             yield prefix + name, entry.path, is_dir
             if is_dir and not (skip_hidden_dirs and name.startswith(".")):
@@ -1066,7 +1072,7 @@ class FilesystemBackend(BackendProtocol):
             cmd.extend(["--glob", include_glob])
         # After the include glob: ripgrep lets a later glob override an earlier
         # one, so an include such as `*` cannot bring these directories back.
-        for excluded in _RIPGREP_EXCLUDED_DIRS:
+        for excluded in _GREP_EXCLUDED_DIRS:
             cmd.extend(["--glob", f"!{excluded}"])
         # When rg is given an absolute search path, directory-component
         # globs (e.g. "docs/*.md") silently match nothing if the process cwd
@@ -1319,7 +1325,8 @@ class FilesystemBackend(BackendProtocol):
         Recursively searches files, respecting `max_file_size_bytes` limit
         and a wall-clock timeout. The tree is walked the same way `glob` walks
         it: symlinked directories are not followed, and a directory that cannot
-        be listed is skipped.
+        be listed is skipped. Unlike `glob`, the walk leaves out
+        `_GREP_EXCLUDED_DIRS`, as the ripgrep search does.
 
         Args:
             pattern: Literal string to search for (substring match, not regex).
@@ -1380,11 +1387,12 @@ class FilesystemBackend(BackendProtocol):
             needle = pattern.casefold() if ignore_case else pattern
             entries: Iterable[tuple[str, str, bool]]
             if base_full == root:
-                # Same walk as `glob`. Dot-directories are skipped only when the
-                # include glob provably cannot match inside one, so the set of
-                # files searched does not change.
+                # Same walk as `glob`, minus the version-control metadata that
+                # ripgrep also leaves out. Other dot-directories are skipped only
+                # when the include glob provably cannot match inside one, so the
+                # set of files searched does not change.
                 skip_hidden_dirs = bool(include_glob and not _glob_can_match_in_hidden_dir(include_glob))
-                entries = _walk_tree(root, skip_hidden_dirs=skip_hidden_dirs)
+                entries = _walk_tree(root, skip_hidden_dirs=skip_hidden_dirs, skip_names=_GREP_EXCLUDED_DIRS)
             else:
                 entries = [(base_full.name, str(base_full), False)]
             for rel_path, entry_path, is_dir in entries:

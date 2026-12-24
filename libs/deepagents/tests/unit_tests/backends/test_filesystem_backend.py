@@ -1130,6 +1130,40 @@ def test_ripgrep_include_glob_cannot_reach_vcs_dirs(tmp_path: Path) -> None:
     assert not [path for path in results if "/.git/" in path]
 
 
+def test_python_fallback_skips_vcs_dirs_like_ripgrep(tmp_path: Path) -> None:
+    """Without ripgrep, version-control metadata stays out of the results too."""
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    for rel in (".hg/store/data", ".svn/entries", ".jj/repo/store", "vendor/sub/.git"):
+        write_file(root / rel, "needle\n")
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, truncated, error = be._python_search("needle", root, None)
+
+    assert error is None
+    assert truncated is False
+    # Ignore files are a ripgrep feature, so the fallback still searches `build/`.
+    assert set(results) == {
+        "/top.py",
+        "/.env.example",
+        "/.github/workflows/ci.yml",
+        "/docs/.notes/note.md",
+        "/build/out.py",
+    }
+
+
+def test_python_fallback_searches_a_vcs_dir_given_as_the_path(tmp_path: Path) -> None:
+    """A search rooted at `.git` still searches it, as ripgrep does."""
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _truncated, error = be._python_search("needle", root / ".git", None)
+
+    assert error is None
+    assert set(results) == {"/.git/config"}
+
+
 _RG_MISSING_PREFIX = "ripgrep ('rg') not found on PATH"
 
 
@@ -1854,8 +1888,9 @@ def _install_flaky_walk(monkeypatch: pytest.MonkeyPatch, exc: Exception, after_y
     """Replace the tree walk with one that yields N entries, in sorted order, then raises."""
     real_walk = fs_module._walk_tree
 
-    def flaky_walk(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
-        for idx, entry in enumerate(sorted(real_walk(root, skip_hidden_dirs=skip_hidden_dirs)), start=1):
+    def flaky_walk(root: Path, *, skip_hidden_dirs: bool, skip_names: tuple[str, ...] = ()) -> Iterator[tuple[str, str, bool]]:
+        walk = real_walk(root, skip_hidden_dirs=skip_hidden_dirs, skip_names=skip_names)
+        for idx, entry in enumerate(sorted(walk), start=1):
             yield entry
             if idx >= after_yields:
                 raise exc
@@ -1983,12 +2018,12 @@ def grep_parity_tree(tmp_path: Path) -> Iterator[Path]:
 
 
 def _grep_every_entry(root: Path, needle: str, include_glob: str | None) -> dict[str, list[tuple[int, str]]]:
-    """Search every file `Path.rglob("*")` reaches, keyed by root-relative path."""
+    """Search every file `Path.rglob("*")` reaches outside `.git`, keyed by root-relative path."""
     matcher = compile_grep_include_glob(include_glob) if include_glob else None
     found: dict[str, list[tuple[int, str]]] = {}
     for entry in root.rglob("*"):
         rel = entry.relative_to(root).as_posix()
-        if not entry.is_file() or (matcher is not None and not matcher(rel)):
+        if ".git" in rel.split("/") or not entry.is_file() or (matcher is not None and not matcher(rel)):
             continue
         hits = [(number, line) for number, line in enumerate(entry.read_text().splitlines(), 1) if needle in line]
         if hits:
@@ -2024,6 +2059,8 @@ def test_grep_python_fallback_searches_what_a_full_walk_would(grep_parity_tree: 
 
     The reference visits the whole tree with `Path.rglob("*")`, so a directory
     the fallback skips, or a symlink it treats differently, shows up as a diff.
+    Only `.git` is left out of the reference, since local `grep` never searches
+    version-control metadata.
     """
     root = grep_parity_tree
     expected = {f"/{rel}" if virtual_mode else str(root / rel): hits for rel, hits in _grep_every_entry(root, "x", include_glob).items()}

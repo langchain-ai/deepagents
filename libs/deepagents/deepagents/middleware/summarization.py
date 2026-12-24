@@ -74,6 +74,7 @@ import warnings
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import cache, partial
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Never, NotRequired, cast
 
 from langchain.agents.middleware.summarization import (
@@ -2356,8 +2357,9 @@ class SummarizationToolMiddleware(AgentMiddleware):
     an explicit user action, e.g. as implemented in the deepagents-code CLI).
 
     To avoid compacting too early, compact tool execution is gated by
-    `_is_eligible_for_compaction`, which requires reported usage to reach about
-    50% of the configured auto-summarization trigger.
+    `_is_eligible_for_compaction`, which requires the conversation to reach
+    about 50% of the configured auto-summarization trigger, measured the way
+    the trigger measures it.
 
     The tool and auto-summarization share the same `_summarization_event` state
     key, so they interoperate correctly.
@@ -2561,24 +2563,33 @@ class SummarizationToolMiddleware(AgentMiddleware):
         kind, value = cast("tuple[str, float]", condition)
         return {kind: value}
 
-    def _is_compaction_clause_met(self, clause: Mapping[str, float], messages: list[AnyMessage]) -> bool:
+    def _is_compaction_clause_met(self, clause: Mapping[str, float], messages: list[AnyMessage], estimate: Callable[[], int]) -> bool:
         """Check whether a normalized compact eligibility clause is met."""
         lc = self._summarization._lc_helper
         for kind, value in clause.items():
             if kind == "messages" and len(messages) < self._compact_threshold(value):
                 return False
-            if kind == "tokens" and not lc._should_summarize_based_on_reported_tokens(messages, self._compact_threshold(value)):
+            if kind == "tokens" and not self._reaches_tokens(messages, self._compact_threshold(value), estimate):
                 return False
             if kind == "fraction":
                 max_input_tokens = lc._get_profile_limits()
                 if max_input_tokens is None:
                     return False
-                threshold = self._compact_threshold(max_input_tokens * value)
-                if not lc._should_summarize_based_on_reported_tokens(messages, threshold):
+                if not self._reaches_tokens(messages, self._compact_threshold(max_input_tokens * value), estimate):
                     return False
             if kind not in {"messages", "tokens", "fraction"}:
                 return False
         return True
+
+    def _reaches_tokens(self, messages: list[AnyMessage], threshold: int, estimate: Callable[[], int]) -> bool:
+        """Check whether the latest reported usage or the token estimate reaches `threshold`.
+
+        The auto-summarization trigger accepts either measure, and so does this
+        gate. Reported usage alone is not enough: a streamed response from an
+        OpenAI-compatible server carries none unless the request asks for it.
+        """
+        lc = self._summarization._lc_helper
+        return lc._should_summarize_based_on_reported_tokens(messages, threshold) or estimate() >= threshold
 
     def _is_eligible_for_compaction(self, messages: list[AnyMessage]) -> bool:
         """Check if manual compaction is currently allowed.
@@ -2593,12 +2604,15 @@ class SummarizationToolMiddleware(AgentMiddleware):
             input tokens.
         - For dict clauses, all specified thresholds must be met.
 
-        Uses reported usage metadata when available.
+        A token threshold is met when the latest reported usage or the
+        configured `token_counter` reaches it. The count runs at most once, and
+        only when reported usage falls short.
         """
         trigger_conditions = self._summarization._lc_helper._trigger_clauses
         if not trigger_conditions:
             return False
-        return any(self._is_compaction_clause_met(self._compact_trigger_clause(condition), messages) for condition in trigger_conditions)
+        estimate = cache(partial(self._summarization._count_tokens, messages, None, None))
+        return any(self._is_compaction_clause_met(self._compact_trigger_clause(condition), messages, estimate) for condition in trigger_conditions)
 
     def _run_compact(self, runtime: ToolRuntime) -> Command:
         """Synchronous compact implementation called by the compact tool.

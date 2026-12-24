@@ -116,6 +116,8 @@ class AskUserTextArea(InlinePromptTextArea):
             Whether the action is available, or `None` to let it bubble.
         """
         if action == "uncheck_other":
+            if self.vim_wants_escape():
+                return False
             question = self._find_question_widget()
             return question is not None and question.can_uncheck_other_input(self)
         return super().check_action(action, parameters)

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 from deepagents_code import theme
 from deepagents_code.config import get_glyphs, is_ascii_mode
 from deepagents_code.tui.widgets._paste_textarea import CollapsingPasteTextArea
+from deepagents_code.tui.widgets._vim import VimKeyOutcome, VimMode
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +161,33 @@ class InlinePromptTextArea(CollapsingPasteTextArea):
     async def _on_key(self, event: events.Key) -> None:
         now = time.monotonic()
 
+        # When Vim mode is active outside Insert mode (or Escape exits Insert),
+        # Vim owns key handling ahead of paste-burst and submit shortcuts.
+        if self.vim_enabled:
+            if self._vim.mode != VimMode.INSERT:
+                outcome = self._handle_vim_key(event)
+                if outcome in {
+                    VimKeyOutcome.CONSUMED,
+                    VimKeyOutcome.HISTORY_PREV,
+                    VimKeyOutcome.HISTORY_NEXT,
+                }:
+                    event.prevent_default()
+                    event.stop()
+                    return
+                if outcome == VimKeyOutcome.SUBMIT:
+                    event.prevent_default()
+                    event.stop()
+                    self._vim.reset_to_insert()
+                    self.post_message(self.Submitted(self, self.submitted_value))
+                    return
+            elif event.key == "escape":
+                if self._handle_vim_key(event) == VimKeyOutcome.CONSUMED:
+                    event.prevent_default()
+                    event.stop()
+                    return
+            else:
+                self._vim.record_insert_key(event)
+
         # Drive the shared paste-burst state machine so a paste replayed as rapid
         # key events (no bracketed paste) stays grouped without delaying typing.
         if await self._absorb_key_into_burst(event, now):
@@ -192,6 +220,7 @@ class InlinePromptTextArea(CollapsingPasteTextArea):
             # Keep a paste's embedded newlines from submitting mid-stream.
             if self._consume_enter_as_burst_newline(now):
                 return
+            self._vim.reset_to_insert()
             self.post_message(self.Submitted(self, self.submitted_value))
             return
 

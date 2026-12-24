@@ -755,6 +755,18 @@ UI_CHARSET_MODE = "DEEPAGENTS_CODE_UI_CHARSET_MODE"
 USER_ID = "DEEPAGENTS_CODE_USER_ID"
 """Attach a user identifier to LangSmith trace metadata."""
 
+VIM_MODE = "DEEPAGENTS_CODE_VIM_MODE"
+"""Enable Vim keybindings for input prompts when enabled.
+
+Off by default; use the `/vim` slash command or `[ui].vim_mode` in config.toml
+to toggle. Parsed by `classify_env_bool` (an unrecognized or empty value falls
+through to the config value rather than forcing the default).
+
+When set, this env var takes precedence over the persisted `[ui].vim_mode`
+config value on launch, so a `/vim` toggle will not appear to "stick" across
+restarts while the env var remains set.
+"""
+
 YOLO_SWITCHER = "DEEPAGENTS_CODE_YOLO_SWITCHER"
 """Include YOLO in the Shift+Tab approval-mode cycle.
 

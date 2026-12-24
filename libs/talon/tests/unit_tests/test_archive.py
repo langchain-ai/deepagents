@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import aiosqlite
 import pytest
@@ -327,19 +328,50 @@ async def test_list_conversations_is_scoped_paginated_and_readable(tmp_path):
         ]
 
 
-# Seeding 501 conversations one append at a time is slow on loaded CI runners.
-@pytest.mark.timeout(60)
-async def test_listing_past_the_scan_budget_returns_a_tool_error(tmp_path):
-    async with make_saver(str(tmp_path / "history.sqlite")) as saver:
-        for index in range(501):
-            await saver.archive.append(WHATSAPP, str(index), "time", [])
-        tools = {tool.name: tool for tool in conversation_tools(saver.archive, lambda: WHATSAPP)}
-        result = await tools["list_conversations"].ainvoke(
-            {"name": "list_conversations", "args": {}, "id": "call", "type": "tool_call"}
+@pytest.mark.parametrize("partial", [False, True])
+async def test_filtered_listing_resumes_past_the_scan_budget(partial):
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("filtered",))
+    await archive.append(WHATSAPP, "oldest", "2026-11-12T09:00:00Z", [HumanMessage("oldest")])
+    for index in range(501):
+        await archive.append(
+            WHATSAPP, str(index), "2026-11-12T10:00:00Z", [HumanMessage("outside window")]
         )
-        assert isinstance(result, ToolMessage)
-        assert result.status == "error"
-        assert "search_conversations" in result.text
+    if partial:
+        await archive.append(WHATSAPP, "newest", "2026-11-12T09:30:00Z", [HumanMessage("newest")])
+    listing = _review_tools(archive)["list_conversations"]
+    filters = {"until": "2026-11-12T09:30:00Z"}
+    page = await listing.ainvoke(
+        {"name": "list_conversations", "args": filters, "id": "call", "type": "tool_call"}
+    )
+    if partial:
+        assert page.status == "success"
+        first = await listing.ainvoke(filters)
+        assert [item["session_id"] for item in first] == ["newest"]
+        filters = {**filters, "after": first[-1]["cursor"]}
+        page = await listing.ainvoke(
+            {"name": "list_conversations", "args": filters, "id": "next", "type": "tool_call"}
+        )
+    assert page.status == "error"
+    resume = re.search(r"after=(\d+)", page.text)
+    assert resume is not None
+    last = await listing.ainvoke({**filters, "after": int(resume[1])})
+    assert [item["session_id"] for item in last] == ["oldest"]
+
+
+async def test_listing_without_resume_suggests_search(monkeypatch):
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("filtered",))
+
+    async def exhausted(*_args: object, **_kwargs: object) -> None:
+        msg = "scan budget exhausted"
+        raise ScanLimitError(msg)
+
+    monkeypatch.setattr(archive, "conversations", exhausted)
+    listing = _review_tools(archive)["list_conversations"]
+    result = await listing.ainvoke(
+        {"name": "list_conversations", "args": {}, "id": "call", "type": "tool_call"}
+    )
+    assert result.status == "error"
+    assert "search_conversations" in result.text
 
 
 @pytest.mark.parametrize(("after", "limit"), [(-1, 5), (0, 0), (0, 21)])

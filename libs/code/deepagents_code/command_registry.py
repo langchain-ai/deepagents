@@ -236,6 +236,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="refresh plugin plugins marketplace",
     ),
+    SlashCommand(
+        name="/recap",
+        description="Summarize this session and its next step",
+        bypass_tier=BypassTier.QUEUED,
+        hidden_keywords="summary summarize catch up",
+    ),
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/skill-creator",
         description="Create or refine agent skills",

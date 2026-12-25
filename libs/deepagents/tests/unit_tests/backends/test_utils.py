@@ -350,6 +350,8 @@ class TestCompileGrepIncludeGlobDotNames:
             ("*.venv/pyvenv.cfg", ".venv/pyvenv.cfg", False),
             # Naming the dot always works.
             (".env", ".env", True),
+            ("{.env,*.env}", ".env", True),
+            ("{.env,*.env}", "prod.env", True),
             (".github/**/*.yml", ".github/workflows/ci.yml", True),
         ],
     )

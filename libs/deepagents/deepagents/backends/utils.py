@@ -273,11 +273,10 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
     into dot-directories. A bare pattern is therefore *broader* than its `**/`
     form: `*.yml` matches `.github/workflows/ci.yml`, while `**/*.yml` does not.
 
-    The segment does not have to start with `.` to match such a name, though.
-    A leading `*` may match nothing, and whatever follows it can then match the
-    dot: `*.env` matches `.env` as well as `prod.env`, and `*.venv/pyvenv.cfg`
-    matches `.venv/pyvenv.cfg`. The `*` itself still cannot take the dot, so
-    `*.py` does not match `.hidden.py`.
+    To match a leading dot, write it explicitly: `.env` matches `.env`, while
+    `*.env` matches `prod.env` but not `.env`. Use `{.env,*.env}` to match both.
+    Likewise, `.venv/pyvenv.cfg` matches the hidden directory, but
+    `*.venv/pyvenv.cfg` does not.
 
     Exclusion/negation patterns (a leading `!`) are not supported: the `!` is
     treated literally rather than inverting the match, so results for such

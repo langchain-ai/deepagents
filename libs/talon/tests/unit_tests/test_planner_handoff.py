@@ -43,6 +43,7 @@ from deepagents_talon.planner import (
     current_planner_history_scope,
     message_main_agent,
     message_planner,
+    planner_system_prompt,
     planner_thread_id,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _planner_home_scope
@@ -56,6 +57,13 @@ if TYPE_CHECKING:
     from langchain_core.runnables import Runnable
 
     from deepagents_talon.history.records import ArchiveScope, SearchPage
+
+
+def test_portfolio_refresh_covers_waiting_goals(tmp_path: Path) -> None:
+    assert "every active Goal, including waiting Goals" in _HOME_PLANNER_INSTRUCTIONS
+    prompt = " ".join(planner_system_prompt(tmp_path).split())
+    assert "covers all active and waiting Goals" in prompt
+    assert "Recheck each waiting Goal's resume condition" in prompt
 
 
 def test_planner_thread_id_tracks_thread_generation() -> None:

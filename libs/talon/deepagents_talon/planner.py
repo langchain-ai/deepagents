@@ -814,6 +814,7 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
     "answers to Planner questions. Include the exact scope, prior permissions and remaining "
     "limits. A queued handoff or scheduled wake is not work started. "
+    "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals. "
     "Planner Workers are authorized to execute concrete tasks directly—including scoped "
     "actions and writes under existing approval controls—with only the minimal tools attached; "
     "do not add extra confirmation gates or pull authorized Goal work onto Main. "
@@ -858,9 +859,10 @@ _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestr
   `{owner_request}<goal-slug>: <short question>`. Remove answered or superseded questions.
   Exclude tool approvals, CI, reviews and progress.
 - Before ending, ensure each active Goal in scope has running work or an enabled wake. A
-  portfolio refresh covers all active Goals. Use goal-tagged wakes (>=5m
-  apart) to recheck dependencies and act on results. Skip one-shots when a recurring wake or
-  completion event covers the same check. Leave completed, parked and paused Goals unwoken.
+  portfolio refresh covers all active and waiting Goals. Recheck each waiting Goal's resume
+  condition, or label it unchecked. Use goal-tagged wakes (>=5m apart) to recheck
+  dependencies and act on results. Skip one-shots when a recurring wake or completion event
+  covers the same check. Leave completed, parked and paused Goals unwoken.
 - Keep intermediate results in notes. Use `message_main_agent` only for work requiring Main,
   requested reports, verified outcomes, or new blockers or decisions requiring the Owner. Send Main
   tasks separately from Owner updates. Skip acknowledgments. Verify handoffs before closing.

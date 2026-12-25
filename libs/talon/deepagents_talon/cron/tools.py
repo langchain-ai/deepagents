@@ -45,7 +45,8 @@ Check the returned `upcoming` run times and fix the schedule if they disagree wi
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
 Only jobs from the active Planner Home conversation can send one outcome or blocker
-receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
+receipt via `message_planner`. Unattended jobs stop at interactive approval or login;
+keep authorized work requiring either gate in the current interactive turn.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.

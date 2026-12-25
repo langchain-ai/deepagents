@@ -363,6 +363,7 @@ class EchoAgentRuntime:
 class _CronEvidence:
     first_model_only: bool
     safe_error: Exception | None = None
+    turn: RunTree | None = None
 
 
 _CRON_EVIDENCE: contextvars.ContextVar[_CronEvidence | None] = contextvars.ContextVar(
@@ -1796,13 +1797,19 @@ class DeepAgentRuntime:
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
-        return await resume_interrupts(
-            state,
-            self._hooks.get(),
-            partial(self._build_approval_resume, request),
-            invoke,
-            recursion_limit=self.recursion_limit,
-        )
+        try:
+            return await resume_interrupts(
+                state,
+                self._hooks.get(),
+                partial(self._build_approval_resume, request),
+                invoke,
+                recursion_limit=self.recursion_limit,
+            )
+        except CronOwnerActionRequiredError:
+            if (evidence := _CRON_EVIDENCE.get()) is not None and evidence.turn is not None:
+                evidence.turn.add_tags(["cron_stopped"])
+                evidence.turn.patch()
+            raise
 
     def _skills_changed(self, conversation_id: str) -> bool:
         """Record the host skills this turn sees; true if this process has not seen them."""
@@ -1851,6 +1858,8 @@ class DeepAgentRuntime:
         with self._trace_turn(
             payload, metadata=cast("dict[str, object] | None", config.get("metadata"))
         ) as turn:
+            if (evidence := _CRON_EVIDENCE.get()) is not None:
+                evidence.turn = turn
             state = await self._invoke_traced_payload(payload, conversation_id, config, turn)
             if turn is not None:
                 turn.end(outputs=state if isinstance(state, dict) else {"output": state})

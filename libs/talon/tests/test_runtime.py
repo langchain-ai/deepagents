@@ -27,6 +27,7 @@ from pydantic import Field
 
 from deepagents_talon.authorization import AuthorizationEvent, current_authorization_handler
 from deepagents_talon.cron import CronJobStore
+from deepagents_talon.cron.errors import CronOwnerActionRequiredError
 from deepagents_talon.history.archive import StoreConversationArchive
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
@@ -1151,24 +1152,48 @@ async def test_runtime_rejects_tool_interrupt_without_running_tool(
     assert resolved["resolution"] == "operator"
 
 
-async def test_runtime_auto_rejects_cron_tool_interrupt() -> None:
+@pytest.mark.parametrize("occurrence", [False, True])
+async def test_runtime_stops_cron_tool_interrupt(monkeypatch, *, occurrence: bool) -> None:
     graph = InterruptingGraph()
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
         skills=(),
         memory=(),
+        env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"},
     )
     runtime._graph = graph
     runtime._active_approvals = runtime.approval_store.ensure()
-
-    result = await runtime.invoke(
-        AgentRequest(
-            conversation_id="chat",
-            text="run",
-            metadata={"trigger": "cron"},
-        )
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    request = AgentRequest(
+        conversation_id="chat",
+        text="run",
+        metadata={
+            "trigger": "cron",
+            **({"cron_occurrence_id": "occurrence"} if occurrence else {}),
+        },
     )
+    with tracing_context(enabled=True, client=client):
+        if occurrence:
+            with pytest.raises(CronOwnerActionRequiredError, match="approve the gated work"):
+                await runtime.invoke(request)
+        else:
+            result = await runtime.invoke(request)
+
+    if occurrence:
+        assert not graph.executed
+        (root,) = [
+            call.kwargs
+            for call in client.create_run.call_args_list
+            if call.kwargs["name"] == "talon_turn" and not call.kwargs.get("parent_run_id")
+        ]
+        assert any(
+            call.kwargs.get("run_id") == root["id"]
+            and "cron_stopped" in (call.kwargs.get("tags") or [])
+            for call in client.update_run.call_args_list
+        )
+        return
 
     resume = cast(
         "dict[str, dict[str, list[dict[str, str]]]]",

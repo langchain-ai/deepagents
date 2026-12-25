@@ -107,4 +107,5 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
         )
     await saver.clear_history(scope)
     if clears_planner:
-        await saver.clear_history(planner.archive_scope)
+        for generation in range(planner.home_generation + 1):
+            await saver.clear_history(PlannerState(home_generation=generation).archive_scope)

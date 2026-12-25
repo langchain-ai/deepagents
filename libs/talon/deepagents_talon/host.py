@@ -1687,7 +1687,7 @@ class TalonHost:
                         lambda: active and self._planner_binding_is_current(home),
                         self._planner_state.archive_scope,
                     )
-                    if home is not None and not unattended
+                    if home is not None
                     else None
                 ),
                 model=turn.model,

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.runnables.config import ensure_config
 from langchain_core.tools import ToolException, tool
 
 from deepagents_talon._files import open_regular, read_bounded
@@ -895,12 +896,6 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
-SKIP_GOALS_MESSAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "talon_skip_goals_message", default=False
-)
-"""Set while a request's own last message must stay last, such as a summary request."""
-
-
 def _is_goals_snapshot(message: BaseMessage) -> bool:
     return message.additional_kwargs.get("talon_history_source") == PLANNER_GOALS_SOURCE
 
@@ -912,7 +907,7 @@ async def _call_with_goals_snapshot(
     path: str,
 ) -> ModelResponse:
     """Reuse the latest visible snapshot or append and checkpoint it before the reply."""
-    if SKIP_GOALS_MESSAGE.get():
+    if ensure_config()["metadata"].get("lc_source") == "summarization":
         return await handler(request)
     body = await _aread_goals_text(backend, path) or "(No goals recorded yet.)"
     content = f'<planner_goals path="{path}">\n{body}\n</planner_goals>'

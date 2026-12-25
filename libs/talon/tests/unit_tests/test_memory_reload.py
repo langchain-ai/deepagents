@@ -10,6 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.memory import TalonMemoryMiddleware
+from deepagents_talon.planner import PlanningContext
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.unit_tests.test_skill_reload import PromptRecorder, _patch_model
 
@@ -73,9 +74,21 @@ async def test_planner_reloads_default_core_memory_on_the_same_thread(
     await runtime.start()
     try:
         await runtime.invoke(AgentRequest("main", "What cadence should I use?"))
-        await runtime.invoke_planner(AgentRequest("planner:0", "Plan the reporting cadence."))
+        await runtime.invoke(
+            AgentRequest(
+                "planner:0",
+                "Plan the reporting cadence.",
+                planning=PlanningContext(lambda: True, scheduled=True),
+            )
+        )
         source.write_text("Prefer monthly reports.", encoding="utf-8")
-        await runtime.invoke_planner(AgentRequest("planner:0", "Revisit the reporting cadence."))
+        await runtime.invoke(
+            AgentRequest(
+                "planner:0",
+                "Revisit the reporting cadence.",
+                planning=PlanningContext(lambda: True, scheduled=True),
+            )
+        )
     finally:
         await runtime.stop()
 

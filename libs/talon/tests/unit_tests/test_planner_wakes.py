@@ -1,54 +1,28 @@
-"""Unit tests for direct Planner Wakes and fixed-window event coalescing."""
+"""Unit tests for scheduled Goal checks."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
 
 import pytest
-from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.runnables.config import set_config_context
-from langchain_core.tracers.langchain import wait_for_all_tracers
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
-from langgraph.types import interrupt
-from langsmith import trace, tracing_context
 
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron.errors import CronJobError
-from deepagents_talon.cron.jobs import CronJob, CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron.jobs import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.cron.scheduler import PersistentCronScheduler
 from deepagents_talon.cron.tools import CronTools, PlannerWakeTools
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest
-from deepagents_talon.mcp import ELICITATION_INTERRUPT_TYPE
 from deepagents_talon.pairing import sender_jobs
-from deepagents_talon.planner import (
-    PlannerEvent,
-    PlannerRunner,
-    format_planner_status,
-    load_planner_state,
-)
-from deepagents_talon.runtime import DeepAgentRuntime
-from tests.unit_tests.test_planner_handoff import (
-    _dm,
-    _operator_channel,
-    _PlannerCapableAgent,
-    _ScriptedChatModel,
-)
+from deepagents_talon.runtime import EchoAgentRuntime
+from tests.unit_tests.test_planner import _dm, _operator_channel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
-
-    from langchain_core.messages import BaseMessage
-    from langchain_core.outputs import ChatResult
-    from langchain_core.runnables import RunnableConfig
 
 
 def _store(tmp_path: Path) -> CronJobStore:
@@ -378,421 +352,6 @@ async def test_empty_wakes_are_visible_in_tool_message(tmp_path: Path) -> None:
     }
 
 
-async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    model = _ScriptedChatModel(responses=[])
-    runtime = DeepAgentRuntime(
-        model=model,
-        backend=FilesystemBackend(root_dir=tmp_path),
-        checkpointer=InMemorySaver(),
-        assistant_dir=tmp_path,
-        cron_store=store,
-        env={},
-    )
-    await runtime.start()
-    try:
-        await runtime.invoke_planner(
-            AgentRequest(
-                conversation_id="planner:0",
-                text="Schedule a check",
-                metadata={"trigger": "planner"},
-            )
-        )
-        planner_tools = set(model.bound_tool_names[-1])
-        assert {"schedule_wake", "list_wakes", "edit_wake", "remove_wake"} <= planner_tools
-        assert "create_job" not in planner_tools
-
-        await runtime.invoke(
-            AgentRequest(
-                conversation_id="home:0",
-                text="Hi",
-                planner_home_check=lambda: True,
-                metadata={"channel": "slack", "conversation_id": "dm-home"},
-            )
-        )
-        main_tools = set(model.bound_tool_names[-1])
-        assert "schedule_wake" not in main_tools
-        assert "list_wakes" not in main_tools
-    finally:
-        await runtime.stop()
-
-
-async def test_traced_wake_runs_planner_in_its_own_trace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = {
-        "LANGSMITH_TRACING": "true",
-        "LANGSMITH_API_KEY": "key",
-        "LANGSMITH_PROJECT": "planner-test",
-    }
-    config = TalonConfig.from_env(env, base_home=tmp_path)
-    store = _store(tmp_path)
-    checkpointer = InMemorySaver()
-
-    async def respond(_state: MessagesState, config: RunnableConfig) -> dict[str, object]:
-        assert config["configurable"]["thread_id"] == "planner:0"
-        assert "chat_marker" not in config["configurable"]
-        interrupt({"type": ELICITATION_INTERRUPT_TYPE, "requests": [{"key": "input"}]})
-        return {"messages": [AIMessage(content="done")]}
-
-    graph = StateGraph(MessagesState).add_node("respond", respond).set_entry_point("respond")
-    compiled = graph.compile(checkpointer=checkpointer)
-    monkeypatch.setattr(
-        DeepAgentRuntime, "_create_planner_graph", lambda *_args, **_kwargs: compiled
-    )
-    client = Mock()
-    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
-    runtime = DeepAgentRuntime(
-        model=_ScriptedChatModel(responses=[]),
-        env=env,
-        assistant_dir=tmp_path,
-        checkpointer=checkpointer,
-        cron_store=store,
-        include_web_tools=False,
-        skills=(),
-        memory=(),
-    )
-    channel = _operator_channel("owner-1")
-    host = TalonHost(config=config, agent=runtime, channels=[channel])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    store.create_planner_wake(prompt="Check status", now=now, schedule=CronSchedule.parse("in 10m"))
-
-    await host.start()
-    scheduler = PersistentCronScheduler(
-        store=store,
-        run_job=host.run_scheduled_job,
-        deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
-        now=lambda: now + timedelta(minutes=11),
-    )
-    host.scheduler = scheduler
-    try:
-        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
-        with (
-            set_config_context(
-                {
-                    "configurable": {
-                        "thread_id": "chat",
-                        "checkpoint_ns": "tools:chat",
-                        "chat_marker": True,
-                    }
-                }
-            ),
-            tracing_context(enabled=True, client=client),
-            trace("wake_dispatch", metadata={"revision_id": "test-revision"}) as source,
-        ):
-            await scheduler.tick_once()
-        task = host.planner_runner._task
-        assert task is not None
-        await asyncio.wait_for(task, timeout=2)
-        snapshot = await compiled.aget_state(
-            {"configurable": {"thread_id": "planner:0", "checkpoint_ns": ""}}
-        )
-        assert snapshot.values["messages"][-1].content == "done"
-    finally:
-        await host.stop()
-
-    await asyncio.to_thread(wait_for_all_tracers)
-    runs = [call.kwargs for call in client.create_run.call_args_list]
-    (root,) = [run for run in runs if run["name"] == "talon_turn"]
-    assert root.get("parent_run_id") is None
-    assert root["session_name"] == "planner-test"
-    metadata = root["extra"]["metadata"]
-    assert metadata["trigger"] == "planner"
-    assert metadata["conversation_id"] == "planner:0"
-    assert metadata["revision_id"] == "test-revision"
-    assert metadata["planner_source_run_ids"] == [str(source.id)]
-    assert [run.get("parent_run_id") for run in runs if run["name"] == "LangGraph"] == [
-        root["id"],
-        root["id"],
-    ]
-
-
-async def test_planner_runner_coalesces_events_during_fixed_window() -> None:
-    batches: list[list[tuple[str, str, str | None]]] = []
-    done = asyncio.Event()
-
-    async def run_turn(events: Sequence[PlannerEvent]) -> None:
-        batches.append([(e.source, e.text, e.goal) for e in events])
-        done.set()
-
-    runner = PlannerRunner(run_turn, debounce_seconds=0.1)
-    try:
-        runner.enqueue(PlannerEvent(source="wake", text="wake 1", goal="goal-a"))
-        await asyncio.sleep(0)
-        runner.enqueue(PlannerEvent(source="main_agent", text="steer"))
-        runner.enqueue(PlannerEvent(source="wake", text="wake 2", goal="goal-b"))
-        await asyncio.wait_for(done.wait(), timeout=1.0)
-        assert batches == [
-            [
-                ("wake", "wake 1", "goal-a"),
-                ("main_agent", "steer", None),
-                ("wake", "wake 2", "goal-b"),
-            ]
-        ]
-    finally:
-        await runner.stop()
-
-
-async def test_planner_runner_retry_does_not_interrupt_cancellation_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("deepagents_talon.planner._CANCEL_TIMEOUT_SECONDS", 0.05)
-    started = asyncio.Event()
-    release = asyncio.Event()
-    recovered = asyncio.Event()
-
-    async def run_turn(_events: Sequence[PlannerEvent]) -> None:
-        started.set()
-        await asyncio.Future()
-
-    async def recover() -> None:
-        await release.wait()
-        recovered.set()
-
-    runner = PlannerRunner(run_turn, on_cancelled=recover)
-    try:
-        runner.enqueue(PlannerEvent(source="wake", text="active"))
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        assert not await runner.cancel_in_flight()
-        assert not recovered.is_set()
-        release.set()
-        assert await runner.cancel_in_flight()
-        assert recovered.is_set()
-    finally:
-        release.set()
-        await runner.stop()
-
-
-async def test_planner_runner_cancel_during_debounce_discards_without_running() -> None:
-    seen: list[str] = []
-    ran = asyncio.Event()
-
-    async def run_turn(events: Sequence[PlannerEvent]) -> None:
-        seen.extend(e.text for e in events)
-        ran.set()
-
-    runner = PlannerRunner(run_turn, debounce_seconds=0.2)
-    try:
-        runner.enqueue(PlannerEvent(source="wake", text="should-drop", goal="g"))
-        await asyncio.sleep(0.02)
-        assert await runner.cancel_in_flight() is True
-        await asyncio.sleep(0.25)
-        assert seen == []
-
-        # Re-enqueuing after a cancelled debounce still runs cleanly.
-        runner.enqueue(PlannerEvent(source="wake", text="after-cancel", goal="g"))
-        await asyncio.wait_for(ran.wait(), timeout=1.0)
-        assert seen == ["after-cancel"]
-    finally:
-        await runner.stop()
-
-
-def _assert_recurring_coverage(text: str, stored: CronJob | None, expected: datetime) -> None:
-    assert "one-shot wake provides no future follow-up" in text
-    assert "recurring wake" in text
-    assert "already covers the Goal" in text
-    assert stored is not None
-    assert stored.next_run_at == expected
-    assert expected.isoformat() in text
-
-
-async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_or_chat_post(
-    tmp_path: Path,
-) -> None:
-    config = TalonConfig.from_env({}, base_home=tmp_path)
-    store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
-    channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
-
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    clock = [now]
-
-    host = TalonHost(
-        config=config,
-        agent=agent,
-        channels=[channel],
-        planner_debounce_seconds=0.05,
-    )
-    delivered_to_channel: list[tuple[str, str]] = []
-
-    async def deliver(job: CronJob, text: str) -> None:
-        delivered_to_channel.append((job.id, text))
-        await host.deliver_scheduled_result(None, job, text)
-
-    scheduler = PersistentCronScheduler(
-        store=store,
-        run_job=host.run_scheduled_job,
-        deliver_result=deliver,
-        now=lambda: clock[0],
-    )
-    await host.start()
-    host.scheduler = scheduler
-    try:
-        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
-        sent_before = len(channel.sent)
-
-        store.create_planner_wake(
-            prompt="Check open CVEs",
-            schedule=CronSchedule.parse("in 10m"),
-            goal="cve-triage",
-            name="cve-poll",
-            now=now,
-        )
-        recurring = store.create_planner_wake(
-            prompt="Check release blockers",
-            schedule=CronSchedule.parse("every 10m"),
-            goal="release-prep",
-            name="release-poll",
-            now=now,
-        )
-
-        # Advance clock past due time and tick once: both wakes fire and coalesce.
-        clock[0] = now + timedelta(minutes=11)
-        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
-
-        # Zero intermediate cron LLM calls and zero direct chat messages.
-        assert agent.main_requests == []
-        assert delivered_to_channel == []
-        assert len(channel.sent) == sent_before
-
-        # Single coalesced Planner turn received both wakes with their goal labels.
-        assert len(agent.planner_requests) == 1
-        text = agent.planner_requests[0].text
-        assert "[wake | goal: cve-triage]" in text
-        assert "Check open CVEs" in text
-        assert "[wake | goal: release-prep]" in text
-        assert "Check release blockers" in text
-        _assert_recurring_coverage(text, store.get_job(recurring.id), now + timedelta(minutes=20))
-        store.remove_planner_wake(recurring.id)
-
-        # Last wake timestamp is recorded and persisted.
-        assert host.planner_state.last_wake_at is not None
-        reloaded = load_planner_state(config.planner_state_path)
-        assert reloaded.last_wake_at == host.planner_state.last_wake_at == clock[0].isoformat()
-
-        expired = store.create_planner_wake(
-            prompt="Do not run expired work",
-            schedule=CronSchedule.parse("every 5m"),
-            goal="expired-goal",
-            until=clock[0] + timedelta(minutes=10),
-            now=clock[0],
-        )
-        clock[0] += timedelta(hours=1)
-        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
-        notice = f"Job {expired.id} missed its deadline. Scheduled work stopped."
-        assert delivered_to_channel == [(expired.id, notice)]
-        assert "[wake | goal: expired-goal]" in agent.planner_requests[-1].text
-        assert notice in agent.planner_requests[-1].text
-        assert reloaded.last_wake_at == host.planner_state.last_wake_at
-        assert agent.main_requests == []
-        assert len(channel.sent) == sent_before
-    finally:
-        await host.stop()
-
-
-@pytest.mark.parametrize("restart", [False, True])
-async def test_unacknowledged_wakes_retry_after_interruption(
-    tmp_path: Path, *, restart: bool
-) -> None:
-    config = TalonConfig.from_env({}, base_home=tmp_path)
-    channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
-    start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
-    clock = [start]
-
-    def make_host() -> tuple[TalonHost, PersistentCronScheduler]:
-        host = TalonHost(config=config, agent=agent, channels=[channel])
-        scheduler = PersistentCronScheduler(
-            store=CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir),
-            run_job=host.run_scheduled_job,
-            deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
-            now=lambda: clock[0],
-        )
-        return host, scheduler
-
-    host, scheduler = make_host()
-    entered = asyncio.Event()
-
-    async def stall(_request: AgentRequest) -> None:
-        entered.set()
-        await asyncio.Event().wait()
-
-    await host.start()
-    host.scheduler = scheduler
-    try:
-        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
-        agent.on_planner = stall
-        host.enqueue_planner_event(PlannerEvent(source="main_agent", text="Already running"))
-        await entered.wait()
-        wakes = [
-            scheduler.store.create_planner_wake(
-                prompt=f"Check goal {minutes}",
-                schedule=CronSchedule.parse(f"in {minutes}m"),
-                now=start,
-            )
-            for minutes in (9, 35)
-        ]
-        clock[0] = start + timedelta(minutes=116)
-        await scheduler.tick_once()
-        await scheduler.tick_once()
-        assert len(agent.planner_requests) == 1
-        _assert_wakes_pending(scheduler.store, wakes, clock[0])
-
-        if restart:
-            await host.stop()
-            host, scheduler = make_host()
-            await host.start()
-            host.scheduler = scheduler
-        else:
-            assert await host.planner_runner.cancel_in_flight()
-
-        entered.clear()
-        await scheduler.tick_once()
-        await entered.wait()
-        await scheduler.tick_once()
-        assert len(agent.planner_requests) == 2
-        _assert_wakes_pending(scheduler.store, wakes, clock[0])
-        assert await host.planner_runner.cancel_in_flight()
-
-        agent.on_planner = None
-        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
-        assert len(agent.planner_requests) == 3
-        _assert_wakes_acknowledged(scheduler.store, wakes, agent.planner_requests[-1], clock[0])
-        await scheduler.tick_once()
-        assert scheduler.store.list_planner_wakes() == []
-    finally:
-        await host.stop()
-
-
-async def _tick_and_wait_for_planner(
-    scheduler: PersistentCronScheduler, done: asyncio.Event
-) -> None:
-    done.clear()
-    await scheduler.tick_once()
-    await asyncio.wait_for(done.wait(), timeout=2)
-
-
-def _assert_wakes_pending(store: CronJobStore, wakes: list[CronJob], claimed_at: datetime) -> None:
-    for wake in wakes:
-        pending = store.get_job(wake.id)
-        assert pending is not None
-        assert pending.claimed_at == claimed_at
-        assert pending.next_run_at == wake.next_run_at
-        assert pending.last_run_at is None
-
-
-def _assert_wakes_acknowledged(
-    store: CronJobStore, wakes: list[CronJob], request: AgentRequest, completed_at: datetime
-) -> None:
-    for wake in wakes:
-        assert request.text.count(wake.prompt) == 1
-        completed = store.get_job(wake.id)
-        assert completed is not None
-        assert completed.last_status == "ok"
-        assert completed.claimed_at is None
-        assert completed.last_run_at == completed_at
-
-
 def test_queued_wake_respects_pause_reschedule_and_removal(tmp_path: Path) -> None:
     store = _store(tmp_path)
     start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
@@ -835,10 +394,10 @@ def test_final_recurring_claim_allows_a_new_follow_up(tmp_path: Path, limit: str
     assert claim is not None
     host = TalonHost(
         config=TalonConfig.from_env({}, base_home=tmp_path),
-        agent=_PlannerCapableAgent(),
+        agent=EchoAgentRuntime(),
         channels=[],
     )
-    assert "final occurrence" in host._planner_wake_event(claim).text
+    assert "final occurrence" in host._wake_prompt(claim)
     follow_up = PlannerWakeTools(store=store).schedule_wake(
         reason="Check", schedule="in 1h", goal="pr", name="ci"
     )
@@ -861,7 +420,9 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert claim is not None
     reloaded = _store(tmp_path)
     retry = reloaded.advance_next_run(wake.id, now=due + timedelta(minutes=15))
-    assert retry == claim
+    assert retry is None
+    tools = PlannerWakeTools(store=reloaded)
+    assert tools.list_wakes()[0]["claimed_at"] == due.isoformat()
     assert claim.repeat == wake.repeat
     completed = due + timedelta(minutes=16)
     duplicate = reloaded.create_planner_wake(
@@ -877,101 +438,9 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     updated = reloaded.get_job(wake.id)
     assert updated is not None
     assert updated.repeat == wake.repeat.claim()
+    assert "claimed_at" not in tools.list_wakes()[0]
     assert updated.next_run_at is not None
     assert updated.next_run_at > completed
-
-
-async def test_failed_wake_waits_before_retrying(tmp_path: Path) -> None:
-    config = TalonConfig.from_env({}, base_home=tmp_path)
-    store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
-    channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
-    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
-    clock = [datetime(2026, 12, 8, 1, 50, tzinfo=UTC)]
-    failed = asyncio.Event()
-
-    async def fail(_request: AgentRequest) -> None:
-        failed.set()
-        msg = "private provider error detail"
-        raise RuntimeError(msg)
-
-    scheduler = PersistentCronScheduler(
-        store=store,
-        run_job=host.run_scheduled_job,
-        deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
-        now=lambda: clock[0],
-    )
-    await host.start()
-    host.scheduler = scheduler
-    try:
-        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
-        wake = store.create_planner_wake(
-            prompt="Check goal", schedule=CronSchedule.parse("in 5m"), now=clock[0]
-        )
-        clock[0] += timedelta(minutes=5)
-        agent.on_planner = fail
-        await scheduler.tick_once()
-        await asyncio.wait_for(failed.wait(), timeout=2)
-
-        reloaded = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
-        pending = reloaded.get_job(wake.id)
-        assert pending is not None
-        assert pending.last_status == "error"
-        assert pending.last_error == "Planner turn failed (RuntimeError)"
-        assert pending.next_run_at == wake.next_run_at
-        retry_at = clock[0] + timedelta(minutes=15)
-        status = format_planner_status(host.planner_state, wakes=[pending])
-        assert f"retry after: {retry_at.isoformat()}" in status
-        assert "last attempt failed" in status
-        clock[0] = retry_at - timedelta(seconds=1)
-        assert reloaded.due_jobs(now=clock[0]) == []
-        assert reloaded.advance_next_run(wake.id, now=clock[0]) is None
-        await scheduler.tick_once()
-
-        clock[0] = retry_at
-        agent.on_planner = None
-        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
-        assert len(agent.planner_requests) == 2
-        _assert_wakes_acknowledged(store, [wake], agent.planner_requests[-1], retry_at)
-    finally:
-        await host.stop()
-
-
-async def test_stalled_planner_model_times_out_and_thread_can_continue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class StalledModel(_ScriptedChatModel):
-        async def _agenerate(
-            self,
-            messages: list[BaseMessage],
-            stop: list[str] | None = None,
-            run_manager: object = None,
-            **kwargs: object,
-        ) -> ChatResult:
-            if not self.responses:
-                await asyncio.Event().wait()
-            return self._generate(messages, stop, run_manager, **kwargs)
-
-    monkeypatch.setattr("deepagents_talon.planner._PLANNER_MODEL_TIMEOUT_SECONDS", 0.03)
-    model = StalledModel(responses=[])
-    runtime = DeepAgentRuntime(
-        model=model,
-        env={},
-        assistant_dir=tmp_path,
-        checkpointer=InMemorySaver(),
-        include_web_tools=False,
-        skills=(),
-        memory=(),
-    )
-    await runtime.start()
-    try:
-        request = AgentRequest(conversation_id="planner:0", text="Scheduled wake")
-        with pytest.raises(RuntimeError, match="Planner model call exceeded"):
-            await runtime.invoke_planner(request)
-        model.responses.append(AIMessage(content="done"))
-        assert (await runtime.invoke_planner(request)).text == "done"
-    finally:
-        await runtime.stop()
 
 
 async def test_planner_off_and_on_pauses_and_resumes_only_active_planner_wakes(
@@ -980,14 +449,13 @@ async def test_planner_off_and_on_pauses_and_resumes_only_active_planner_wakes(
     config = TalonConfig.from_env({}, base_home=tmp_path)
     store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
     channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
+    agent = EchoAgentRuntime()
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
     host = TalonHost(
         config=config,
         agent=agent,
         channels=[channel],
-        planner_debounce_seconds=0.02,
     )
     await host.start()
     host.scheduler = PersistentCronScheduler(
@@ -1050,7 +518,7 @@ async def test_bare_planner_command_displays_wakes_grouped_by_goal_and_last_wake
     config = TalonConfig.from_env({}, base_home=tmp_path)
     store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
     channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
+    agent = EchoAgentRuntime()
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     clock = [now]
 
@@ -1058,7 +526,6 @@ async def test_bare_planner_command_displays_wakes_grouped_by_goal_and_last_wake
         config=config,
         agent=agent,
         channels=[channel],
-        planner_debounce_seconds=0.02,
     )
     scheduler = PersistentCronScheduler(
         store=store,
@@ -1094,7 +561,6 @@ async def test_bare_planner_command_displays_wakes_grouped_by_goal_and_last_wake
         # Fire the cve-triage wake so last_wake_at is recorded.
         clock[0] = now + timedelta(minutes=31)
         await scheduler.tick_once()
-        await asyncio.wait_for(agent.planner_done.wait(), timeout=2.0)
 
         await host.receive_message(channel, _dm("owner-1", "/planner", "dm-home"))
         status = channel.sent[-1][1]
@@ -1109,11 +575,11 @@ async def test_bare_planner_command_displays_wakes_grouped_by_goal_and_last_wake
         await host.stop()
 
 
-async def test_planner_wake_missed_deadline_routes_to_planner_not_chat(tmp_path: Path) -> None:
+async def test_planner_wake_missed_deadline_reaches_home(tmp_path: Path) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
     channel = _operator_channel("owner-1")
-    agent = _PlannerCapableAgent()
+    agent = EchoAgentRuntime()
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     clock = [now]
 
@@ -1121,7 +587,6 @@ async def test_planner_wake_missed_deadline_routes_to_planner_not_chat(tmp_path:
         config=config,
         agent=agent,
         channels=[channel],
-        planner_debounce_seconds=0.02,
     )
     scheduler = PersistentCronScheduler(
         store=store,
@@ -1146,11 +611,8 @@ async def test_planner_wake_missed_deadline_routes_to_planner_not_chat(tmp_path:
         # Jump well past until + grace so claim_missed_deadlines triggers.
         clock[0] = now + timedelta(hours=2)
         await scheduler.tick_once()
-        await asyncio.wait_for(agent.planner_done.wait(), timeout=2.0)
 
-        assert len(channel.sent) == sent_before
-        assert len(agent.planner_requests) == 1
-        assert "release-prep" in agent.planner_requests[0].text
-        assert "missed its deadline" in agent.planner_requests[0].text.lower()
+        assert len(channel.sent) == sent_before + 1
+        assert "missed its deadline" in channel.sent[-1][1]
     finally:
         await host.stop()

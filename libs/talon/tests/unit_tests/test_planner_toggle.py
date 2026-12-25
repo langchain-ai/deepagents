@@ -14,7 +14,7 @@ from deepagents_talon.commands import COMMANDS_BY_NAME, build_help_message
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
-from deepagents_talon.planner import PLANNER_HOME_CHECK, PLANNER_TURN_ACTIVE
+from deepagents_talon.planner import ACTIVE_PLANNING, PlanningContext
 from deepagents_talon.sandbox import sandbox_backend
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent
@@ -61,7 +61,7 @@ def test_sandbox_routes_planner_workspace_to_host_and_blocks_traversal(tmp_path:
     fake = _FakeSandbox()
     backend = sandbox_backend(fake, tmp_path)
 
-    with PLANNER_TURN_ACTIVE.set(True):
+    with ACTIVE_PLANNING.set(PlanningContext(lambda: True, scheduled=True)):
         backend.write(f"{tmp_path}/planner/GOALS.md", "# Goals\n")
         with pytest.raises(ValueError, match="traversal"):
             backend.write(f"{tmp_path}/planner/../tools.json", "{}")
@@ -322,9 +322,8 @@ async def test_sandbox_planner_workspace_is_scoped_to_the_active_turn(
     goals = directory / "GOALS.md"
     goals.write_text("Private goal", encoding="utf-8")
     with (
-        PLANNER_HOME_CHECK.set(lambda: home),
+        ACTIVE_PLANNING.set(PlanningContext(lambda: home or planner, scheduled=planner)),
         _IN_SUBAGENT.set(subagent),
-        PLANNER_TURN_ACTIVE.set(planner),
     ):
         read = await backend.aread(str(goals))
         listing = await backend.als(str(directory))

@@ -166,7 +166,7 @@ class PersistentCronScheduler:
             )
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
-        """Offer due wakes without acknowledging them at enqueue time."""
+        """Run and settle the claimed occurrence before moving to the next job."""
         claimed = self.store.advance_next_run(
             job.id, now=self.now() if job.recoverable_one_shot else now
         )
@@ -197,13 +197,9 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 error=str(exc),
             )
-            if claimed.recoverable_one_shot:
+            if claimed.recoverable_one_shot or claimed.planner_wake:
                 await self._settle_one_shot(
                     claimed, _one_shot_failure(exc), safe_retry=isinstance(exc, SafeCronModelError)
-                )
-            elif claimed.planner_wake:
-                self.store.record_planner_wake_failure(
-                    [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
                 )
             else:
                 self.store.mark_job_run(
@@ -214,8 +210,7 @@ class PersistentCronScheduler:
                 )
             return
 
-        if not claimed.planner_wake:
-            await self._complete_job(claimed, text)
+        await self._complete_job(claimed, text)
 
     async def _complete_job(self, job: CronJob, text: str) -> None:
         if job.recoverable_one_shot:
@@ -225,10 +220,19 @@ class PersistentCronScheduler:
                     error = "Delivery outcome unknown; verify before retrying."
                 await self._settle_one_shot(job, error)
             return
-        self.store.mark_job_run(job.id, status="ok", error=None, now=self.now())
+        if job.planner_wake:
+            if not self.store.acknowledge_planner_wakes([job], now=self.now()):
+                return
+        else:
+            self.store.mark_job_run(job.id, status="ok", error=None, now=self.now())
         if (error := await self._deliver_output(job, text)) is not None:
             self.store.mark_job_run(
-                job.id, status="error", error=f"delivery failed: {error}", now=self.now()
+                job.id,
+                status="error",
+                error="Delivery outcome unknown"
+                if job.planner_wake
+                else f"delivery failed: {error}",
+                now=self.now(),
             )
 
     async def _settle_one_shot(

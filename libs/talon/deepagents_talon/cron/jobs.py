@@ -636,9 +636,9 @@ class CronJob:
         deliver_to: Where results post when the origin is a channel thread:
             `channel` posts to the parent channel, `thread` replies in the thread.
         skills: Skill names whose full instructions load into each run.
-        planner_wake: Whether this record is a direct Planner Wake rather than a user cron.
+        planner_wake: Whether this record runs a restricted Goal check.
         goal: Optional Goal label associated with a Planner Wake.
-        occurrence_id: Stable identifier shared by attempts of a Main one-shot.
+        occurrence_id: Stable identifier shared by attempts of a one-shot or Goal check.
         attempt: Number of attempts claimed for that occurrence.
         paused_by_planner_off: Whether `/planner off` paused this Planner Wake so
             `/planner on` can resume it without overriding Planner-paused wakes.
@@ -678,11 +678,10 @@ class CronJob:
         if (
             self.planner_wake
             and self.last_status == "error"
-            and self.claimed_at is not None
-            and self.last_run_at is not None
-            and self.last_run_at >= self.claimed_at
+            and self.attempt
+            and self.claimed_at is None
         ):
-            return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
+            return self.next_run_at
         return None
 
     def next_wake_at(self, *, now: datetime) -> datetime | None:
@@ -907,7 +906,7 @@ class CronJobStore:
         """Create and persist a direct Planner Wake enforcing the 5-minute floor.
 
         Args:
-            prompt: Wake reason/prompt delivered directly to the Planner.
+            prompt: Reminder supplied to the Goal check.
             schedule: Wake schedule (must satisfy the 5-minute spacing floor).
             goal: Optional Goal label for grouping and filtering wakes.
             name: Optional human-readable label.
@@ -1073,6 +1072,13 @@ class CronJobStore:
                 raise CronJobError(msg)
             self._write_jobs(result)
             return removed
+
+    def retire_planner_wakes(self) -> None:
+        """Retire the previous Home's wakes in one write, preserving ordinary jobs."""
+        with self._lock:
+            jobs = self.list_jobs()
+            if any(job.planner_wake for job in jobs):
+                self._write_jobs([job for job in jobs if not job.planner_wake])
 
     def pause_planner_wakes(self) -> int:
         """Pause all active Planner Wakes for `/planner off`, leaving user crons untouched.
@@ -1298,7 +1304,7 @@ class CronJobStore:
                 if job.id != job_id:
                     result.append(job)
                     continue
-                if not job.enabled or job.next_run_at is None or job.next_run_at > current:
+                if not _is_due(job, current) or (job.planner_wake and job.claimed_at is not None):
                     result.append(job)
                     continue
                 if _is_expired(job, current):
@@ -1308,18 +1314,10 @@ class CronJobStore:
                     result.append(replace(job, enabled=False, next_run_at=None))
                     expired = True
                     continue
-                if not _is_due(job, current):
-                    result.append(job)
-                    continue
-                if job.planner_wake:
-                    claimed = (
-                        job
-                        if job.claimed_at
-                        else replace(job, claimed_at=_from_epoch(_to_epoch(current)))
-                    )
-                elif job.recoverable_one_shot:
+                if job.planner_wake or job.recoverable_one_shot:
                     claimed = replace(
-                        _advance_claimed_job(job, current),
+                        job if job.planner_wake else _advance_claimed_job(job, current),
+                        claimed_at=_from_epoch(_to_epoch(current)),
                         occurrence_id=job.occurrence_id or uuid.uuid4().hex,
                         attempt=job.attempt + 1,
                     )
@@ -1332,7 +1330,7 @@ class CronJobStore:
 
     def is_current_one_shot(self, claim: CronJob) -> bool:
         """Check whether a claimed occurrence is still current before delivery."""
-        return _same_one_shot_claim(self.get_job(claim.id), claim)
+        return _same_claim(self.get_job(claim.id), claim)
 
     def finish_one_shot(
         self, claim: CronJob, *, now: datetime, error: str | None, safe_retry: bool = False
@@ -1340,7 +1338,7 @@ class CronJobStore:
         """Settle only the matching attempt, or persist its next retry atomically."""
         with self._lock:
             job = self.get_job(claim.id)
-            if job is None or not _same_one_shot_claim(job, claim):
+            if job is None or not _same_claim(job, claim):
                 return None
             retry_at, error = _one_shot_retry(job, now, error, safe_retry=safe_retry)
             return self._save_one_shot_outcome(job, now, error, retry_at=retry_at)
@@ -1351,9 +1349,9 @@ class CronJobStore:
         current = _coerce_utc(now)
         with self._lock:
             for job in self.list_jobs():
-                if not job.recoverable_one_shot:
+                if not job.recoverable_one_shot and not (job.planner_wake and job.claimed_at):
                     continue
-                if job.claimed_at is not None and job.occurrence_id is not None:
+                if job.claimed_at is not None and (job.occurrence_id or job.planner_wake):
                     error = (
                         "Previous attempt was interrupted. "
                         "Outcome unknown; verify effects before retrying."
@@ -1383,11 +1381,11 @@ class CronJobStore:
         return updated
 
     def pending_planner_wake(self, wake: CronJob, *, now: datetime) -> CronJob | None:
-        """Return the current wake only if its queued claim can still run."""
+        """Return a current, enabled claim after waiting for the planning thread."""
         job = self.get_job(wake.id)
         if (
             job is not None
-            and _same_wake_claim(job, wake)
+            and _same_claim(job, wake)
             and _is_due(job, now)
             and not _is_expired(job, now)
         ):
@@ -1405,11 +1403,13 @@ class CronJobStore:
                 replace(
                     _advance_claimed_job(job, now),
                     claimed_at=None,
+                    occurrence_id=None,
+                    attempt=0,
                     last_run_at=now,
                     last_status="ok",
                     last_error=None,
                 )
-                if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
+                if (wake := claims.get(job.id)) is not None and _same_claim(job, wake)
                 else job
                 for job in jobs
             ]
@@ -1417,24 +1417,6 @@ class CronJobStore:
                 return False
             self._write_jobs(updated)
             return True
-
-    def record_planner_wake_failure(
-        self, wakes: Iterable[CronJob], *, now: datetime, error: str
-    ) -> None:
-        """Record failure without advancing or releasing the current occurrence."""
-        claims = {wake.id: wake for wake in wakes}
-        if not claims:
-            return
-        with self._lock:
-            jobs = self.list_jobs()
-            updated = [
-                replace(job, last_run_at=now, last_status="error", last_error=error)
-                if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
-                else job
-                for job in jobs
-            ]
-            if updated != jobs:
-                self._write_jobs(updated)
 
     def mark_job_run(
         self,
@@ -1660,16 +1642,10 @@ class CronJobStore:
 
 
 def _is_due(job: CronJob, now: datetime) -> bool:
-    retry_at = job.planner_wake_retry_at
-    return (
-        job.enabled
-        and job.next_run_at is not None
-        and job.next_run_at <= now
-        and (retry_at is None or retry_at <= now)
-    )
+    return job.enabled and job.next_run_at is not None and job.next_run_at <= now
 
 
-def _same_one_shot_claim(job: CronJob | None, claim: CronJob) -> bool:
+def _same_claim(job: CronJob | None, claim: CronJob) -> bool:
     return (
         job is not None
         and job.occurrence_id is not None
@@ -1687,19 +1663,13 @@ def _one_shot_retry(
         return None, error
     if not 1 <= job.attempt <= len(_ONE_SHOT_RETRY_DELAYS):
         return None, f"{error} Retry limit reached."
-    retry_at = _coerce_utc(now) + _ONE_SHOT_RETRY_DELAYS[job.attempt - 1]
+    delay = (
+        _PLANNER_WAKE_RETRY_DELAY if job.planner_wake else _ONE_SHOT_RETRY_DELAYS[job.attempt - 1]
+    )
+    retry_at = _coerce_utc(now) + delay
     if job.until is not None and retry_at > job.until:
         return None, f"{error} Next retry would be past the deadline."
     return retry_at, error
-
-
-def _same_wake_claim(job: CronJob, wake: CronJob) -> bool:
-    return (
-        job.planner_wake
-        and job.claimed_at is not None
-        and job.claimed_at == wake.claimed_at
-        and job.next_run_at == wake.next_run_at
-    )
 
 
 def _advance_claimed_job(job: CronJob, now: datetime) -> CronJob:
@@ -1782,6 +1752,8 @@ def _apply_planner_wake_edit(  # noqa: PLR0913  # applies optional editable wake
         enabled=job.enabled if enabled is None else enabled,
         next_run_at=next_run_at,
         claimed_at=job.claimed_at if schedule is None else None,
+        occurrence_id=job.occurrence_id if schedule is None else None,
+        attempt=job.attempt if schedule is None else 0,
         until=new_until,
         goal=new_goal,
         paused_by_planner_off=False if enabled is not None else job.paused_by_planner_off,

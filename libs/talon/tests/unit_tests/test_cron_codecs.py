@@ -142,7 +142,7 @@ async def test_bad_record_skips_whole_tick_then_recovers(
     await scheduler.tick_once()
     run.assert_not_awaited()
     assert store.path.read_text() == payload
-    assert "record is malformed" in caplog.text
+    assert "skills" in caplog.text
     assert "PRIVATE PAYLOAD" not in caplog.text
     store.path.write_text(json.dumps({"version": 1, "jobs": [valid]}))
     await scheduler.tick_once()

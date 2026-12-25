@@ -2236,8 +2236,8 @@ def _decode_store(raw: bytes, *, path: Path) -> list[CronJob]:
         return []
     try:
         return [CronJob.from_dict(item) for item in jobs]
-    except CronJobError:
-        logger.warning("Discarding cron store %s: a job record is malformed", path)
+    except CronJobError as exc:
+        logger.warning("Discarding cron store %s: a job record is malformed: %s", path, exc)
         return []
 
 

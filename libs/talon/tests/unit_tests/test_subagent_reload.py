@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -8,9 +11,15 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
+from deepagents_code.configuration.service import get_config_sources
+from deepagents_talon.__main__ import _agent_runtime
+from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import _load_local_subagents
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -84,31 +93,42 @@ async def test_reload_add_edit_delete_and_failure_preserve_sqlite_history(tmp_pa
             await runtime.stop()
 
 
-async def test_remote_loader_runs_only_at_startup_and_explicit_reload(monkeypatch):
-    definitions = [{"name": "remote", "description": "Research", "graph_id": "old"}]
-    loads = []
-
-    def load_subagents():
-        loads.append(True)
-        return definitions
-
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory())
-    runtime = DeepAgentRuntime(
-        model="test:model",
-        load_subagents=load_subagents,
-        include_web_tools=False,
-        skills=(),
-        memory=(),
+async def test_remote_loader_runs_only_at_startup_and_explicit_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user, managed = tmp_path / "config.toml", tmp_path / "managed.toml"
+    monkeypatch.setattr("deepagents_code.model_config.DEFAULT_CONFIG_PATH", user)
+    monkeypatch.setattr(
+        "deepagents_code.configuration.service.get_config_sources",
+        partial(get_config_sources, managed_path=managed),
     )
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory())
+    config = TalonConfig.from_env(
+        {"AGENT_MODEL": "test:model", "DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "mcp.json")},
+        base_home=tmp_path,
+    )
+    user.write_text(
+        '[async_subagents.remote]\ndescription = "Research"\ngraph_id = "old"\n'
+        '[async_subagents.researcher]\ndescription = "Missing graph"\n'
+    )
+    runtime = await _agent_runtime(config)
+    assert isinstance(runtime, DeepAgentRuntime)
+    loader = Mock(wraps=runtime.load_subagents)
+    runtime.load_subagents = loader
     await runtime.start()
     try:
         assert (await runtime.invoke(AgentRequest("chat", "one"))).text == "old:1"
-        definitions[0]["graph_id"] = "new"
+        user.unlink()
+        managed.write_text('[async_subagents.remote]\ndescription = "Research"\ngraph_id = "new"\n')
         assert (await runtime.invoke(AgentRequest("chat", "two"))).text == "old:3"
-        assert len(loads) == 1
-        await runtime._subagent_reload_tool().ainvoke({})
+        loader.assert_called_once_with()
+        await runtime.reload_subagent_configuration()
         assert (await runtime.invoke(AgentRequest("chat", "three"))).text == "new:5"
-        assert len(loads) == 2
+        assert loader.call_count == 2
+        managed.unlink()
+        _write_agent(config.agents_dir / "researcher" / "AGENTS.md", "local")
+        await runtime.reload_subagent_configuration()
+        assert (await runtime.invoke(AgentRequest("chat", "four"))).text == "local:7"
     finally:
         await runtime.stop()
 

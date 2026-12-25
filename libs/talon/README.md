@@ -653,12 +653,18 @@ enforce isolation or guarantee that a lookup reaches only public destinations.
 
 ## Background Subagents
 
-Talon loads local `agents/<name>/AGENTS.md` definitions and remote
-`[async_subagents]` configuration at startup. After adding, editing, or deleting
-definitions, the main agent can call `reload_subagent_configuration` to apply the
-changes on subsequent turns. Ordinary turns reuse the loaded definitions. Invalid
-edits retain the last valid configuration; running subagents keep their original
-configuration.
+At startup, Talon loads local Workers from `agents/<name>/AGENTS.md` and remote
+Workers from dcode's `[async_subagents]` configuration. By default, dcode merges
+`~/.deepagents/config.toml` with managed configuration. Each remote Worker needs
+`description` and `graph_id`. Talon uses optional `url` and `headers` for remote
+connections. dcode also reads `webhook`, which Talon's streaming client ignores.
+
+Ordinary turns reuse the loaded definitions. The Main Agent can call
+`reload_subagent_configuration` to apply edits on subsequent turns. dcode may
+skip invalid remote entries, so a successful reload can leave some or all remote
+Workers unavailable for new tasks. If a local manifest is invalid or reload
+raises an error, Talon keeps the previous definitions. Running tasks keep their
+original configuration.
 
 The Main Agent can work directly or delegate based on complexity, parallelism,
 and context size. The Planner delegates execution. Both use `task`, which defaults

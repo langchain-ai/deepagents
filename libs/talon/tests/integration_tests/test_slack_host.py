@@ -271,7 +271,6 @@ async def test_approval_inside_slack_thread_uses_reactions(
                 metadata=_message_metadata(reply),
             ),
             host._agent_conversation_id(root),
-            root,
         )
         for _ in range(1025):
             await channel.send_message("DOTHER", "Unrelated outbound message")

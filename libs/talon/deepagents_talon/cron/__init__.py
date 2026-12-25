@@ -16,7 +16,7 @@ from deepagents_talon.cron.scheduler import (
     PersistentCronScheduler,
     is_silent,
 )
-from deepagents_talon.cron.tools import CronTools, PlannerWakeTools
+from deepagents_talon.cron.tools import CronTools
 
 __all__ = [
     "SILENT_SENTINEL",
@@ -28,6 +28,5 @@ __all__ = [
     "CronSchedule",
     "CronTools",
     "PersistentCronScheduler",
-    "PlannerWakeTools",
     "is_silent",
 ]

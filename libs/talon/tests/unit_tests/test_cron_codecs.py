@@ -17,7 +17,6 @@ from deepagents_talon.cron import (
     CronRepeat,
     CronTools,
     PersistentCronScheduler,
-    PlannerWakeTools,
 )
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "cron"
@@ -45,16 +44,13 @@ def test_version_one_edit_and_reload(store: CronJobStore, tmp_path: Path) -> Non
     assert [job["id"] for job in listed] == ["digest", "remind", "expired", "weekly"]
     assert all("occurrence_id" not in job and "attempt" not in job for job in listed)
     assert tools.edit_job("digest", name="updated")["name"] == "updated"
+    disk["jobs"] = [job for job in disk["jobs"] if not job.get("planner_wake")]
     disk["jobs"][0]["name"] = wire[0]["name"] = "updated"
     saved = json.loads(store.path.read_bytes())
     assert saved == disk
     assert type(saved["jobs"][0]["created_at"]) is int
     restarted = _store(tmp_path)
     assert [job.to_wire() for job in restarted.list_jobs()] == wire
-    (wake,) = PlannerWakeTools(store=restarted).list_wakes(goal="launch")
-    assert wake["reason"] == "review"
-    assert not wake["enabled"]
-    assert restarted.resume_planner_wakes() == 1
 
 
 @pytest.mark.parametrize("explicit_null", [False, True], ids=["missing", "null"])
@@ -69,9 +65,6 @@ def test_legacy_defaults(store: CronJobStore, *, explicit_null: bool) -> None:
         "next_run_at",
         "last_run_at",
         "last_error",
-        "planner_wake",
-        "paused_by_planner_off",
-        "goal",
     ):
         if explicit_null:
             record[key] = None
@@ -88,9 +81,6 @@ def test_legacy_defaults(store: CronJobStore, *, explicit_null: bool) -> None:
     assert job.repeat == CronRepeat()
     assert job.origin == CronOrigin("chat")
     assert job.next_run_at is job.last_run_at is job.last_status is job.last_error is None
-    assert not job.planner_wake
-    assert not job.paused_by_planner_off
-    assert job.goal is None
 
 
 @pytest.mark.parametrize(
@@ -103,7 +93,6 @@ def test_legacy_defaults(store: CronJobStore, *, explicit_null: bool) -> None:
         ("until", 1.5),
         ("claimed_at", 10**30),
         ("last_status", "pending"),
-        ("planner_wake", "true"),
         ("attempt", False),
         ("origin", {"conversation_id": 1}),
         ("skills", "inbox"),

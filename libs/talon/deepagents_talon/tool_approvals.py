@@ -101,29 +101,7 @@ class ApprovalSnapshot:
 ACTIVE_APPROVALS: ContextVar[ApprovalSnapshot | None] = ContextVar("ACTIVE_APPROVALS", default=None)
 APPROVAL_OPERATOR: ContextVar[bool] = ContextVar("APPROVAL_OPERATOR", default=False)
 
-SubagentApprovalCallback = Callable[
-    [str, Sequence[Mapping[str, object]]],
-    Awaitable[tuple["ToolApprovalDecision", str | None]],
-]
-
-
-@dataclass(frozen=True, slots=True)
-class SubagentApprovalContext:
-    """Approval resume hook bound to a checkpointed Planner Worker run."""
-
-    request_approval: SubagentApprovalCallback
-
-    async def resolve(self, interrupts: Sequence[object]) -> dict[str, object]:
-        """Apply the Worker's approval decision to its pending interrupts."""
-        batch = extract_approval_batch(interrupts)
-        return batch.resume(*await self.request_approval(*batch.request_args()))
-
-
 DEFAULT_RECURSION_LIMIT = 5000
-
-ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
-    "ACTIVE_SUBAGENT_APPROVAL", default=None
-)
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,7 +24,7 @@ _CREDENTIAL_ERROR = "Memory update blocked: remove the credential value and retr
 
 
 class ProtectedMemoryBackend(CompositeBackend):
-    """Guard text writes and edits to Talon's managed memory and planner directories."""
+    """Guard text writes and edits to Talon's managed memory directory."""
 
     def __init__(
         self,
@@ -35,10 +35,10 @@ class ProtectedMemoryBackend(CompositeBackend):
         artifacts_root: str = "/",
         local_root: Path | None = None,
     ) -> None:
-        """Protect memory and Planner updates on the host filesystem.
+        """Protect memory updates on the host filesystem.
 
         Args:
-            assistant_dir: Assistant home containing memory and Planner files.
+            assistant_dir: Assistant home containing memory files.
             default: Backend for paths outside mounted routes.
             routes: Path prefixes mapped to their backends.
             artifacts_root: Root for offloaded tool results.
@@ -46,7 +46,6 @@ class ProtectedMemoryBackend(CompositeBackend):
         """
         super().__init__(default=default, routes=routes, artifacts_root=artifacts_root)
         self._memory_root = (assistant_dir / "memory").resolve()
-        self._planner_root = (assistant_dir / "planner").resolve()
         self._local_root = local_root
         self._mutation_lock = Lock()
 
@@ -80,9 +79,8 @@ class ProtectedMemoryBackend(CompositeBackend):
             resolved = destination.resolve()
         except OSError, RuntimeError:
             return path
-        for root in (self._memory_root, self._planner_root):
-            if resolved.is_relative_to(root):
-                return str(resolved.relative_to(root))
+        if resolved.is_relative_to(self._memory_root):
+            return str(resolved.relative_to(self._memory_root))
         return None
 
     @override

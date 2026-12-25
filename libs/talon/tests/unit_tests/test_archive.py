@@ -17,7 +17,6 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.history.archive import StoreConversationArchive, conversation_tools
 from deepagents_talon.history.records import (
     CHUNK_SIZE,
-    PLANNER_GOALS_SOURCE,
     ArchiveScope,
     ScanLimitError,
     TranscriptFilter,
@@ -58,31 +57,6 @@ async def test_archive_persists_across_resets_and_isolates_chats(tmp_path):
         assert (await saver.archive.search_page(WHATSAPP, query='orchard" OR "Telegram'))[
             "results"
         ] == []
-
-
-async def test_goals_snapshot_is_checkpointed_without_appearing_in_transcript(tmp_path):
-    async with make_saver(tmp_path / "history.sqlite", InMemorySaver) as saver:
-        checkpoint = empty_checkpoint()
-        checkpoint["channel_values"] = {
-            "messages": [
-                HumanMessage("Check progress", id="opener"),
-                HumanMessage(
-                    "<planner_goals>Private goals</planner_goals>",
-                    id="goals",
-                    additional_kwargs={"talon_history_source": PLANNER_GOALS_SOURCE},
-                ),
-            ],
-        }
-        checkpoint["channel_versions"] = {"messages": "1"}
-        config = {
-            "configurable": {"thread_id": "whatsapp:chat", "checkpoint_ns": ""},
-            "metadata": WHATSAPP,
-        }
-        saved = await saver.aput(config, checkpoint, {}, checkpoint["channel_versions"])
-        assert (await saver.aget(saved))["channel_values"]["messages"][-1].id == "goals"
-        assert [entry["text"] for entry in await saver.archive.entries(WHATSAPP)] == [
-            "Check progress",
-        ]
 
 
 async def test_long_transcripts_are_completely_readable_with_bounded_pages(tmp_path):

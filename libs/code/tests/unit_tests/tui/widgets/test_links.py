@@ -224,12 +224,66 @@ def test_open_style_link_opens_relative_local_file_from_cwd(
 
 
 @pytest.mark.parametrize(
+    "link",
+    [
+        lambda _report: "report.html#failures",
+        lambda _report: "./report.html#failures",
+        lambda report: f"{report}#failures",
+        lambda report: f"{report.as_uri()}#failures",
+    ],
+    ids=["relative", "dot-slash", "path", "file-url"],
+)
+async def test_open_checked_url_async_opens_section_of_local_file(
+    tmp_path: Path, link: Callable[[Path], str]
+) -> None:
+    """Links to a section of a local page open the page with the fragment kept."""
+    report = tmp_path / "report.html"
+    report.write_text('<h2 id="failures">Failures</h2>', encoding="utf-8")
+    app = cast("App[None]", SimpleNamespace(notify=MagicMock(), _cwd=str(tmp_path)))
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        opened = await open_checked_url_async(link(report), app=app)
+
+    assert opened is True
+    mock_open.assert_called_once_with(f"{report.resolve().as_uri()}#failures")
+
+
+@pytest.mark.parametrize(
+    ("link", "name", "fragment"),
+    [
+        ("notes#1.html", "notes#1.html", ""),
+        ("run#2/report.html#failures", "run#2/report.html", "#failures"),
+    ],
+    ids=["file-name", "directory-name"],
+)
+async def test_open_url_async_keeps_hash_in_local_file_names(
+    tmp_path: Path, link: str, name: str, fragment: str
+) -> None:
+    """A `#` inside a file or directory name stays part of the path."""
+    page = tmp_path / name
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("<p>hi</p>", encoding="utf-8")
+    app = cast("App[None]", SimpleNamespace(notify=MagicMock(), _cwd=str(tmp_path)))
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        opened = await open_url_async(link, app=app)
+
+    assert opened is True
+    mock_open.assert_called_once_with(page.resolve().as_uri() + fragment)
+
+
+@pytest.mark.parametrize(
     "relative_link",
     [
         "run.sh",
         "./run.sh",
         "screenshots/missing.png",
         "./missing.html",
+        "missing.html#failures",
         "fake.png",
     ],
 )

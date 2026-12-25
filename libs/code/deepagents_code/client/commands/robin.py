@@ -368,7 +368,7 @@ def _nothing_to_sign_out_of(http: httpx.Client, *, shared: bool) -> str:
 
 @dataclass(frozen=True)
 class _Chat:
-    """What a chat opens."""
+    """What a chat opens, and where it leads back to."""
 
     backend: str
     """The deployment origin."""
@@ -379,13 +379,23 @@ class _Chat:
     repo: str | None
     """GitHub repository for a new thread."""
 
+    return_to: str | None
+    """Thread on this machine the person came from, if they came from one."""
 
-async def _chat(chat: _Chat, credentials: _Credentials) -> None:
+    setup: tuple[str, ...] = ()
+    """Setup of the session on this machine the person came from."""
+
+
+async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | None:
     """Open dcode's app on a Robin thread, then say where the thread lives.
 
     Args:
         chat: What to open.
         credentials: What authorizes requests to Robin.
+
+    Returns:
+        Arguments to start dcode with next when the person asked to move to
+            another session, else `None`.
 
     Raises:
         RobinError: The app stopped with an error.
@@ -393,6 +403,7 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> None:
     from deepagents_code._invocation import invoked_name
     from deepagents_code.app import TextualAppError, run_textual_app
     from deepagents_code.client.robin_agent import RobinAgent
+    from deepagents_code.client.robin_switch import leave_arguments
     from deepagents_code.sessions import generate_thread_id
 
     api = dashboard_api(chat.backend)
@@ -405,7 +416,12 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> None:
         follow_redirects=False,
     ) as http:
         client = RobinClient(http)
-        agent = RobinAgent(client, thread=chat.thread, repo=chat.repo)
+        agent = RobinAgent(
+            client,
+            thread=chat.thread,
+            repo=chat.repo,
+            leave_arguments=leave_arguments(chat.return_to, chat.setup),
+        )
         try:
             result = await run_textual_app(
                 agent=agent,
@@ -422,6 +438,7 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> None:
                 f"Resume with: {invoked_name()} robin {chat.backend} "
                 f"--thread {started}\n"
             )
+        return result.relaunch
 
 
 def _known_backend(backend: str | None) -> str:
@@ -470,8 +487,12 @@ def _asked_where() -> str | None:
     return answer if "://" in answer else f"https://{answer}"
 
 
-def _start(chat: _Chat, *, sign_out: bool) -> None:
-    """Sign in to a deployment and run the chat, or sign out of it."""
+def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
+    """Sign in to a deployment and run the chat, or sign out of it.
+
+    Returns:
+        Arguments to start dcode with next, when the person asked to move on.
+    """
     api = dashboard_api(chat.backend)
     with httpx.Client(
         base_url=api,
@@ -483,11 +504,26 @@ def _start(chat: _Chat, *, sign_out: bool) -> None:
     ) as http:
         if sign_out:
             sys.stdout.write(_sign_out(http, api) + "\n")
-            return
+            return None
         credentials = _credentials(http, api)
     with contextlib.suppress(OSError):
         robin_session.remember_recent(chat.backend)
-    asyncio.run(_chat(chat, credentials))
+    return asyncio.run(_chat(chat, credentials))
+
+
+def _relaunch(arguments: tuple[str, ...]) -> int:
+    """Start dcode again in this terminal, in place of this process.
+
+    Returns:
+        An exit status, only when the process could not be replaced.
+    """
+    from deepagents_code.main import _restart_current_process
+
+    try:
+        _restart_current_process(arguments=arguments)
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write(f"Could not start the next session: {exc}\n")
+        return 1
 
 
 def run_robin_command(
@@ -496,6 +532,8 @@ def run_robin_command(
     thread: str | None,
     repo: str | None,
     sign_out: bool = False,
+    return_to: str | None = None,
+    return_with: str | None = None,
 ) -> int:
     """Sign in using LangSmith and launch a Robin chat.
 
@@ -509,18 +547,27 @@ def run_robin_command(
         thread: Existing thread ID, if resuming.
         repo: GitHub repository, if starting a new thread with a checkout.
         sign_out: End the remembered sign-in instead of starting a chat.
+        return_to: Thread on this machine to reopen when the person asks to go
+            back, when the chat was started from one.
+        return_with: Setup of the session on this machine the chat was started
+            from, as `/robin` passed it along.
 
     Returns:
         The command exit status. `1` without starting anything when Robin has
             not been turned on.
     """
+    from deepagents_code.client.robin_switch import carried
+
     if not sign_out and not robin_enabled():
         # Signing out stays possible: it only forgets what an earlier chat left.
         sys.stderr.write(HOW_TO_TURN_ON + "\n")
         return 1
     try:
         thread = str(UUID(thread)) if thread is not None else None
-        _start(_Chat(_known_backend(backend), thread, repo), sign_out=sign_out)
+        chat = _Chat(
+            _known_backend(backend), thread, repo, return_to, carried(return_with)
+        )
+        relaunch = _start(chat, sign_out=sign_out)
     except RobinError as exc:
         message = f"Robin: {exc}"
     except httpx.HTTPStatusError as exc:
@@ -533,6 +580,6 @@ def run_robin_command(
     except ValueError, httpx.InvalidURL:
         message = "Invalid Robin deployment URL, thread ID, or sign-in response."
     else:
-        return 0
+        return 0 if relaunch is None else _relaunch(relaunch)
     sys.stderr.write(message + "\n")
     return 1

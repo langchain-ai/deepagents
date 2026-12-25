@@ -133,7 +133,7 @@ def test_the_command_starts_nothing_until_robin_is_turned_on(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
-    started = MagicMock()
+    started = MagicMock(return_value=None)
     monkeypatch.setattr(robin_command, "_start", started)
 
     status = robin_command.run_robin_command(
@@ -150,7 +150,7 @@ def test_signing_out_does_not_need_robin_turned_on(
 ) -> None:
     """What an earlier chat left behind can be forgotten either way."""
     monkeypatch.delenv("DEEPAGENTS_CODE_ROBIN")
-    started = MagicMock()
+    started = MagicMock(return_value=None)
     monkeypatch.setattr(robin_command, "_start", started)
 
     status = robin_command.run_robin_command(
@@ -208,7 +208,7 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
         http = agent._client._http
         origins.append(http.headers.get("origin"))
         assert http.cookies.get("osw_session") == "session"
-        return SimpleNamespace(thread_id=None)
+        return SimpleNamespace(thread_id=None, relaunch=None)
 
     client = httpx.Client
 

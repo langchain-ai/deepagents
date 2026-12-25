@@ -1258,6 +1258,7 @@ class TestMoveBetweenThreadsOfAHostingService:
             # when the last one's name comes down.
             assert app._thread_name != "The thread being left"
             # The same app goes on: nothing ended to start again elsewhere.
+            assert app._relaunch is None
             assert not app._exiting
 
     async def test_a_limit_on_how_old_a_saved_thread_may_be_does_not_stop_the_move(
@@ -1531,6 +1532,7 @@ class TestMoveBetweenThreadsOfAHostingService:
             # The service creates the thread with its first message, so the
             # agent is only told which thread the app shows.
             assert (agent.opened, agent.shown) == ([], [fresh])
+            assert app._relaunch is None
             assert not app._exiting
 
     @pytest.mark.parametrize("answers", [True, False])
@@ -2079,17 +2081,22 @@ class TestChooseTheModelOfAHostedThread:
 class TestCommandsOfferedInAHostedThread:
     """The command menu and `/help` only list what the session can do."""
 
+    @pytest.fixture(autouse=True)
+    def _robin_turned_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A session on this machine offers `/robin` once Robin is turned on."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
+
     def test_a_hosted_thread_leaves_out_what_its_service_cannot_do(self) -> None:
         names = {entry.name for entry in _hosted_app(_Hosted())._command_menu()}
 
-        assert {"/open", "/help"} <= names
-        assert "/model" not in names
+        assert {"/open", "/local", "/help"} <= names
+        assert not {"/model", "/robin"} & names
 
     def test_a_session_on_this_machine_keeps_its_commands(self) -> None:
         names = {entry.name for entry in DeepAgentsApp()._command_menu()}
 
-        assert {"/model", "/help"} <= names
-        assert "/open" not in names
+        assert {"/model", "/robin", "/help"} <= names
+        assert not {"/open", "/local"} & names
 
     async def test_the_menu_is_narrowed_as_soon_as_a_hosted_thread_opens(
         self,
@@ -2122,8 +2129,12 @@ class TestCommandsOfferedInAHostedThread:
     @pytest.mark.parametrize(
         ("app", "listed", "left_out"),
         [
-            (lambda: _hosted_app(_Hosted()), ("/open",), ("/model", "/skill:<name>")),
-            (DeepAgentsApp, ("/model", "/skill:<name>"), ("/open",)),
+            (
+                lambda: _hosted_app(_Hosted()),
+                ("/open", "/local"),
+                ("/model", "/skill:<name>", "/robin"),
+            ),
+            (DeepAgentsApp, ("/model", "/skill:<name>", "/robin"), ("/open", "/local")),
         ],
     )
     async def test_help_lists_the_same_commands_as_the_menu(

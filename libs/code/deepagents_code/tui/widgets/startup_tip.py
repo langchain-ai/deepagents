@@ -55,6 +55,7 @@ installs do not advertise a switcher path that policy has removed.
 """
 
 _HOSTED_TIPS: dict[str, int] = {
+    "Use /local to go back to a session on this machine": 2,
     "Press Ctrl+R to search and reuse previously submitted prompts": 1,
     _TIP_RESIZE: 1,
 }

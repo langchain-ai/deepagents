@@ -138,7 +138,7 @@ class _Robin:
 
         async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:  # noqa: RUF029 - replaces an async function
             self.chatted_with.append(agent._client._http.cookies.get("osw_session"))
-            return SimpleNamespace(thread_id=None)
+            return SimpleNamespace(thread_id=None, relaunch=None)
 
         def offline_client(**kwargs: object) -> httpx.Client:
             return client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]

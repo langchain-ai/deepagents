@@ -2859,6 +2859,15 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         toml_keys=("features", "resume_term_program"),
     ),
     ConfigOption(
+        key="features.robin",
+        group="Tools",
+        summary="Turn on chatting with Robin in the cloud (experimental).",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.ROBIN,
+        toml_keys=("features", "robin"),
+    ),
+    ConfigOption(
         key="events.external_socket",
         group="Tools",
         summary="Enable the local Unix-socket external event listener (experimental).",

@@ -575,7 +575,7 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
 
-By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server or searches by keyword. `describe_mcp_tools` returns descriptions and input schemas. `call_mcp_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
+By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server and reports unavailable servers. `search_tools` returns matching tool descriptions and input schemas. `call_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
 
 Local Workers receive the full schemas of their attached MCP tools on their first turn, even when the Main Agent defers them.
 

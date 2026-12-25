@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import warnings
 from collections import Counter
 from dataclasses import replace
 from difflib import get_close_matches
@@ -17,10 +18,10 @@ from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware, wrap_model_call
+from langchain.agents.middleware import BM25ToolRetriever, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.chat_models import init_chat_model
-from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
+from langchain.tools import ToolRuntime
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
@@ -29,7 +30,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
-from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
@@ -225,7 +225,6 @@ class TaskTools(AgentMiddleware):
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
         self._available: dict[str, BaseTool] = {}
-        self._selection_index: MCPKeywordIndex | None = None
 
     def bind(
         self,
@@ -276,7 +275,9 @@ class TaskTools(AgentMiddleware):
                 )
 
         self._available = available
-        self._selection_index = None
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"The class `BM25ToolRetriever` is in beta")
+            self._selection_index = BM25ToolRetriever(k=len(available))
         self._task = task
 
     def can_select_tools(self, worker: str) -> bool:
@@ -285,14 +286,27 @@ class TaskTools(AgentMiddleware):
 
     def search_selectable_tools(self, query: str, limit: int) -> list[dict[str, str]]:
         """Rank tools from the catalog bound for explicit per-task selection."""
-        if self._selection_index is None:
-            self._selection_index = MCPKeywordIndex(
-                [
-                    (item, (item.metadata or {}).get("_deepagents_talon_mcp_server", ""))
-                    for item in self._available.values()
-                ]
-            )
-        return self._selection_index.search(query, limit)
+        tools = list(self._available.values())
+        runtime = ToolRuntime(
+            state={},
+            context=None,
+            config={},
+            stream_writer=lambda _: None,
+            tool_call_id=None,
+            store=None,
+            tools=tools,
+        )
+        for word in query.split():
+            if word.startswith("+"):
+                tools = [hit.tool for hit in self._selection_index.retrieve(word, tools, runtime)]
+        hits = self._selection_index.retrieve(query, tools, runtime)
+        return [
+            {
+                "name": hit.tool.name,
+                "summary": (hit.tool.description.strip() or hit.tool.name).splitlines()[0],
+            }
+            for hit in hits[:limit]
+        ]
 
     def _selection_error(self, worker: object, tools: object) -> str | None:
         if not isinstance(worker, str) or worker not in self._workers:

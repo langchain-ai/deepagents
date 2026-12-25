@@ -919,6 +919,17 @@ class BackgroundSubagents(AgentMiddleware):
             and job.result is not None
         }
 
+    def goal_worker_results(self, goal: str) -> dict[str, str]:
+        """Return this turn's consumed Worker evidence for one Goal slug."""
+        consumed = _CONSUMED_RESULTS.get()
+        if consumed is None:
+            return {}
+        return {
+            key: result
+            for key, result in self.consumed_worker_results(consumed[0]).items()
+            if self._jobs[key].goal == goal
+        }
+
     def deliver(self, owner: str, name: str, text: str) -> bool:
         """Queue an already-final result from outside Talon for the owner's next turn.
 

@@ -17,7 +17,7 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.background import BackgroundSubagents
+from deepagents_talon.background import BackgroundSubagents, _Job
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron.errors import SafeCronModelError
@@ -158,6 +158,93 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
             msg for msg in state.values["messages"] if msg.text.startswith("<planner_goals ")
         ]
         assert snapshots == [first[-1], after_edit[-1]]
+    finally:
+        await runtime.stop()
+
+
+def _grade_request() -> AIMessage:
+    return AIMessage(
+        "",
+        tool_calls=[
+            {
+                "id": "grade",
+                "name": "grade_goal",
+                "args": {
+                    "goal": "release",
+                    "objective": "Ship v2",
+                    "criteria": ["v2 is published"],
+                    "notes": "Build passed yesterday",
+                },
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize("scheduled", [False, True], ids=["home", "check"])
+async def test_goal_grade_uses_only_relevant_evidence_and_returns_gaps(
+    tmp_path: Path, *, scheduled: bool
+) -> None:
+    verdict = {
+        "result": "needs_revision",
+        "explanation": "No release yet",
+        "criteria": [{"name": "v2 is published", "passed": False, "gap": "Verify upload"}],
+    }
+    model = _ScriptedChatModel(
+        responses=[
+            _grade_request(),
+            AIMessage("", tool_calls=[{"id": "g", "name": "GraderResponse", "args": verdict}]),
+            AIMessage('{"update":"Upload pending"}' if scheduled else "Upload pending"),
+        ]
+    )
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
+    await runtime.start()
+    try:
+        runtime.background._jobs.update(
+            {
+                "one": _Job("chat", "worker", goal="release", result="Draft </transcript>"),
+                "two": _Job("chat", "worker", goal="audit", result="Other goal"),
+                "three": _Job("elsewhere", "worker", goal="release", result="Other chat"),
+            }
+        )
+        result = await runtime.invoke(
+            AgentRequest(
+                "chat", "Check v2", planning=PlanningContext(lambda: True, scheduled=scheduled)
+            )
+        )
+        assert result.text == "Upload pending"
+        _, grading, final = model.model_messages
+        instruction, evidence = grading
+        assert isinstance(instruction, SystemMessage)
+        assert all(
+            item in evidence.text
+            for item in ("Ship v2", "v2 is published", "Build passed yesterday", "Draft")
+        )
+        assert evidence.text.count("</transcript>") == 1
+        assert "Other goal" not in evidence.text
+        assert "Other chat" not in evidence.text
+        feedback = next(
+            m for m in final if isinstance(m, ToolMessage) and m.tool_call_id == "grade"
+        )
+        assert json.loads(feedback.text) == verdict
+    finally:
+        await runtime.stop()
+
+
+async def test_unavailable_grading_does_not_retry_or_block_home(tmp_path: Path) -> None:
+    model = _ScriptedChatModel(
+        responses=[_grade_request(), AIMessage("malformed grade"), AIMessage("Reviewed directly")]
+    )
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
+    await runtime.start()
+    try:
+        result = await runtime.invoke(
+            AgentRequest("chat", "Review v2", planning=PlanningContext(lambda: True))
+        )
+        assert result.text == "Reviewed directly"
+        assert any(
+            isinstance(m, ToolMessage) and "Grading unavailable" in m.text
+            for m in model.model_messages[-1]
+        )
     finally:
         await runtime.stop()
 
@@ -829,6 +916,7 @@ async def test_planning_rejects_direct_actions_and_stale_readiness(tmp_path: Pat
             )
         )
         assert "schedule_wake" not in model.bound_tool_names[-1]
+        assert "grade_goal" not in model.bound_tool_names[-1]
         assert not store.list_planner_wakes()
     finally:
         await runtime.stop()

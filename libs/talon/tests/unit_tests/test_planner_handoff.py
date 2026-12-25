@@ -225,14 +225,6 @@ def _mcp_dummy_tool() -> str:
     return "mcp"
 
 
-@pytest.fixture
-def turn_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    stamp = "2026-12-31T12:00:00+00:00"
-    snapshot = {"utc": stamp, "local": stamp, "timezone": "UTC"}
-    monkeypatch.setattr("deepagents_talon.clock.current_time_snapshot", lambda: snapshot)
-    return snapshot
-
-
 @pytest.mark.usefixtures("turn_clock")
 async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
     tmp_path: Path,

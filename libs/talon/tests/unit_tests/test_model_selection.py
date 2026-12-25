@@ -658,7 +658,7 @@ def _compaction_runtime(
     )
 
 
-@pytest.mark.usefixtures("discovered")
+@pytest.mark.usefixtures("discovered", "turn_clock")
 @pytest.mark.parametrize("fallback", [False, True], ids=["success", "tool-call"])
 async def test_automatic_compaction_on_selected_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fallback: bool

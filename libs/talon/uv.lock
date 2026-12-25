@@ -2,13 +2,9 @@ version = 1
 revision = 5
 requires-python = "==3.14.*"
 resolution-markers = [
-    "sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
+    "sys_platform == 'linux'",
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "(platform_machine != 'x86_64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
 ]
 conflicts = [[
     { package = "deepagents-talon", extra = "media" },
@@ -312,11 +308,11 @@ wheels = [
 
 [[package]]
 name = "bracex"
-version = "3.2.4"
+version = "3.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/66/6f/95a6fcb1c430007cda4122c77aace4541fba297f08e2be791ab235a4c548/bracex-3.2.4.tar.gz", hash = "sha256:c1e67eb59f81445dee15b2c588b7c81352b697cfbd6c4931a2943ea6b71eb5ea", size = 35456, upload-time = "2026-11-20T13:05:37.452Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/26/46723beea0b22496e0f7aa45652d931ee6fcbe4b50b48b9ce5a5eeb30914/bracex-3.4.tar.gz", hash = "sha256:97b698bd66691da354db9b8886070376ca7d42b104de2b520c67d251eeffbff8", size = 38851, upload-time = "2026-12-19T21:08:06.596Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/5b/7b404360cc0946686cae68ee564d859a7c57379d190c88edec18fcdc9396/bracex-3.2.4-py3-none-any.whl", hash = "sha256:82e9e738b63fca213c33211d30b0b1ca330896a1091736e78da2c1bcda93ab30", size = 14207, upload-time = "2026-11-20T13:05:35.996Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/4b/b322c5385edcae83de32f8a00cbf573c4d01f300cd45d05f9372fd0da86a/bracex-3.4-py3-none-any.whl", hash = "sha256:75f1957b8ce1f673f3d39adcf2706436a8e8a380b631fdf3f4485fe25623f86f", size = 15320, upload-time = "2026-12-19T21:08:05.517Z" },
 ]
 
 [[package]]
@@ -585,7 +581,7 @@ name = "cuda-bindings"
 version = "13.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "cuda-pathfinder", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b1/81/bff68ce829999c1e4209c761bbf903b1c06ec570416ddb25020864ad5907/cuda_bindings-13.3.1-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1ab2f74ed65bfef4163ba07a8db16f1085e0729291db12a2423aff84ee8278b8", size = 6013639, upload-time = "2026-05-29T23:12:03.509Z" },
@@ -614,40 +610,40 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cufile = [
     { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
 ]
 
 [[package]]
@@ -702,7 +698,7 @@ requires-dist = [
     { name = "langsmith", specifier = ">=0.18.3" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
-    { name = "wcmatch", specifier = ">=11.0" },
+    { name = "wcmatch", specifier = ">=13.0" },
 ]
 provides-extras = ["aws", "quickjs", "video"]
 
@@ -2664,7 +2660,7 @@ name = "nvidia-cublas"
 version = "13.4.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d0/a0/5cd9d4b08a8320f7ca150ee0d66c97e98092922e338336cb4b62da7500c3/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:4eb1472bf92b741e7cf24da7978dde251b58ddec2092d9f6a04f3623eb4e9a15", size = 513048232, upload-time = "2026-07-16T09:45:07.751Z" },
@@ -2718,7 +2714,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.26.0.51"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/1c/01e1dd3dec6ffe0baaff7e722b8946d867353d05a01301f128f1730fde0b/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8e5b4f5eccff721416f70ecf4353172fc4d5cdd8ca869fe6f983a4a5b0147b20", size = 595329497, upload-time = "2026-09-10T16:45:39.945Z" },
@@ -2731,7 +2727,7 @@ name = "nvidia-cufft"
 version = "12.2.0.57"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/8d/f650e6d527f9d22b5ded906c000eaebb037721c06d4ecd906df62f300979/nvidia_cufft-12.2.0.57-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1ed438568ae1088ba2c25789d10205d4104b8b140b7bd942e39a787947a0fb74", size = 218244742, upload-time = "2026-07-16T09:47:08.76Z" },
@@ -2753,9 +2749,9 @@ name = "nvidia-cusolver"
 version = "12.2.0.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-cusparse", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
+    { name = "nvidia-cusparse", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/df/9e6b603f1d64040ce3e076e9bce1b78e2d588d0aabc9783f351cecd861ab/nvidia_cusolver-12.2.0.11-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8be097fca28de6be0990ab216ee9b804dd51077e1d1d83acf6c9850650bdc64d", size = 250383075, upload-time = "2026-07-16T09:50:16.355Z" },
@@ -2768,7 +2764,7 @@ name = "nvidia-cusparse"
 version = "12.7.10.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/35/abbd278fb6d039fcfb5175efa10a21007a11878bec59920d84854b47d766/nvidia_cusparse-12.7.10.12-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:597eff2cd83e3ab1d1e3a0dce9c9c879d77cf64ec2659bfdb5af6a5d02e7aaa9", size = 169043093, upload-time = "2026-07-16T09:51:37.058Z" },
@@ -2810,7 +2806,7 @@ name = "nvidia-nvshmem-cu13"
 version = "3.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-cccl", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media-cpu' or extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'" },
+    { name = "nvidia-cuda-cccl", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/11/1767ef120299972822a43aceffbc81ac813aad2089d817e36e4e12aa4c9c/nvidia_nvshmem_cu13-3.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0e748308b9e0a8a8d81859353f3e6c98fbe85a85f652a915a2ba60149a0bd124", size = 135174619, upload-time = "2026-07-17T19:24:15.404Z" },
@@ -4241,12 +4237,9 @@ name = "torch"
 version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra != 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "(platform_machine != 'x86_64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
+    "sys_platform == 'linux'",
 ]
 dependencies = [
     { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
@@ -4307,10 +4300,9 @@ name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')",
-    "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
-    "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'extra-16-deepagents-talon-media' and extra != 'extra-16-deepagents-talon-media-cpu'",
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "(platform_machine != 'x86_64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
+    "sys_platform == 'linux'",
 ]
 dependencies = [
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'extra-16-deepagents-talon-media-cpu') or extra == 'extra-16-deepagents-talon-media'" },
@@ -4653,14 +4645,14 @@ wheels = [
 
 [[package]]
 name = "wcmatch"
-version = "13.0"
+version = "13.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bracex" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5c/95/a3da8f664ecc0700479de06a9e32178e53bd2c1166e77bf7d19fd43c4c89/wcmatch-13.0.tar.gz", hash = "sha256:ca57423a80aed39b7fb7f8b5def379df1eeab7b7a9c413e34f5a45c8a119e70c", size = 189360, upload-time = "2026-12-01T15:24:00.979Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/4d/175fe4afa45e3dbdfdb7fb261f46b8061233e11f0251c09a3d08f14a0cf2/wcmatch-13.0.2.tar.gz", hash = "sha256:d11f6f1990fdd1e789228af4149ad7967ba9cd8a1c94a2aba9fa7d68afdb12c2", size = 202211, upload-time = "2026-12-19T21:28:30.018Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/05/d987383e0da4b35e9c17010d616ef8fd978c462874cbed0c6795e198b6a6/wcmatch-13.0-py3-none-any.whl", hash = "sha256:361b2da2edc9bc70dc0ca2ac4b7c5b7d2739f922b6e340e711a53dfdd3f89822", size = 57413, upload-time = "2026-12-01T15:23:59.885Z" },
+    { url = "https://files.pythonhosted.org/packages/53/7c/f87a69260483dc5a871cc95fbd2f07feb0e65ece3901d2daf2c9a88e882c/wcmatch-13.0.2-py3-none-any.whl", hash = "sha256:e1ec0c2dd63ac766fdc8cedcc20786cb76593bdb7f6051665e756a07ef6d5cf9", size = 59556, upload-time = "2026-12-19T21:28:28.625Z" },
 ]
 
 [[package]]

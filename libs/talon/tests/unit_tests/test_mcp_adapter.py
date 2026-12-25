@@ -317,7 +317,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
             fn["name"]: fn for item in definitions if (fn := item.get("function", item)).get("name")
         }
         assert {"read_file", "ls", "get_agent_tools"} <= functions.keys()
-        discovery = {"list_mcp_tools", "describe_mcp_tools", "call_mcp_tool"}
+        discovery = {"list_mcp_tools", "search_tools", "call_tool"}
         described = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "describe" for msg in messages
         )
@@ -326,7 +326,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         assert ("remote_search" in functions) is eager
         assert not any(fn.get("defer_loading") for fn in functions.values())
         if responses is True:
-            assert functions["remote_search" if eager else "call_mcp_tool"]["strict"] is False
+            assert functions["remote_search" if eager else "call_tool"]["strict"] is False
         if events:
             message = AIMessage(content="done")
         elif not eager and not described:
@@ -335,8 +335,8 @@ async def test_runtime_discovers_and_executes_mcp_tool(
                 tool_calls=[
                     {
                         "id": "describe",
-                        "name": "describe_mcp_tools",
-                        "args": {"names": ["remote_search"]},
+                        "name": "search_tools",
+                        "args": {"query": "remote_search"},
                     }
                 ],
             )
@@ -346,7 +346,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
                 tool_calls=[
                     {
                         "id": "lookup",
-                        "name": "remote_search" if eager else "call_mcp_tool",
+                        "name": "remote_search" if eager else "call_tool",
                         "args": {} if eager else {"name": "remote_search", "arguments": {}},
                     }
                 ],
@@ -422,26 +422,22 @@ async def test_dispatch_only_exposes_visible_mcp_tools(
         assert all(item["type"] != "tool_search" for item in definitions)
         names = {item["name"] for item in definitions}
         assert "remote_write" not in names
-        discovery = {"list_mcp_tools", "describe_mcp_tools", "call_mcp_tool"}
+        discovery = {"list_mcp_tools", "search_tools", "call_tool"}
         assert discovery.intersection(names) == (discovery if grant_read else set())
-        outputs = {
-            msg.tool_call_id: json.loads(msg.content)
-            for msg in messages
-            if isinstance(msg, ToolMessage)
-        }
+        outputs = {msg.tool_call_id: msg.text for msg in messages if isinstance(msg, ToolMessage)}
         if "describe" in outputs:
-            assert outputs["list"] == {"remote": ["remote_lookup"]}
-            description = outputs["describe"]["tools"]
-            assert description["remote_write"] == {"status": "unavailable"}
-            assert description["remote_lookup"]["input_schema"]["type"] == "object"
+            assert json.loads(outputs["list"]) == {"remote": ["remote_lookup"]}
+            assert "remote_write" not in outputs["describe"]
+            assert "remote_lookup" in outputs["describe"]
+            assert '"parameters"' in outputs["describe"]
         assert "remote_lookup" not in names
         calls = (
             [
                 {"name": "list_mcp_tools", "id": "list", "args": {}},
                 {
-                    "name": "describe_mcp_tools",
+                    "name": "search_tools",
                     "id": "describe",
-                    "args": {"names": ["remote_lookup", "remote_write"]},
+                    "args": {"query": "remote"},
                 },
             ]
             if grant_read and not outputs
@@ -465,8 +461,8 @@ async def test_dispatch_only_exposes_visible_mcp_tools(
         names = {
             "read_file",
             "list_mcp_tools",
-            "describe_mcp_tools",
-            "call_mcp_tool",
+            "search_tools",
+            "call_tool",
         }
         if grant_read:
             names.add("remote_lookup")

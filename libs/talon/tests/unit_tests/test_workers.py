@@ -371,7 +371,7 @@ async def test_local_subagents_retain_mcp_protections(
         await runtime.invoke(AgentRequest("chat", "Research", authorization_handler=authorize))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert "remote_search" not in parent._tools[0]
-        assert "call_mcp_tool" in parent._tools[0]
+        assert "call_tool" in parent._tools[0]
         assert child._schemas[0] == {"remote_search": remote.args_schema}
         assert received == [("", "default")]
         message = child._seen[-1][-1]
@@ -697,7 +697,7 @@ async def test_named_task_adds_mcp_tools_for_one_invocation(
         await runtime.invoke(AgentRequest("chat", "Research"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert effects == (["first"] if protected else ["first", "second"])
-        assert "call_mcp_tool" in parent._tools[0]
+        assert "call_tool" in parent._tools[0]
         assert {"first", "second", "unselected"}.isdisjoint(parent._tools[0])
         assert {tuple(sorted(names)) for names in child._tools} == {("first", "second")}
         assert "Answer the delegated question." in str(child._seen[0][0])

@@ -402,16 +402,15 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
         tools.values(), enabled=True, server_statuses=provider.server_statuses
     )
     assert middleware is not None
-    search = next(tool for tool in middleware.tools if tool.name == "list_mcp_tools")
-    assert search.invoke({"query": "missing"}) == []
+    search = middleware.listing
+    assert search.invoke({}) == {}
     assert status.invoke({}) == (ok,)
     with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
         await tools["remote_read"].ainvoke({})
     assert status.invoke({}) == (login_required,)
     assert status.invoke({"server_name": "remote"}) == login_required
-    assert search.invoke({"query": "missing"}) == [
+    assert search.invoke({})["unavailable_servers"] == [
         {
-            "type": "unavailable_server",
             "server_name": "remote",
             "status": "unauthenticated",
             "reason": "MCP server needs authentication",
@@ -435,7 +434,7 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     available = True
     await provider.reload()
     assert status.invoke({}) == (ok,)
-    assert search.invoke({"query": "missing"}) == []
+    assert search.invoke({}) == {}
 
 
 @pytest.mark.parametrize("reload_fails", [False, True])

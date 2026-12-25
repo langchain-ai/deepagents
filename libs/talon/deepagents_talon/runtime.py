@@ -737,7 +737,7 @@ class DeepAgentRuntime:
         middleware.append(_CronModelBoundary())
         graph = create_deep_agent(
             model=model,
-            tools=tools,
+            tools=[*tools, deferred.listing] if deferred else tools,
             system_prompt=diagnostics.system_prompt,
             subagents=resolved or None,
             backend=self.backend,
@@ -750,7 +750,7 @@ class DeepAgentRuntime:
             graph,
             task_tools,
             attachments,
-            excluded_tools=frozenset(item.name for item in deferred.tools)
+            excluded_tools=frozenset(item.name for item in deferred.discovery)
             if deferred
             else frozenset(),
         )
@@ -1663,7 +1663,7 @@ class DeepAgentRuntime:
     ) -> dict[str, bool | InterruptOnConfig]:
         policy = snapshot.interrupt_on
         if deferred is not None:
-            for item in deferred.tools:
+            for item in deferred.discovery:
                 policy.pop(item.name, None)
         if approve_mcp_batch:
             policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}

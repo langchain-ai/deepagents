@@ -160,6 +160,40 @@ async def test_owner_queue_survives_restart_with_deferred_question_and_pending_a
         assert "Postgres" in agent.requests[-1].text
 
 
+async def test_restart_preserves_queue_order_without_reposting(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "question"
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        await chat.say("report", "/goal publish report")
+        await until(lambda: sum(g.status == "blocked" for g in host.goals.items.values()) == 2)
+        db, report = [request.conversation_id for request in agent.requests]
+
+    async with running(tmp_path, chat) as (_, agent):
+        # A different owner's prompt proves the scheduler has run after recovery.
+        await chat.say("other", "/goal select region", "bob")
+        await until(lambda: bool(chat.prompts("other", "Which region?")))
+        assert len(chat.prompts("db", "Which database?")) == 1
+        assert not chat.prompts("report", "send_report")
+        chat.next_message_id = "approval"
+        await chat.say("db", "/goal defer")
+        await until(lambda: bool(chat.prompts("report", "send_report")))
+        assert not agent.decisions
+
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("db", "1", quote="question")
+        await until(lambda: bool(agent.requests))
+        assert [request.conversation_id for request in agent.requests] == [db]
+        assert "Postgres" in agent.requests[0].text
+        assert not agent.decisions
+        await chat.say("report", "approve", quote="approval")
+        await until(lambda: bool(agent.executed))
+        assert agent.executed == [report]
+        assert len(chat.prompts("report", "send_report")) == 1
+        assert len(chat.prompts("db", "Which database?")) == 1
+        assert len(chat.prompts("other", "Which region?")) == 1
+
+
 async def test_independent_owners_and_cross_chat_answer_routing(tmp_path: Path, chat: Chat) -> None:
     async with running(tmp_path, chat) as (host, agent):
         await chat.say("one", "/goal choose storage")

@@ -570,6 +570,8 @@ async def load_mcp_tools(config: TalonConfig) -> MCPTools:
             async with asyncio.timeout(_MCP_LOAD_TIMEOUT_SECONDS):
                 loaded = await adapter.list_tools()
             for tool in loaded:
+                if isinstance(tool.args_schema, dict) and "properties" not in tool.args_schema:
+                    tool.args_schema = {**tool.args_schema, "properties": {}}
                 tool.name = f"{name}_{tool.name}"
                 tool.metadata = {
                     **(tool.metadata or {}),

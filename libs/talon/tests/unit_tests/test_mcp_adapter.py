@@ -16,6 +16,7 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.function_tool import FunctionTool
 from langchain.agents.middleware import wrap_model_call
+from langchain.agents.middleware.tool_search import BM25ToolRetriever
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -25,7 +26,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt import ToolNode, ToolRuntime
 from langgraph.types import Command
 from mcp.client.session import ClientSession
 from mcp.types import (
@@ -125,6 +126,43 @@ async def test_real_adapter_invokes_prefixed_tools(
     assert message.status == ("error" if fail else "success")
     assert message.content[0]["text"] == ("search unavailable" if fail else "found")
     assert current_authorization_invocation() is None
+
+
+@pytest.mark.filterwarnings(
+    "default:The class `BM25ToolRetriever` is in beta:"
+    "langchain_core._api.beta_decorator.LangChainBetaWarning"
+)
+async def test_search_indexes_mcp_schema_without_properties(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = FastMCP("test")
+
+    def status() -> str:
+        return "ready"
+
+    remote = FunctionTool.from_function(status)
+    remote.parameters = {"type": "object", "additionalProperties": False}
+    server.add_tool(remote)
+
+    @server.tool
+    def lookup(query: str) -> str:
+        return query
+
+    loaded = await _load_tools(server, tmp_path, monkeypatch)
+    tools = {item.name: item for item in loaded.tools}
+    retriever = BM25ToolRetriever()
+    runtime = ToolRuntime(
+        state={},
+        context=None,
+        config={},
+        stream_writer=lambda _: None,
+        tool_call_id=None,
+        store=None,
+    )
+    for name in tools:
+        assert retriever.retrieve(name, loaded.tools, runtime)[0].tool.name == name
+    assert tools["remote_status"].args_schema == {**remote.parameters, "properties": {}}
+    assert tools["remote_lookup"].args["query"]["type"] == "string"
 
 
 @pytest.mark.parametrize(

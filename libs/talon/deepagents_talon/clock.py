@@ -9,9 +9,9 @@ from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain_core.messages import HumanMessage
-from langchain_core.runnables.config import ensure_config
 from langchain_core.tools import tool
 
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
@@ -81,11 +81,36 @@ def turn_time_metadata() -> dict[str, str]:
     return {"talon_turn_time": _TURN_TIME.get()}
 
 
-def _with_turn_time(message: AnyMessage) -> AnyMessage:
-    if not isinstance(message, HumanMessage) or "talon_turn_time" not in message.additional_kwargs:
+def _summary_time(request: ModelRequest) -> str | None:
+    """Recover the clock of the turn that was compacted, even on later turns."""
+    if (
+        not request.messages
+        or request.messages[0].additional_kwargs.get("lc_source") != "summarization"
+    ):
+        return None
+    stamp = _TURN_TIME.get()
+    event = request.state.get(SUMMARIZATION_EVENT_KEY)
+    # A replayed summary must keep its original clock across later turns.
+    if isinstance(event, dict) and event.get("summary_message") is request.messages[0]:
+        history = request.state["messages"]
+        end = event.get("created_at_index")
+        if not isinstance(end, int):
+            return None
+        for index in reversed(range(min(end, len(history)))):
+            if stamp := history[index].additional_kwargs.get("talon_turn_time"):
+                break
+    if any(msg.additional_kwargs.get("talon_turn_time") == stamp for msg in request.messages):
+        return None
+    return stamp
+
+
+def _with_turn_time(message: AnyMessage, fallback: str | None = None) -> AnyMessage:
+    if not isinstance(message, HumanMessage):
         return message
     metadata = message.additional_kwargs.copy()
-    stamp = metadata.pop("talon_turn_time")
+    stamp = metadata.pop("talon_turn_time", fallback)
+    if not stamp:
+        return message
     content = message.content
     timed = (
         content + stamp if isinstance(content, str) else [*content, {"type": "text", "text": stamp}]
@@ -107,17 +132,11 @@ class TalonContentMiddleware(UnsupportedContentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Replay each turn's own timestamp without changing the system prefix."""
-        messages = [_with_turn_time(message) for message in request.messages]
-        stamp = _TURN_TIME.get()
-        if (
-            stamp
-            and not any(
-                msg.additional_kwargs.get("talon_turn_time") == stamp for msg in request.messages
-            )
-            and ensure_config()["metadata"].get("lc_source") != "summarization"
-        ):
-            # Compaction can evict the opener mid-turn. Keep the retained prefix intact.
-            messages.append(HumanMessage(content=stamp.strip()))
+        summary_time = _summary_time(request)
+        messages = [
+            _with_turn_time(msg, summary_time if index == 0 else None)
+            for index, msg in enumerate(request.messages)
+        ]
         return await super().awrap_model_call(request.override(messages=messages), handler)
 
 

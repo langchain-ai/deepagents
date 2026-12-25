@@ -29,7 +29,7 @@ One-shot schedules (`in ...` and `at ...`) run once. Omit repeat_times for these
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
-UNTIL_HELP = """For recurring jobs, repeat_times caps runs. For Main jobs, until sets an inclusive
+UNTIL_HELP = """For recurring jobs, repeat_times caps runs. The optional until sets an inclusive
 deadline (`YYYY-MM-DD HH:MM TZ`), including for one-shot retries."""
 
 DELIVER_TO_HELP = """In Slack channel threads and public Discord threads, prefer channel delivery
@@ -44,8 +44,7 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
-Only jobs from the active Planner Home conversation can send one outcome or blocker
-receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
+Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
@@ -270,173 +269,6 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
     return [create_job, list_jobs, edit_job, remove_job]
 
 
-_WAKE_UNTIL_HELP = "For recurring wakes, repeat_times caps runs and until sets a deadline."
-
-_WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a direct Planner Wake to resume the Planner thread later.
-Does not run a separate cron LLM turn or post directly to chat.
-Minimum spacing floor: 5 minutes.
-{SCHEDULE_HELP}
-{_WAKE_UNTIL_HELP}
-Tag wakes with a `goal` label so `/planner` groups them by Goal.
-Keep full lookup IDs in the reason so a follow-up Worker can use them.
-A one-shot reuses a recurring wake covering the same Goal and name.
-Use `edit_wake` to change it or a distinct name for a separate follow-up."""
-
-_WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
-Supply only changes. Set enabled to false to pause a Goal's wake or true to resume it.
-Clear goal or until with an empty string.
-Minimum spacing floor: 5 minutes.
-{SCHEDULE_HELP}
-{_WAKE_UNTIL_HELP}"""
-
-
-class PlannerWakeTools:
-    """Planner-only tools for managing direct Planner Wakes.
-
-    Args:
-        store: Persistent job store shared with the scheduler.
-    """
-
-    def __init__(self, *, store: CronJobStore) -> None:
-        """Initialize Planner Wake helpers."""
-        self.store = store
-
-    def schedule_wake(  # noqa: PLR0913  # agent tool exposes optional wake fields
-        self,
-        *,
-        reason: str,
-        schedule: str,
-        goal: str | None = None,
-        name: str = "",
-        repeat_times: int | None = None,
-        until: str | None = None,
-    ) -> dict[str, object]:
-        """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
-        requested = CronSchedule.parse(schedule)
-        job = self.store.create_planner_wake(
-            prompt=reason,
-            schedule=requested,
-            goal=goal,
-            name=name,
-            repeat_times=repeat_times,
-            until=parse_until(until) if until else None,
-        )
-        result = _tool_job(job, upcoming=True)
-        if requested.kind == "one_shot" and job.schedule.kind == "recurring":
-            result["note"] = "Recurring wake already covers this Goal. Use edit_wake to change it."
-        return result
-
-    def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
-        """List Planner Wakes, optionally filtered by `goal` label."""
-        return [_tool_job(job) for job in self.store.list_planner_wakes(goal=goal)]
-
-    def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
-        self,
-        wake_id: str,
-        *,
-        reason: str | None = None,
-        schedule: str | None = None,
-        goal: str | None = None,
-        name: str | None = None,
-        enabled: bool | None = None,
-        repeat_times: int | None = None,
-        until: str | None = None,
-    ) -> dict[str, object]:
-        """Edit an existing Planner Wake."""
-        parsed = None if schedule is None else CronSchedule.parse(schedule)
-        job = self.store.edit_planner_wake(
-            wake_id,
-            prompt=reason,
-            schedule=parsed,
-            goal=None if goal == "" else goal,
-            clear_goal=goal == "",
-            name=name,
-            enabled=enabled,
-            repeat_times=repeat_times,
-            until=parse_until(until) if until else None,
-            clear_until=until == "",
-        )
-        return _tool_job(job, upcoming=True)
-
-    def remove_wake(self, wake_id: str) -> dict[str, object]:
-        """Remove a Planner Wake by identifier."""
-        return _tool_job(self.store.remove_planner_wake(wake_id))
-
-    def as_langchain_tools(self) -> list[BaseTool]:
-        """Return LangChain tools bound to this Planner Wake helper."""
-        return build_planner_wake_tools(self)
-
-
-def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
-    """Build Planner-only LangChain tools for direct Planner Wakes."""
-
-    @tool(description=_WAKE_SCHEDULE_DESCRIPTION)
-    def schedule_wake(  # noqa: PLR0913  # agent tool exposes optional wake fields
-        reason: str,
-        schedule: str,
-        goal: str | None = None,
-        name: str = "",
-        repeat_times: int | None = None,
-        until: str | None = None,
-    ) -> dict[str, object]:
-        try:
-            return wakes.schedule_wake(
-                reason=reason,
-                schedule=schedule,
-                goal=_strip_optional_quotes(goal),
-                name=name,
-                repeat_times=repeat_times,
-                until=_strip_optional_quotes(until),
-            )
-        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
-            return dict(_tool_error(exc))
-
-    @tool
-    def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
-        """Return Planner Wakes and their count, optionally filtered by `goal` label."""
-        try:
-            items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
-            return _tool_listing("wakes", items, "No scheduled wakes match the request.")
-        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
-            return _tool_error(exc)
-
-    @tool(description=_WAKE_EDIT_DESCRIPTION)
-    def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
-        wake_id: str,
-        reason: str | None = None,
-        schedule: str | None = None,
-        goal: str | None = None,
-        name: str | None = None,
-        *,
-        enabled: bool | None = None,
-        repeat_times: int | None = None,
-        until: str | None = None,
-    ) -> dict[str, object]:
-        try:
-            return wakes.edit_wake(
-                _strip_quotes(wake_id),
-                reason=_strip_optional_quotes(reason),
-                schedule=_strip_optional_quotes(schedule),
-                goal=_strip_optional_quotes(goal),
-                name=_strip_optional_quotes(name),
-                enabled=enabled,
-                repeat_times=repeat_times,
-                until=_strip_optional_quotes(until),
-            )
-        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
-            return dict(_tool_error(exc))
-
-    @tool
-    def remove_wake(wake_id: str) -> dict[str, object]:
-        """Delete a scheduled Planner Wake by ID."""
-        try:
-            return wakes.remove_wake(_strip_quotes(wake_id))
-        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
-            return dict(_tool_error(exc))
-
-    return [schedule_wake, list_wakes, edit_wake, remove_wake]
-
-
 def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
     data = job.to_wire()
     payload: dict[str, object] = {
@@ -451,10 +283,7 @@ def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
         "last_error": data["last_error"],
         "until": data["until"],
     }
-    if job.planner_wake:
-        payload.update(goal=job.goal, reason=data["prompt"])
-    else:
-        payload.update(prompt=data["prompt"], deliver_to=data["deliver_to"], skills=data["skills"])
+    payload.update(prompt=data["prompt"], deliver_to=data["deliver_to"], skills=data["skills"])
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
     return payload

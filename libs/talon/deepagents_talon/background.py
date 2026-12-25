@@ -8,11 +8,10 @@ import errno
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
 from contextlib import aclosing, contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -30,23 +29,11 @@ from langgraph_sdk import get_client
 
 from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon.authorization import set_authorization_handler
-from deepagents_talon.interfaces import (
-    ToolApprovalDecision,
-    ToolApprovalHandler,
-    ToolApprovalRequest,
-    ToolApprovalTimeoutError,
-    normalize_goal,
-)
 from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, SubagentControl
-from deepagents_talon.tool_approvals import (
-    ACTIVE_SUBAGENT_APPROVAL,
-    APPROVAL_OPERATOR,
-    DEFAULT_RECURSION_LIMIT,
-    SubagentApprovalContext,
-)
+from deepagents_talon.tool_approvals import APPROVAL_OPERATOR, DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Sequence
 
     from deepagents import CompiledSubAgent, SubAgent
     from deepagents.middleware.async_subagents import AsyncSubAgent
@@ -123,7 +110,6 @@ _INLINE_TIMEOUT_SECONDS = 600
 # degrades its latency.
 _MAX_INLINE_RUNNING = 4
 _MAX_RESULT_CHARACTERS = 64_000
-_MAX_APPROVAL_TASK_CHARS = 160
 _FAILED_RESULT = "Subagent failed before returning a result."
 _TIMED_OUT_RESULT = "Subagent ran out of time before returning a result."
 # Async task tools the main agent never sees, so approval gates on them can never fire.
@@ -163,9 +149,8 @@ _INSTRUCTIONS = (
 # model told the result arrives later ends its turn without one, and a scheduled turn that
 # says nothing is suppressed rather than delivered.
 _SCHEDULED_INSTRUCTIONS = (
-    "This is a scheduled run with nobody to talk to while it works. Delegating to a subagent "
-    "runs it to completion and returns its result to you "
-    "directly, so act on that result in this same turn -- no later turn will."
+    "Delegation runs to completion and returns the result directly. "
+    "Act on it in this turn; there is no separate delivery."
 )
 
 
@@ -225,76 +210,6 @@ def _track_consumed_results(owner: str, results: dict[str, str]) -> Generator[No
         _LISTING_STATE.reset(listing_token)
 
 
-@dataclass(frozen=True, slots=True)
-class BackgroundJobInfo:
-    """Snapshot of a background subagent job for inspection and completion routing.
-
-    Args:
-        task_id: Unique background task identifier (also used as Worker `thread_id`).
-        owner: Parent conversation or Planner thread identifier.
-        name: Subagent type name.
-        status: Current lifecycle state (`running`, `cancelling`, `finished`, `cancelled`).
-        goal: Optional Goal label associated with a Planner Worker.
-        result: Final result summary once completed or failed.
-        tools: Extra tools explicitly attached for this invocation, if any.
-    """
-
-    task_id: str
-    owner: str
-    name: str
-    status: str
-    goal: str | None = None
-    result: str | None = None
-    tools: tuple[str, ...] | None = None
-
-
-BackgroundCompletionHandler = Callable[[BackgroundJobInfo], None]
-
-WorkerLifecycleKind = Literal[
-    "started",
-    "awaiting_approval",
-    "resumed",
-    "finished",
-    "cancelled",
-]
-
-
-@dataclass(frozen=True, slots=True)
-class WorkerLifecycleEvent:
-    """Lifecycle transition emitted for a Planner Worker to support restart recovery.
-
-    Args:
-        kind: Transition type.
-        task_id: Worker task identifier.
-        name: Worker subagent type name.
-        goal: Optional Goal label associated with the Worker.
-        pending_tools: Tool names awaiting approval when `kind == "awaiting_approval"`.
-    """
-
-    kind: WorkerLifecycleKind
-    task_id: str
-    name: str
-    goal: str | None = None
-    pending_tools: tuple[str, ...] = ()
-
-
-WorkerLifecycleHandler = Callable[[WorkerLifecycleEvent], None]
-
-
-def _format_approval_task_summary(description: str | None) -> str | None:
-    if description is not None and len(description) > _MAX_APPROVAL_TASK_CHARS:
-        return description[:_MAX_APPROVAL_TASK_CHARS].rstrip() + "..."
-    return description
-
-
-def _action_tool_names(action_requests: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
-    return tuple(
-        str(action.get("name"))
-        for action in action_requests
-        if isinstance(action.get("name"), str) and action.get("name")
-    )
-
-
 @dataclass
 class _Job:
     owner: str
@@ -302,12 +217,9 @@ class _Job:
     worker: asyncio.Task[None] | None = None
     result: str | None = None
     cancelled: bool = False
-    awaiting_approval: bool = False
     notified: bool = False
     deliveries: int = 0
     tools: list[str] | None = None
-    goal: str | None = None
-    description: str | None = None
     control: SubagentControl = field(default_factory=SubagentControl)
     external: bool = False
     notified_at: float = 0.0
@@ -317,20 +229,8 @@ class _Job:
         if self.worker is not None and not self.worker.done():
             if self.cancelled:
                 return "cancelling"
-            return "awaiting_approval" if self.awaiting_approval else "running"
+            return "running"
         return "cancelled" if self.cancelled else "finished"
-
-    def to_info(self, task_id: str, *, status: str | None = None) -> BackgroundJobInfo:
-        """Build an immutable snapshot of this job."""
-        return BackgroundJobInfo(
-            task_id=task_id,
-            owner=self.owner,
-            name=self.name,
-            status=self.status if status is None else status,
-            goal=self.goal,
-            result=self.result,
-            tools=tuple(self.tools) if self.tools is not None else None,
-        )
 
 
 def _validate_positive(name: str, value: float) -> None:
@@ -349,30 +249,17 @@ class BackgroundSubagents(AgentMiddleware):
         inline_timeout: float = _INLINE_TIMEOUT_SECONDS,
         *,
         max_running: int = _MAX_RUNNING,
-        pool_scope: str = "shared across all conversations",
-        task_timeout: float | None = None,
     ) -> None:
         """Keep task handles and results in memory only.
 
         Args:
             inline_timeout: Seconds a scheduled run may spend in one delegation.
             max_running: Background worker limit shared across configured copies of this pool.
-            pool_scope: Human-readable pool ownership note included in model instructions.
-            task_timeout: Optional execution timeout override in seconds (paused while
-                awaiting tool approval); defaults to `_TASK_TIMEOUT_SECONDS`.
         """
         _validate_positive("max_running", max_running)
-        if task_timeout is not None:
-            _validate_positive("task_timeout", task_timeout)
         self._max_running = max_running
-        self._pool_scope = pool_scope
-        self._task_timeout = task_timeout
         self._jobs: dict[str, _Job] = {}
         self._lock = asyncio.Lock()
-        # Shared mutable holders so shallow copies from `configured()` observe handler updates.
-        self._on_complete_box: list[BackgroundCompletionHandler | None] = [None]
-        self._approval_handler_box: list[ToolApprovalHandler | None] = [None]
-        self._lifecycle_handler_box: list[WorkerLifecycleHandler | None] = [None]
         # Built here rather than per configured copy: `configured` shallow-copies this
         # middleware, so one ceiling covers every graph sharing these workers.
         self._inline_slots = asyncio.Semaphore(_MAX_INLINE_RUNNING)
@@ -418,7 +305,6 @@ class BackgroundSubagents(AgentMiddleware):
                     if state is not None and key in state.returned and job.result is not None
                     else job.result,
                     "tools": job.tools,
-                    **({"goal": job.goal} if job.goal is not None else {}),
                 }
                 for key, job, status in jobs
             ]
@@ -474,7 +360,6 @@ class BackgroundSubagents(AgentMiddleware):
                     {key: receipt[key] for key in ("message_id", "status")}
                     for receipt in job.control.messages
                 ],
-                **({"goal": job.goal} if job.goal is not None else {}),
             }
 
         @tool
@@ -507,61 +392,6 @@ class BackgroundSubagents(AgentMiddleware):
             spec["name"]: cast("AsyncSubAgent", spec) for spec in subagents if "graph_id" in spec
         }
         return middleware
-
-    def set_completion_handler(self, handler: BackgroundCompletionHandler | None) -> None:
-        """Register or clear a callback invoked when a background job finishes or fails.
-
-        When set, completed non-cancelled jobs are marked notified and handed
-        immediately to `handler` instead of waiting for `results()` polling.
-
-        Args:
-            handler: Callback receiving a `BackgroundJobInfo` snapshot, or `None`.
-        """
-        self._on_complete_box[0] = handler
-
-    def set_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
-        """Register or clear a callback that surfaces Worker tool approvals to the Owner.
-
-        Args:
-            handler: Async callback resolving a `ToolApprovalRequest`, or `None` to keep
-                non-interactive subagent behavior.
-        """
-        self._approval_handler_box[0] = handler
-
-    def set_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
-        """Register or clear a callback invoked on Worker lifecycle transitions.
-
-        Args:
-            handler: Callback receiving `WorkerLifecycleEvent`, or `None`.
-        """
-        self._lifecycle_handler_box[0] = handler
-
-    def _emit_lifecycle(self, event: WorkerLifecycleEvent) -> None:
-        handler = self._lifecycle_handler_box[0]
-        if handler is None:
-            return
-        try:
-            handler(event)
-        except Exception:
-            logger.exception("Worker lifecycle handler failed for %s", event.task_id)
-
-    def active_jobs(self, owner: str | None = None) -> list[BackgroundJobInfo]:
-        """Return immutable snapshots of currently running or cancelling jobs.
-
-        Args:
-            owner: Optional thread filter; omit to list all active jobs in this pool.
-
-        Returns:
-            Snapshots of non-external jobs whose worker task is still active.
-        """
-        return [
-            job.to_info(task_id)
-            for task_id, job in self._jobs.items()
-            if not job.external
-            and (owner is None or job.owner == owner)
-            and job.worker is not None
-            and not job.worker.done()
-        ]
 
     def owners(self) -> set[str]:
         """Return threads with running work, unprocessed results, or an expected reply."""
@@ -601,7 +431,7 @@ class BackgroundSubagents(AgentMiddleware):
         if not scheduled:
             instructions += (
                 f" You can run at most {self._max_running} background subagents concurrently, "
-                f"{self._pool_scope}. "
+                "shared across all conversations. "
                 "Batch or stagger additional work as results arrive; excess launches are refused."
             )
         hidden = HIDDEN_ASYNC_TOOLS | _SCHEDULED_HIDDEN_TOOLS if scheduled else HIDDEN_ASYNC_TOOLS
@@ -658,21 +488,11 @@ class BackgroundSubagents(AgentMiddleware):
             task_id = f"subagent-{uuid4().hex}"
             job = _Job(owner, str(request.tool_call["args"].get("subagent_type", "")))
             job.tools = request.tool_call["args"].get("tools")
-            job.goal = normalize_goal(request.tool_call["args"].get("goal"))
-            job.description = normalize_goal(request.tool_call["args"].get("description"))
             job.control.supported = (
                 request.tool_call["name"] == "task" and job.name in self.messageable
             )
             job.control.record("started")
             self._jobs[task_id] = job
-            self._emit_lifecycle(
-                WorkerLifecycleEvent(
-                    kind="started",
-                    task_id=task_id,
-                    name=job.name,
-                    goal=job.goal,
-                )
-            )
             job.worker = asyncio.create_task(
                 self._run(job, request, task_id), name=task_id, context=contextvars.copy_context()
             )
@@ -736,90 +556,6 @@ class BackgroundSubagents(AgentMiddleware):
         finally:
             _IN_SUBAGENT.reset(token)
 
-    async def _await_worker_approval(
-        self,
-        *,
-        job: _Job,
-        task_id: str,
-        execution_timeout: asyncio.Timeout,
-        handler: ToolApprovalHandler,
-        request: ToolApprovalRequest,
-    ) -> tuple[ToolApprovalDecision, str | None]:
-        loop = asyncio.get_running_loop()
-        when = execution_timeout.when()
-        remaining = max(0.0, when - loop.time()) if when is not None else None
-        execution_timeout.reschedule(None)
-        job.awaiting_approval = True
-        job.control.record("awaiting_approval")
-        self._emit_lifecycle(
-            WorkerLifecycleEvent(
-                kind="awaiting_approval",
-                task_id=task_id,
-                name=job.name,
-                goal=job.goal,
-                pending_tools=_action_tool_names(request.action_requests),
-            )
-        )
-        cancelled = False
-        try:
-            decision = await handler(request)
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
-        except ToolApprovalTimeoutError:
-            job.control.record("approval_expired")
-            return "reject", "Tool approval expired without Owner response."
-        finally:
-            job.awaiting_approval = False
-            if remaining is not None:
-                execution_timeout.reschedule(loop.time() + remaining)
-            if not cancelled:
-                self._emit_lifecycle(
-                    WorkerLifecycleEvent(
-                        kind="resumed",
-                        task_id=task_id,
-                        name=job.name,
-                        goal=job.goal,
-                    )
-                )
-        job.control.record("approval_granted" if decision == "approve" else "approval_denied")
-        if decision == "approve":
-            return "approve", None
-        return "reject", "Denied by operator."
-
-    def _make_approval_context(
-        self,
-        job: _Job,
-        task_id: str,
-        timeout: asyncio.Timeout,
-    ) -> SubagentApprovalContext | None:
-        handler = self._approval_handler_box[0]
-        if handler is None:
-            return None
-        source_label = f"Planner Worker `{job.name}` ({task_id})"
-        task_summary = _format_approval_task_summary(job.description)
-
-        async def request_approval(
-            interrupt_id: str,
-            action_requests: Sequence[Mapping[str, object]],
-        ) -> tuple[ToolApprovalDecision, str | None]:
-            return await self._await_worker_approval(
-                job=job,
-                task_id=task_id,
-                execution_timeout=timeout,
-                handler=handler,
-                request=ToolApprovalRequest(
-                    conversation_id=task_id,
-                    interrupt_id=interrupt_id,
-                    action_requests=tuple(action_requests),
-                    source_label=source_label,
-                    goal=job.goal,
-                    task_description=task_summary,
-                ),
-            )
-
-        return SubagentApprovalContext(request_approval=request_approval)
-
     async def _run(self, job: _Job, request: ToolCallRequest, task_id: str) -> None:
         config: RunnableConfig = {
             "configurable": {"thread_id": task_id},
@@ -827,9 +563,7 @@ class BackgroundSubagents(AgentMiddleware):
         }
         runtime = replace(request.runtime, config=config, state=dict(request.runtime.state))
         call = {**request.tool_call, "args": {**request.tool_call["args"], "runtime": runtime}}
-        timeout = asyncio.timeout(
-            self._task_timeout if self._task_timeout is not None else _TASK_TIMEOUT_SECONDS
-        )
+        timeout = asyncio.timeout(_TASK_TIMEOUT_SECONDS)
         # The copied context carries the host's history scope and cron origin, which the
         # tools a subagent may hold require. It must not carry the authorization handler:
         # a flow started once the originating turn has ended would outlive the host's
@@ -843,7 +577,6 @@ class BackgroundSubagents(AgentMiddleware):
                 ACTIVE_CONTROL.set(job.control),
                 APPROVAL_OPERATOR.set(False),
                 set_authorization_handler(None),
-                ACTIVE_SUBAGENT_APPROVAL.set(self._make_approval_context(job, task_id, timeout)),
             ):
                 async with timeout:
                     if request.tool_call["name"] == "start_async_task":
@@ -873,23 +606,7 @@ class BackgroundSubagents(AgentMiddleware):
             job.result = _TIMED_OUT_RESULT if timeout.expired() else _failure_summary(exc, job.name)
             job.control.record("timed_out" if timeout.expired() else "error")
         finally:
-            job.awaiting_approval = False
             job.control.record("finished")
-            self._emit_lifecycle(
-                WorkerLifecycleEvent(
-                    kind="cancelled" if job.cancelled else "finished",
-                    task_id=task_id,
-                    name=job.name,
-                    goal=job.goal,
-                )
-            )
-            handler = self._on_complete_box[0]
-            if handler is not None and not job.cancelled and job.result is not None:
-                job.notified, job.notified_at = True, time.monotonic()
-                try:
-                    handler(job.to_info(task_id, status="finished"))
-                except Exception:
-                    logger.exception("Background completion handler failed for %s", task_id)
 
     async def _run_remote(self, request: ToolCallRequest) -> str:
         spec = self._remote[request.tool_call["args"]["subagent_type"]]

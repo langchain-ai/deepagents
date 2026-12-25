@@ -18,7 +18,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
-from langchain_core.tools import StructuredTool, tool
+from langchain_core.tools import BaseTool, StructuredTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.shared.exceptions import MCPError
 from pydantic import PrivateAttr
@@ -30,14 +30,18 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
     current_authorization_invocation,
 )
+from deepagents_talon.clock import current_time
+from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
 from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
-from deepagents_talon.model_selection import ACTIVE_MODEL
-from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
+from deepagents_talon.runtime import SOURCE_INSTRUCTIONS, DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
 from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
+from tests.conftest import RecordingChannel
+from tests.test_host import _config, _wait_for_sent_count
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -48,15 +52,19 @@ if TYPE_CHECKING:
 
 class ToolModel(FakeMessagesListChatModel):
     _seen: list = PrivateAttr(default_factory=list)
+    _seen_kwargs: list = PrivateAttr(default_factory=list)
+    _task_descriptions: list[str] = PrivateAttr(default_factory=list)
     _tools: list = PrivateAttr(default_factory=list)
     _schemas: list[dict[str, object]] = PrivateAttr(default_factory=list)
 
     def bind_tools(self, tools, **_kwargs: object):
+        self._task_descriptions.extend(item.description for item in tools if item.name == "task")
         self._tools.append([item.name for item in tools])
         self._schemas.append({item.name: item.args_schema for item in tools})
         return self
 
     def _generate(self, messages, *args: object, **kwargs: object):
+        self._seen_kwargs.append(kwargs)
         self._seen.append(messages)
         return super()._generate(messages, *args, **kwargs)
 
@@ -225,13 +233,235 @@ async def _inventory(runtime, **args: str):
     return await runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"].ainvoke(args)
 
 
+async def test_ordinary_chat_can_delegate_without_planning_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = RecordingChannel()
+    task = _call("task", description="Check the report")
+    parent = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[task]),
+            AIMessage(content="Checking"),
+            AIMessage(content="Report checked"),
+        ]
+    )
+    child = ToolModel(responses=[AIMessage(content="Verified the totals")])
+    runtime = _runtime(tmp_path, monkeypatch, parent, child)
+    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    await host.start()
+    try:
+        await channel.receive("Check the report")
+        await _wait_for_sent_count(channel, 2)
+        assert channel.sent[-1] == ("chat", "Report checked")
+        assert "Verified the totals" in str(parent._seen[-1])
+        assert "message_planner" not in parent._tools[0]
+        assert "planner_goals" not in str(parent._seen)
+        assert not (tmp_path / "planner").exists()
+    finally:
+        await host.stop()
+
+
+async def test_task_explains_connector_only_lookups_and_deltas(tmp_path: Path) -> None:
+    model = ToolModel(responses=[AIMessage(content="Done")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={}, include_web_tools=False)
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("test", "Check thread updates against the baseline"))
+        guidance = " ".join(model._task_descriptions[0].split())
+        assert "full identifiers" in guidance
+        assert "thread and run IDs" in guidance
+        assert "never display prefixes" in guidance
+        assert "read each artifact with its attached tools" in guidance
+        assert "inline the smallest permitted excerpt" in guidance
+        assert "baseline and current data, or the exact changed identities" in guidance
+        assert "only the tools needed" in guidance
+        assert "in the background" in model._seen[0][0].text
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_worker_instructions_and_model_defaults(tmp_path: Path, *, configured: bool) -> None:
+    instructions = tmp_path / "AGENTS.md"
+    instructions.write_text("Original.")
+
+    async def reload_tools() -> list[BaseTool]:
+        return []
+
+    @tool
+    def task() -> str:
+        """Delegate another task."""
+        return "Delegated"
+
+    pinned = ToolModel(responses=[AIMessage(content="Pinned result")])
+    custom = {
+        "name": "worker",
+        "description": "Domain expert",
+        "system_prompt": "Check the date.",
+        "tools": [current_time, task],
+        "model": pinned,
+    }
+    responses = []
+    for assignment in ("First", "Second"):
+        call = {"name": "task", "id": assignment, "args": {"description": assignment}}
+        responses.append(AIMessage(content="", tool_calls=[call]))
+        responses.extend(AIMessage(content="Done") for _ in range(1 if configured else 2))
+    model = ToolModel(responses=responses)
+    runtime = DeepAgentRuntime(
+        model=ToolModel(responses=[AIMessage(content="Wrong model")]),
+        assistant_dir=tmp_path,
+        system_prompt="Explicit instructions." if configured else None,
+        subagents=[custom] if configured else None,
+        reload_tools=reload_tools,
+        env={},
+    )
+    runtime.models = ModelSelection(
+        "test:default", build=lambda _: model, discover=lambda: {"openai": ["gpt-6-sol"]}
+    )
+    await runtime.start()
+    try:
+        instructions.write_text("Updated.")
+        await runtime.reload_mcp_configuration()
+        suffixes = set()
+        worker = pinned if configured else model
+        for name in ("First", "Second"):
+            await runtime.invoke(
+                AgentRequest(name, "Private context", model="openai:gpt-6-sol", effort="high")
+            )
+            await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+            (result,) = runtime.background.results(name).values()
+            assert "Background subagent worker" in result
+            assert ("Pinned result" if configured else "Done") in result
+            messages, settings = next(
+                (turn, kwargs)
+                for turn, kwargs in zip(worker._seen, worker._seen_kwargs, strict=True)
+                if turn[-1].text.startswith(name)
+            )
+            assert settings.get("reasoning_effort") == (None if configured else "high")
+            system, assignment = messages
+            assert assignment.text.startswith(name)
+            base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
+            assert system.text.startswith(base)
+            assert "Private context" not in system.text
+            assert system.type == "system"
+            suffixes.add(system.content_blocks[0]["text"].removeprefix(base).strip())
+            if configured:
+                assert pinned._tools[-1] == ["current_time"]
+        assert len(suffixes) == 1
+        for participant in (model, pinned):
+            for turn in participant._seen:
+                assert turn[0].text.count(SOURCE_INSTRUCTIONS) == 1
+    finally:
+        await runtime.stop()
+
+
+async def test_tool_discovery_searches_only_the_dispatchable_catalog(tmp_path: Path) -> None:
+    @tool("ReadMe_ListIssues")
+    def list_issues() -> str:
+        """List open tickets."""
+        return "issues"
+
+    list_issues.metadata = {"_deepagents_talon_mcp": True}
+    hidden = list_issues.model_copy(
+        update={
+            "name": "hidden_issues",
+            "metadata": {**list_issues.metadata, "_deepagents_talon_skill_only": True},
+        }
+    )
+    model = ToolModel(responses=[])
+    runtime = DeepAgentRuntime(
+        model=model,
+        tools=[list_issues, hidden],
+        assistant_dir=tmp_path,
+        subagents=[
+            {
+                "name": "reader",
+                "description": "Reads tickets",
+                "system_prompt": "",
+                "tools": [list_issues],
+            },
+            {"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)},
+        ],
+        env={},
+    )
+    await runtime.start()
+    try:
+        graph = runtime._graph
+        discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        inventory = await discover.ainvoke({})
+        assert all("selectable_tools" not in agent for agent in inventory["agents"])
+        result = await discover.ainvoke({"query": "+issues"})
+        names = [match["name"] for match in result["selectable_matches"]]
+        assert names == ["ReadMe_ListIssues"]
+        assert result["worker"] == "worker"
+        compound = await discover.ainvoke({"query": "+ReadMe_ListIssues"})
+        assert [match["name"] for match in compound["selectable_matches"]] == names
+        assert (await discover.ainvoke({"query": "+hidden_issues"}))["selectable_matches"] == []
+        reader = await discover.ainvoke({"worker": "reader", "query": "+issues"})
+        assert reader["attached_tools"] == names
+        assert reader["selectable_matches"] == []
+        fixed = await discover.ainvoke({"worker": "fixed", "query": "+issues"})
+        assert fixed["selectable_matches"] is None
+        reload = await discover.ainvoke({"query": "+reload +subagent +configuration"})
+        assert [match["name"] for match in reload["selectable_matches"]] == (
+            ["reload_subagent_configuration"]
+        )
+        call = {"name": "task", "id": "dispatch", "args": {"description": "List", "tools": names}}
+        model.responses.extend(
+            [
+                AIMessage(content="", tool_calls=[call]),
+                AIMessage(content="Done"),
+                AIMessage(content="Done"),
+            ]
+        )
+        await runtime.invoke(AgentRequest("parent", "Check issues"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert any("Done" in text for text in runtime.background.results("parent").values())
+        assert ["ReadMe_ListIssues"] in model._tools
+    finally:
+        await runtime.stop()
+
+
+async def test_invalid_worker_requests_never_start_a_task(tmp_path: Path) -> None:
+    cases = [
+        ({"subagent_type": "general-purpose"}, "Unknown worker"),
+        ({"tools": ["missing"]}, "Unknown tool"),
+        ({"tools": ["current_time", "ask_user"]}, "unavailable to workers"),
+        ({"tools": ["current_time", "current_time"]}, "Duplicate tool"),
+        ({"subagent_type": "fixed", "tools": ["current_time"]}, "local"),
+    ]
+    calls = [
+        {"name": "task", "id": error, "args": {"description": "Check", **args}}
+        for args, error in cases
+    ]
+    model = ToolModel(
+        responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="Done")]
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        subagents=[{"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)}],
+        env={},
+    )
+    pool = runtime.background
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("parent", "Check"))
+        assert not pool.owners()
+        messages = {m.tool_call_id: m for m in model._seen[-1] if isinstance(m, ToolMessage)}
+        for _, error in cases:
+            assert messages[error].status == "error"
+            assert error in messages[error].text
+    finally:
+        await runtime.stop()
+
+
 async def test_worker_discovery_excludes_main_only_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write_agent(tmp_path, "[read_file, message_planner]")
+    _write_agent(tmp_path, "[read_file, ask_user]")
     sessions = ("claude", "codex", "dcode")
     main_only = {
-        "message_planner",
         "ask_user",
         "breakout",
         "send_file",
@@ -251,51 +481,6 @@ async def test_worker_discovery_excludes_main_only_tools(
         for name in main_only | {"task"}:
             result = await _inventory(runtime, query=f"+{name}")
             assert name not in {item["name"] for item in result["selectable_matches"]}
-    finally:
-        await runtime.stop()
-
-
-async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def handoff(message: str) -> str:
-        return f"queued: {message}"
-
-    task = _call("task", description="Report CI", tools=["message_planner"])
-    parent = ToolModel(
-        responses=[
-            AIMessage(content="", tool_calls=[task]),
-            AIMessage(content="Blocked"),
-            AIMessage(content="", tool_calls=[_call("message_planner", message="CI passed")]),
-            AIMessage(content="Reported"),
-        ]
-    )
-    child = ToolModel(responses=[AIMessage(content="Unexpected worker")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
-    await runtime.start()
-    try:
-        await runtime.invoke(
-            AgentRequest(
-                "cron", "Report CI", metadata={"trigger": "cron"}, planner_message_handler=handoff
-            )
-        )
-        assert "message_planner" in parent._tools[-1]
-        error = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
-        assert error.status == "error"
-        assert "'message_planner' is unavailable to workers" in error.text
-        assert "Omit it" in error.text
-        assert not child._seen
-
-        await runtime.invoke(
-            AgentRequest(
-                "home",
-                "Report CI",
-                planner_home_check=lambda: True,
-                planner_message_handler=handoff,
-            )
-        )
-        assert "message_planner" in parent._tools[-1]
-        assert any(m.text == "queued: CI passed" for m in parent._seen[-1])
     finally:
         await runtime.stop()
 
@@ -602,22 +787,18 @@ async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, e
     runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[openswe_start_thread])
     await runtime.start()
     try:
-        events = []
-        runtime.background.set_lifecycle_handler(events.append)
         await runtime.invoke(AgentRequest("chat", "Work"))
         message = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
         assert message.tool_call_id == "task"
         assert message.status == "error"
         for error in errors:
             assert error in message.content
-        assert not events
-        assert not runtime.background.active_jobs()
+        assert not runtime.background.owners()
         assert not runtime.background.results("chat")
         assert not child._seen
 
         await runtime.invoke(AgentRequest("chat", "Retry"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
-        assert events[0].kind == "started"
         assert any(
             "Worker finished" in result for result in runtime.background.results("chat").values()
         )
@@ -854,18 +1035,13 @@ async def test_configured_web_tools_follow_availability(tmp_path: Path) -> None:
             await runtime.stop()
 
 
-@pytest.mark.parametrize("planner", [False, True])
-async def test_delegate_web_search(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, planner: bool
-) -> None:
+async def test_delegate_web_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _write_agent(tmp_path, "[fetch_url]")
     search = AIMessage(content="", tool_calls=[_call("web_search", query="guide")])
     task = _call("task", subagent_type="researcher", description="Find it", tools=["web_search"])
     parent = ToolModel(
-        responses=[AIMessage(content="", tool_calls=[task]), AIMessage(content="Done")]
+        responses=[search, AIMessage(content="", tool_calls=[task]), AIMessage(content="Done")]
     )
-    if not planner:
-        parent.responses.insert(0, search)
     child = ToolModel(responses=[search, AIMessage(content="Found")])
     monkeypatch.setattr(
         "tavily.TavilyClient.search",
@@ -874,18 +1050,11 @@ async def test_delegate_web_search(
     runtime = _runtime(
         tmp_path, monkeypatch, parent, child, include_web_tools=True, env={"TAVILY_API_KEY": "key"}
     )
-    done = asyncio.Event()
-    pool = runtime.planner_background if planner else runtime.background
-    pool.set_completion_handler(lambda _: done.set())
     await runtime.start()
     try:
-        invoke = runtime.invoke_planner if planner else runtime.invoke
-        await invoke(AgentRequest("chat", "Find it"))
-        await asyncio.wait_for(done.wait(), 3)
-        if planner:
-            assert "web_search" not in parent._tools[0]
-        else:
-            assert "Evidence for guide" in str(parent._seen[-1])
+        await runtime.invoke(AgentRequest("chat", "Find it"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert "Evidence for guide" in str(parent._seen[-1])
         assert "Evidence for guide" in str(child._seen[-1])
         assert set(child._tools[0]) == {"fetch_url", "web_search"}
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}

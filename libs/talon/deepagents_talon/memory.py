@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from langgraph.runtime import Runtime
 
 PROMPT_CACHE_TTL: Literal["5m", "1h"] = "1h"
-"""Anthropic cache lifetime for the Main Agent and Planner.
+"""Anthropic cache lifetime for the Main Agent.
 
 Anthropic rejects a request whose longer-lived breakpoint follows a shorter-lived
 one, so the memory breakpoint must use the same lifetime as prompt caching.

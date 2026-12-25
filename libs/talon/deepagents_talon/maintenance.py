@@ -18,12 +18,6 @@ from deepagents_talon.host import (
     _load_conversation_resets,
     _save_conversation_resets,
 )
-from deepagents_talon.planner import (
-    PLANNER_ARCHIVE_SCOPE,
-    PlannerState,
-    load_planner_state,
-    save_planner_state,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -73,9 +67,9 @@ def host_lock(config: TalonConfig, *, exclusive: bool) -> Generator[None]:
 
 
 async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: ArchiveScope) -> None:
-    """Erase one chat's history, plus Planner history when it is the Home Conversation.
+    """Erase one chat's history.
 
-    Conversations and the Planner move to fresh threads before anything is deleted, so
+    Conversations move to fresh threads before anything is deleted, so
     no erased thread is resumed. A failure can leave a partial reset; rerun to finish.
     Hold the exclusive `host_lock` throughout.
 
@@ -84,7 +78,7 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
         saver: Conversation saver over the assistant's stores.
         scope: Archive scope of the target chat.
     """
-    channel, chat = scope["talon_history_channel"], scope["talon_history_chat"]
+    channel = scope["talon_history_channel"]
     sessions = await saver.archive.sessions(scope)
     roots = {session.split(_RESET_THREAD_SEPARATOR)[0] for session in sessions}
     resets = _load_conversation_resets(config.conversation_state_path)
@@ -92,19 +86,4 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
         {root: resets.get(root, 0) + 1 for root in roots if root.startswith(f"{channel}:")}
     )
     _save_conversation_resets(config.conversation_state_path, resets)
-    planner = load_planner_state(config.planner_state_path)
-    home = planner.home
-    clears_planner = home is not None and (home.channel, home.archive_chat) == (channel, chat)
-    if clears_planner:
-        save_planner_state(
-            config.planner_state_path,
-            PlannerState(
-                enabled=planner.enabled,
-                home=home,
-                thread_generation=planner.thread_generation + 1,
-                last_wake_at=planner.last_wake_at,
-            ),
-        )
     await saver.clear_history(scope)
-    if clears_planner:
-        await saver.clear_history(PLANNER_ARCHIVE_SCOPE)

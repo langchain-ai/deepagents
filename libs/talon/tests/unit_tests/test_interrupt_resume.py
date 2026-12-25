@@ -7,11 +7,7 @@ import pytest
 from langgraph.types import Interrupt
 
 from deepagents_talon import subagents
-from deepagents_talon.tool_approvals import (
-    ACTIVE_SUBAGENT_APPROVAL,
-    SubagentApprovalContext,
-    resume_interrupts,
-)
+from deepagents_talon.tool_approvals import resume_interrupts
 
 _APPROVAL = Interrupt(id="approval", value={"action_requests": [{"name": "write"}]})
 _HOOK = Interrupt(id="hook", value={})
@@ -28,19 +24,12 @@ def hooks():
 
 async def test_hook_only_then_mixed_round(hooks):
     done = {"messages": []}
-    graph = SimpleNamespace(
-        ainvoke=AsyncMock(
-            side_effect=[{"__interrupt__": [_HOOK]}, {"__interrupt__": [_APPROVAL, _HOOK]}, done]
-        )
-    )
-    decide = AsyncMock(return_value=("approve", None))
-    with ACTIVE_SUBAGENT_APPROVAL.set(SubagentApprovalContext(decide)):
-        result = await subagents._invoke_fresh_graph(
-            graph, {"messages": []}, hooks=hooks, checkpointer=True, thread_id="test"
-        )
+    invoke = AsyncMock(side_effect=[{"__interrupt__": [_APPROVAL, _HOOK]}, done])
+    decide = AsyncMock(return_value={"approval": {"decisions": [{"type": "approve"}]}})
+    result = await resume_interrupts({"__interrupt__": [_HOOK]}, hooks, decide, invoke)
     assert result is done
-    decide.assert_awaited_once()
-    assert [call.args[0].resume for call in graph.ainvoke.await_args_list[1:]] == [
+    decide.assert_awaited_once_with([_APPROVAL])
+    assert [call.args[0].resume for call in invoke.await_args_list] == [
         {"hook": "fulfilled"},
         {"hook": "fulfilled", "approval": {"decisions": [{"type": "approve"}]}},
     ]
@@ -61,11 +50,8 @@ async def test_resume_stops_at_recursion_limit(hooks, interrupt):
 async def test_worker_returns_paused_state_without_resumable_approval(hooks, checkpointed):
     paused = {"__interrupt__": [_HOOK, _APPROVAL]}
     graph = SimpleNamespace(ainvoke=AsyncMock(return_value=paused))
-    decide = AsyncMock()
-    with ACTIVE_SUBAGENT_APPROVAL.set(None if checkpointed else SubagentApprovalContext(decide)):
-        result = await subagents._invoke_fresh_graph(
-            graph, {"messages": []}, hooks=hooks, checkpointer=checkpointed, thread_id="test"
-        )
+    result = await subagents._invoke_fresh_graph(
+        graph, {"messages": []}, hooks=hooks, checkpointer=checkpointed, thread_id="test"
+    )
     assert result is paused
     graph.ainvoke.assert_awaited_once()
-    decide.assert_not_awaited()

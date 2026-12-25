@@ -95,8 +95,7 @@ text, tool-call arguments, and distinct message revisions are retained.
 - To delete all of a chat's sessions and checkpoints, stop Talon and run
   `deepagents-talon history reset <channel> <chat> --confirm <channel>:<chat>` on its host.
   `<chat>` is the DM or chat ID, or the parent channel ID for Slack and Discord
-  threads, whose history is shared. Resetting the Planner's Home Conversation also
-  deletes Planner history and starts a new Planner thread. The command refuses to run
+  threads, whose history is shared. The command refuses to run
   while a host holds the assistant home's `host.lock`, and a host refuses to start
   while it runs; stop hosts on other machines that share remote backends yourself. A
   failure may leave a partial reset; run the command again to finish.
@@ -667,21 +666,21 @@ raises an error, Talon keeps the previous definitions. Running tasks keep their
 original configuration.
 
 The Main Agent can work directly or delegate based on complexity, parallelism,
-and context size. The Planner delegates execution. Both use `task`, which defaults
-to a general-purpose `worker` with no tools unless you configure one by that name.
+and context size. `task` defaults to a general-purpose `worker` with no tools
+unless you configure one by that name.
 
-Both parents consider what data could leave and what actions a source could
-influence. When researching a private ticket, they prefer to give a fresh Worker
+The Main Agent considers what data could leave and what actions a source could
+influence. When researching a private ticket, it prefers to give a fresh Worker
 only a sanitized public question and the tools needed to answer it. A Worker can
 check release notes and install the exact version you requested in one task.
-If a source would determine the action or destination, the parent reviews the
+If a source would determine the action or destination, the Main Agent reviews the
 evidence first and handles the action separately. Gated actions still require
-approval in the Home Conversation.
+[tool approval](#tool-approvals).
 
 Local Workers start with fresh context and the Main Agent's base instructions.
 Include relevant context in `description`. Use `tools: [fetch_url]` in a custom
 agent's frontmatter for persistent attachments. Pass `tools` to `task` for one
-invocation. Both parents can search selectable tools or use known names directly.
+invocation. The Main Agent can search selectable tools or use known names directly.
 
 ```python
 get_agent_tools(query="search")
@@ -866,7 +865,7 @@ Sensitive local state is stored under `~/.deepagents/<assistant_id>/` by default
 - `channels/whatsapp/` stores WhatsApp `LocalAuth` credentials and Chromium profile state. These credentials are retained until the operator deletes the directory, because automatic deletion would silently unpair the channel.
 - `media/inbound/` is reserved for downloaded inbound media. Files older than `DEEPAGENTS_TALON_INBOUND_MEDIA_RETENTION_HOURS`, default `24`, are deleted on startup. Inbound and outbound channel media are capped by `DEEPAGENTS_TALON_MAX_MEDIA_BYTES`, default `1073741824` (1 GiB); WhatsApp is further clamped to `67108864` (64 MiB). The WhatsApp bridge stores downloaded inbound media under the assistant's inbound media directory and passes local paths plus MIME metadata to the host.
 
-Conversation persistence is intentionally not durable yet. Runtime conversation state is in-memory unless a future backend explicitly adds thread persistence.
+[Conversation history](#conversation-history) persists across restarts.
 
 ## Development
 

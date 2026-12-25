@@ -67,7 +67,7 @@ def _snapshot(local: datetime, name: str | None) -> dict[str, Any]:
 
 
 def bind_turn_time() -> Token[str]:
-    """Capture the time once for a Main, Planner, or Worker turn."""
+    """Capture the time once for a Main or Worker turn."""
     now = current_time_snapshot()
     timezone = now["timezone"] or "IANA timezone unknown"
     return _TURN_TIME.set(

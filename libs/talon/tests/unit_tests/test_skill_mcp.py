@@ -631,11 +631,8 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
         await runtime.stop()
 
 
-@pytest.mark.parametrize("planner", [False, True])
 @pytest.mark.parametrize("eager", [False, True])
-async def test_worker_catalog_uses_only_attached_tools(
-    tmp_path: Path, *, eager: bool, planner: bool
-) -> None:
+async def test_worker_catalog_uses_only_attached_tools(tmp_path: Path, *, eager: bool) -> None:
     @tool
     def worker_records() -> str:
         """Find worker records."""
@@ -696,10 +693,8 @@ async def test_worker_catalog_uses_only_attached_tools(
     )
     await runtime.start()
     try:
-        invoke = runtime.invoke_planner if planner else runtime.invoke
-        pool = runtime.planner_background if planner else runtime.background
-        assert (await invoke(AgentRequest("chat", "delegate"))).text == "finished"
-        for job in pool._jobs.values():
+        assert (await runtime.invoke(AgentRequest("chat", "delegate"))).text == "finished"
+        for job in runtime.background._jobs.values():
             await job.worker
     finally:
         await runtime.stop()
@@ -707,8 +702,3 @@ async def test_worker_catalog_uses_only_attached_tools(
     assert first.schemas == [["read_file"]]
     assert second.schemas == [["read_file", "worker_records"]] * 2
     assert any(isinstance(msg, ToolMessage) and msg.content == "worker" for msg in second.seen[-1])
-    if planner:
-        assert all(
-            "current_time" in binding and "list_mcp_tools" not in binding
-            for binding in parent.schemas
-        )

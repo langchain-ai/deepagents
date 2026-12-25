@@ -55,7 +55,7 @@ async def test_memory_reloads_all_sources_on_checkpointed_turns(
     assert model.prompts[1] == model.prompts[2] == model.prompts[3]
 
 
-async def test_planner_reloads_default_core_memory_on_the_same_thread(
+async def test_runtime_reloads_default_core_memory_on_the_same_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "memory" / "AGENTS.md"
@@ -73,17 +73,15 @@ async def test_planner_reloads_default_core_memory_on_the_same_thread(
     await runtime.start()
     try:
         await runtime.invoke(AgentRequest("main", "What cadence should I use?"))
-        await runtime.invoke_planner(AgentRequest("planner:0", "Plan the reporting cadence."))
         source.write_text("Prefer monthly reports.", encoding="utf-8")
-        await runtime.invoke_planner(AgentRequest("planner:0", "Revisit the reporting cadence."))
+        await runtime.invoke(AgentRequest("main", "Revisit the reporting cadence."))
     finally:
         await runtime.stop()
 
-    main_prompt, first_planner_prompt, second_planner_prompt = model.prompts
+    main_prompt, updated_prompt = model.prompts
     assert "Prefer weekly reports." in main_prompt
-    assert "Prefer weekly reports." in first_planner_prompt
-    assert "Prefer monthly reports." in second_planner_prompt
-    assert "Prefer weekly reports." not in second_planner_prompt
+    assert "Prefer monthly reports." in updated_prompt
+    assert "Prefer weekly reports." not in updated_prompt
 
 
 @pytest.mark.parametrize("tool_name", ["edit_file", "write_file"])

@@ -17,14 +17,6 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.maintenance import HostLockError, host_lock
-from deepagents_talon.planner import (
-    PLANNER_ARCHIVE_SCOPE,
-    HomeConversation,
-    InFlightWorkerRecord,
-    PlannerState,
-    load_planner_state,
-    save_planner_state,
-)
 from tests.archive_helpers import make_saver
 
 if TYPE_CHECKING:
@@ -32,8 +24,7 @@ if TYPE_CHECKING:
 
 HOME = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
 OTHER = ArchiveScope(talon_history_channel="slack", talon_history_chat="COTHER")
-SCOPES = {"home": HOME, "other": OTHER, "planner": PLANNER_ARCHIVE_SCOPE}
-WAKE = "2026-06-01T12:00:00+00:00"
+SCOPES = {"home": HOME, "other": OTHER}
 
 
 async def _seed(config: TalonConfig) -> None:
@@ -41,7 +32,6 @@ async def _seed(config: TalonConfig) -> None:
         "slack:DHOME": HOME,
         "slack:DHOME:talon-reset:2": HOME,
         "slack:COTHER": OTHER,
-        "planner:1": PLANNER_ARCHIVE_SCOPE,
     }
     async with make_saver(config.checkpoint_path) as saver:
         for session, scope in sessions.items():
@@ -61,17 +51,6 @@ def config(tmp_path: Path) -> TalonConfig:
     config = TalonConfig(assistant_id="test", home=tmp_path, env={})
     asyncio.run(_seed(config))
     config.conversation_state_path.write_text(json.dumps({"slack:DHOME": 2}))
-    home = HomeConversation("slack", "DHOME", "slack:DHOME", "UOWNER")
-    worker = InFlightWorkerRecord(task_id="w-1", name="worker")
-    planner = PlannerState(
-        enabled=True,
-        home=home,
-        thread_generation=1,
-        last_wake_at=WAKE,
-        in_flight_workers=(worker,),
-        pending_planner_approval_tools=("deploy",),
-    )
-    save_planner_state(config.planner_state_path, planner)
     return config
 
 
@@ -80,25 +59,19 @@ def _reset(config: TalonConfig, chat: str, confirm: str | None = None) -> int:
     return cli._run_history_command(args, config)
 
 
-def test_reset_keeps_planner_history_unless_target_is_home(config: TalonConfig) -> None:
+def test_reset_clears_only_the_target_chats_sessions(config: TalonConfig) -> None:
     assert _reset(config, "COTHER") == 0
     assert asyncio.run(_sessions(config)) == {
         "home": ["slack:DHOME", "slack:DHOME:talon-reset:2"],
         "other": [],
-        "planner": ["planner:1"],
     }
 
     assert _reset(config, "DHOME") == 0
-    assert asyncio.run(_sessions(config)) == {"home": [], "other": [], "planner": []}
+    assert asyncio.run(_sessions(config)) == {"home": [], "other": []}
     assert json.loads(config.conversation_state_path.read_text()) == {
         "slack:DHOME": 3,
         "slack:COTHER": 1,
     }
-    planner = load_planner_state(config.planner_state_path)
-    assert (planner.enabled, planner.thread_generation, planner.last_wake_at) == (True, 2, WAKE)
-    assert planner.home is not None
-    assert planner.in_flight_workers == ()
-    assert planner.pending_planner_approval_tools == ()
 
 
 def test_reset_requires_the_exact_target(config: TalonConfig) -> None:
@@ -110,7 +83,6 @@ def test_reset_and_host_exclude_each_other(config: TalonConfig) -> None:
     with host_lock(config, exclusive=False), host_lock(config, exclusive=False):
         assert _reset(config, "DHOME") == 1
     assert asyncio.run(_sessions(config))["home"] == ["slack:DHOME", "slack:DHOME:talon-reset:2"]
-    assert load_planner_state(config.planner_state_path).thread_generation == 1
 
     with (
         host_lock(config, exclusive=True),
@@ -145,16 +117,16 @@ def test_failed_reset_finishes_when_rerun(
     delete = ConversationSaver._delete_session
     failed: list[str] = []
 
-    async def fail_planner_once(self: ConversationSaver, session: str) -> None:
-        if session.startswith("planner:") and not failed:
+    async def fail_once(self: ConversationSaver, session: str) -> None:
+        if session == "slack:DHOME:talon-reset:2" and not failed:
             failed.append(session)
             msg = "backend unavailable"
             raise OSError(msg)
         await delete(self, session)
 
-    monkeypatch.setattr(ConversationSaver, "_delete_session", fail_planner_once)
+    monkeypatch.setattr(ConversationSaver, "_delete_session", fail_once)
 
     assert _reset(config, "DHOME") == 1
-    assert asyncio.run(_sessions(config))["planner"] == ["planner:1"]
+    assert "slack:DHOME:talon-reset:2" in asyncio.run(_sessions(config))["home"]
     assert _reset(config, "DHOME") == 0
-    assert asyncio.run(_sessions(config)) == {"home": [], "other": ["slack:COTHER"], "planner": []}
+    assert asyncio.run(_sessions(config)) == {"home": [], "other": ["slack:COTHER"]}

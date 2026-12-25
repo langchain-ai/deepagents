@@ -36,7 +36,6 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.observability import USER_INTERRUPTED
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
@@ -722,7 +721,9 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
         tracing.setitem(runtime.env, "AGENT_ASSISTANT_ID", "assistant")
         with (
             tracing_context(client=client),
-            set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}),
+            set_config_context(
+                {"metadata": {"talon_history_channel": "other", "talon_history_chat": "unrelated"}}
+            ),
         ):
             assert await runtime.compact_idle_conversation("chat", archive_scope=scope) is True
 

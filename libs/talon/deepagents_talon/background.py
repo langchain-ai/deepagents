@@ -17,11 +17,18 @@ from uuid import uuid4
 
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.tools import ToolRuntime  # noqa: TC002  # tools inspect injected annotations
-from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage, convert_to_messages
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    SystemMessage,
+    ToolMessage,
+    convert_to_messages,
+)
 from langchain_core.tools import tool
 from langgraph.types import Command
 from langgraph_sdk import get_client
 
+from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.interfaces import (
     ToolApprovalDecision,
@@ -1062,10 +1069,29 @@ def _clamp(result: ToolMessage | Command) -> ToolMessage | Command:
     return cast("ToolMessage", _clamped(result))
 
 
+def _worker_failure(terminal: object) -> str | None:
+    if not isinstance(terminal, AIMessage):
+        return None
+    truncation = output_truncation(terminal)
+    metadata = terminal.response_metadata
+    details = metadata.get("incomplete_details")
+    if (
+        metadata.get("normalized_finish_reason") == "length"
+        or (truncation is not None and truncation.reason == MAX_OUTPUT_TOKENS)
+        or (isinstance(details, dict) and details.get("reason") == MAX_OUTPUT_TOKENS)
+    ):
+        return "Worker failed because it reached its output limit."
+    # convert_to_messages places remote invalid_tool_calls in additional_kwargs.
+    invalid = terminal.invalid_tool_calls or terminal.additional_kwargs.get("invalid_tool_calls")
+    if invalid and not terminal.tool_calls:
+        return "Worker failed because it generated a malformed tool call."
+    return None
+
+
 def _result_text(value: object) -> str:
     """Extract message answer text without reasoning or other non-text blocks."""
     if isinstance(value, BaseMessage):
-        return value.text
+        return _worker_failure(value) or value.text
     return value if isinstance(value, str) else str(value)
 
 

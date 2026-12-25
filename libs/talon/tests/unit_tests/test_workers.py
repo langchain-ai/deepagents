@@ -33,6 +33,7 @@ from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
 from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
+from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
 from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
@@ -1020,12 +1021,70 @@ async def test_task_reports_model_refusals(tmp_path, monkeypatch, dynamic, backg
         await runtime.stop()
 
 
+class LimitedToolModel(ToolModel):
+    max_tokens: int | None = None
+    _limits: list[int | None] = PrivateAttr(default_factory=list)
+
+    def _generate(self, messages, *args: object, **kwargs: object):
+        self._limits.append(self.max_tokens)
+        return super()._generate(messages, *args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (128_000, None, {}, 16_384),
+        (128_000, "24000", {}, 24_000),
+        (4096, "8192", {}, 4096),
+        (128_000, "8192", {"max_tokens": 32_768}, 32_768),
+    ],
+)
+async def test_worker_caps_inherited_model_without_changing_parent(tmp_path, monkeypatch, case):
+    provider_default, configured, options, expected = case
+    # Providers can populate max_tokens during validation even when Talon omitted it.
+    parent_limit = options.get("max_tokens", provider_default)
+    model = LimitedToolModel(responses=[AIMessage(content="Done")], max_tokens=parent_limit)
+    monkeypatch.setattr("deepagents_talon.runtime.apply_provider_profile", lambda _: options)
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    env = {"DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS": configured} if configured else {}
+    runtime = DeepAgentRuntime(model="test:primary", assistant_dir=tmp_path, env=env)
+    specs, _ = runtime._worker_definitions(
+        None, context_size=None, subagents=[{"name": "worker", "description": "Work"}]
+    )
+    prepared, _ = prepare_subagents(specs, "test:primary", None, inherit_model_selection=True)
+    with ACTIVE_MODEL.set(runtime._build_model("test:other")):
+        await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Work")]})
+    assert model._limits == [expected]
+    assert model.max_tokens == parent_limit
+
+
+async def test_worker_preserves_explicit_model_limit() -> None:
+    model = LimitedToolModel(responses=[AIMessage(content="Done")], max_tokens=32_768)
+    prepared, _ = prepare_subagents(
+        [{"name": "worker", "description": "Work", "model": model}], "test:primary", None
+    )
+    await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Work")]})
+    assert model._limits == [32_768]
+
+
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize("background", [False, True])
 @pytest.mark.parametrize(
     "outcome",
     [
         ({}, "answer"),
+        (
+            {"response_metadata": {"normalized_finish_reason": "length"}},
+            "Worker failed because it reached its output limit.",
+        ),
+        (
+            {
+                "content": "",
+                "response_metadata": {"finish_reason": "length"},
+                "invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}],
+            },
+            "Worker failed because it reached its output limit.",
+        ),
         (
             {"response_metadata": {"incomplete_details": {"reason": "max_output_tokens"}}},
             "Worker failed because it reached its output limit.",
@@ -1041,17 +1100,11 @@ async def test_task_reports_terminal_worker_outcome(
 ):
     ending, expected = outcome
     _write_agent(tmp_path)
-    child = ToolModel(
-        responses=[
-            AIMessage(
-                content=[
-                    {"type": "reasoning", "encrypted_content": "secret"},
-                    {"type": "text", "text": "answer"},
-                ],
-                **ending,
-            )
-        ]
-    )
+    answer = [
+        {"type": "reasoning", "encrypted_content": "secret"},
+        {"type": "text", "text": "answer"},
+    ]
+    child = ToolModel(responses=[AIMessage(**{"content": answer, **ending})])
     launch = {"tools": ["current_time"]} if dynamic else {}
     parent = ToolModel(
         responses=[

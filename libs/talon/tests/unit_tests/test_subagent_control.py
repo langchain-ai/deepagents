@@ -29,7 +29,7 @@ async def test_local_worker_receives_current_time_on_each_dispatch(monkeypatch):
 
     class RecordingModel(ToolModel):
         async def _agenerate(self, messages, *args: object, **kwargs: object):
-            observed.append(messages[0].text)
+            observed.append((messages[0].text, messages[-1].text))
             return await super()._agenerate(messages, *args, **kwargs)
 
     class Clock(datetime):
@@ -49,11 +49,12 @@ async def test_local_worker_receives_current_time_on_each_dispatch(monkeypatch):
     instant = datetime(2027, 1, 1, 6, tzinfo=UTC)
     await graph.ainvoke(request)
 
-    assert "2027-01-01T02:00:00+00:00" in observed[0]
-    assert "2026-12-31T21:00:00-05:00" in observed[0]
-    assert "America/New_York" in observed[0]
-    assert "2027-01-01T06:00:00+00:00" in observed[1]
-    assert "2027-01-01T01:00:00-05:00" in observed[1]
+    assert observed[0][0] == observed[1][0]
+    assert "2027-01-01T02:00:00+00:00" in observed[0][1]
+    assert "2026-12-31T21:00:00-05:00" in observed[0][1]
+    assert "America/New_York" in observed[0][1]
+    assert "2027-01-01T06:00:00+00:00" in observed[1][1]
+    assert "2027-01-01T01:00:00-05:00" in observed[1][1]
 
 
 async def test_local_worker_receives_followup_after_running_tool():

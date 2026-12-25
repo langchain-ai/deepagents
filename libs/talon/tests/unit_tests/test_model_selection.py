@@ -480,6 +480,8 @@ class RecordingModel(ReplyModel):
     input_sizes: list[int] = Field(default_factory=list)
 
     def _generate(self, messages, *args: object, **kwargs: object):
+        if messages[-1].text.startswith("Current time at turn start:"):
+            messages = messages[:-1]
         self.seen.append(str(messages[-1].content))
         self.input_sizes.append(count_tokens_approximately(messages))
         return super()._generate(messages, *args, **kwargs)
@@ -683,6 +685,9 @@ async def test_automatic_compaction_on_selected_model(
     assert result.text == "answer"
     progress.assert_not_awaited()
     normal, summary, *standalone, main = selected.seen[8:]
+    normal = normal[:-1]
+    main = main[:-1]
+    summary = summary[:-1]
     assert summary[: len(normal)] == normal
     assert normal[0] == main[0]
     assert "lookup" not in selected.schemas[-1]
@@ -859,8 +864,7 @@ async def test_selected_model_request_cache_lifetime(
     if provider == "anthropic":
         control = {"type": "ephemeral", "ttl": "1h"}
         assert payload["cache_control"] == control
-        assert payload["system"][-2]["cache_control"] == control
-        assert "cache_control" not in payload["system"][-1]
+        assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
         # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
         markers = [
@@ -919,15 +923,14 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
 
     first, followup, fresh, main, planner = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
-    assert first["system"] == followup["system"]
-    assert first["system"][:-1] == fresh["system"][:-1]
-    assert first["messages"] == followup["messages"][:1]
+    assert first["system"] == followup["system"] == fresh["system"]
+    assert first["messages"][0]["content"][0]["text"] == followup["messages"][0]["content"]
+    assert first["messages"][0]["content"][-1] == followup["messages"][-1]["content"][-1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
     for payload in (first, main, planner):
-        assert "Host local time" in payload["system"][-1]["text"]
-        assert "cache_control" not in payload["system"][-1]
-        assert payload["system"][-2]["cache_control"] == payload["cache_control"]
+        assert "Host local time" in json.dumps(payload["messages"][-1])
+        assert payload["system"][-1]["cache_control"] == payload["cache_control"]
     assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
     details = usage.usage_metadata["test-model"]["input_token_details"]

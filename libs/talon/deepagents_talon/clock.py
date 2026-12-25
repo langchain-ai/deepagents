@@ -10,9 +10,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
-from deepagents_talon.planner import _append_system_text
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
 
 if TYPE_CHECKING:
@@ -91,8 +91,9 @@ class TalonContentMiddleware(UnsupportedContentMiddleware):
     ) -> ModelResponse:
         """Include the same timestamp on every model call in the turn."""
         if context := _TURN_TIME.get():
-            system = _append_system_text(request.system_message, context)
-            request = request.override(system_message=system)
+            request = request.override(
+                messages=[*request.messages, HumanMessage(content=context.strip())]
+            )
         return await super().awrap_model_call(request, handler)
 
 

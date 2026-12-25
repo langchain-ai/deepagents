@@ -166,7 +166,7 @@ async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attach
         assert memory.read_text() == private
         assert effects == (["lookup"] if attached else [])
         assert child._tools == ([selected, selected] if attached else [])
-        assert child._seen[0][-1].content == "Find evidence"
+        assert child._seen[0][-2].content == "Find evidence"
         assert private not in str(child._seen)
         assert "Parent history" not in str(child._seen[0])
         if name == "prepared" and attached:
@@ -375,7 +375,7 @@ async def test_local_subagents_retain_mcp_protections(
         assert "call_tool" in parent._tools[0]
         assert child._schemas[0] == {"remote_search": remote.args_schema}
         assert received == [("", "default")]
-        message = child._seen[-1][-1]
+        message = child._seen[-1][-2]
         assert message.status == ("error" if fail else "success")
         assert message.content == ("MCP protocol error -32602: Invalid query" if fail else "found")
         assert "hidden-error-data" not in str(child._seen)
@@ -710,7 +710,7 @@ async def test_named_task_adds_mcp_tools_for_one_invocation(
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert effects == (["first", "first"] if protected else ["first", "second", "first"])
         assert {tuple(names) for names in child._tools} == {("first",)}
-        assert child._seen[-1][-1].status == "error"
+        assert child._seen[-1][-2].status == "error"
         assert path.read_text() == original
         assert next(
             item for item in (await _inventory(runtime))["agents"] if item["name"] == "researcher"
@@ -1159,7 +1159,10 @@ class SummarizingToolModel(ToolModel):
 
     def _generate(self, messages, *args: object, **kwargs: object):
         research = kwargs.pop("research_call", False)
-        if not research or "Context Extraction Assistant" in messages[-1].text:
+        prompt = messages[-1]
+        if prompt.text.startswith("Current time at turn start:"):
+            prompt = messages[-2]
+        if not research or "Context Extraction Assistant" in prompt.text:
             self._summaries.append(messages)
             return ChatResult(
                 generations=[ChatGeneration(message=AIMessage(content="Page summary"))]
@@ -1344,7 +1347,7 @@ async def test_task_can_page_and_hand_off_its_own_result(
             )
         )
         assert path in answer
-        assert path in child._seen[1][-1].text
+        assert path in child._seen[1][-2].text
         assert backend.download_files([path])[0].content == content.encode()
         assert child._tools == [
             ["lookup"],

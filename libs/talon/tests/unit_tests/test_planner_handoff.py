@@ -300,7 +300,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
-        first, followup = model.model_messages
+        first, followup = [messages[:-1] for messages in model.model_messages]
         assert first[-2].text == "[main_agent]\nTrack release"
         assert "<planner_goals" in first[-1].text
         assert "Track release" in first[-1].text
@@ -317,7 +317,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         )
         assert second.text == "noted"
         assert model.system_prompts[0] == model.system_prompts[-1]
-        latest = model.model_messages[-1]
+        latest = model.model_messages[-1][:-1]
         assert latest[: len(followup)] == followup
         assert latest[-1].text == "[main_agent]\nTarget is v2.0"
     finally:
@@ -376,7 +376,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance not in other_prompt
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
-        first = model.model_messages[-1]
+        first = model.model_messages[-1][:-1]
         assert first[-2].text == "hi"
         assert "Secret owner goal" in first[-1].text
 
@@ -392,7 +392,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         )
         assert "message_planner" in model.bound_tool_names[-1]
         assert model.system_prompts[-1] == before_edit
-        latest = model.model_messages[-1]
+        latest = model.model_messages[-1][:-1]
         assert latest[: len(first)] == first
         assert latest[-2].text == "next"
         assert "Updated owner goal" in latest[-1].text
@@ -479,14 +479,14 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         )
         assert result.text == expected
         assert len(model.model_messages) == calls
-        assert "No goals recorded" in model.model_messages[0][-1].text
+        assert "No goals recorded" in model.model_messages[0][-2].text
         if planner_reply == PLANNER_MESSAGE_QUEUED:
-            receipt, snapshot = model.model_messages[1][-2:]
+            receipt, snapshot = model.model_messages[1][-3:-1]
             assert isinstance(receipt, ToolMessage)
             assert receipt.content == PLANNER_MESSAGE_QUEUED
             assert "Track release" in snapshot.text
         for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
-            assert current[: len(previous)] == previous
+            assert current[: len(previous) - 1] == previous[:-1]
         assert attempts == (["receipt"] if planner_reply is not None else [])
     finally:
         await runtime.stop()
@@ -535,11 +535,17 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
         for day, text in enumerate(turns, 1):
             stamp = f"2027-01-{day:02}T12:00:00+00:00"
             turn_clock["utc"] = turn_clock["local"] = stamp
+            start = len(model.model_messages)
             await invoke(
                 AgentRequest(conversation_id=thread_id, text=text, planner_home_check=lambda: True)
             )
-            assert stamp in model.system_prompts[-1]
-        first, after_edit, *later = model.model_messages
+            calls = model.model_messages[start:]
+            assert stamp in calls[0][-1].text
+            for messages in calls:
+                assert messages[-1] == calls[0][-1]
+                assert sum("Current time at turn start:" in msg.text for msg in messages) == 1
+        assert len(set(model.system_prompts)) == 1
+        first, after_edit, *later = [messages[:-1] for messages in model.model_messages]
         assert first[0] == after_edit[0]
         assert later[-1][-1].text == turns[-1]
         assert goals.read_text(encoding="utf-8") == "Track release"
@@ -547,11 +553,16 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
         assert isinstance(after_edit[-2], ToolMessage)
         assert after_edit[-2].tool_call_id == "edit-goals"
         assert after_edit[-1].text.endswith("\nTrack release\n</planner_goals>")
-        for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
+        for previous, current in zip(
+            [first, after_edit, *later], [after_edit, *later], strict=False
+        ):
             assert len(current) > len(previous)
             assert current[1 : len(previous)] == previous[1:]
         graph, _ = await runtime._graph_snapshot(planner=planner)
         state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        assert all(
+            "Current time at turn start:" not in msg.text for msg in state.values["messages"]
+        )
         snapshots = [
             msg for msg in state.values["messages"] if msg.text.startswith("<planner_goals ")
         ]

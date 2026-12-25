@@ -172,10 +172,10 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             messages, settings = next(
                 (turn, kwargs)
                 for turn, kwargs in zip(worker._seen_messages, worker._seen_kwargs, strict=True)
-                if turn[-1].text == name
+                if turn[-2].text == name
             )
             assert settings.get("reasoning_effort") == (None if configured else "high")
-            system, assignment = messages
+            system, assignment, _clock = messages
             assert assignment.text == name
             base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
             assert system.text.startswith(base)

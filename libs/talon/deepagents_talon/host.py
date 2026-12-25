@@ -44,7 +44,7 @@ from deepagents_talon.channels.discord import DiscordChannel
 from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.cron.errors import CronJobError
+from deepagents_talon.cron.errors import CronJobError, PlannerWakeSkippedError
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
@@ -453,7 +453,7 @@ class TalonHost:
         self._background_loop: asyncio.Task[None] | None = None
         self._background_routes: dict[str, _BackgroundRoute] = {}
         self._background_retries: dict[str, _BackgroundRetry] = {}
-        self._scheduled_runs: dict[str, asyncio.Task[str]] = {}
+        self._scheduled_runs: dict[str, asyncio.Task[str] | asyncio.Task[AgentResult]] = {}
         self._revoked_runs: set[str] = set()
         self._revoked_senders: set[tuple[str, str]] = set()
         # Everyone who started a turn in a conversation since it was last idle.
@@ -1275,14 +1275,14 @@ class TalonHost:
         effort = self._effort_selections.get(effort_key) if isinstance(effort_key, str) else None
         return model, effort
 
-    async def _check_goals(self, binding: _PlannerBinding, text: str) -> str:
+    async def _check_goals(self, binding: _PlannerBinding, text: str) -> AgentResult:
         home = binding.home
         if home is None or not self._planner_binding_is_current(binding):
-            return ""
+            raise PlannerWakeSkippedError
         owner = planner_thread_id(self._planner_state)
         model, effort = self._turn_model_selection()
         with WORKER_LIFECYCLE.set(partial(self._on_planner_worker_lifecycle, binding)):
-            result = await self._invoke_agent(
+            return await self._invoke_agent(
                 conversation_id=owner,
                 text=text,
                 metadata={
@@ -1299,7 +1299,6 @@ class TalonHost:
                 model=model,
                 effort=effort,
             )
-        return result.text if self._planner_binding_is_current(binding) else ""
 
     async def _reload_mcp_configuration(
         self,
@@ -1562,12 +1561,22 @@ class TalonHost:
     async def _finish_goal_work(self, binding: _PlannerBinding, text: str) -> None:
         try:
             async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
-                update = await self._check_goals(binding, text)
+                result = await self._check_goals(binding, text)
+        except PlannerWakeSkippedError:
+            return
         except Exception:
             logger.exception("Goal follow-up failed")
-            update = "Goal follow-up failed. Verify the Worker outcome before retrying."
-        if update and not is_silent(update):
-            await self._notify_home(binding, update)
+            result = AgentResult(
+                text="Goal follow-up failed. Verify the Worker outcome before retrying."
+            )
+        if not result.text or is_silent(result.text):
+            return
+        delivered = False
+        try:
+            delivered = await self._notify_home(binding, result.text)
+        finally:
+            if not delivered and self._planner_binding_is_current(binding):
+                self._requeue_background_results(result)
 
     async def _run_agent_turn(
         self,
@@ -1876,6 +1885,7 @@ class TalonHost:
             The update to deliver, or empty text for a quiet check.
 
         Raises:
+            PlannerWakeSkippedError: If the planning session changes before completion.
             TimeoutError: If the run outlasts its bound, after the thread is repaired.
             ScheduledRunRevokedError: If revoking the paired sender whose DM created
                 the job stopped the run, so the scheduler records it as failed
@@ -1910,7 +1920,7 @@ class TalonHost:
         home = binding.home
         store = self._cron_store()
         if not home or not store or not self._planner_binding_is_current(binding):
-            return ""
+            raise PlannerWakeSkippedError
         resolved = await self._home_channel(home)
         if resolved is None:
             msg = "No channel serves the Home Conversation"
@@ -1921,7 +1931,7 @@ class TalonHost:
             if owner is None or not (
                 wake := store.pending_planner_wake(job, now=self._planner_wake_now())
             ):
-                return ""
+                raise PlannerWakeSkippedError
             if isinstance(self.agent, BackgroundRuntime):
                 self._background_routes[owner] = _BackgroundRoute(
                     channel,
@@ -1935,21 +1945,25 @@ class TalonHost:
             self._scheduled_runs[owner] = run
             try:
                 async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
-                    text = await run
+                    result = await run
             except asyncio.CancelledError:
                 if self._planner_binding_is_current(binding) or self._planner_stopping:
                     raise
-                return ""
+                raise PlannerWakeSkippedError from None
             finally:
                 self._scheduled_runs.pop(owner, None)
-            if self._planner_binding_is_current(binding):
-                self._persist_planner_state(
-                    replace(
-                        self._planner_state,
-                        last_wake_at=self._planner_wake_now().isoformat(timespec="seconds"),
-                    )
+            if self._planner_stopping:
+                # Leave dispatched work claimed for interruption recovery on restart.
+                raise asyncio.CancelledError
+            if not self._planner_binding_is_current(binding):
+                raise PlannerWakeSkippedError
+            self._persist_planner_state(
+                replace(
+                    self._planner_state,
+                    last_wake_at=self._planner_wake_now().isoformat(timespec="seconds"),
                 )
-            return text
+            )
+            return result.text
 
     async def _bounded_scheduled_run(self, job: CronJob, conversation_id: str) -> str:
         """Run one scheduled job under its timeout, repairing the thread on expiry."""
@@ -2038,7 +2052,7 @@ class TalonHost:
         """
         if job.planner_wake:
             store = self._cron_store()
-            if store is None or store.get_job(job.id) is None:
+            if store is None or (job.claimed_at is None and store.get_job(job.id) is None):
                 return
             if not await self._notify_home(self._planner_binding(), text):
                 msg = "Home did not confirm the Goal update"

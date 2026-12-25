@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -16,10 +17,11 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
+from deepagents_talon.background import BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron.errors import SafeCronModelError
-from deepagents_talon.cron.jobs import CronJobStore, CronSchedule
+from deepagents_talon.cron.jobs import CronJob, CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.cron.scheduler import PersistentCronScheduler
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.host import TalonHost
@@ -35,7 +37,7 @@ from deepagents_talon.runtime import DeepAgentRuntime
 from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     from langchain_core.runnables import Runnable
@@ -342,6 +344,159 @@ class _Agent:
         self.started.set()
         await self.finish.wait()
         return AgentResult(text="Human reply")
+
+
+@asynccontextmanager
+async def _active_planner(
+    tmp_path: Path, agent: _Agent
+) -> AsyncIterator[tuple[TalonHost, PersistentCronScheduler, RecordingChannel]]:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
+    channel = _operator_channel("owner")
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        scheduler = _scheduler(host, store, [_NOW + timedelta(minutes=10)])
+        await _send(host, channel, "/planner on")
+        channel.sent.clear()
+        yield host, scheduler, channel
+    finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize(
+    ("command", "schedule"), [("off", "in 10m"), ("reset", "every 10m"), ("shutdown", "in 10m")]
+)
+async def test_interrupted_wake_does_not_count_as_success(
+    tmp_path: Path, command: str, schedule: str
+) -> None:
+    class WaitingAgent(_Agent):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            assert request.is_goal_check
+            self.checked.set()
+            await self.finish.wait()
+            return AgentResult(text="Done")
+
+    agent = WaitingAgent()
+    async with _active_planner(tmp_path, agent) as (host, scheduler, channel):
+        wake = scheduler.store.create_planner_wake(
+            prompt="Check", schedule=CronSchedule.parse(schedule), now=_NOW
+        )
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(scheduler.tick_once())
+            await asyncio.wait_for(agent.checked.wait(), 2)
+            await scheduler.tick_once()
+            assert not channel.sent
+            if command == "shutdown":
+                await host.stop()
+                agent.finish.set()
+            else:
+                await _send(host, channel, f"/planner {command}")
+        if command == "shutdown":
+            saved = scheduler.store.get_job(wake.id)
+            assert saved
+            assert saved.claimed_at is not None
+            assert saved.last_status is None
+            return
+        if command == "off":
+            await _send(host, channel, "/planner on")
+        assert scheduler.store.get_job(wake.id) == wake
+        agent.finish.set()
+        await scheduler.tick_once()
+        assert channel.sent[-1] == ("dm-home", "Done")
+
+
+@pytest.mark.parametrize("remove", [True, False])
+async def test_check_can_change_its_wake_and_report(tmp_path: Path, *, remove: bool) -> None:
+    class EditingAgent(_Agent):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            assert request.is_goal_check
+            if remove:
+                store.remove_planner_wake(wake.id)
+            else:
+                store.edit_planner_wake(
+                    wake.id, schedule=CronSchedule.parse("in 30m"), now=scheduler.now()
+                )
+            return AgentResult(text="Progress")
+
+    async with _active_planner(tmp_path, EditingAgent()) as (_, scheduler, channel):
+        store = scheduler.store
+        wake = store.create_planner_wake(
+            prompt="Check", schedule=CronSchedule.parse("in 10m"), now=_NOW
+        )
+        await scheduler.tick_once()
+        assert channel.sent == [("dm-home", "Progress")]
+        saved = store.get_job(wake.id)
+        if remove:
+            assert saved is None
+        else:
+            assert saved
+            assert saved.next_run_at == scheduler.now() + timedelta(minutes=30)
+
+
+async def test_busy_home_does_not_delay_later_cron_ticks(tmp_path: Path) -> None:
+    class ReminderAgent(_Agent):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            if request.metadata.get("trigger") == "cron":
+                return AgentResult(text="Reminder")
+            return await super().invoke(request)
+
+    agent = ReminderAgent()
+    async with _active_planner(tmp_path, agent) as (host, scheduler, channel):
+        sent = asyncio.Event()
+
+        async def deliver(job: CronJob, text: str) -> None:
+            await host.deliver_scheduled_result(None, job, text)
+            sent.set()
+
+        scheduler.deliver_result = deliver
+        await host.receive_message(channel, _dm("owner", "Hello"))
+        await asyncio.wait_for(agent.started.wait(), 2)
+        scheduler.store.create_planner_wake(
+            prompt="Check", schedule=CronSchedule.parse("in 10m"), now=_NOW
+        )
+        scheduler.tick_seconds = 0.01
+        await scheduler.start()
+        await asyncio.wait_for(agent.checked.wait(), 2)
+        scheduler.store.create_job(
+            prompt="Remind",
+            schedule=CronSchedule.parse("in 10m"),
+            origin=CronOrigin(conversation_id="other"),
+            now=_NOW,
+        )
+        await asyncio.wait_for(sent.wait(), 2)
+        assert channel.sent == [("other", "Reminder")]
+        agent.finish.set()
+
+
+async def test_blocked_home_requeues_worker_result(tmp_path: Path) -> None:
+    class WorkerAgent(_Agent):
+        def __init__(self) -> None:
+            super().__init__()
+            self.background = BackgroundSubagents()
+
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            pending = self.background.results(request.conversation_id)
+            self.background.acknowledge(pending)
+            self.requests.append(request)
+            return AgentResult(text="Update" if pending else "", background_results=tuple(pending))
+
+    agent = WorkerAgent()
+    async with _active_planner(tmp_path, agent) as (host, scheduler, channel):
+        scheduler.store.create_planner_wake(
+            prompt="Check", schedule=CronSchedule.parse("in 10m"), now=_NOW
+        )
+        await scheduler.tick_once()
+        owner = agent.requests[0].conversation_id
+        assert agent.background.deliver(owner, "worker", "Evidence")
+        home = host.planner_state.home
+        assert home
+        host._blocked.add(home.conversation_root)
+        await host._dispatch_background_results()
+        await asyncio.gather(*host._tasks.values())
+        assert len(agent.requests) == 2
+        assert list(agent.background.results(owner).values()) == ["Evidence"]
+        assert not channel.sent
 
 
 @pytest.mark.parametrize("failure", ["state", "wakes"])

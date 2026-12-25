@@ -1343,12 +1343,22 @@ class CronJobStore:
             retry_at, error = _one_shot_retry(job, now, error, safe_retry=safe_retry)
             return self._save_one_shot_outcome(job, now, error, retry_at=retry_at)
 
-    def stop_one_shots(self, *, now: datetime) -> list[CronJob]:
-        """Settle orphaned claims and deadlines before dispatch in the single-owner ticker."""
+    def stop_one_shots(self, *, now: datetime, planner_wakes: bool | None = None) -> list[CronJob]:
+        """Settle orphaned claims and deadlines before dispatch.
+
+        Args:
+            now: Current time for deadline checks.
+            planner_wakes: Limit recovery to goal checks or ordinary jobs.
+
+        Returns:
+            Stopped jobs needing a notice.
+        """
         stopped = []
         current = _coerce_utc(now)
         with self._lock:
             for job in self.list_jobs():
+                if planner_wakes is not None and job.planner_wake != planner_wakes:
+                    continue
                 if not job.recoverable_one_shot and not (job.planner_wake and job.claimed_at):
                     continue
                 if job.claimed_at is not None and (job.occurrence_id or job.planner_wake):
@@ -1391,6 +1401,25 @@ class CronJobStore:
         ):
             return job
         return None
+
+    def release_planner_wake(self, wake: CronJob) -> None:
+        """Return a skipped check to its schedule without consuming an occurrence.
+
+        Args:
+            wake: Claimed attempt to release if still current.
+        """
+        with self._lock:
+            jobs = self.list_jobs()
+            for index, job in enumerate(jobs):
+                if job.planner_wake and job.id == wake.id and _same_claim(job, wake):
+                    jobs[index] = replace(
+                        job,
+                        claimed_at=None,
+                        occurrence_id=job.occurrence_id if job.attempt > 1 else None,
+                        attempt=job.attempt - 1,
+                    )
+                    self._write_jobs(jobs)
+                    return
 
     def acknowledge_planner_wakes(self, wakes: Iterable[CronJob], *, now: datetime) -> bool:
         """Advance only claims acknowledged by a completed Planner turn."""
@@ -1479,7 +1508,9 @@ class CronJobStore:
                 )
             return list(missed.values())
 
-    def discard_finished(self, *, now: datetime | None = None) -> list[CronJob]:
+    def discard_finished(
+        self, *, now: datetime | None = None, planner_wakes: bool | None = None
+    ) -> list[CronJob]:
         """Delete jobs that will never run again, or whose `until` has passed.
 
         Two kinds of job are kept for `list_jobs` to show, and `prune_completed`
@@ -1492,6 +1523,7 @@ class CronJobStore:
 
         Args:
             now: Current timestamp override for deterministic tests.
+            planner_wakes: Limit cleanup to goal checks or ordinary jobs.
 
         Returns:
             Removed job records.
@@ -1502,6 +1534,9 @@ class CronJobStore:
             kept: list[CronJob] = []
             removed: list[CronJob] = []
             for job in jobs:
+                if planner_wakes is not None and job.planner_wake != planner_wakes:
+                    kept.append(job)
+                    continue
                 expired = not job.recoverable_one_shot and _is_expired(job, current)
                 if not (expired or _is_finished(job)):
                     kept.append(job)

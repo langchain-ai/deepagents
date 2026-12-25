@@ -15,7 +15,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003
 
-from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
+from deepagents_talon.cron.errors import (
+    CronOwnerActionRequiredError,
+    PlannerWakeSkippedError,
+    SafeCronModelError,
+)
 from deepagents_talon.cron.jobs import CronJob, CronJobStore
 from deepagents_talon.observability import log_event
 
@@ -28,7 +32,9 @@ RunCronJob = Callable[[CronJob], Awaitable[str]]
 DeliverCronResult = Callable[[CronJob, str], Awaitable[None]]
 NowFactory = Callable[[], datetime]
 
-_TICK_LOCKS: weakref.WeakValueDictionary[Path, threading.Lock] = weakref.WeakValueDictionary()
+_TICK_LOCKS: weakref.WeakValueDictionary[tuple[Path, bool], threading.Lock] = (
+    weakref.WeakValueDictionary()
+)
 _TICK_LOCKS_GUARD = threading.Lock()
 
 
@@ -64,8 +70,10 @@ class PersistentCronScheduler:
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
         with _TICK_LOCKS_GUARD:
-            self._tick_lock = _TICK_LOCKS.get(store.path) or threading.Lock()
-            _TICK_LOCKS[store.path] = self._tick_lock
+            self._tick_locks = {
+                wakes: _TICK_LOCKS.setdefault((store.path, wakes), threading.Lock())
+                for wakes in (False, True)
+            }
 
     async def start(self) -> None:
         """Start the scheduler ticker."""
@@ -85,27 +93,33 @@ class PersistentCronScheduler:
         self._task = None
 
     async def tick_once(self) -> None:
-        """Remove finished jobs, then run all jobs due at the current clock value once.
+        """Run due goal checks and ordinary jobs independently, waiting for both."""
+        async with asyncio.TaskGroup() as tasks:
+            for wakes in self._tick_locks:
+                tasks.create_task(self._tick_once(planner_wakes=wakes))
 
-        The sweep runs first and due jobs run one after another inside the
-        tick, so it never removes a job that is mid-run.
-        """
-        if not self._tick_lock.acquire(blocking=False):
+    async def _tick_once(self, *, planner_wakes: bool) -> None:
+        lock = self._tick_locks[planner_wakes]
+        if not lock.acquire(blocking=False):
             return
         try:
-            await self._tick_jobs()
+            await self._tick_jobs(planner_wakes=planner_wakes)
         finally:
-            self._tick_lock.release()
+            lock.release()
 
-    async def _tick_jobs(self) -> None:
+    async def _tick_jobs(self, *, planner_wakes: bool) -> None:
         current = self.now()
-        for job in self.store.stop_one_shots(now=current):
+        for job in self.store.stop_one_shots(now=current, planner_wakes=planner_wakes):
             await self._report_one_shot_stop(job)
-        for job in self.store.claim_expired_planner_wakes(now=current):
-            await self._report_expired_planner_wake(job)
-        self._discard_finished(current)
-        jobs = self.store.due_jobs(now=current)
-        log_event(logger, "cron.tick", due_count=len(jobs), now=current.isoformat())
+        if planner_wakes:
+            for job in self.store.claim_expired_planner_wakes(now=current):
+                await self._report_expired_planner_wake(job)
+        self._discard_finished(current, planner_wakes=planner_wakes)
+        jobs = [
+            job for job in self.store.due_jobs(now=current) if job.planner_wake == planner_wakes
+        ]
+        if jobs or not planner_wakes:
+            log_event(logger, "cron.tick", due_count=len(jobs), now=current.isoformat())
         for job in jobs:
             await self._run_due_job(job, current)
 
@@ -122,6 +136,11 @@ class PersistentCronScheduler:
             self.store.mark_job_run(job.id, status="error", error=text, now=self.now())
 
     async def _ticker(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            for wakes in self._tick_locks:
+                tasks.create_task(self._tick_loop(planner_wakes=wakes))
+
+    async def _tick_loop(self, *, planner_wakes: bool) -> None:
         """Scan for due jobs until stopped, surviving a failed scan.
 
         A tick reads the store, consults the clock, and dispatches; an
@@ -138,7 +157,7 @@ class PersistentCronScheduler:
         """
         while not self._stopped.is_set():
             try:
-                await self.tick_once()
+                await self._tick_once(planner_wakes=planner_wakes)
             except Exception as exc:
                 logger.exception("Cron tick failed")
                 # `log_event` JSON-encodes and redacts its fields, so untrusted
@@ -151,11 +170,11 @@ class PersistentCronScheduler:
             except TimeoutError:
                 continue
 
-    def _discard_finished(self, now: datetime) -> None:
+    def _discard_finished(self, now: datetime, *, planner_wakes: bool) -> None:
         # One event with the facts rather than a completed/expired split: a job
         # can finish its last run and pass `until` in the same tick, and
         # `last_run_at` already says whether it ever ran.
-        for job in self.store.discard_finished(now=now):
+        for job in self.store.discard_finished(now=now, planner_wakes=planner_wakes):
             log_event(
                 logger,
                 "cron.job_removed",
@@ -188,6 +207,9 @@ class PersistentCronScheduler:
         )
         try:
             text = await self.run_job(claimed)
+        except PlannerWakeSkippedError:
+            self.store.release_planner_wake(claimed)
+            return
         except Exception as exc:
             logger.exception("Cron job %s failed", claimed.id)
             log_event(
@@ -221,8 +243,8 @@ class PersistentCronScheduler:
                 await self._settle_one_shot(job, error)
             return
         if job.planner_wake:
-            if not self.store.acknowledge_planner_wakes([job], now=self.now()):
-                return
+            # The check can remove or reschedule its own wake and still have news.
+            self.store.acknowledge_planner_wakes([job], now=self.now())
         else:
             self.store.mark_job_run(job.id, status="ok", error=None, now=self.now())
         if (error := await self._deliver_output(job, text)) is not None:

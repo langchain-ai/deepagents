@@ -516,7 +516,8 @@ async def test_selected_model_brings_its_own_context_budget(
         await runtime.stop()
 
     assert result.text == "from alt"
-    assert alt.seen == [long_text]
+    assert len(alt.seen) == 1
+    assert alt.seen[0].startswith(long_text)
 
 
 @pytest.mark.usefixtures("discovered")
@@ -535,7 +536,7 @@ async def test_selected_smaller_model_is_held_to_its_own_budget(
     finally:
         await runtime.stop()
 
-    assert long_text not in alt.seen
+    assert all(long_text not in text for text in alt.seen)
 
 
 @pytest.mark.usefixtures("discovered")
@@ -695,7 +696,7 @@ async def test_automatic_compaction_on_selected_model(
         assert "turn 8" in standalone[0][0].text
     assert "the summary" in main[1].text
     assert main[2:] == summary[-3:-1]
-    assert main[-1].text == text
+    assert main[-1].text.startswith(text)
 
 
 def _compaction(tmp_path: Path) -> tuple[Any, ModelRequest[Any]]:
@@ -859,8 +860,7 @@ async def test_selected_model_request_cache_lifetime(
     if provider == "anthropic":
         control = {"type": "ephemeral", "ttl": "1h"}
         assert payload["cache_control"] == control
-        assert payload["system"][-2]["cache_control"] == control
-        assert "cache_control" not in payload["system"][-1]
+        assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
         # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
         markers = [
@@ -905,6 +905,12 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
             }
             prepared, _ = prepare_subagents([spec], model, interrupt_on={})
             await prepared[0]["runnable"].ainvoke({"messages": [("user", assignment)]})
+        for payload in requests:
+            messages = payload["contents" if provider == "gemini" else "messages"]
+            opener = next(msg for msg in messages if msg["role"] == "user")
+            assert "Check " in json.dumps(opener)
+            assert "Host local time" in json.dumps(opener)
+            assert "talon_turn_time" not in json.dumps(payload)
         if provider != "anthropic":
             assert len(requests) == 2
             assert "cache_control" not in json.dumps(requests)
@@ -919,15 +925,13 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
 
     first, followup, fresh, main, planner = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
-    assert first["system"] == followup["system"]
-    assert first["system"][:-1] == fresh["system"][:-1]
+    assert first["system"] == followup["system"] == fresh["system"]
     assert first["messages"] == followup["messages"][:1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
     for payload in (first, main, planner):
-        assert "Host local time" in payload["system"][-1]["text"]
-        assert "cache_control" not in payload["system"][-1]
-        assert payload["system"][-2]["cache_control"] == payload["cache_control"]
+        assert "Host local time" in json.dumps(payload["messages"])
+        assert payload["system"][-1]["cache_control"] == payload["cache_control"]
     assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
     details = usage.usage_metadata["test-model"]["input_token_details"]

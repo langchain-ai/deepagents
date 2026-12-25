@@ -19,6 +19,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import StructuredTool, tool
+from langgraph.checkpoint.memory import InMemorySaver
 from mcp.shared.exceptions import MCPError
 from pydantic import PrivateAttr
 
@@ -166,7 +167,7 @@ async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attach
         assert memory.read_text() == private
         assert effects == (["lookup"] if attached else [])
         assert child._tools == ([selected, selected] if attached else [])
-        assert child._seen[0][-1].content == "Find evidence"
+        assert child._seen[0][-1].text.startswith("Find evidence")
         assert private not in str(child._seen)
         assert "Parent history" not in str(child._seen[0])
         if name == "prepared" and attached:
@@ -1167,7 +1168,7 @@ class SummarizingToolModel(ToolModel):
         return super()._generate(messages, *args, **kwargs)
 
 
-async def test_fresh_subagent_archives_history_in_state() -> None:
+async def test_fresh_subagent_archives_history_in_state(turn_clock: dict[str, str]) -> None:
     @tool
     def read_transcript(page: int) -> str:
         """Read a transcript page."""
@@ -1191,10 +1192,33 @@ async def test_fresh_subagent_archives_history_in_state() -> None:
         model,
         None,
         backend=StateBackend(),
+        checkpointer=InMemorySaver(),
     )
-    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Review")]})
+    worker = prepared[0]["runnable"]
+    config = {"configurable": {"thread_id": "transcript"}}
+    result = await worker.ainvoke({"messages": [HumanMessage("Review")]}, config)
     assert result["messages"][-1].content == "Reviewed"
     assert len(model._summaries) > 1
+    for messages in model._seen:
+        assert (
+            sum(isinstance(msg, HumanMessage) and turn_clock["utc"] in msg.text for msg in messages)
+            == 1
+        )
+    continuations = [
+        (before, after)
+        for before, after in pairwise(model._seen)
+        if "Page summary" in before[1].text and len(after) > len(before)
+    ]
+    assert continuations
+    for before, after in continuations:
+        assert after[: len(before)] == before
+
+    previous = model._seen[-1]
+    turn_clock["utc"] = turn_clock["local"] = "2027-01-01T12:00:00+00:00"
+    model.responses = [AIMessage(content="Done")]
+    await worker.ainvoke({"messages": [HumanMessage("Follow up")]}, config)
+    assert model._seen[-1][: len(previous)] == previous
+    assert turn_clock["utc"] in model._seen[-1][-1].text
     history = next(iter(result["files"].values()))["content"]
     assert "Transcript page 0:" in history
     assert "Transcript page 10:" in history

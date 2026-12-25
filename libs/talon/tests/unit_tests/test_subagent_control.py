@@ -29,7 +29,7 @@ async def test_local_worker_receives_current_time_on_each_dispatch(monkeypatch):
 
     class RecordingModel(ToolModel):
         async def _agenerate(self, messages, *args: object, **kwargs: object):
-            observed.append(messages[0].text)
+            observed.append(messages[1].text)
             return await super()._agenerate(messages, *args, **kwargs)
 
     class Clock(datetime):

@@ -301,7 +301,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
 
         assert "<planner_goals" not in model.system_prompts[0]
         first, followup = model.model_messages
-        assert first[-2].text == "[main_agent]\nTrack release"
+        assert first[-2].text.startswith("[main_agent]\nTrack release")
         assert "<planner_goals" in first[-1].text
         assert "Track release" in first[-1].text
         assert followup[: len(first)] == first
@@ -319,7 +319,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         assert model.system_prompts[0] == model.system_prompts[-1]
         latest = model.model_messages[-1]
         assert latest[: len(followup)] == followup
-        assert latest[-1].text == "[main_agent]\nTarget is v2.0"
+        assert latest[-1].text.startswith("[main_agent]\nTarget is v2.0")
     finally:
         await runtime.stop()
 
@@ -377,7 +377,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
         first = model.model_messages[-1]
-        assert first[-2].text == "hi"
+        assert first[-2].text.startswith("hi")
         assert "Secret owner goal" in first[-1].text
 
         (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
@@ -394,7 +394,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert model.system_prompts[-1] == before_edit
         latest = model.model_messages[-1]
         assert latest[: len(first)] == first
-        assert latest[-2].text == "next"
+        assert latest[-2].text.startswith("next")
         assert "Updated owner goal" in latest[-1].text
 
         await runtime.invoke(AgentRequest(conversation_id="home:0", text="No longer Home"))
@@ -479,6 +479,7 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         )
         assert result.text == expected
         assert len(model.model_messages) == calls
+        assert sum("Host local time" in msg.text for msg in model.model_messages[-1]) == 1
         assert "No goals recorded" in model.model_messages[0][-1].text
         if planner_reply == PLANNER_MESSAGE_QUEUED:
             receipt, snapshot = model.model_messages[1][-2:]
@@ -538,10 +539,13 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
             await invoke(
                 AgentRequest(conversation_id=thread_id, text=text, planner_home_check=lambda: True)
             )
-            assert stamp in model.system_prompts[-1]
+            messages = model.model_messages[-1]
+            opener = next(msg for msg in messages if msg.text.startswith(text))
+            assert stamp in opener.text
+            assert stamp not in model.system_prompts[-1]
         first, after_edit, *later = model.model_messages
         assert first[0] == after_edit[0]
-        assert later[-1][-1].text == turns[-1]
+        assert later[-1][-1].text.startswith(turns[-1])
         assert goals.read_text(encoding="utf-8") == "Track release"
         assert first[-1].text.endswith("\nTrack v1\n</planner_goals>")
         assert isinstance(after_edit[-2], ToolMessage)
@@ -549,9 +553,10 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
         assert after_edit[-1].text.endswith("\nTrack release\n</planner_goals>")
         for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
             assert len(current) > len(previous)
-            assert current[1 : len(previous)] == previous[1:]
+            assert current[: len(previous)] == previous
         graph, _ = await runtime._graph_snapshot(planner=planner)
         state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        assert [msg.text for msg in state.values["messages"] if msg.text in turns] == turns
         snapshots = [
             msg for msg in state.values["messages"] if msg.text.startswith("<planner_goals ")
         ]

@@ -12,6 +12,7 @@ sequence of session updates:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import (  # noqa: TC003  # resolved at runtime by pydantic and `AgentSource`
     Callable,
@@ -132,6 +133,7 @@ def _stream_chunks(message: AIMessage) -> list[AIMessageChunk]:
             **part,
             chunk_position="last" if index == last else None,
             response_metadata=message.response_metadata if index == last else {},
+            usage_metadata=message.usage_metadata if index == last else None,
         )
         for index, part in enumerate(parts)
     ]
@@ -282,6 +284,11 @@ class Harness:
         return await self.server.prompt(
             [TextContentBlock(type="text", text=text)], session_id=session_id
         )
+
+    async def settle(self) -> None:
+        """Wait for background work, such as titles and command announcements."""
+        for session in list(self.server._sessions.values()):
+            await asyncio.gather(*session.tasks)
 
     def trace(self, session_id: str) -> list[tuple[Any, ...]]:
         return self.client.trace(session_id)

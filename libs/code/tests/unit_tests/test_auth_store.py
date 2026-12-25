@@ -292,6 +292,59 @@ class TestPermissions:
 
 
 @pytest.mark.usefixtures("fake_home")
+class TestSignInChoice:
+    """A choice to use a browser sign-in is stored without any secret."""
+
+    def test_a_sign_in_choice_round_trips(self, fake_home: Path) -> None:
+        auth_store.set_sign_in("langsmith")
+
+        assert auth_store.uses_sign_in("langsmith")
+        assert auth_store.list_configured_providers() == ["langsmith"]
+        entry = json.loads(_auth_file(fake_home).read_text())["credentials"][
+            "langsmith"
+        ]
+        assert set(entry) == {"type", "added_at"}
+        assert entry["type"] == "sign_in"
+
+    def test_a_sign_in_choice_is_not_an_api_key(self) -> None:
+        auth_store.set_sign_in("langsmith")
+
+        assert auth_store.get_stored_key("langsmith") is None
+        assert auth_store.get_stored_base_url("langsmith") is None
+        assert auth_store.get_stored_project("langsmith") is None
+
+    def test_an_api_key_is_not_a_sign_in_choice(self) -> None:
+        auth_store.set_stored_key("langsmith", "lsv2_test")
+
+        assert not auth_store.uses_sign_in("langsmith")
+        assert not auth_store.uses_sign_in("anthropic")
+
+    def test_storing_a_key_replaces_the_choice_and_the_reverse(self) -> None:
+        auth_store.set_sign_in("langsmith")
+        auth_store.set_stored_key("langsmith", "lsv2_test")
+        assert not auth_store.uses_sign_in("langsmith")
+
+        auth_store.set_sign_in("langsmith")
+        assert auth_store.get_stored_key("langsmith") is None
+
+    def test_the_choice_is_removed_like_any_credential(self) -> None:
+        auth_store.set_sign_in("langsmith")
+
+        assert auth_store.delete_stored_key("langsmith").removed is True
+        assert not auth_store.uses_sign_in("langsmith")
+
+    def test_other_credentials_are_kept(self) -> None:
+        auth_store.set_stored_key("anthropic", "sk-ant")
+        auth_store.set_sign_in("langsmith")
+
+        assert auth_store.get_stored_key("anthropic") == "sk-ant"
+
+    def test_an_empty_provider_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="cannot be empty"):
+            auth_store.set_sign_in("")
+
+
+@pytest.mark.usefixtures("fake_home")
 class TestCorruption:
     """Bad payloads surface a deletion hint instead of crashing later."""
 

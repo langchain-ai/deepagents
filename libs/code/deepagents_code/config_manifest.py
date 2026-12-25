@@ -2438,6 +2438,15 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         toml_keys=("ui", "show_scrollbar"),
     ),
     ConfigOption(
+        key="display.vim_mode",
+        group="Display",
+        summary="Enable Vim keybindings for input prompts (off by default).",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.VIM_MODE,
+        toml_keys=("ui", "vim_mode"),
+    ),
+    ConfigOption(
         key="display.debug_console_click_to_copy",
         group="Display",
         summary="Copy on click in the Ctrl+\\ Debug Console (off by default).",
@@ -2495,6 +2504,14 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         kind=OptionKind.BOOL,
         default=True,
         env_var=_env_vars.SHOW_LANGSMITH_REPLICA_TRACING,
+    ),
+    ConfigOption(
+        key="display.disable_mouse_controls",
+        group="Display",
+        summary="Hide mouse-only chat input controls and the resize tip.",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.DISABLE_MOUSE_CONTROLS,
     ),
     ConfigOption(
         key="display.hide_splash_tips",

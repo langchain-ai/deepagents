@@ -105,6 +105,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from copy import copy
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
 
     from deepagents.backends.protocol import BackendProtocol
+    from deepagents.middleware.filesystem import FilesystemPermission
 
 from typing import NotRequired, TypedDict
 
@@ -137,7 +139,7 @@ from langchain.agents.middleware.types import (
 from langgraph.types import Command, Overwrite
 
 from deepagents.backends.protocol import FILE_NOT_FOUND, FileDownloadResponse, FileInfo, LsResult
-from deepagents.backends.utils import to_posix_path
+from deepagents.backends.utils import to_posix_path, validate_path
 from deepagents.middleware._skill_tools import (
     _INCLUDE_TOOLS_KEY,
     _SKILL_TOOLS_DISCLOSED_KEY,
@@ -152,7 +154,7 @@ from deepagents.middleware._skill_tools import (
 )
 from deepagents.middleware._tool_disclosure import disclose_tools
 from deepagents.middleware._utils import append_to_system_message
-from deepagents.middleware.filesystem import supports_execution
+from deepagents.middleware.filesystem import _check_fs_permission, _permission_error, supports_execution
 
 logger = logging.getLogger(__name__)
 
@@ -360,7 +362,8 @@ class SkillsState(AgentState):
     file later doesn't change it, and naming the skill again appends a new copy.
 
     Names only, matched exactly against `skills_metadata`. A name that isn't
-    loaded, or whose file can't be read, is skipped without an error. The key is
+    loaded, whose file can't be read, or whose file the filesystem permission
+    rules don't let `read_file` read, is skipped without an error. The key is
     cleared once consumed, so a later run pins nothing unless it names skills
     again. Writes in the same step add up, so parallel tool calls can each
     pin skills.
@@ -822,6 +825,22 @@ def _skills_to_pin(names: Sequence[str], skills: Sequence[SkillMetadata]) -> lis
     return resolved
 
 
+def _pin_read_error(rules: list[FilesystemPermission], backend: BackendProtocol, path: str) -> str | None:
+    """Return why `rules` stop the agent from reading `path` as `read_file` would, or `None` if they don't.
+
+    A path that needs approval to read is refused too, since pinning can't ask for it.
+    """
+    try:
+        validated = validate_path(path)
+    except ValueError as e:
+        return str(e)
+    if (error := _permission_error(rules, "read", backend, validated)) is not None:
+        return error
+    if _check_fs_permission(rules, "read", validated) == "interrupt":
+        return f"reading {validated} needs approval"
+    return None
+
+
 def _pinned_skill_body(skill: SkillMetadata, response: FileDownloadResponse) -> str | None:
     """Return the text to pin `skill` with, or `None` if `response` can't be pinned."""
     if response.error or not response.content:
@@ -991,7 +1010,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
     `create_agent` by hand, include `FilesystemMiddleware`, whose `read_file`
     the model uses to read skills. Put this middleware after summarization and
     any model fallback or routing middleware, so it sees the compacted
-    conversation and the model actually called, and before prompt caching:
+    conversation and the model actually called, and before prompt caching.
+    A middleware that removes tools from the request, such as client-side tool
+    search, goes after this one, or a skill can't disclose a tool it removed:
 
     ```python
     create_agent(
@@ -1029,6 +1050,7 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         sources: Sequence[SkillSource],
         system_prompt: str | None = SKILLS_SYSTEM_PROMPT,
         tools: Sequence[BaseTool | Callable[..., Any]] | SkillToolResolver | None = None,
+        permissions: Sequence[FilesystemPermission] | None = None,
     ) -> None:
         """Initialize the skills middleware.
 
@@ -1053,6 +1075,11 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
                 A list of tools, or a `SkillToolResolver` that returns the tools
                 for a name. Plain functions in a list are converted to tools, as
                 `create_agent` does.
+            permissions: Filesystem permission rules to apply when pinning a skill.
+
+                A skill named in `pinned_skills` is pinned only if these rules let
+                `read_file` read its `SKILL.md`. Pass the same rules as the agent's
+                `FilesystemMiddleware`; `create_deep_agent` does this for you.
 
         Raises:
             TypeError: If a tuple entry in `sources` is not exactly a
@@ -1082,6 +1109,7 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         # registers those with the tool node, which would make skill tools
         # callable without their skill.
         self._skill_tool_resolver = _normalize_skill_tools(tools)
+        self._permissions: list[FilesystemPermission] = list(permissions or [])
 
     def format_skills_locations(self) -> str:
         """Render the `{skills_locations}` slot of the system prompt.
@@ -1300,6 +1328,30 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         # Always write the errors so warnings from an earlier load are cleared
         return SkillsStateUpdate(skills_metadata=skills, skills_load_errors=skills_load_errors)
 
+    def _with_permissions(self, permissions: Sequence[FilesystemPermission]) -> SkillsMiddleware[ContextT, ResponseT]:
+        """Copy the middleware with the agent's filesystem permission rules."""
+        configured = copy(self)
+        configured._permissions = list(permissions)
+        return configured
+
+    def _readable_skills(self, skills: Sequence[SkillMetadata]) -> tuple[list[SkillMetadata], list[str]]:
+        """Return the skills whose `SKILL.md` the permission rules let the agent read, and the paths to download.
+
+        `skills_metadata` can come from the run's input, so a skill's path is checked
+        the way `read_file` checks it rather than trusted.
+        """
+        if not self._permissions:
+            return list(skills), [skill["path"] for skill in skills]
+        readable: list[SkillMetadata] = []
+        paths: list[str] = []
+        for skill in skills:
+            if (error := _pin_read_error(self._permissions, self._backend, skill["path"])) is not None:
+                logger.debug("Not pinning skill '%s': %s", skill["name"], error)
+                continue
+            readable.append(skill)
+            paths.append(validate_path(skill["path"]))
+        return readable, paths
+
     def before_model(self, state: SkillsState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
         """Pin the skills named in `pinned_skills` before the model call (synchronous).
 
@@ -1318,8 +1370,8 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         names = state.get("pinned_skills")
         if not names:
             return None
-        skills = _skills_to_pin(names, state.get("skills_metadata") or [])
-        responses = self._backend.download_files([skill["path"] for skill in skills]) if skills else []
+        skills, paths = self._readable_skills(_skills_to_pin(names, state.get("skills_metadata") or []))
+        responses = self._backend.download_files(paths) if skills else []
         return _pin_update(skills, responses)
 
     async def abefore_model(self, state: SkillsState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
@@ -1340,8 +1392,8 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         names = state.get("pinned_skills")
         if not names:
             return None
-        skills = _skills_to_pin(names, state.get("skills_metadata") or [])
-        responses = await self._backend.adownload_files([skill["path"] for skill in skills]) if skills else []
+        skills, paths = self._readable_skills(_skills_to_pin(names, state.get("skills_metadata") or []))
+        responses = await self._backend.adownload_files(paths) if skills else []
         return _pin_update(skills, responses)
 
     def _disclose_skill_tools(

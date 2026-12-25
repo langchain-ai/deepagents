@@ -600,7 +600,7 @@ class TestModelSwitchErrorHandling:
         await app._switch_model("ollama:qwen3", persist=False)
         await app._switch_model("anthropic:claude-opus-5", persist=False)
 
-        assert app._auto_classifier_model == "anthropic:claude-sonnet-5-5"
+        assert app._auto_classifier_model == "anthropic:claude-sonnet-5-6"
 
     @pytest.mark.parametrize("chosen", ["anthropic:claude-sonnet-4-5", None])
     async def test_auto_model_command_stops_classifier_following(

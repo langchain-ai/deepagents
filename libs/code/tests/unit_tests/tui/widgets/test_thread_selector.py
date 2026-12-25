@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,7 @@ from deepagents_code.tui.widgets.thread_selector import (
     DeleteThreadConfirmScreen,
     ThreadOption,
     ThreadSelectorScreen,
+    ThreadSource,
     _format_column_value,
 )
 
@@ -1445,6 +1447,104 @@ class TestThreadSelectorPrefetchedRows:
         finally:
             sessions._initial_prompt_cache.clear()
 
+    @pytest.mark.parametrize("newer_thread", [False, True])
+    async def test_a_reload_leaves_a_moved_highlight_on_its_thread(
+        self, *, newer_thread: bool
+    ) -> None:
+        """A reload that lands after the highlight moved does not take it back."""
+        newest: ThreadInfo = {**MOCK_THREADS[0], "thread_id": "new00000"}
+        reloaded = [newest, *MOCK_THREADS] if newer_thread else list(MOCK_THREADS)
+        answer = asyncio.Event()
+
+        async def list_threads(**kwargs: Any) -> list[ThreadInfo]:
+            await answer.wait()
+            return reloaded[: kwargs.get("limit")]
+
+        with patch("deepagents_code.sessions.list_threads", side_effect=list_threads):
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="abc12345",
+                    filter_cwd=None,
+                    initial_threads=list(MOCK_THREADS),
+                )
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.press("down", "down")
+                assert screen._selected_thread_id() == "ghi11111"
+
+                answer.set()
+                await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert len(screen._threads) == len(reloaded)
+                assert screen._selected_thread_id() == "ghi11111"
+                highlighted = [
+                    row.thread_id
+                    for row in screen._option_widgets
+                    if row.has_class("thread-option-selected")
+                ]
+                assert highlighted == ["ghi11111"]
+
+    async def test_a_highlight_moved_while_a_reload_finishes_stays_put(self) -> None:
+        """A move made once the rows arrived, before they are shown, is kept."""
+        arrived = asyncio.Event()
+        show = asyncio.Event()
+
+        async def names() -> None:
+            arrived.set()
+            await show.wait()
+
+        with _patch_list_threads():
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="abc12345",
+                    filter_cwd=None,
+                    initial_threads=list(MOCK_THREADS),
+                )
+                with patch.object(
+                    screen, "_load_available_agent_names", side_effect=names
+                ):
+                    app.push_screen(screen)
+                    await asyncio.wait_for(arrived.wait(), timeout=5)
+                    await pilot.press("down")
+                    assert screen._selected_thread_id() == "def67890"
+
+                    show.set()
+                    await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert screen._selected_thread_id() == "def67890"
+
+    async def test_a_reload_moves_an_untouched_highlight_to_the_open_thread(
+        self,
+    ) -> None:
+        """A highlight left where the list opened follows the open thread."""
+        answer = asyncio.Event()
+
+        async def list_threads(**kwargs: Any) -> list[ThreadInfo]:
+            await answer.wait()
+            return MOCK_THREADS[: kwargs.get("limit")]
+
+        with patch("deepagents_code.sessions.list_threads", side_effect=list_threads):
+            app = ThreadSelectorTestApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(
+                    current_thread="ghi11111",
+                    filter_cwd=None,
+                    initial_threads=MOCK_THREADS[:2],
+                )
+                app.push_screen(screen)
+                await pilot.pause()
+                assert screen._selected_thread_id() == "abc12345"
+
+                answer.set()
+                await pilot.pause(0.1)
+
+                assert screen._disk_load_complete
+                assert screen._selected_thread_id() == "ghi11111"
+
 
 class TestThreadSelectorInitialSortOrder:
     """Tests for initial sort order applied to prefetched rows."""
@@ -1477,6 +1577,262 @@ class TestThreadSelectorDelete:
                 assert screen._confirming_delete is False
                 assert app.screen is screen
                 assert app.dismissed is False
+
+
+class _ThreadsKeptElsewhere(ThreadSource):
+    """A source whose threads are not the ones saved on this machine."""
+
+    def __init__(self) -> None:
+        self.threads: list[ThreadInfo] = [
+            {
+                "thread_id": "elsewhere-1",
+                "agent_name": None,
+                "updated_at": "2025-01-15T10:30:00",
+                "thread_name": "Kept elsewhere",
+            },
+            {
+                "thread_id": "elsewhere-2",
+                "agent_name": None,
+                "updated_at": "2025-01-14T10:30:00",
+                "thread_name": "Also kept elsewhere",
+            },
+        ]
+        self.asked: list[tuple[int, str, str | None]] = []
+        self.deleted: list[str] = []
+
+    async def fetch(
+        self, limit: int, *, sort_by: str, cwd: str | None
+    ) -> list[ThreadInfo]:
+        self.asked.append((limit, sort_by, cwd))
+        return self.threads[:limit]
+
+    def apply_known_details(self, threads: list[ThreadInfo]) -> None:
+        for thread in threads:
+            thread["message_count"] = 7
+
+    async def load_details(
+        self, threads: list[ThreadInfo], *, message_counts: bool, initial_prompts: bool
+    ) -> None:
+        del message_counts, initial_prompts
+        for thread in threads:
+            thread.setdefault("initial_prompt", "Asked elsewhere")
+
+    async def agent_names(self) -> list[str]:
+        return []
+
+    async def thread_url(self, thread_id: str) -> str | None:
+        return f"https://elsewhere.test/{thread_id}"
+
+    async def delete(self, thread_id: str) -> None:
+        self.deleted.append(thread_id)
+        self.threads = [t for t in self.threads if t["thread_id"] != thread_id]
+
+
+class TestThreadSelectorSource:
+    """The selector lists whatever threads its source has."""
+
+    async def test_another_sources_threads_are_listed_opened_and_deleted(
+        self,
+    ) -> None:
+        source = _ThreadsKeptElsewhere()
+        app = ThreadSelectorTestApp(current_thread="elsewhere-1")
+        # Nothing saved on this machine is read for a source of its own.
+        local = AsyncMock(side_effect=AssertionError("read this machine's threads"))
+        with (
+            patch("deepagents_code.sessions.list_threads", local),
+            patch("deepagents_code.sessions.populate_thread_checkpoint_details", local),
+            patch("deepagents_code.sessions.delete_thread", local),
+            patch(
+                "deepagents_code.tui.widgets.thread_selector.build_langsmith_thread_url",
+                side_effect=AssertionError("linked to this machine's project"),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                results: list[str | None] = []
+                screen = ThreadSelectorScreen(
+                    current_thread="elsewhere-1", filter_cwd=None, source=source
+                )
+                app.push_screen(screen, results.append)
+                await pilot.pause()
+                await pilot.pause()
+
+                assert [t["thread_id"] for t in screen._filtered_threads] == [
+                    "elsewhere-1",
+                    "elsewhere-2",
+                ]
+                assert source.asked[0][2] is None
+                assert {t.get("message_count") for t in screen._threads} == {7}
+                title = app.screen.query_one("#thread-title", Static)
+                assert "elsewhere-1" in str(title.render())
+
+                await pilot.press("ctrl+d")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.pause()
+                assert source.deleted == ["elsewhere-1"]
+
+                await pilot.press("enter")
+                await pilot.pause()
+
+        assert results == ["elsewhere-2"]
+        local.assert_not_awaited()
+
+    async def test_only_the_controls_a_source_has_a_use_for_are_offered(self) -> None:
+        class _Narrow(_ThreadsKeptElsewhere):
+            name = "Elsewhere"
+            scopes_to_cwd = False
+            deletes = False
+            columns = frozenset({"thread_id", "thread_name", "updated_at", "cwd"})
+            column_labels = MappingProxyType({"cwd": "Repository"})
+
+        source = _Narrow()
+        saved: list[dict[str, bool]] = []
+        every = dict.fromkeys(
+            (
+                "thread_id",
+                "thread_name",
+                "agent_name",
+                "messages",
+                "created_at",
+                "updated_at",
+                "git_branch",
+                "cwd",
+                "initial_prompt",
+            ),
+            True,
+        )
+        app = ThreadSelectorTestApp(current_thread=None)
+        with (
+            _patch_columns(every),
+            patch(
+                "deepagents_code.model_config.save_thread_columns",
+                side_effect=lambda columns: saved.append(dict(columns)),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                # A directory to narrow to means nothing to this source.
+                screen = ThreadSelectorScreen(source=source)
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.pause()
+
+                assert source.asked[0][2] is None
+                assert str(screen.query_one("#thread-title", Static).render()) == (
+                    "Select Elsewhere Thread"
+                )
+                assert screen.query_one("#thread-scope-select").display is False
+                assert screen.query_one("#thread-agent-select").display is False
+                offered = {
+                    key
+                    for key in every
+                    if screen.query_one(f"#thread-column-{key}").display
+                }
+                assert offered == source.columns
+                header = [
+                    str(cell.render()).strip()
+                    for cell in screen.query("#thread-header Static")
+                ]
+                assert header == ["", "Thread ID", "Name", "Updated", "Repository"]
+                # Tab moves through what is offered and nothing else.
+                assert [control.id for control in screen._filter_focus_order()] == [
+                    "thread-filter",
+                    "thread-sort-select",
+                    "thread-column-thread_id",
+                    "thread-column-thread_name",
+                    "thread-column-updated_at",
+                    "thread-relative-time",
+                    "thread-column-cwd",
+                ]
+
+                help_text = str(screen.query_one("#thread-help", Static).render())
+                assert "Ctrl+C copy ID" in help_text
+                assert "delete" not in help_text
+                await pilot.press("ctrl+d")
+                await pilot.pause()
+                assert screen._confirming_delete is False
+                assert app.screen is screen
+
+                # Hiding a column saves that choice, and leaves the columns
+                # this source has no values for as they were saved.
+                screen.query_one("#thread-column-cwd", Checkbox).value = False
+                await pilot.pause()
+                await pilot.pause()
+
+        assert saved == [{**every, "cwd": False}]
+        assert source.deleted == []
+
+    async def test_a_name_has_the_room_of_the_prompt_a_source_does_not_show(
+        self,
+    ) -> None:
+        class _NamesOnly(_ThreadsKeptElsewhere):
+            columns = frozenset({"thread_name", "updated_at", "cwd"})
+            starts_with = frozenset({"cwd"})
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.threads[0]["thread_name"] = "A name far longer than a saved one"
+                self.threads[0]["cwd"] = "/somewhere"
+
+        widths: dict[str, list[int]] = {}
+        for source in (_NamesOnly(), _ThreadsKeptElsewhere()):
+            app = ThreadSelectorTestApp(current_thread=None)
+            with _patch_columns():
+                async with app.run_test(size=(160, 40)) as pilot:
+                    screen = ThreadSelectorScreen(source=source)
+                    app.push_screen(screen)
+                    await pilot.pause()
+                    await pilot.pause()
+
+                    cells = screen.query(".thread-cell-thread_name")
+                    widths[type(source).__name__] = [c.size.width for c in cells]
+                    if isinstance(source, _NamesOnly):
+                        # The header's columns stay over the rows' columns.
+                        header, row, *_ = screen.query(".thread-cell-updated_at")
+                        assert header.region.x == row.region.x
+
+        # With a prompt column, a name keeps to the width it always had.
+        assert max(widths["_ThreadsKeptElsewhere"]) <= 24
+        assert min(widths["_NamesOnly"]) > 24
+
+    async def test_a_source_opens_with_the_columns_its_threads_are_told_apart_by(
+        self,
+    ) -> None:
+        class _ToldApartByDirectory(_ThreadsKeptElsewhere):
+            starts_with = frozenset({"cwd"})
+
+        saved: list[dict[str, bool]] = []
+        app = ThreadSelectorTestApp(current_thread=None)
+        with (
+            _patch_columns(),
+            patch(
+                "deepagents_code.model_config.save_thread_columns",
+                side_effect=lambda columns: saved.append(dict(columns)),
+            ),
+        ):
+            async with app.run_test(size=(160, 40)) as pilot:
+                screen = ThreadSelectorScreen(source=_ToldApartByDirectory())
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.pause()
+
+                # Saved as hidden, and shown for this source all the same.
+                toggle = screen.query_one("#thread-column-cwd", Checkbox)
+                assert toggle.value is True
+                assert screen._columns["cwd"] is True
+
+                # Hiding it lasts while the list is open, and saves nothing.
+                toggle.value = False
+                await pilot.pause()
+                await pilot.pause()
+                assert screen._columns["cwd"] is False
+
+                # Another column's choice is saved as before, without it.
+                screen.query_one("#thread-column-git_branch", Checkbox).value = True
+                await pilot.pause()
+                await pilot.pause()
+
+        assert [(c["cwd"], c["git_branch"]) for c in saved] == [(False, True)]
 
 
 class TestThreadSelectorColumnConfig:

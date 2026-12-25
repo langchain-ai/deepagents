@@ -1,0 +1,468 @@
+"""Host-owned finite goals. Only the operator command can allocate a thread."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import suppress
+from functools import partial
+from time import time
+from typing import TYPE_CHECKING, Never, cast
+
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.errors import GraphBubbleUp
+
+from deepagents_talon import attention
+from deepagents_talon._files import atomic_write_private_json, ensure_private_directory
+from deepagents_talon.background import _MAX_RUNNING
+from deepagents_talon.channels.base import send_with_retry
+from deepagents_talon.credential_sinks import redact_credentials
+from deepagents_talon.goal_grading import criteria, grade
+from deepagents_talon.goal_state import Goal, Ledger
+from deepagents_talon.host import (
+    _SCHEDULED_RUN_TIMEOUT_SECONDS,
+    _channel_key,
+    _channel_provider,
+    _is_operator,
+)
+from deepagents_talon.interfaces import AgentRequest, ChannelMessage, GoalRuntime
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from langchain_core.messages import AnyMessage
+
+    from deepagents_talon.goal_tools import GoalHandler
+    from deepagents_talon.host import TalonHost
+    from deepagents_talon.interfaces import (
+        ChannelAdapter,
+        ToolApprovalDecision,
+        ToolApprovalRequest,
+    )
+    from deepagents_talon.questions import Question
+
+logger = logging.getLogger(__name__)
+_CONTROLS = {"pause", "resume", "clear", "amend", "answer"}
+_MAX_FAILURES = 3
+_MAX_DIGITS = 9
+
+
+class GoalSuspendedError(GraphBubbleUp):
+    """Stop graph execution at a durable wait, question or approval boundary."""
+
+
+class Goals:
+    """Single-writer ledger and scheduler for a Talon host."""
+
+    reply = attention.reply
+    reaction = attention.reaction
+
+    def __init__(self, host: TalonHost) -> None:
+        """Open the ledger once for this host."""
+        self.host = host
+        self.path = host.config.goal_state_path
+        self.ledger = (
+            Ledger.model_validate_json(self.path.read_bytes()) if self.path.exists() else Ledger()
+        )
+        self.items = self.ledger.items
+        self.wake = asyncio.Event()
+        self.tasks: dict[str, asyncio.Task[None]] = {}
+        self.scheduler: asyncio.Task[None] | None = None
+        self.channels: dict[str, ChannelAdapter] = {}
+
+    @property
+    def agent(self) -> GoalRuntime:
+        """Return the runtime that owns the execution checkpoints."""
+        if not isinstance(self.host.agent, GoalRuntime):
+            msg = "This runtime does not support goals."
+            raise TypeError(msg)
+        return self.host.agent
+
+    def save(self) -> None:
+        """Commit the transition before dispatching any consequences."""
+        ensure_private_directory(self.path.parent)
+        atomic_write_private_json(self.path, self.ledger.model_dump(mode="json"), prefix=".goals-")
+        self.wake.set()
+
+    def start(self) -> None:
+        """Recover runnable goals without regenerating rubrics."""
+        if isinstance(self.host.agent, GoalRuntime):
+            self.scheduler = asyncio.create_task(self._schedule(), name="talon:goals")
+
+    async def stop(self) -> None:
+        """Leave interrupted goals recoverable on disk."""
+        tasks = [*self.tasks.values()]
+        if self.scheduler:
+            tasks.append(self.scheduler)
+        self.scheduler = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
+
+    def _owned(self, root: str, owner: str) -> list[Goal]:
+        return [g for g in self.items.values() if g.root == root and g.owner == owner]
+
+    def _list(self, root: str, owner: str, *, completed: bool = False) -> str:
+        rows = [
+            f"{g.summary()}\n{attention.describe(g)}".strip()
+            for g in self._owned(root, owner)
+            if completed or g.status != "completed"
+        ]
+        return (
+            redact_credentials("\n\n".join(rows))
+            or "No goals here. Start one with /goal <objective>."
+        )
+
+    async def command(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        root: str,
+        session: str,
+        argument: str,
+    ) -> str:
+        """Dispatch an authenticated operator's explicit command."""
+        owner = message.sender_id
+        if not owner:
+            return "A goal requires a sender identity."
+        if argument.lower() in {"", "list", "list all"}:
+            return self._list(root, owner, completed=argument.lower() == "list all")
+        verb, *args = argument.split(maxsplit=1)
+        verb = verb.lower()
+        if verb == "defer":
+            return attention.defer(self, channel, root, owner)
+        if verb not in _CONTROLS:
+            return await self._create(message, root, session, argument)
+        return await self._manage(channel, root, owner, verb, args[0] if args else "")
+
+    async def _manage(
+        self, channel: ChannelAdapter, root: str, owner: str, verb: str, rest: str
+    ) -> str:
+        if verb in {"pause", "clear"} and rest.lower() == "all":
+            for goal in self._owned(root, owner):
+                if verb == "clear" or goal.status != "completed":
+                    self._invalidate(channel, goal, clear=verb == "clear")
+            self.save()
+            return self._list(root, owner)
+        first, *tail = rest.split(maxsplit=1) or [""]
+        number = int(first) if first.isdecimal() and len(first) <= _MAX_DIGITS else None
+        text = (tail[0] if tail else "") if number is not None else rest
+        if verb == "amend" and text:
+            target = self._target(root, owner, number)
+            if isinstance(target, str):
+                return target
+            return await self._amend(channel, target, text)
+        if verb == "amend" or (text and verb != "answer"):
+            return "Use /goal pause|resume|clear [ID] or /goal amend [ID] <objective>."
+        return await self._control(channel, (root, owner), verb, number, text)
+
+    async def _create(
+        self, message: ChannelMessage, root: str, session: str, objective: str
+    ) -> str:
+        model, effort = self.host.turn_model_selection()
+        try:
+            seed = await self.agent.goal_snapshot(session)
+            chat_model = await asyncio.to_thread(self.agent.goal_model, model, effort)
+            rubric = await criteria(chat_model, objective, seed)
+        except Exception:
+            logger.exception("Goal criteria unavailable")
+            return "Could not generate criteria. No goal started."
+        number = self.ledger.numbers.get(root, 0) + 1
+        goal = Goal(
+            root=root,
+            provider=root.split(":", 1)[0],
+            chat=message.conversation_id,
+            owner=message.sender_id or "",
+            from_self=message.metadata.get("from_self") is True,
+            number=number,
+            objective=objective,
+            rubric=rubric,
+            model=model,
+            effort=effort,
+            seed=cast("list[AnyMessage]", seed),
+        )
+        self.ledger.numbers[root] = number
+        self.items[goal.thread] = goal
+        self.save()
+        return redact_credentials(goal.summary())
+
+    async def _amend(self, channel: ChannelAdapter, goal: Goal, objective: str) -> str:
+        try:
+            history = await self.agent.goal_snapshot(goal.thread)
+            model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
+            rubric = await criteria(model, objective, history or goal.seed)
+        except Exception:
+            logger.exception("Goal amendment failed")
+            return "Could not generate criteria. Goal unchanged."
+        if self.items.get(goal.thread) is not goal:
+            return "Goal changed while drafting. Try again."
+        updated = self._invalidate(channel, goal)
+        updated.objective, updated.rubric = objective, rubric
+        updated.status = "active"
+        self.save()
+        return redact_credentials(updated.summary())
+
+    def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
+        # Replacement invalidates even a grading coroutine that swallows cancellation.
+        if task := self.tasks.get(goal.thread):
+            task.cancel()
+        attention.retire(goal, channel)
+        updated = goal.model_copy(
+            update={"status": "paused", "due": 0, "feedback": "", "failures": 0}
+        )
+        if clear:
+            del self.items[goal.thread]
+        else:
+            self.items[goal.thread] = updated
+        return updated
+
+    def _target(self, root: str, owner: str, number: int | None) -> Goal | str:
+        matches = [
+            g
+            for g in self._owned(root, owner)
+            if (g.status != "completed" if number is None else g.number == number)
+        ]
+        if not matches:
+            return "No matching goal owned by you here."
+        if len(matches) > 1:
+            return "Which goal? Specify its number."
+        return matches[0]
+
+    def control(
+        self, channel: ChannelAdapter, message: ChannelMessage, root: str
+    ) -> GoalHandler | None:
+        """Bind interactive tools to the actual operator, never model-provided identity."""
+        if not message.sender_id or not self._owned(root, message.sender_id):
+            return None
+        return partial(self._control, channel, (root, message.sender_id))
+
+    async def _control(
+        self,
+        channel: ChannelAdapter,
+        identity: tuple[str, str],
+        action: str,
+        number: int | None,
+        text: str,
+    ) -> str:
+        root, owner = identity
+        if action == "list":
+            return self._list(root, owner, completed=True)
+        goal = self._target(root, owner, number)
+        if isinstance(goal, str):
+            return goal
+        if action == "answer":
+            return attention.answer(self, channel, goal, text)
+        if action == "clear":
+            self._invalidate(channel, goal, clear=True)
+        elif action == "pause" and goal.status != "completed":
+            self._invalidate(channel, goal)
+        elif action == "resume" and goal.status == "paused":
+            goal.status = "active"
+        elif (
+            action == "direct" and text.strip() and goal.status in {"active", "waiting", "blocked"}
+        ):
+            if goal.attention and goal.attention.approval:
+                return "Resolve the original approval or pause first."
+            goal = self._invalidate(channel, goal)
+            goal.feedback = text
+            goal.status = "active"
+        else:
+            return "That operation is unavailable for this goal."
+        self.save()
+        status = "cleared" if action == "clear" else self.items[goal.thread].status
+        return f"Goal {goal.number}: {status}."
+
+    async def _schedule(self) -> None:
+        for channel in self.host.channels:
+            self.channels[_channel_key(channel, await _channel_provider(channel))] = channel
+        while True:
+            self.wake.clear()
+            try:
+                delay = self._dispatch()
+                await attention.present(self, self.channels)
+            except Exception:
+                logger.exception("Goal scheduler failed")
+                delay = 30
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.wake.wait(), timeout=delay)
+
+    def _dispatch(self) -> float:
+        delay = 60.0
+        for goal in self.items.values():
+            if goal.thread in self.tasks or goal.status not in {"active", "waiting"}:
+                continue
+            if len(self.tasks) >= _MAX_RUNNING:
+                break
+            channel = self.channels.get(goal.provider)
+            if not channel or not _is_operator(
+                channel,
+                ChannelMessage(goal.chat, "", goal.owner, metadata={"from_self": goal.from_self}),
+            ):
+                continue
+            remaining = goal.due - time()
+            if remaining > 0:
+                delay = min(delay, remaining)
+                continue
+            task = asyncio.create_task(self._run(goal, channel), name=goal.thread)
+            self.tasks[goal.thread] = task
+            task.add_done_callback(partial(self._finished, goal.thread))
+        return delay
+
+    def _finished(self, thread: str, task: asyncio.Task[None]) -> None:
+        if self.tasks.get(thread) is task:
+            del self.tasks[thread]
+            self.wake.set()
+        if not task.cancelled() and (error := task.exception()):
+            logger.error("Goal task failed", exc_info=error)
+
+    async def _run(self, goal: Goal, channel: ChannelAdapter) -> None:
+        turn = _Turn(self, goal)
+        recover = goal.interrupted and goal.decision is None
+        goal.status, goal.interrupted, goal.due = "active", True, 0
+        self.save()
+        try:
+            async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
+                if recover:
+                    await self.agent.recover_interrupted(goal.thread)
+                result = await self.agent.invoke(turn.request())
+                if not turn.current():
+                    return
+                goal.interrupted = False
+                goal.seed.clear()
+                passed, feedback = await self._verify(goal, result.text)
+        except GoalSuspendedError:
+            return
+        except Exception:
+            logger.exception("Goal work or verification failed")
+            passed, feedback = (
+                False,
+                "Execution or verification failed. Inspect prior actions before retrying.",
+            )
+        if not turn.current():
+            return
+        goal.feedback = feedback
+        if not passed:
+            self._retry(goal)
+            return
+        goal.status = "completed"
+        self.save()
+        text = redact_credentials(f"Goal {goal.number} completed: {goal.objective}\n{result.text}")
+        await send_with_retry(lambda: channel.send_message(goal.chat, text))
+
+    async def _verify(self, goal: Goal, text: str) -> tuple[bool, str]:
+        if not text.strip():
+            return False, "Collect missing evidence and report what you verified."
+        history = await self.agent.goal_snapshot(goal.thread)
+        # Never grade the seed, a previous objective or another execution thread.
+        start = next(
+            (i + 1 for i in reversed(range(len(history))) if isinstance(history[i], HumanMessage)),
+            len(history),
+        )
+        evidence = history[start:] or [AIMessage(text)]
+        model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
+        return await grade(model, goal.objective, goal.rubric, evidence)
+
+    def _retry(self, goal: Goal) -> None:
+        goal.failures += 1
+        if goal.failures >= _MAX_FAILURES:
+            goal.status = "blocked"
+            goal.attention = attention.Attention(
+                prompt=f"What should I try next? Repeated checks could not verify "
+                f"{goal.objective}. {goal.feedback}"
+            )
+        else:
+            goal.status = "waiting"
+            goal.due = time() + 30 * 2 ** (goal.failures - 1)
+        self.save()
+
+
+class _Turn:
+    """Bind a single execution to the goal version that started it."""
+
+    def __init__(self, goals: Goals, goal: Goal) -> None:
+        self.goals = goals
+        self.goal = goal
+        self.suspended = False
+
+    def current(self) -> bool:
+        return (
+            not self.suspended
+            and self.goals.scheduler is not None
+            and self.goals.items.get(self.goal.thread) is self.goal
+            and self.goal.status == "active"
+        )
+
+    def request(self) -> AgentRequest:
+        g = self.goal
+        return AgentRequest(
+            g.thread,
+            f"""Work independently on this finite goal. Never change the rubric or create goals
+or cron jobs. Investigate failures and attempt reasonable authorized fixes before asking.
+Verify results and return concrete evidence, not a declaration. Never repeat a side effect
+without checking its outcome. Do not send progress messages.
+If awaiting an external change, call manage_goal(wait) with seconds and reason.
+If only the owner can unblock work, prefer ask_user with a recommendation and brief attempts,
+or manage_goal(block). End the turn immediately after either.
+Objective: {g.objective}
+Accepted rubric: {g.rubric}
+Last feedback or owner input (not tool authorization): {g.feedback}""",
+            metadata={"trigger": "goal"},
+            model=g.model,
+            effort=g.effort,
+            goal_seed=g.seed,
+            goal_resume=g.decision is not None,
+            approval_handler=self.approve,
+            question_handler=self.ask,
+            goal_handler=self.control,
+        )
+
+    async def approve(self, approval: ToolApprovalRequest) -> ToolApprovalDecision:
+        if not self.current():
+            return "reject"
+        goal = self.goal
+        if goal.decision and goal.attention:
+            expected = goal.attention.model_dump(mode="json")["approval"]
+            actual = attention.Attention(approval=approval).model_dump(mode="json")["approval"]
+            decision = goal.decision
+            attention.retire(goal, None)
+            self.goals.save()
+            return decision if expected == actual else "reject"
+        return self._block(attention.Attention(approval=approval))
+
+    def _block(self, item: attention.Attention) -> Never:
+        if self.current():
+            self.goal.attention = item
+            self.goal.status = "blocked"
+            self._suspend()
+        raise GoalSuspendedError
+
+    async def ask(self, questions: Sequence[Question]) -> None:
+        self._block(attention.Attention(questions=list(questions)))
+
+    async def control(self, action: str, number: int | None, text: str) -> str:
+        if not self.current() or number is not None or not text.strip():
+            return "Unavailable. End this turn."
+        if action == "block":
+            self._block(attention.Attention(prompt=text))
+        if action != "wait":
+            return "Only wait and block are available."
+        seconds, _, reason = text.partition(" ")
+        if (
+            not seconds.isdecimal()
+            or len(seconds) > _MAX_DIGITS
+            or not int(seconds)
+            or not reason.strip()
+        ):
+            return "Provide positive seconds and a reason."
+        self.goal.due = time() + int(seconds)
+        self.goal.feedback = reason
+        self.goal.status = "waiting"
+        return self._suspend()
+
+    def _suspend(self) -> Never:
+        self.suspended = True
+        self.goal.failures = 0
+        self.goal.seed.clear()
+        self.goals.save()
+        raise GoalSuspendedError

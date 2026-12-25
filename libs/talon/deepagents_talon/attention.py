@@ -1,0 +1,249 @@
+"""Durable goal decisions, serialized per channel identity across conversations."""
+
+from __future__ import annotations
+
+import asyncio
+from functools import partial
+from time import time_ns
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from deepagents_talon.channels.base import send_with_retry
+from deepagents_talon.channels.slack import SlackChannel
+from deepagents_talon.credential_sinks import redact_credentials
+from deepagents_talon.host import (
+    _format_tool_approval_prompt,
+    _parse_tool_approval_reaction,
+    _parse_tool_approval_reply,
+)
+from deepagents_talon.interfaces import SendResult, ToolApprovalRequest
+from deepagents_talon.questions import Answer, Question, QuestionSession, format_answers
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from deepagents_talon.goal_state import Goal
+    from deepagents_talon.goals import Goals
+    from deepagents_talon.interfaces import (
+        ChannelAdapter,
+        ChannelMessage,
+        ChannelReaction,
+        ToolApprovalDecision,
+    )
+
+
+class Attention(BaseModel):
+    """One queued request, including delivery and structured question progress."""
+
+    approval: ToolApprovalRequest | None = None
+    questions: list[Question] = Field(default_factory=list)
+    prompt: str = ""
+    deferred: bool = False
+    created: int = Field(default_factory=time_ns)
+    code: str = Field(default_factory=lambda: uuid4().hex[:10])
+    delivered: bool = False
+    message_id: str | None = None
+    answers: list[Answer | None] = Field(default_factory=list)
+    index: int = 0
+
+    def session(self) -> QuestionSession:
+        """Restore the chat interaction without replaying earlier replies."""
+        session = QuestionSession(self.questions)
+        if self.answers:
+            session.answers = self.answers.copy()
+            session.index = self.index
+        return session
+
+
+def _pending(goals: Goals) -> Iterator[tuple[Goal, Attention]]:
+    for goal in goals.items.values():
+        if goal.status == "blocked" and goal.attention is not None:
+            yield goal, goal.attention
+
+
+def _shown(goals: Goals, root: str, owner: str | None) -> Iterator[tuple[Goal, Attention]]:
+    for goal, item in _pending(goals):
+        if goal.root == root and goal.owner == owner and item.delivered:
+            yield goal, item
+
+
+def _prompt(goal: Goal, item: Attention) -> str:
+    if item.approval:
+        body = _format_tool_approval_prompt(item.approval)
+        body += (
+            f"\nReply directly to this prompt, react to it, or send "
+            f"`{item.code} approve` or `{item.code} deny`."
+        )
+    else:
+        body = item.session().prompt() if item.questions else item.prompt
+    return redact_credentials(f"Goal {goal.number}: {body}\nUse `/goal defer` to decide later.")
+
+
+def describe(goal: Goal) -> str:
+    """Show outstanding decisions without exposing unpresented approval codes."""
+    item = goal.attention
+    if goal.status != "blocked" or not item:
+        return ""
+    if not item.delivered:
+        return "Queued: tool approval" if item.approval else "Queued: question"
+    return ("Deferred: " if item.deferred else "") + _prompt(goal, item)
+
+
+async def present(goals: Goals, channels: dict[str, ChannelAdapter]) -> None:
+    """Present only the oldest non-deferred request per owner, once."""
+    heads: dict[tuple[str, str], tuple[Goal, Attention]] = {}
+    for goal, item in sorted(
+        _pending(goals), key=lambda pair: (not pair[1].delivered, pair[1].created)
+    ):
+        channel = channels.get(goal.provider)
+        if item.approval and item.message_id and isinstance(channel, SlackChannel):
+            channel.track_tool_approval_prompt(goal.chat, item.message_id)
+        if not item.deferred:
+            heads.setdefault((goal.provider, goal.owner), (goal, item))
+    await asyncio.gather(
+        *(
+            _deliver(goals, channels[goal.provider], goal, item)
+            for goal, item in heads.values()
+            if not item.delivered and goal.provider in channels
+        )
+    )
+
+
+async def _deliver(goals: Goals, channel: ChannelAdapter, goal: Goal, item: Attention) -> None:
+    send = (
+        channel.send_tool_approval_prompt
+        if item.approval and isinstance(channel, SlackChannel)
+        else channel.send_message
+    )
+
+    async def send_current() -> SendResult:
+        if goal.attention is not item or goal.status != "blocked" or item.delivered:
+            return SendResult(success=False)
+        return await send(goal.chat, _prompt(goal, item))
+
+    result = await send_with_retry(send_current)
+    if not result.success or goal.attention is not item or goal.status != "blocked":
+        return
+    item.delivered = True
+    item.message_id = result.message_id
+    if item.approval and item.message_id and isinstance(channel, SlackChannel):
+        channel.track_tool_approval_prompt(goal.chat, item.message_id)
+    goals.save()
+
+
+def _untrack(goal: Goal, channel: ChannelAdapter | None) -> None:
+    item = goal.attention
+    if item and item.approval and item.message_id and isinstance(channel, SlackChannel):
+        channel.untrack_tool_approval_prompt(goal.chat, item.message_id)
+
+
+def retire(goal: Goal, channel: ChannelAdapter | None) -> None:
+    """Invalidate all responses to the previous request."""
+    _untrack(goal, channel)
+    goal.attention = None
+    goal.decision = None
+
+
+def defer(goals: Goals, channel: ChannelAdapter, root: str, owner: str) -> str:  # noqa: ARG001  # Keep the channel's reaction route intact.
+    """Set aside the current decision without losing its original response route."""
+    for goal, item in _shown(goals, root, owner):
+        if not item.deferred:
+            item.deferred = True
+            goals.save()
+            return f"Deferred goal {goal.number}. Use /goal to find it later."
+    return "No current request to defer here."
+
+
+def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
+    """Submit an explicitly targeted owner clarification, never a tool decision."""
+    item = goal.attention
+    if goal.status != "blocked" or not item or not item.delivered or not text.strip():
+        return "No presented question to answer."
+    if item.approval:
+        return "Use the original tool approval prompt. A clarification cannot authorize it."
+    if item.questions:
+        session = item.session()
+        step = session.reply(text)
+        if step.status == "asking":
+            item.index, item.answers = session.index, session.answers
+            goals.save()
+            return step.message
+        text = (
+            format_answers(session.questions, session.result)
+            if step.status == "submitted"
+            else step.message
+        )
+    retire(goal, channel)
+    goal.failures = 0
+    goal.feedback = text
+    goal.status = "active"
+    goals.save()
+    return f"Goal {goal.number} continuing."
+
+
+def _decide(
+    goals: Goals, channel: ChannelAdapter, goal: Goal, decision: ToolApprovalDecision
+) -> None:
+    _untrack(goal, channel)
+    goal.decision = decision
+    goal.status = "active"
+    goals.save()
+
+
+def reaction(goals: Goals, channel: ChannelAdapter, reaction: ChannelReaction, root: str) -> bool:
+    """Resolve a supported owner reaction on the exact approval message."""
+    decision = _parse_tool_approval_reaction(reaction.emoji)
+    if not decision:
+        return False
+    for goal, item in _shown(goals, root, reaction.sender_id):
+        if item.approval and item.message_id and item.message_id == reaction.message_id:
+            _decide(goals, channel, goal, decision)
+            return True
+    return False
+
+
+def _structured_reply(item: Attention, text: str) -> bool:
+    if item.deferred or not item.questions or not text:
+        return False
+    first = text.casefold().split()[0]
+    return (
+        first.isdecimal()
+        or first in {"back", "next", "cancel", "other", "other:"}
+        or any(
+            text.casefold() == option.label.casefold()
+            for option in item.questions[item.index].options
+        )
+    )
+
+
+async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, root: str) -> bool:
+    """Handle explicit decisions; leave unrelated or ambiguous chat to the Main Agent."""
+    text = message.text.strip()
+    quoted = message.metadata.get("quoted_message_id")
+    # Slack reports the thread root as the quote on every reply in that thread.
+    if isinstance(channel, SlackChannel) and message.conversation_id.endswith(f":{quoted}"):
+        quoted = None
+    for goal, item in _shown(goals, root, message.sender_id):
+        if quoted is not None and quoted != item.message_id:
+            continue
+        targeted = quoted is not None
+        if item.approval:
+            code, _, word = text.partition(" ")
+            if not targeted and code != item.code:
+                continue
+            decision = _parse_tool_approval_reply(word if code == item.code else text, batch=True)
+            if decision:
+                _decide(goals, channel, goal, decision)
+            return True
+        if targeted or _structured_reply(item, text):
+            response = answer(goals, channel, goal, text)
+            sent = await send_with_retry(
+                partial(channel.send_message, goal.chat, redact_credentials(response))
+            )
+            if sent.success and goal.attention is item:
+                item.message_id = sent.message_id
+                goals.save()
+            return True
+    return False

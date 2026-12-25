@@ -467,6 +467,7 @@ async def test_worker_discovery_excludes_main_only_tools(
     sessions = ("claude", "codex", "dcode")
     main_only = {
         "ask_user",
+        "manage_goal",
         "breakout",
         "send_file",
         "update_tool_approvals",

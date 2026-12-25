@@ -658,7 +658,7 @@ def _compaction_runtime(
     )
 
 
-@pytest.mark.usefixtures("discovered")
+@pytest.mark.usefixtures("discovered", "turn_clock")
 @pytest.mark.parametrize("fallback", [False, True], ids=["success", "tool-call"])
 async def test_automatic_compaction_on_selected_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fallback: bool
@@ -859,7 +859,8 @@ async def test_selected_model_request_cache_lifetime(
     if provider == "anthropic":
         control = {"type": "ephemeral", "ttl": "1h"}
         assert payload["cache_control"] == control
-        assert payload["system"][-1]["cache_control"] == control
+        assert payload["system"][-2]["cache_control"] == control
+        assert "cache_control" not in payload["system"][-1]
         assert payload["tools"][-1]["cache_control"] == control
         # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
         markers = [
@@ -918,10 +919,15 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
 
     first, followup, fresh, main, planner = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
-    assert first["system"] == followup["system"] == fresh["system"]
+    assert first["system"] == followup["system"]
+    assert first["system"][:-1] == fresh["system"][:-1]
     assert first["messages"] == followup["messages"][:1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    for payload in (first, main, planner):
+        assert "Host local time" in payload["system"][-1]["text"]
+        assert "cache_control" not in payload["system"][-1]
+        assert payload["system"][-2]["cache_control"] == payload["cache_control"]
     assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
     details = usage.usage_metadata["test-model"]["input_token_details"]

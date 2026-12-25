@@ -5,13 +5,22 @@ Talon is an experimental runtime and is subject to change or removal at any time
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain_core.tools import tool
 
+from deepagents_talon.planner import _append_system_text
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+
+_TURN_TIME = ContextVar[str]("talon_turn_time", default="")
 _UNKNOWN_ZONE_NOTE = (
     "The host timezone name could not be determined. The local time and UTC "
     "offset below are correct, but ask the user which IANA timezone to use "
@@ -55,13 +64,44 @@ def _snapshot(local: datetime, name: str | None) -> dict[str, Any]:
     }
 
 
+def bind_turn_time() -> Token[str]:
+    """Capture the time once for a Main, Planner, or Worker turn."""
+    now = current_time_snapshot()
+    timezone = now["timezone"] or "IANA timezone unknown"
+    return _TURN_TIME.set(
+        f"\n\nCurrent time at turn start: {now['utc']} UTC. Host local time: {now['local']} "
+        f"({timezone}).\n"
+        "Use this reference to resolve relative time windows. Preserve explicit dates "
+        "and infer missing years from context, accounting for year boundaries."
+    )
+
+
+class TalonContentMiddleware(UnsupportedContentMiddleware):
+    """Add the turn clock after prompt caching and memory injection."""
+
+    @property
+    def name(self) -> str:
+        """Keep the SDK's content middleware position after the cached prefix."""
+        return "UnsupportedContentMiddleware"
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        """Include the same timestamp on every model call in the turn."""
+        if context := _TURN_TIME.get():
+            system = _append_system_text(request.system_message, context)
+            request = request.override(system_message=system)
+        return await super().awrap_model_call(request, handler)
+
+
 @tool
 def current_time(timezone: str | None = None) -> dict[str, Any]:
     """Get the current date, time, and timezone.
 
-    Call this before scheduling anything, or whenever the user says something
-    relative like "tomorrow" or "in the morning" -- there is no other way to
-    know today's date or which timezone the user is in.
+    Call this before scheduling anything, for a fresh reading during a long
+    turn, or to check a specific timezone.
 
     Args:
         timezone: Optional IANA timezone name, such as `Europe/Berlin`. Defaults

@@ -225,6 +225,7 @@ def _mcp_dummy_tool() -> str:
     return "mcp"
 
 
+@pytest.mark.usefixtures("turn_clock")
 async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
     tmp_path: Path,
 ) -> None:
@@ -323,6 +324,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         await runtime.stop()
 
 
+@pytest.mark.usefixtures("turn_clock")
 @pytest.mark.parametrize("delivery", ["planner_delivery", "background_delivery"])
 async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
     tmp_path: Path,
@@ -492,7 +494,7 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
 
 @pytest.mark.parametrize("planner", [False, True], ids=["home", "planner"])
 async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
-    tmp_path: Path, *, planner: bool
+    tmp_path: Path, turn_clock: dict[str, str], *, planner: bool
 ) -> None:
     goals = tmp_path / "planner" / "GOALS.md"
     goals.parent.mkdir()
@@ -530,11 +532,15 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
 
     await runtime.start()
     try:
-        for text in turns:
+        for day, text in enumerate(turns, 1):
+            stamp = f"2027-01-{day:02}T12:00:00+00:00"
+            turn_clock["utc"] = turn_clock["local"] = stamp
             await invoke(
                 AgentRequest(conversation_id=thread_id, text=text, planner_home_check=lambda: True)
             )
+            assert stamp in model.system_prompts[-1]
         first, after_edit, *later = model.model_messages
+        assert first[0] == after_edit[0]
         assert later[-1][-1].text == turns[-1]
         assert goals.read_text(encoding="utf-8") == "Track release"
         assert first[-1].text.endswith("\nTrack v1\n</planner_goals>")
@@ -543,7 +549,7 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
         assert after_edit[-1].text.endswith("\nTrack release\n</planner_goals>")
         for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
             assert len(current) > len(previous)
-            assert current[: len(previous)] == previous
+            assert current[1 : len(previous)] == previous[1:]
         graph, _ = await runtime._graph_snapshot(planner=planner)
         state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
         snapshots = [

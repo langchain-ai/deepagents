@@ -59,7 +59,7 @@ from deepagents_talon.claude_sessions import (
     ClaudeSessions,
     enabled as claude_sessions_enabled,
 )
-from deepagents_talon.clock import current_time
+from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time, current_time
 from deepagents_talon.codex_sessions import (
     SEND_TOOL as CODEX_SEND_TOOL,
     CodexSessions,
@@ -734,7 +734,7 @@ class DeepAgentRuntime:
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )
         )
-        middleware.append(_CronModelBoundary())
+        middleware.extend([TalonContentMiddleware(), _CronModelBoundary()])
         graph = create_deep_agent(
             model=model,
             tools=[*tools, deferred.listing] if deferred else tools,
@@ -901,6 +901,7 @@ class DeepAgentRuntime:
                 ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
             )
         )
+        middleware.append(TalonContentMiddleware())
         return middleware
 
     def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
@@ -1379,6 +1380,7 @@ class DeepAgentRuntime:
         )
         with (
             DEFERRED_MCP_TURN.set(DeferredMCPTurn() if self._defer_mcp and not planner else None),
+            bind_turn_time(),
             self._invocation_graph.set(graph),
             PLANNER_TURN_ACTIVE.set(planner),
             ACTIVE_APPROVALS.set(snapshot),

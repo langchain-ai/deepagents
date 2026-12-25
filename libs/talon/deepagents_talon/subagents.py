@@ -16,7 +16,6 @@ from deepagents.backends import StateBackend
 from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
-from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import BM25ToolRetriever, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -32,6 +31,7 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
+from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
@@ -583,7 +583,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             _summarization_middleware(effective_model, storage),
             AnthropicPromptCachingMiddleware(ttl="5m", unsupported_model_behavior="ignore"),
             talon_mcp_middleware(),
-            UnsupportedContentMiddleware(),
+            TalonContentMiddleware(),
         ]
         graph = create_agent(
             model=effective_model,
@@ -596,7 +596,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             checkpointer=effective_checkpointer,
         ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
-        with DEFERRED_MCP_TURN.set(None):
+        with bind_turn_time(), DEFERRED_MCP_TURN.set(None):
             result = await _invoke_fresh_graph(
                 graph,
                 state,

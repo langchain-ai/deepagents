@@ -69,7 +69,10 @@ jobs:
         if: ${{ steps.collect.outputs.rows == 'true' }}
         # Streaming inserts: append-only, no BigQuery job. Creates a missing
         # table from the script's schema. Trials go first, so results (what Hex
-        # charts) never point at a run without its trials.
+        # charts) never point at a run without its trials. The publisher can't
+        # change a table's schema, so a column added to `benchmark_rows.py`
+        # must be added to the existing table by a dataset admin before the
+        # change merges; until then inserts fail with "no such field".
         env:
           BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
         run: |

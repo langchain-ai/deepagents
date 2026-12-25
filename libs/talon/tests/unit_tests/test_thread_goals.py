@@ -349,6 +349,30 @@ async def test_unproductive_runs_block_once_and_stay_dormant(script: Script) -> 
     assert "repair" in await script.send("/goal")
 
 
+async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Script) -> None:
+    await script.send("/goal export")
+    export = await script.next_turn()
+    await script.send("/goal import")
+    other = await script.next_turn()
+    await script.send("/new")
+    await script.send("What time is it?")
+    chat = await script.next_turn()
+    chat.finish("Noon")
+    await _until(lambda: any(text == "Noon" for _, text in script.channel.sent))
+    assert not export.result.done()
+    assert not other.result.done()
+    await script.send("For goal 1, use the CSV fixture")
+    direction = await script.next_turn()
+    direction.finish(await direction.act("direct", "Use the CSV fixture", 1))
+    redirected = await script.next_turn()
+    assert export.result.cancelled()
+    assert redirected.request.conversation_id == export.request.conversation_id
+    assert "Use the CSV fixture" in redirected.request.text
+    assert "What time" not in redirected.request.text
+    assert not other.result.done()
+    assert script.drafts == ["export", "import"]
+
+
 async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
     await script.send("/goal export")
     export = await script.next_turn()
@@ -358,7 +382,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     ambiguous = await script.next_turn()
     assert "export" in await ambiguous.act("list", "")
     clarification = await ambiguous.act("direct", "change fixture")
-    assert clarification
+    assert "which goal" in clarification.lower()
     assert not export.result.done()
     assert not other.result.done()
     ambiguous.finish(clarification)

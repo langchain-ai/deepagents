@@ -9,6 +9,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import httpx
@@ -16,10 +17,11 @@ import pytest
 from langgraph.types import Command, Interrupt
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
-from deepagents_code.client import robin_agent
+from deepagents_code.client import robin_agent, robin_terminal
 from deepagents_code.client.hosted_agent import HostedThread, HostedThreadEntry
 from deepagents_code.client.robin import RobinClient, RobinError
 from deepagents_code.client.robin_agent import RobinAgent
+from deepagents_code.client.robin_terminal import Terminal
 from deepagents_code.event_bus import ExternalEvent
 
 if TYPE_CHECKING:
@@ -143,6 +145,14 @@ class _Robin:
         """What Robin lets a person choose for a thread."""
         self.renamed: list[str] = []
         """Titles the thread was given, in order."""
+        self.sandbox: dict[str, Any] | None = {
+            "url": f"wss://robin.example.com/dashboard/api/threads/{_THREAD}/terminal",
+            "protocol": "open-swe-terminal",
+            "ticket": "ticket-1",
+        }
+        """The terminal Robin names for the thread, when its sandbox is ready."""
+        self.terminals = 0
+        """How many times a ticket to the thread's terminal was asked for."""
         self.takes_titles = True
         self.garbled = 0
         """How many requests for the thread's runs are still answered wrongly."""
@@ -219,6 +229,11 @@ class _Robin:
                     return httpx.Response(422)
                 self.renamed.append(json.loads(request.content)["title"])
                 return httpx.Response(200, json={"ok": True})
+            case "POST", route if route == f"threads/{_THREAD}/terminal/connect":
+                self.terminals += 1
+                if self.sandbox is None:
+                    return httpx.Response(404, json={"detail": "not ready"})
+                return httpx.Response(200, json=self.sandbox)
             case "GET", "options":
                 self.asked_for_options += 1
                 return httpx.Response(200, json=self.options)
@@ -1055,8 +1070,11 @@ async def test_closing_the_app_leaves_robin_working() -> None:
         ("/threads", "command", False),
         ("/clear", "command", False),
         ("/force-clear", "command", True),
-        ("ls", "shell", True),
-        ("ls", "shell_incognito", True),
+        # A shell command runs in Robin's sandbox, when its terminal takes it.
+        ("ls", "shell", False),
+        ("!!ls", "shell_incognito", False),
+        ("echo one\necho two", "shell", True),
+        ("", "shell", True),
         ("/open desktop", "command", False),
         ("/trace", "command", False),
         # Text that only looks like a command is a message for Robin.
@@ -1068,6 +1086,70 @@ async def test_only_inputs_a_robin_thread_can_honor_are_let_through(
 ) -> None:
     async with _agent(_Robin()) as agent:
         assert (agent.unavailable_reason(value, mode) is not None) is refused
+
+
+async def test_a_shell_command_runs_in_the_threads_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list[tuple[Terminal, str, str | None]] = []
+
+    async def run(  # noqa: RUF029 - replaces an async function
+        terminal: Terminal, command: str, *, origin: str | None = None
+    ) -> tuple[str, int | None]:
+        ran.append((terminal, command, origin))
+        return "On branch fix-flaky-test", 0
+
+    monkeypatch.setattr(robin_terminal, "run", run)
+    robin = _Robin()
+    async with _agent(robin) as agent:
+        printed = await agent.run_shell(_THREAD, "git status")
+
+    assert printed == ("On branch fix-flaky-test", 0)
+    assert robin.sandbox is not None
+    named = Terminal(robin.sandbox["url"], "open-swe-terminal", "ticket-1")
+    # The origin is the one Robin's own app would connect from.
+    assert ran == [(named, "git status", "https://robin.example.com")]
+    # A message is what starts a run: a command alone asks Robin's model nothing.
+    assert robin.started == []
+
+
+@pytest.mark.parametrize(
+    ("thread", "sandbox", "message", "asked"),
+    [
+        (None, True, "no sandbox for this thread yet. Send a message first", 0),
+        (_THREAD, False, "no sandbox ready for this thread yet", 1),
+    ],
+    ids=["no thread", "no sandbox"],
+)
+async def test_a_command_with_no_sandbox_to_run_in_says_so(
+    thread: str | None,
+    *,
+    sandbox: bool,
+    message: str,
+    asked: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(robin_terminal, "run", AsyncMock(side_effect=AssertionError))
+    robin = _Robin()
+    if not sandbox:
+        robin.sandbox = None
+    async with _agent(robin, thread=thread) as agent:
+        with pytest.raises(RobinError, match=message):
+            await agent.run_shell(_THREAD, "ls")
+
+    assert robin.terminals == asked
+
+
+async def test_a_shell_command_without_the_extra_says_how_to_get_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(robin_agent, "find_spec", lambda _name: None)
+    async with _agent(_Robin()) as agent:
+        reason = agent.unavailable_reason("ls", "shell")
+
+    assert reason is not None
+    assert reason.startswith("Robin needs the `robin` extra")
+    assert "install robin`" in reason
 
 
 async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:

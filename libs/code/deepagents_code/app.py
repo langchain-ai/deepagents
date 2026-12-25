@@ -15725,6 +15725,13 @@ class DeepAgentsApp(App):
             get_langsmith_project_name,
         )
 
+        session = self._hosted_session()
+        if session is not None:
+            # The service that runs the thread traces it too; this machine's
+            # LangSmith project never sees its runs.
+            output = await session.open_trace()
+            await self._show_command_output(command, output)
+            return
         if not self._session_state:
             await self._mount_message(UserMessage(command))
             await self._mount_message(AppMessage("No active session."))
@@ -19494,6 +19501,16 @@ class DeepAgentsApp(App):
             await self._handle_threads_command(command)
         elif cmd == "/trace":
             await self._handle_trace_command(command)
+        elif cmd == "/open" or cmd.startswith("/open "):
+            session = self._hosted_session()
+            if session is None:
+                output = (
+                    "This thread lives on this machine, so there is nowhere else "
+                    "to open it."
+                )
+                await self._show_command_output(command, output)
+            else:
+                await session.handle_open_command(command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":
@@ -22206,7 +22223,7 @@ class DeepAgentsApp(App):
             # the end of this turn first. See `TurnHeap.turn_started`.
             self._turn_heap.turn_ended()
             if (session := self._hosted_session()) is not None:
-                session.refresh_thread()
+                session.refresh_thread(turn_ended=True)
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,

@@ -2343,14 +2343,16 @@ class TalonHost:
         return now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
 
     def _planner_wake_event(self, job: CronJob) -> PlannerEvent:
+        fired = self._planner_wake_now()
         label = f" ({job.name})" if job.name else ""
         text = (
-            f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
+            f"Scheduled wake {job.id}{label} (scheduled due {job.next_run_at},"
+            f" fired {fired.isoformat()}): {job.prompt}\n"
             "This wake may be a retry. Verify effects before repeating any action."
         )
         if job.schedule.kind == "one_shot":
             text += " This one-shot wake provides no future follow-up."
-        elif (following := job.next_wake_at(now=self._planner_wake_now())) is not None:
+        elif (following := job.next_wake_at(now=fired)) is not None:
             text += (
                 f" This recurring wake ({job.schedule.display}) already covers the Goal. "
                 f"Next run after success: {following.isoformat()}."

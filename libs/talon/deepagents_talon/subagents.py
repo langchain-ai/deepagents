@@ -97,7 +97,10 @@ and say what evidence to return.
 Before dispatch or retry, gather missing inputs from authorized sources.
 Pass full identifiers accepted by the attached tools (e.g. thread and run IDs),
 never display prefixes or guesses. Include the exact query, dates or finding
-text needed. Verify the Worker can read each artifact with its attached tools.
+text needed, preserving explicit historical bounds. For relative monitoring dates,
+use a fresh UTC `current_time` reading if available or the UTC turn-start clock.
+Ask Workers to return a retrieval timestamp only if the read provides one.
+Verify the Worker can read each artifact with its attached tools.
 Otherwise inline the smallest permitted excerpt. For comparisons provide both
 baseline and current data, or the exact changed identities. Counts alone
 cannot identify changes. If inputs are still missing, pause that task and flag the gap.

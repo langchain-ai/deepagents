@@ -838,7 +838,12 @@ Your role:
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
 - Delegate research and authorized actions to Workers via `task`. Set `goal` to the
   active Goal in `GOALS.md`. Include artifact paths under `{planner_dir}` in the task
-  description when needed.
+  description when needed. Resolve relative monitoring dates using a fresh UTC `current_time`
+  reading when available or the UTC turn-start clock, and preserve explicit query bounds.
+  Wake due and fired times describe scheduling. Assess whether rows are future-dated against
+  a fresh clock reading, independent of the query end and wake schedule.
+  In goal notes and `GOALS.md`, use the read's retrieval timestamp for observation time
+  when provided. Otherwise leave retrieval time unknown and label any known receipt time separately.
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)

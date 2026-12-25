@@ -818,12 +818,14 @@ def test_queued_wake_respects_pause_reschedule_and_removal(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("limit", ["repeat", "until"])
-def test_final_recurring_claim_allows_a_new_follow_up(tmp_path: Path, limit: str) -> None:
+def test_final_recurring_claim_allows_a_new_follow_up(
+    tmp_path: Path, limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = _store(tmp_path)
     now = datetime.now(UTC).replace(microsecond=0)
     due = now - timedelta(minutes=1)
     wake = store.create_planner_wake(
-        prompt="Check",
+        prompt="Check rows from 2026-01-01T00:00Z through 2026-01-01T01:00Z.",
         schedule=CronSchedule.parse("every 1h"),
         name="ci",
         goal="pr",
@@ -838,7 +840,11 @@ def test_final_recurring_claim_allows_a_new_follow_up(tmp_path: Path, limit: str
         agent=_PlannerCapableAgent(),
         channels=[],
     )
-    assert "final occurrence" in host._planner_wake_event(claim).text
+    monkeypatch.setattr(host, "_planner_wake_now", lambda: now)
+    event = host._planner_wake_event(claim)
+    assert f"scheduled due {claim.next_run_at}, fired {now.isoformat()}" in event.text
+    assert wake.prompt in event.text
+    assert "final occurrence" in event.text
     follow_up = PlannerWakeTools(store=store).schedule_wake(
         reason="Check", schedule="in 1h", goal="pr", name="ci"
     )

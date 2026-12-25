@@ -400,10 +400,13 @@ async def test_interrupted_wake_does_not_count_as_success(
             return
         if command == "off":
             await _send(host, channel, "/planner on")
-        assert scheduler.store.get_job(wake.id) == wake
         agent.finish.set()
         await scheduler.tick_once()
-        assert channel.sent[-1] == ("dm-home", "Done")
+        saved = scheduler.store.get_job(wake.id)
+        assert saved
+        assert saved.next_run_at is None
+        assert saved.last_status == "error"
+        assert "unknown" in (saved.last_error or "")
 
 
 @pytest.mark.parametrize("remove", [True, False])
@@ -447,7 +450,8 @@ async def test_busy_home_does_not_delay_later_cron_ticks(tmp_path: Path) -> None
 
         async def deliver(job: CronJob, text: str) -> None:
             await host.deliver_scheduled_result(None, job, text)
-            sent.set()
+            if not job.planner_wake:
+                sent.set()
 
         scheduler.deliver_result = deliver
         await host.receive_message(channel, _dm("owner", "Hello"))
@@ -469,7 +473,28 @@ async def test_busy_home_does_not_delay_later_cron_ticks(tmp_path: Path) -> None
         agent.finish.set()
 
 
-async def test_blocked_home_requeues_worker_result(tmp_path: Path) -> None:
+async def test_busy_home_recovers_both_updates_without_repeating_checks(tmp_path: Path) -> None:
+    agent = _Agent()
+    async with _active_planner(tmp_path, agent) as (host, scheduler, channel):
+        await host.receive_message(channel, _dm("owner", "Hello"))
+        await asyncio.wait_for(agent.started.wait(), 2)
+        for prompt in ("First", "Second"):
+            scheduler.store.create_planner_wake(
+                prompt=prompt, schedule=CronSchedule.parse("in 10m"), now=_NOW
+            )
+        await asyncio.wait_for(scheduler.tick_once(), 2)
+        assert not channel.sent
+        assert len(agent.requests) == 3
+    restarted = TalonHost(config=host.config, agent=agent, channels=[channel])
+    await restarted.start()
+    try:
+        assert channel.sent == [("dm-home", "Material change")] * 2
+        assert len(agent.requests) == 3
+    finally:
+        await restarted.stop()
+
+
+async def test_blocked_home_retries_update_without_rerunning_worker(tmp_path: Path) -> None:
     class WorkerAgent(_Agent):
         def __init__(self) -> None:
             super().__init__()
@@ -495,8 +520,11 @@ async def test_blocked_home_requeues_worker_result(tmp_path: Path) -> None:
         await host._dispatch_background_results()
         await asyncio.gather(*host._tasks.values())
         assert len(agent.requests) == 2
-        assert list(agent.background.results(owner).values()) == ["Evidence"]
         assert not channel.sent
+        host._blocked.clear()
+        await host._flush_updates()
+        assert channel.sent == [("dm-home", "Update")]
+        assert len(agent.requests) == 2
 
 
 @pytest.mark.parametrize("failure", ["state", "wakes"])
@@ -554,8 +582,7 @@ async def test_busy_home_and_restart(tmp_path: Path, *, rebind: bool) -> None:
         channel.sent.clear()
         await host.receive_message(channel, _dm("owner", "Hello"))
         await asyncio.wait_for(agent.started.wait(), 2)
-        tick = asyncio.create_task(scheduler.tick_once())
-        await asyncio.wait_for(agent.checked.wait(), 2)
+        await asyncio.wait_for(scheduler.tick_once(), 2)
         assert channel.sent == []
         request = agent.requests[-1]
         assert request.metadata["tool_approval_operator"] is False
@@ -577,8 +604,8 @@ async def test_busy_home_and_restart(tmp_path: Path, *, rebind: bool) -> None:
                 == "reject"
             )
         agent.finish.set()
-        await asyncio.wait_for(tick, 2)
         await asyncio.gather(*host._tasks.values())
+        await host._flush_updates()
         if rebind:
             assert all("Material change" not in text for _, text in channel.sent)
         else:

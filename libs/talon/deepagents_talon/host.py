@@ -450,6 +450,7 @@ class TalonHost:
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
         self._authorization_flows: dict[str, _AuthorizationFlow] = {}
         self._terminal_authorizations: set[str] = set()
+        self._update_lock = asyncio.Lock()
         self._background_loop: asyncio.Task[None] | None = None
         self._background_routes: dict[str, _BackgroundRoute] = {}
         self._background_retries: dict[str, _BackgroundRetry] = {}
@@ -578,9 +579,9 @@ class TalonHost:
         self._stopped.clear()
         self._running = True
         self._planner_stopping = False
-        if isinstance(self.agent, BackgroundRuntime):
-            self._background_loop = asyncio.create_task(self._process_background_results())
+        self._background_loop = asyncio.create_task(self._process_background_results())
         await self._recover_planner_after_restart()
+        await self._flush_updates()
         logger.info("Talon host started for assistant %s", self.config.assistant_id)
 
     async def stop(self) -> None:
@@ -1069,6 +1070,7 @@ class TalonHost:
                 home=home or previous.home,
                 home_generation=previous.home_generation + int(rebound),
                 thread_generation=previous.thread_generation + int(rebound or action == "reset"),
+                pending_updates=() if rebound else previous.pending_updates,
                 last_wake_at=None if rebound else previous.last_wake_at,
             )
             self._save_planner_transition(action, updated, rebound=rebound)
@@ -1233,7 +1235,7 @@ class TalonHost:
         if resolved is None:
             return False
         channel, _ = resolved
-        async with self._idle_delivery(home.conversation_root, binding=binding) as owner:
+        async with self._idle_delivery(home.conversation_root) as owner:
             if owner is None or owner in self._blocked:
                 return False
             delivered = await self._deliver_agent_result(
@@ -1492,6 +1494,7 @@ class TalonHost:
             await asyncio.sleep(1)
             try:
                 await self._dispatch_background_results()
+                await self._flush_updates()
             except Exception:
                 logger.exception("Failed to deliver background subagent results")
 
@@ -1571,12 +1574,37 @@ class TalonHost:
             )
         if not result.text or is_silent(result.text):
             return
-        delivered = False
-        try:
-            delivered = await self._notify_home(binding, result.text)
-        finally:
-            if not delivered and self._planner_binding_is_current(binding):
+        if self._planner_binding_is_current(binding):
+            if not self._queue_update(result.text):
                 self._requeue_background_results(result)
+                return
+            await self._flush_updates()
+
+    def _queue_update(self, text: str, *, wake: bool = False) -> bool:
+        state = self._planner_state
+        if wake:
+            state = replace(
+                state, last_wake_at=self._planner_wake_now().isoformat(timespec="seconds")
+            )
+        if text and not is_silent(text):
+            state = replace(state, pending_updates=(*state.pending_updates, text))
+        return self._persist_planner_state(state)
+
+    async def _flush_updates(self) -> None:
+        if self._update_lock.locked():
+            return
+        async with self._update_lock:
+            binding = self._planner_binding()
+            while self._planner_binding_is_current(binding) and (
+                pending := self._planner_state.pending_updates
+            ):
+                if not await self._notify_home(binding, pending[0]):
+                    return
+                state = self._planner_state
+                if not self._planner_binding_is_current(binding) or not self._persist_planner_state(
+                    replace(state, pending_updates=state.pending_updates[1:])
+                ):
+                    return
 
     async def _run_agent_turn(
         self,
@@ -1949,20 +1977,19 @@ class TalonHost:
             except asyncio.CancelledError:
                 if self._planner_binding_is_current(binding) or self._planner_stopping:
                     raise
-                raise PlannerWakeSkippedError from None
+                msg = "Goal check interrupted after dispatch"
+                raise RuntimeError(msg) from None
             finally:
                 self._scheduled_runs.pop(owner, None)
             if self._planner_stopping:
                 # Leave dispatched work claimed for interruption recovery on restart.
                 raise asyncio.CancelledError
             if not self._planner_binding_is_current(binding):
-                raise PlannerWakeSkippedError
-            self._persist_planner_state(
-                replace(
-                    self._planner_state,
-                    last_wake_at=self._planner_wake_now().isoformat(timespec="seconds"),
-                )
-            )
+                msg = "Goal check interrupted after dispatch"
+                raise RuntimeError(msg)
+            if not self._queue_update(result.text, wake=True):
+                msg = "Could not save goal check result"
+                raise RuntimeError(msg)
             return result.text
 
     async def _bounded_scheduled_run(self, job: CronJob, conversation_id: str) -> str:
@@ -2054,9 +2081,9 @@ class TalonHost:
             store = self._cron_store()
             if store is None or (job.claimed_at is None and store.get_job(job.id) is None):
                 return
-            if not await self._notify_home(self._planner_binding(), text):
-                msg = "Home did not confirm the Goal update"
-                raise RuntimeError(msg)
+            if job.claimed_at is None:
+                self._queue_update(text)
+            await self._flush_updates()
             return
         if channel is None and (channel := await self.origin_channel(job.origin)) is None:
             if job.recoverable_one_shot:

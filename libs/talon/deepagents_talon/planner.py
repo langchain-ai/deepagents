@@ -194,6 +194,7 @@ class PlannerState:
         home: Bound DM Home Conversation, or `None` before `/planner on` runs.
         thread_generation: Monotonic counter incremented by `/planner reset`.
         home_generation: Archive scope incremented on Home rebind.
+        pending_updates: Undelivered messages for the current Home.
         last_wake_at: ISO-8601 UTC timestamp of the most recent Planner Wake, if any.
         in_flight_workers: Workers still active or awaiting approval if Talon stops.
         pending_planner_approval_tools: Tool names the Planner itself was waiting on.
@@ -203,6 +204,7 @@ class PlannerState:
     home: HomeConversation | None = None
     thread_generation: int = 0
     home_generation: int = field(default=0, kw_only=True)
+    pending_updates: tuple[str, ...] = field(default=(), kw_only=True)
     last_wake_at: str | None = None
     in_flight_workers: tuple[InFlightWorkerRecord, ...] = ()
     pending_planner_approval_tools: tuple[str, ...] = ()
@@ -224,6 +226,8 @@ class PlannerState:
             "thread_generation": self.thread_generation,
             "home_generation": self.home_generation,
         }
+        if self.pending_updates:
+            payload["pending_updates"] = list(self.pending_updates)
         if self.last_wake_at is not None:
             payload["last_wake_at"] = self.last_wake_at
         if self.in_flight_workers:
@@ -513,6 +517,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         thread_generation=generation,
         home_generation=home_generation,
         last_wake_at=last_wake_raw,
+        pending_updates=_parse_nonempty_strings(raw.get("pending_updates", []), path=path),
         in_flight_workers=workers,
         pending_planner_approval_tools=planner_tools,
     )

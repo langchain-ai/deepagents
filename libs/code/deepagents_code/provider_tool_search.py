@@ -174,7 +174,7 @@ _OPENAI_SEARCH_MODELS = frozenset(
 )
 _ANTHROPIC_SEARCH_MODELS = re.compile(
     r"claude-(?:sonnet-4[.-][56]|opus-4[.-][5-8]|haiku-4[.-]5|"
-    r"(?:sonnet|opus|haiku)-5(?:[.-][56])?|(?:fable|mythos)-5(?:[.-]1)?)"
+    r"(?:sonnet|opus|haiku)-5(?:[.-][56])?|(?:fable|mythos)-5(?:[.-][12])?)"
     r"(?:-\d{8})?"
 )
 

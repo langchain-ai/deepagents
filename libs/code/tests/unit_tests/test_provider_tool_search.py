@@ -803,6 +803,28 @@ def test_native_search_provider(
     )
 
 
+def test_recommended_anthropic_models_use_native_search() -> None:
+    """Every Claude model the picker recommends passes the native search gate.
+
+    The gate lists Claude versions by hand, apart from `RECOMMENDED_MODELS`, so a
+    newly recommended model has to be added to both.
+    """
+    from deepagents_code.model_config import RECOMMENDED_MODELS
+    from deepagents_code.provider_tool_search import native_search_provider
+
+    names = [
+        spec.removeprefix("anthropic:")
+        for spec in RECOMMENDED_MODELS
+        if spec.startswith("anthropic:")
+    ]
+    assert names
+    assert [
+        name
+        for name in names
+        if native_search_provider("anthropic", name, endpoint=None) is None
+    ] == []
+
+
 @pytest.mark.parametrize(
     ("spec", "env", "expected"),
     [

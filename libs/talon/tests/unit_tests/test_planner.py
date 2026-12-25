@@ -230,10 +230,17 @@ async def test_goal_grade_uses_only_relevant_evidence_and_returns_gaps(
         await runtime.stop()
 
 
-async def test_unavailable_grading_does_not_retry_or_block_home(tmp_path: Path) -> None:
-    model = _ScriptedChatModel(
-        responses=[_grade_request(), AIMessage("malformed grade"), AIMessage("Reviewed directly")]
+@pytest.mark.parametrize("status", ["failed", "satisfied", "needs_revision", None])
+async def test_grading_without_criterion_verdicts_does_not_retry_or_block_home(
+    tmp_path: Path, status: str | None
+) -> None:
+    verdict = {"result": status, "explanation": "Conflicting criteria", "criteria": []}
+    reply = (
+        AIMessage("", tool_calls=[{"id": "g", "name": "GraderResponse", "args": verdict}])
+        if status
+        else AIMessage("malformed grade")
     )
+    model = _ScriptedChatModel(responses=[_grade_request(), reply, AIMessage("Reviewed directly")])
     runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
     await runtime.start()
     try:
@@ -241,10 +248,11 @@ async def test_unavailable_grading_does_not_retry_or_block_home(tmp_path: Path) 
             AgentRequest("chat", "Review v2", planning=PlanningContext(lambda: True))
         )
         assert result.text == "Reviewed directly"
-        assert any(
-            isinstance(m, ToolMessage) and "Grading unavailable" in m.text
-            for m in model.model_messages[-1]
-        )
+        feedback = next(m for m in model.model_messages[-1] if isinstance(m, ToolMessage))
+        if status == "failed":
+            assert json.loads(feedback.text) == verdict
+        else:
+            assert "Grading unavailable" in feedback.text
     finally:
         await runtime.stop()
 

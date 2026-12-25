@@ -688,7 +688,7 @@ async def _grade_once(
             grader = model.with_structured_output(GraderResponse)
             reply = await grader.ainvoke([SystemMessage(GRADER_SYSTEM_PROMPT), prompt])
             grade = GraderResponse.model_validate(reply)
-            if count and len(grade.criteria) == count:
+            if grade.result == "failed" or (count and len(grade.criteria) == count):
                 return grade.model_dump()
     except Exception:  # noqa: BLE001  # Advisory grading must not fail the parent turn.
         logger.debug("Goal grading unavailable", exc_info=True)

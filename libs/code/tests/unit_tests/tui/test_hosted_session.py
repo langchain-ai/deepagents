@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from textual.pilot import Pilot
 
     from deepagents_code.tui.hosted_session import HostedSession
 
@@ -19,6 +22,7 @@ from textual.widgets import Input
 
 from deepagents_code.app import (
     DeepAgentsApp,
+    QueuedMessage,
     TextualSessionState,
     _ThreadHistoryPayload,
 )
@@ -26,6 +30,7 @@ from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedError,
     HostedThread,
+    HostedThreadEntry,
 )
 from deepagents_code.event_bus import ExternalEvent
 from deepagents_code.tui.widgets.message_store import MessageData, MessageType
@@ -714,6 +719,8 @@ class TestHostedAgent:
         said: str,
         link: str | None,
     ) -> None:
+        from deepagents_code.tui.widgets.message_store import MessageType
+
         app = _hosted_app(_Hosted(sent=sent))
         # This machine's LangSmith project has no thread by the service's ID.
         local_link = MagicMock()
@@ -743,6 +750,8 @@ class TestHostedAgent:
     async def test_a_session_on_this_machine_links_a_resumed_thread_as_before(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from deepagents_code.tui.widgets.message_store import MessageType
+
         app = DeepAgentsApp()
         local_link = MagicMock()
         monkeypatch.setattr(app, "_schedule_thread_message_link", local_link)
@@ -1057,6 +1066,457 @@ class TestOpenHostedThread:
 
         assert await _run_command(app(), command, monkeypatch) == said
         browser.assert_not_called()
+
+
+class _HostedWithThreads(_Hosted):
+    """A hosted thread whose service lists the person's other threads."""
+
+    def __init__(self, *, listed: object = None) -> None:
+        super().__init__()
+        self.listed = listed
+        """The threads the service lists, or the error it answers with."""
+        self.opened: list[str] = []
+        """The threads the app said it was about to show."""
+        self.shown: list[str] = []
+        """The thread the app said it shows, each time it said so."""
+        self.unreadable = False
+        """Whether the service fails to give a thread's history."""
+
+    def service_thread(self, thread_id: str | None) -> str | None:
+        # A thread opened from the service's list goes by the service's ID.
+        return thread_id or None
+
+    def open_thread(self, thread: str) -> str:
+        self.opened.append(thread)
+        return thread
+
+    def thread_shown(self, thread_id: str) -> None:
+        self.shown.append(thread_id)
+
+    async def aget_state(self, config: dict[str, Any]) -> SimpleNamespace:
+        thread = config["configurable"]["thread_id"]
+        if self.unreadable:
+            msg = "could not be read (HTTP 500)."
+            raise HostedError(msg)
+        said = {"type": "ai", "content": f"Said in {thread}", "id": f"{thread}-a"}
+        return SimpleNamespace(values={"messages": [said]})
+
+    async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+        del thread_id
+        if isinstance(self.listed, Exception):
+            raise self.listed
+        return [
+            HostedThreadEntry(thread="s1", title="Open here"),
+            HostedThreadEntry(thread="s2", title="Another"),
+        ]
+
+
+def _said_in(app: DeepAgentsApp) -> list[str]:
+    """What the transcript holds of what an agent said, oldest first."""
+    return [
+        message.content
+        for message in app._message_store.get_all_messages()
+        if message.type == MessageType.ASSISTANT
+    ]
+
+
+class TestMoveBetweenThreadsOfAHostingService:
+    """`/threads` and `/clear` change a hosted session's thread in place."""
+
+    @staticmethod
+    def _app(agent: _HostedWithThreads) -> DeepAgentsApp:
+        return DeepAgentsApp(agent=cast("Any", agent), thread_id="s1")
+
+    @staticmethod
+    async def _choose(
+        app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch, choice: str | None
+    ) -> list[object]:
+        """Run `/threads` to its end, answering the list with `choice`."""
+        asked: list[object] = []
+
+        async def ask(screen: object) -> str | None:  # noqa: RUF029 - replaces an async method
+            asked.append(screen)
+            return choice
+
+        monkeypatch.setattr(app, "_push_screen_wait", ask)
+        await _session(app).pick_thread()
+        return asked
+
+    async def test_the_thread_chosen_from_the_services_list_is_opened_in_place(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.hosted_thread_source import HostedThreads
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._thread_name = "The thread being left"
+
+            asked = await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+
+            # The app's own selector, listing the service's threads.
+            (screen,) = asked
+            assert isinstance(screen, ThreadSelectorScreen)
+            assert isinstance(screen._source, HostedThreads)
+            assert screen._current_thread == "s1"
+            assert app._lc_thread_id == "s2"
+            assert _said_in(app) == ["Said in s2"]
+            assert (agent.opened, agent.shown) == (["s2"], ["s2"])
+            # The service names its threads, and has not named this one yet
+            # when the last one's name comes down.
+            assert app._thread_name != "The thread being left"
+            # The same app goes on: nothing ended to start again elsewhere.
+            assert not app._exiting
+
+    async def test_a_limit_on_how_old_a_saved_thread_may_be_does_not_stop_the_move(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        # The limit is on threads saved on this machine, and the service's
+        # threads are not among them.
+        limit = (datetime.now(UTC), "threads.max_resume_age", True)
+        monkeypatch.setattr(DeepAgentsApp, "_resume_cutoff", lambda: limit)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+
+            assert app._lc_thread_id == "s2"
+            assert _said_in(app) == ["Said in s2"]
+
+    @pytest.mark.parametrize("listed_ahead", [True, False])
+    async def test_the_list_opens_with_the_threads_the_service_last_listed(
+        self, *, listed_ahead: bool
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        class _Service(_HostedWithThreads):
+            answers: asyncio.Event | None = None
+            asked = 0
+
+            async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+                self.asked += 1
+                if self.asked == 1 and not listed_ahead:
+                    msg = "could not list your threads (HTTP 503)."
+                    raise HostedError(msg)
+                if self.answers is not None:
+                    await self.answers.wait()
+                return await super().recent_threads(thread_id)
+
+        async def listed(pilot: Pilot[None]) -> ThreadSelectorScreen:
+            """Open the list, and wait for it to show the service's threads."""
+            await app._handle_command("/threads")
+            for _ in range(20):
+                await pilot.pause()
+                screen = app.screen
+                if isinstance(screen, ThreadSelectorScreen) and screen._option_widgets:
+                    return screen
+            pytest.fail("The list of threads never showed any")
+
+        agent = _Service()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # The service is asked as the thread opens, before the list is.
+            assert agent.asked == 1
+            if not listed_ahead:
+                # It could not say then, so the first list waits for it.
+                first = await listed(pilot)
+                assert not first._has_initial_threads
+                await pilot.press("escape")
+                await pilot.pause()
+
+            # From then on the service can take its time: the list shows what
+            # it said last, and asks again behind that.
+            agent.answers = asyncio.Event()
+            screen = await listed(pilot)
+
+            assert screen._has_initial_threads
+            shown = [row.thread["thread_id"] for row in screen._option_widgets]
+            assert shown == ["s1", "s2"]
+            agent.answers.set()
+            await pilot.press("escape")
+            await pilot.pause()
+
+    @pytest.mark.parametrize("choice", [None, "s1"])
+    async def test_closing_the_list_or_choosing_the_open_thread_stays_put(
+        self, monkeypatch: pytest.MonkeyPatch, choice: str | None
+    ) -> None:
+        agent = _HostedWithThreads()
+        app = _hosted_app(agent)
+        app._lc_thread_id = "s1"
+        notify = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+
+        await self._choose(app, monkeypatch, choice)
+
+        assert (agent.opened, agent.shown) == ([], [])
+        assert notify.call_count == (1 if choice else 0)
+
+    async def test_a_thread_that_cannot_be_opened_leaves_the_open_one_shown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            agent.unreadable = True
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+
+            assert app._lc_thread_id == "s1"
+            # The agent is told the app still shows the thread it showed.
+            assert (agent.opened, agent.shown) == (["s2"], ["s1"])
+            failed = app._thread_switch_error_widget
+            assert failed is not None
+            assert "Failed to switch to thread s2" in str(failed._content)
+
+    async def test_a_thread_that_cannot_be_opened_leaves_the_turn_and_the_queue_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Nothing is given up for a thread that then does not open."""
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            worker.wait = AsyncMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            waiting = QueuedMessage(text="And then this", mode="normal")
+            app._pending_messages.append(waiting)
+            agent.unreadable = True
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+            app._agent_running = False
+
+            worker.cancel.assert_not_called()
+            assert list(app._pending_messages) == [waiting]
+            assert app._lc_thread_id == "s1"
+            assert (agent.opened, agent.shown) == (["s2"], ["s1"])
+            failed = app._thread_switch_error_widget
+            assert failed is not None
+            assert "Failed to switch to thread s2" in str(failed._content)
+            app._pending_messages.clear()
+
+    async def test_leaving_a_thread_the_service_is_working_in_does_not_stop_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the watching ends. Esc is what asks a service to stop."""
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            worker.wait = AsyncMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            await self._choose(app, monkeypatch, "s2")
+            await pilot.pause()
+            app._agent_running = False
+
+            worker.cancel.assert_called_once_with()
+            worker.wait.assert_awaited_once_with()
+            assert agent.asked_to_stop == 0
+            assert app._lc_thread_id == "s2"
+            assert _said_in(app) == ["Said in s2"]
+
+    @pytest.mark.parametrize(
+        ("error", "said"),
+        [
+            (
+                HostedError("could not list your threads (HTTP 500)."),
+                "Elsewhere could not list your threads (HTTP 500)",
+            ),
+            (
+                KeyError("id"),
+                (
+                    "Elsewhere did not list them in a way that could be read. "
+                    "See the debug console (ctrl+\\)"
+                ),
+            ),
+        ],
+    )
+    async def test_a_list_the_service_cannot_give_is_explained_in_the_selector(
+        self, error: Exception, said: str
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads(listed=error)
+        app = self._app(agent)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/threads")
+            await pilot.pause()
+            await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ThreadSelectorScreen)
+            shown = str(screen.query_one(".thread-empty").render())
+            assert shown == f"Failed to load threads: {said}. Press Esc to close."
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, ThreadSelectorScreen)
+        assert agent.opened == []
+
+    async def test_the_services_threads_fill_the_apps_own_selector(self) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/threads")
+            await pilot.pause()
+            await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ThreadSelectorScreen)
+            assert [t["thread_id"] for t in screen._filtered_threads] == ["s1", "s2"]
+            title = str(screen.query_one("#thread-title").render())
+            assert title == "Select Elsewhere Thread (current: s1)"
+            # Nothing about directories, agents or deleting applies.
+            assert screen.query_one("#thread-scope-select").display is False
+            assert screen.query_one("#thread-agent-select").display is False
+            assert "delete" not in str(screen.query_one("#thread-help").render())
+            # The repository a thread works in is shown from the start.
+            header = [
+                str(cell.render()).strip()
+                for cell in screen.query("#thread-header Static")
+            ]
+            assert header == ["", "Name", "Created", "Updated", "Repository"]
+
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            await pilot.pause()
+
+            assert app._lc_thread_id == "s2"
+            assert agent.opened == ["s2"]
+
+    async def test_threads_lists_the_services_threads_not_this_machines(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+        local = AsyncMock()
+        scheduled = MagicMock()
+        monkeypatch.setattr(app, "_show_thread_selector", local)
+        monkeypatch.setattr(app, "_schedule_off_message_pump", scheduled)
+
+        await app._handle_command("/threads")
+
+        local.assert_not_awaited()
+        scheduled.assert_called_once()
+        scheduled.call_args.args[0].close()
+
+    async def test_threads_takes_no_arguments_in_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+
+        said = await _run_command(app, "/threads -r abc", monkeypatch)
+
+        assert said.startswith("In a Elsewhere thread, /threads takes no arguments.")
+
+    async def test_clear_starts_a_new_thread_in_place(self) -> None:
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert _said_in(app) == ["Said in s1"]
+
+            await app._handle_command("/clear")
+            await pilot.pause()
+
+            fresh = app._lc_thread_id
+            assert fresh not in {None, "s1"}
+            assert _said_in(app) == []
+            # The service creates the thread with its first message, so the
+            # agent is only told which thread the app shows.
+            assert (agent.opened, agent.shown) == ([], [fresh])
+            assert not app._exiting
+
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_clear_asks_where_the_open_thread_works_when_nobody_has_said(
+        self, monkeypatch: pytest.MonkeyPatch, *, answers: bool
+    ) -> None:
+        """A new thread starts where the open one works, which the agent is told."""
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        asked: list[str] = []
+        known_when_told: list[bool] = []
+
+        async def describe(thread_id: str) -> HostedThread | None:
+            asked.append(thread_id)
+            if not answers:
+                await asyncio.Event().wait()
+            return HostedThread(repository="org/repo")
+
+        def shown(thread_id: str) -> None:
+            del thread_id
+            known_when_told.append(_session(app).thread is not None)
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._THREAD_ASK_WAIT_SECONDS", 0.05
+        )
+        monkeypatch.setattr(agent, "describe", describe)
+        monkeypatch.setattr(agent, "thread_shown", shown)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            _session(app).thread = None
+            asked.clear()
+
+            await app._handle_command("/clear")
+
+            # A service that does not answer in time does not keep the person.
+            assert asked[0] == "s1"
+            assert known_when_told == [answers]
+            assert app._lc_thread_id != "s1"
+
+    async def test_esc_closes_a_list_the_service_has_not_answered_with(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        agent = _HostedWithThreads()
+        app = self._app(agent)
+        asked = asyncio.Event()
+
+        async def never_answers(thread_id: str) -> None:
+            del thread_id
+            asked.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(agent, "recent_threads", never_answers)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # The service is asked once as the thread opens, ahead of the list.
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            asked.clear()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command("/threads")
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            assert isinstance(app.screen, ThreadSelectorScreen)
+
+            app.action_interrupt()
+            await pilot.pause()
+
+            # The list is what was closed, and the turn behind it carries on.
+            assert not isinstance(app.screen, ThreadSelectorScreen)
+            worker.cancel.assert_not_called()
+            assert agent.asked_to_stop == 0
+            app._agent_running = False
+            app._agent_worker = None
 
 
 class TestCommandsOfferedInAHostedThread:

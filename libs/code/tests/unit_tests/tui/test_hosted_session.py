@@ -85,6 +85,8 @@ class _Hosted(HostedAgent):
         """What the app said each turn was for, oldest first."""
         self.sent_from: str | None = None
         """Where the agent says a turn started elsewhere was sent from."""
+        self.context_window: int | None = 400_000
+        """How many tokens the service says the thread's model holds."""
 
     def detach(self) -> None:
         self.detached = True
@@ -110,6 +112,7 @@ class _Hosted(HostedAgent):
             branch="fix-flaky-test",
             model="openai:gpt-5",
             effort="medium",
+            context_window=self.context_window,
             cost_usd=0.42,
             trace_url="https://elsewhere.test/trace/t1" if self.sent else "",
         )
@@ -588,6 +591,77 @@ class TestHostedAgent:
         notify.assert_called_once_with(said, markup=False, timeout=6)
         # What this machine tallied is not the thread's cost.
         breakdown.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("window", "said"),
+        [
+            (400_000, "100.0K / 400.0K tokens (25%)"),
+            (None, "100.0K tokens used"),
+        ],
+    )
+    async def test_tokens_says_how_full_the_services_model_is(
+        self, monkeypatch: pytest.MonkeyPatch, window: int | None, said: str
+    ) -> None:
+        from deepagents_code.config import get_glyphs
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        agent = _Hosted()
+        agent.context_window = window
+        app = _hosted_app(agent)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+            # What a turn, or the thread's saved state, said the context holds.
+            app._on_tokens_update(100_000)
+            # This machine's own tally is not the thread's cost.
+            app._session_cost_usd = 1.0
+            await pilot.pause()
+
+            meter = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert meter.startswith(
+                "Ctx: 25% / Tks: 100K" if window else "Ctx: -- / Tks: 100K"
+            )
+            answer = await _run_command(app, "/tokens", monkeypatch)
+
+        # The service's model and its limit, and none of what this machine
+        # would estimate for its own agent's prompt, tools and spend.
+        assert answer == f"{said} {get_glyphs().separator} gpt-5"
+
+    async def test_another_thread_is_not_measured_against_the_last_ones_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            session = _session(app)
+            await session.show_thread()
+            app._on_tokens_update(100_000)
+            await pilot.pause()
+            meter = app.query_one("#tokens-display", MetricsLine)
+            assert str(meter.render()).startswith("Ctx: 25% / Tks: 100K")
+
+            # The next thread's service has not said what its model holds yet.
+            monkeypatch.setattr(session, "refresh_thread", MagicMock())
+            app._lc_thread_id = "t2"
+            session.thread_changed(opened=True)
+            await pilot.pause()
+
+            assert str(meter.render()).startswith("Ctx: -- / Tks: 100K")
+
+    async def test_tokens_before_anything_was_counted_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        app._session_cost_usd = 1.0
+
+        answer = await _run_command(app, "/tokens", monkeypatch)
+
+        assert answer == "No token usage yet - send a message to get started"
 
     async def test_the_debug_console_describes_the_hosted_thread(self) -> None:
         from deepagents_code.tui.widgets.debug_console import DebugConsoleScreen

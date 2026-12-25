@@ -254,6 +254,11 @@ class TalonConfig:
         return self._state_path("conversations.json", "conversation state")
 
     @property
+    def goal_state_path(self) -> Path:
+        """Persistent goals and pending owner decisions."""
+        return self._state_path("goals.json", "goal state")
+
+    @property
     def model_state_path(self) -> Path:
         """JSON file holding the assistant-wide `/model` selection."""
         return self._state_path("models.json", "model selection state")

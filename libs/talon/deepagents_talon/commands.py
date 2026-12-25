@@ -68,8 +68,8 @@ class ChatCommand:
 
 CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ChatCommand("help", "Show this guide."),
-    ChatCommand("new", "Stop current work and start a fresh conversation."),
-    ChatCommand("stop", "Stop current work."),
+    ChatCommand("new", "Start a fresh conversation without stopping goals."),
+    ChatCommand("stop", "Stop the current turn without stopping goals."),
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
     ChatCommand("status", "Show conversation context and estimated token usage."),
     ChatCommand(
@@ -88,6 +88,11 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         "Show or set reasoning effort for the current model across chats.",
         argument="A supported effort level, or default to restore provider defaults.",
     ),
+    ChatCommand(
+        "goal",
+        "Operator only: list goals in this conversation, start one, or manage existing goals.",
+        argument="An objective, list all, pause, resume, amend, or clear.",
+    ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
 
@@ -99,6 +104,7 @@ CONTEXT_DOCTOR = CHAT_COMMANDS[4].text
 PAIR = CHAT_COMMANDS[5].text
 MODEL = CHAT_COMMANDS[6].text
 EFFORT = CHAT_COMMANDS[7].text
+GOAL = CHAT_COMMANDS[8].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

@@ -343,6 +343,8 @@ class TalonHost:
         voice_transcriber: VoiceTranscriber | None = None,
     ) -> None:
         """Initialize the host without starting managed components."""
+        from deepagents_talon.goals import Goals  # noqa: PLC0415  # Avoid host import cycle.
+
         self.config = config
         self.agent = agent
         self.channels = tuple(channels)
@@ -358,6 +360,7 @@ class TalonHost:
         self._conversation_resets = _load_conversation_resets(config.conversation_state_path)
         self._model_selections = _load_model_selections(config.model_state_path)
         self._effort_selections = _load_model_selections(config.effort_state_path)
+        self.goals = Goals(self)
         self._approval_broker = _ApprovalBroker()
         self._pending_questions: dict[str, _PendingQuestions] = {}
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
@@ -487,6 +490,7 @@ class TalonHost:
         self._running = True
         if isinstance(self.agent, BackgroundRuntime):
             self._background_loop = asyncio.create_task(self._process_background_results())
+        self.goals.start()
         logger.info("Talon host started for assistant %s", self.config.assistant_id)
 
     async def stop(self) -> None:
@@ -500,6 +504,7 @@ class TalonHost:
             return
 
         self._running = False
+        await self._stop_component(self.goals.stop, "goals")
         if self._background_loop is not None:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
@@ -633,6 +638,11 @@ class TalonHost:
                     await self._handle_question_reply(channel, message, questions)
                     return
 
+                if _is_operator(channel, message) and await self.goals.reply(
+                    channel, message, conversation_root
+                ):
+                    return
+
                 await self._replace_agent_turn(
                     _BackgroundRoute(
                         channel=channel,
@@ -679,10 +689,28 @@ class TalonHost:
         elif command == chat_commands.EFFORT:
             reply = await self._effort_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
+        elif command == chat_commands.GOAL:
+            reply = await self._goal_command(channel, message, conversation_root)
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         else:
             # Never forward retired commands to the agent as ordinary work.
             return command == "/planner"
         return True
+
+    async def _goal_command(
+        self, channel: ChannelAdapter, message: ChannelMessage, conversation_root: str
+    ) -> str:
+        if not _is_operator(channel, message):
+            return "Only an operator can manage goals."
+        # Unlike model names or pairing codes, objectives may span multiple lines.
+        parts = message.text.split(maxsplit=1)
+        return await self.goals.command(
+            channel,
+            message,
+            conversation_root,
+            self._agent_conversation_id(conversation_root),
+            parts[1].strip() if len(parts) > 1 else "",
+        )
 
     async def _pair_command(
         self,
@@ -885,7 +913,8 @@ class TalonHost:
             active = self._tasks.get(owner)
             yield owner if active is None or active.done() else None
 
-    def _turn_model_selection(self) -> tuple[str | None, str | None]:
+    def turn_model_selection(self) -> tuple[str | None, str | None]:
+        """Capture the current model and reasoning selection for a new turn."""
         model = self._model_selections.get(_GLOBAL_MODEL_KEY)
         effort_key = model or getattr(self.agent, "default_model", "")
         effort = self._effort_selections.get(effort_key) if isinstance(effort_key, str) else None
@@ -919,6 +948,10 @@ class TalonHost:
         provider_key = _channel_key(channel, provider)
         conversation_root = self._conversation_root(provider_key, reaction.conversation_id)
         agent_conversation_id = self._agent_conversation_id(conversation_root)
+        if _is_operator(channel, reaction) and self.goals.reaction(
+            channel, reaction, conversation_root
+        ):
+            return
         pending = self._approval_broker.pending.get(agent_conversation_id)
         if pending is None:
             _log_tool_approval_reaction(
@@ -966,7 +999,7 @@ class TalonHost:
             self._background_routes[conversation_id] = route
         generation = self._generations[conversation_id] + 1
         self._generations[conversation_id] = generation
-        selected_model, selected_effort = self._turn_model_selection()
+        selected_model, selected_effort = self.turn_model_selection()
         task = asyncio.create_task(
             self._run_agent_turn(
                 route,
@@ -1035,7 +1068,7 @@ class TalonHost:
                 or owner in self._authorization_flows
             ):
                 return
-            model, _ = self._turn_model_selection()
+            model, _ = self.turn_model_selection()
             scope = self._history_roots.get(conversation_root)
             archive_scope = (
                 ArchiveScope(talon_history_channel=scope[0], talon_history_chat=scope[1])
@@ -1230,6 +1263,9 @@ class TalonHost:
                     message.conversation_id,
                     lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
                 ),
+                goal_handler=self.goals.control(channel, route.message, turn.conversation_root)
+                if operator
+                else None,
                 model=turn.model,
                 effort=turn.effort,
             )
@@ -1575,6 +1611,7 @@ class TalonHost:
         breakout_handler: BreakoutHandler | None = None,
         question_handler: QuestionHandler | None = None,
         file_handler: FileSendHandler | None = None,
+        goal_handler: Callable[[str, int | None, str], Awaitable[str]] | None = None,
         effort: str | None = None,
     ) -> AgentResult:
         metadata = {
@@ -1602,6 +1639,7 @@ class TalonHost:
                         question_handler=question_handler,
                         can_continue=can_continue,
                         file_handler=file_handler,
+                        goal_handler=goal_handler,
                         model=model,
                         effort=effort,
                     ),

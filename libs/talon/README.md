@@ -544,7 +544,7 @@ normally. The destination is fixed by the host, and sending is disabled once the
 originating turn finishes or is superseded. Runs without a channel cannot send updates.
 
 Send `/help` for a brief guide to Talon, its built-in commands (`/new`, `/stop`,
-`/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration and OAuth through chat. Help does
+`/goal`, `/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration and OAuth through chat. Help does
 not interrupt current work or consume a pending approval or sign-in response.
 
 Send `/status` to estimate the token cost of the configured system prompt,
@@ -571,6 +571,60 @@ Commands work as ordinary message text on every channel, and are case-insensitiv
 with an optional `@bot` suffix. On Discord they are additionally registered as
 native slash commands, so typing `/` offers them with autocomplete and the reply
 arrives as that command's own response; see [Discord](#discord) below.
+
+## Conversation goals
+
+An operator can start a finite task in any authorized conversation with
+`/goal Fix the failing export test and verify the full suite passes`. Talon
+shows the numeric ID and completion criteria (the rubric), accepts the rubric
+automatically, and starts work. On Slack, use `/talon goal <objective>` in a
+DM or `@Talon /goal <objective>` in a thread. Ordinary messages never create
+goals. For recurring monitoring, use [cron](#cron-schedules).
+
+IDs are local to the conversation. Only the operator who started a goal can
+change it or answer its requests. Omit an optional ID only when the target is
+unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
+
+| Command | Effect |
+| --- | --- |
+| `/goal` | Show unfinished goals and outstanding requests here. |
+| `/goal list all` | Include completed goals. |
+| `/goal pause [ID]` | Stop work until resumed. |
+| `/goal resume [ID]` | Continue paused work. |
+| `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
+| `/goal clear [ID]` | Cancel work and remove the goal from the list. |
+| `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
+| `/goal answer ID <answer>` | Answer a clarification for that goal. |
+| `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
+
+You can also ask “What's left on goal 2?” or say “For goal 2, use the CSV
+fixture.” Talon asks which goal you mean if several match. Unrelated chat
+messages don't become instructions for running goals.
+
+Each goal starts from a snapshot of the conversation and runs in its own
+thread with the chat's model, reasoning, skills, tools, and normal permissions.
+Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
+create child goals or rewrite the rubric. **Only a passing grade on that goal's
+own evidence against its current rubric completes it.** A failed grade guides
+further work. Missing evidence, grading errors, and run limits aren't success.
+
+A **waiting** goal records why and when to check again, then wakes automatically.
+Talon backs off after transient failures and tries authorized fixes before asking
+for help. A **blocked** goal needs your input, including when repeated attempts
+make no progress. Routine checks, retries, and fixes stay quiet. Talon reports
+completion and requests decisions in the original conversation.
+
+Talon presents one goal question or [tool approval](#tool-approvals) at a time
+per owner across conversations. Respond in the originating conversation. For
+an approval, reply directly to the original prompt, use its unique decision
+code, or react on that prompt where supported. An answer to a question, a
+deferral, or a stale reply never approves a tool. Use `/goal` to find deferred
+requests.
+
+After a restart, Talon resumes active work with its saved history and rubric,
+runs overdue checks, and honors future wake times. Pending and deferred requests
+survive without repeat prompts. Paused, blocked, and completed goals stay idle;
+cleared goals stay absent.
 
 ## MCP Tools
 
@@ -865,7 +919,7 @@ Sensitive local state is stored under `~/.deepagents/<assistant_id>/` by default
 - `channels/whatsapp/` stores WhatsApp `LocalAuth` credentials and Chromium profile state. These credentials are retained until the operator deletes the directory, because automatic deletion would silently unpair the channel.
 - `media/inbound/` is reserved for downloaded inbound media. Files older than `DEEPAGENTS_TALON_INBOUND_MEDIA_RETENTION_HOURS`, default `24`, are deleted on startup. Inbound and outbound channel media are capped by `DEEPAGENTS_TALON_MAX_MEDIA_BYTES`, default `1073741824` (1 GiB); WhatsApp is further clamped to `67108864` (64 MiB). The WhatsApp bridge stores downloaded inbound media under the assistant's inbound media directory and passes local paths plus MIME metadata to the host.
 
-[Conversation history](#conversation-history) persists across restarts.
+[Conversation history](#conversation-history) and [goals](#conversation-goals) persist across restarts. Goal state includes objectives, owner and conversation IDs, rubrics, and pending decisions. Treat this data as sensitive.
 
 ## Development
 

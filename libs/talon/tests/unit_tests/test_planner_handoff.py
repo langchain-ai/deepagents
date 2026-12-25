@@ -28,6 +28,7 @@ from deepagents_talon.interfaces import (
     AgentResult,
     ChannelMessage,
     PlannerRuntime,
+    SendResult,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.planner import (
@@ -42,6 +43,7 @@ from deepagents_talon.planner import (
     current_planner_history_scope,
     message_main_agent,
     message_planner,
+    planner_system_prompt,
     planner_thread_id,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _planner_home_scope
@@ -55,6 +57,13 @@ if TYPE_CHECKING:
     from langchain_core.runnables import Runnable
 
     from deepagents_talon.history.records import ArchiveScope, SearchPage
+
+
+def test_portfolio_refresh_covers_waiting_goals(tmp_path: Path) -> None:
+    assert "every active Goal, including waiting Goals" in _HOME_PLANNER_INSTRUCTIONS
+    prompt = " ".join(planner_system_prompt(tmp_path).split())
+    assert "covers all active and waiting Goals" in prompt
+    assert "Recheck each waiting Goal's resume condition" in prompt
 
 
 def test_planner_thread_id_tracks_thread_generation() -> None:
@@ -299,6 +308,14 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
+        monitoring = " ".join(model.system_prompts[0].split())
+        assert "last successful" in monitoring
+        assert "exclusive query end" in monitoring
+        assert "replay overlap, ingestion lag, and stale cursors" in monitoring
+        assert "edits to older records" in monitoring
+        assert "not unchanged records" in monitoring
+        assert "year rollover" in monitoring
+        assert "Preserve explicit historical dates" in monitoring
         first, followup = model.model_messages
         assert first[-2].text == "[main_agent]\nTrack release"
         assert "<planner_goals" in first[-1].text
@@ -413,6 +430,37 @@ _RECEIPT_CALL = AIMessage(
     [
         pytest.param("planner_delivery", [AIMessage(content="")], None, "", id="planner-silent"),
         pytest.param(
+            "planner_delivery",
+            [
+                _RECEIPT_CALL.model_copy(update={"content": "Checking CI"}),
+                AIMessage(content=""),
+            ],
+            PLANNER_MESSAGE_QUEUED,
+            "",
+            id="internal-receipt",
+        ),
+        pytest.param(
+            "planner_delivery",
+            [_RECEIPT_CALL, AIMessage(content="Sent. Release approval is still required.")],
+            PLANNER_MESSAGE_QUEUED,
+            "Sent. Release approval is still required.",
+            id="receipt-with-owner-blocker",
+        ),
+        pytest.param(
+            "planner_delivery",
+            [AIMessage(content="Release delivered")],
+            None,
+            "Release delivered",
+            id="owner-outcome",
+        ),
+        pytest.param(
+            "planner_delivery",
+            [_RECEIPT_CALL, AIMessage(content="Could not relay the blocker")],
+            "Planner runtime is unavailable.",
+            "Could not relay the blocker",
+            id="rejected-planner-receipt",
+        ),
+        pytest.param(
             "background_delivery",
             [_RECEIPT_CALL, AIMessage(content="")],
             PLANNER_MESSAGE_QUEUED,
@@ -435,7 +483,7 @@ _RECEIPT_CALL = AIMessage(
         ),
     ],
 )
-async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_silence(
+async def test_runtime_delivery_keeps_planner_receipts_quiet(
     tmp_path: Path,
     delivery: str,
     responses: list[AIMessage],
@@ -446,7 +494,7 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
     model = _ScriptedChatModel(responses=list(responses))
     runtime = DeepAgentRuntime(
         model=model,  # type: ignore[arg-type]
-        env={},
+        env={"DEEPAGENTS_TALON_VERBOSITY": "3"},
         assistant_dir=tmp_path,
         checkpointer=InMemorySaver(),
         include_web_tools=False,
@@ -456,6 +504,11 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
     await runtime.start()
     try:
         attempts: list[str] = []
+        progress: list[str] = []
+
+        async def report(text: str) -> SendResult:
+            progress.append(text)
+            return SendResult(success=True)
 
         async def to_planner(text: str) -> str:
             attempts.append(text)
@@ -473,9 +526,10 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
                 metadata={delivery: True},
                 planner_home_check=lambda: True,
                 planner_message_handler=to_planner,
+                message_handler=report,
             )
         )
-        assert result.text == expected
+        assert (progress, result.text) == ([], expected)
         assert len(model.model_messages) == calls
         assert "No goals recorded" in model.model_messages[0][-1].text
         if planner_reply == PLANNER_MESSAGE_QUEUED:
@@ -486,6 +540,32 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
             assert current[: len(previous)] == previous
         assert attempts == (["receipt"] if planner_reply is not None else [])
+    finally:
+        await runtime.stop()
+
+
+async def test_planner_receipt_preserves_unrelated_background_reply(tmp_path: Path) -> None:
+    model = _ScriptedChatModel(responses=[_RECEIPT_CALL, AIMessage(content="Sent")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
+    await runtime.start()
+    try:
+        assert runtime.background.deliver("home:0", "delivery", "Requested file was sent")
+
+        async def to_planner(text: str) -> str:
+            assert text == "receipt"
+            return PLANNER_MESSAGE_QUEUED
+
+        result = await runtime.invoke(
+            AgentRequest(
+                conversation_id="home:0",
+                text="Verify the audit",
+                metadata={"planner_delivery": True},
+                planner_home_check=lambda: True,
+                planner_message_handler=to_planner,
+            )
+        )
+        assert result.text == "Sent"
+        assert result.background_results
     finally:
         await runtime.stop()
 

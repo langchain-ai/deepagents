@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from deepagents_talon.planner import OUTCOME_OWNERSHIP_INSTRUCTIONS, planner_system_prompt
+from deepagents_talon.planner import (
+    EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+    OUTCOME_OWNERSHIP_INSTRUCTIONS,
+    planner_system_prompt,
+)
 from deepagents_talon.runtime import DeepAgentRuntime
 
 if TYPE_CHECKING:
@@ -28,6 +32,11 @@ def test_ownership_survives_custom_prompts_without_crossing_roles(
     assert (
         main.count(OUTCOME_OWNERSHIP_INSTRUCTIONS)
         == planner.count(OUTCOME_OWNERSHIP_INSTRUCTIONS)
+        == 1
+    )
+    assert (
+        main.count(EXTERNAL_CODING_HANDOFF_INSTRUCTIONS)
+        == planner.count(EXTERNAL_CODING_HANDOFF_INSTRUCTIONS)
         == 1
     )
     assert "Deliver promised results" in main

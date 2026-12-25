@@ -3556,9 +3556,12 @@ def _format_planner_delivery_prompt(message: str) -> str:
     return (
         "The persistent Planner sent the following message. If it explicitly requests work "
         "for Main, handle it within existing approval controls and send the receipt back via "
-        "`message_planner` if available, not as an Owner reply. For Owner-directed updates, "
-        "relay only to the Owner; do not echo updates or acknowledgments back to Planner. "
-        "Stay silent if nothing needs to be sent.\n\n<planner_message>\n"
+        "`message_planner` if available. Check prior Owner decisions before forwarding a "
+        "question. Answer it privately if already resolved. Omit receipt acknowledgments. "
+        "Notify the Owner for a requested report, verified outcome, or new decision or "
+        "blocker requiring their attention. Otherwise return empty text. "
+        "When notifying the Owner, do not echo updates or acknowledgments back to Planner.\n\n"
+        "<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 

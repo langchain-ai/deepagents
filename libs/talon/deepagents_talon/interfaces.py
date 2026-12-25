@@ -14,14 +14,11 @@ if TYPE_CHECKING:
 
     from deepagents_talon.authorization import AuthorizationHandler
     from deepagents_talon.background import (
-        BackgroundCompletionHandler,
-        BackgroundJobInfo,
         BackgroundSubagents,
-        WorkerLifecycleHandler,
     )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
-    from deepagents_talon.planner import PlannerMessageHandler
+    from deepagents_talon.planner import PlanningContext
     from deepagents_talon.questions import QuestionHandler
 
 
@@ -167,6 +164,7 @@ class AgentRequest:
         model: `provider:model` spec the conversation selected with `/model`, or
             `None` for the runtime's default. Set only by the host, never from
             channel metadata.
+        planning: Bound Home permissions, turn purpose, and private archive.
         effort: Reasoning control captured by the host for this turn's model.
         can_continue: Host check that an interactive turn still owns its conversation.
     """
@@ -202,20 +200,17 @@ class AgentRequest:
     file_handler: FileSendHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
-    planner_home_check: Callable[[], bool] | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    planner_message_handler: PlannerMessageHandler | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    planner_main_agent_handler: PlannerMessageHandler | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
+    planning: PlanningContext | None = field(default=None, kw_only=True, repr=False, compare=False)
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
     can_continue: Callable[[], bool] | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
+
+    @property
+    def is_goal_check(self) -> bool:
+        """Return whether the host requested a restricted planning turn."""
+        return self.planning is not None and self.planning.scheduled
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,51 +463,6 @@ class ConversationHistoryRuntime(Protocol):
             channel: Channel provider identifier.
             chat: Channel-specific conversation identifier.
         """
-
-
-@runtime_checkable
-class PlannerRuntime(Protocol):
-    """Optional runtime capability for Talon's persistent Planner thread."""
-
-    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
-        """Invoke the orchestrator-only Planner graph for one serialized turn.
-
-        Args:
-            request: Planner turn request targeting the persistent Planner thread.
-
-        Returns:
-            Optional internal text returned by the Planner turn.
-        """
-
-    async def recover_planner_interrupted(self, conversation_id: str) -> None:
-        """Record an interrupted Planner turn after its latest committed checkpoint.
-
-        Args:
-            conversation_id: Persistent Planner thread identifier to repair.
-        """
-
-
-@dataclass(frozen=True, slots=True)
-class PlannerWorkerHandlers:
-    """Callbacks for completion, tool approvals, and lifecycle of Planner Workers."""
-
-    on_complete: BackgroundCompletionHandler | None = None
-    on_approval: ToolApprovalHandler | None = None
-    on_lifecycle: WorkerLifecycleHandler | None = None
-
-
-@runtime_checkable
-class PlannerWorkerRuntime(Protocol):
-    """Optional runtime capability for Planner-delegated checkpointed Workers."""
-
-    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
-        """Replace or clear the host callbacks for Planner Workers."""
-
-    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
-        """Return currently active Planner Workers across all Goals."""
-
-    async def cancel_planner_workers(self) -> bool:
-        """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
 
 
 def normalize_goal(raw: object) -> str | None:

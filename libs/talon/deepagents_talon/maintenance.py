@@ -19,7 +19,6 @@ from deepagents_talon.host import (
     _save_conversation_resets,
 )
 from deepagents_talon.planner import (
-    PLANNER_ARCHIVE_SCOPE,
     PlannerState,
     load_planner_state,
     save_planner_state,
@@ -100,6 +99,7 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
             config.planner_state_path,
             PlannerState(
                 enabled=planner.enabled,
+                home_generation=planner.home_generation,
                 home=home,
                 thread_generation=planner.thread_generation + 1,
                 last_wake_at=planner.last_wake_at,
@@ -107,4 +107,5 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
         )
     await saver.clear_history(scope)
     if clears_planner:
-        await saver.clear_history(PLANNER_ARCHIVE_SCOPE)
+        for generation in range(planner.home_generation + 1):
+            await saver.clear_history(PlannerState(home_generation=generation).archive_scope)

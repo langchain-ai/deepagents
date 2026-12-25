@@ -44,8 +44,7 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
-Only jobs from the active Planner Home conversation can send one outcome or blocker
-receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
+Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
@@ -272,8 +271,8 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
 
 _WAKE_UNTIL_HELP = "For recurring wakes, repeat_times caps runs and until sets a deadline."
 
-_WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a direct Planner Wake to resume the Planner thread later.
-Does not run a separate cron LLM turn or post directly to chat.
+_WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a Goal check using the latest Owner instructions.
+Only material changes reach Home.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
 {_WAKE_UNTIL_HELP}
@@ -291,7 +290,7 @@ Minimum spacing floor: 5 minutes.
 
 
 class PlannerWakeTools:
-    """Planner-only tools for managing direct Planner Wakes.
+    """Home and planning tools for managing scheduled Goal checks.
 
     Args:
         store: Persistent job store shared with the scheduler.
@@ -311,7 +310,7 @@ class PlannerWakeTools:
         repeat_times: int | None = None,
         until: str | None = None,
     ) -> dict[str, object]:
-        """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
+        """Schedule a Goal check at least five minutes out."""
         requested = CronSchedule.parse(schedule)
         job = self.store.create_planner_wake(
             prompt=reason,
@@ -368,7 +367,7 @@ class PlannerWakeTools:
 
 
 def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
-    """Build Planner-only LangChain tools for direct Planner Wakes."""
+    """Build Home-scoped tools for scheduling Goal checks."""
 
     @tool(description=_WAKE_SCHEDULE_DESCRIPTION)
     def schedule_wake(  # noqa: PLR0913  # agent tool exposes optional wake fields
@@ -393,7 +392,10 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
 
     @tool
     def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
-        """Return Planner Wakes and their count, optionally filtered by `goal` label."""
+        """List Planner Wakes, optionally filtered by `goal`.
+
+        When claimed_at is set, next_run_at is the current occurrence, not a future check.
+        """
         try:
             items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
             return _tool_listing("wakes", items, "No scheduled wakes match the request.")
@@ -453,6 +455,8 @@ def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
     }
     if job.planner_wake:
         payload.update(goal=job.goal, reason=data["prompt"])
+        if job.claimed_at is not None:
+            payload["claimed_at"] = data["claimed_at"]
     else:
         payload.update(prompt=data["prompt"], deliver_to=data["deliver_to"], skills=data["skills"])
     if upcoming:

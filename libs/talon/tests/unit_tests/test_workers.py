@@ -30,11 +30,13 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
     current_authorization_invocation,
 )
+from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
 from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.model_selection import ACTIVE_MODEL
+from deepagents_talon.planner import PlanningContext
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
 from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
@@ -228,10 +230,10 @@ async def _inventory(runtime, **args: str):
 async def test_worker_discovery_excludes_main_only_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write_agent(tmp_path, "[read_file, message_planner]")
+    _write_agent(tmp_path, "[read_file, schedule_wake]")
     sessions = ("claude", "codex", "dcode")
     main_only = {
-        "message_planner",
+        "schedule_wake",
         "ask_user",
         "breakout",
         "send_file",
@@ -241,7 +243,14 @@ async def test_worker_discovery_excludes_main_only_tools(
     }
     model = ToolModel(responses=[])
     env = {f"DEEPAGENTS_TALON_{name.upper()}_SESSIONS": "1" for name in sessions}
-    runtime = _runtime(tmp_path, monkeypatch, model, model, env=env)
+    runtime = _runtime(
+        tmp_path,
+        monkeypatch,
+        model,
+        model,
+        env=env,
+        cron_store=CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron"),
+    )
     runtime.include_breakout = True
     await runtime.start()
     try:
@@ -251,51 +260,6 @@ async def test_worker_discovery_excludes_main_only_tools(
         for name in main_only | {"task"}:
             result = await _inventory(runtime, query=f"+{name}")
             assert name not in {item["name"] for item in result["selectable_matches"]}
-    finally:
-        await runtime.stop()
-
-
-async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def handoff(message: str) -> str:
-        return f"queued: {message}"
-
-    task = _call("task", description="Report CI", tools=["message_planner"])
-    parent = ToolModel(
-        responses=[
-            AIMessage(content="", tool_calls=[task]),
-            AIMessage(content="Blocked"),
-            AIMessage(content="", tool_calls=[_call("message_planner", message="CI passed")]),
-            AIMessage(content="Reported"),
-        ]
-    )
-    child = ToolModel(responses=[AIMessage(content="Unexpected worker")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
-    await runtime.start()
-    try:
-        await runtime.invoke(
-            AgentRequest(
-                "cron", "Report CI", metadata={"trigger": "cron"}, planner_message_handler=handoff
-            )
-        )
-        assert "message_planner" in parent._tools[-1]
-        error = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
-        assert error.status == "error"
-        assert "'message_planner' is unavailable to workers" in error.text
-        assert "Omit it" in error.text
-        assert not child._seen
-
-        await runtime.invoke(
-            AgentRequest(
-                "home",
-                "Report CI",
-                planner_home_check=lambda: True,
-                planner_message_handler=handoff,
-            )
-        )
-        assert "message_planner" in parent._tools[-1]
-        assert any(m.text == "queued: CI passed" for m in parent._seen[-1])
     finally:
         await runtime.stop()
 
@@ -602,22 +566,18 @@ async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, e
     runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[openswe_start_thread])
     await runtime.start()
     try:
-        events = []
-        runtime.background.set_lifecycle_handler(events.append)
         await runtime.invoke(AgentRequest("chat", "Work"))
         message = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
         assert message.tool_call_id == "task"
         assert message.status == "error"
         for error in errors:
             assert error in message.content
-        assert not events
         assert not runtime.background.active_jobs()
         assert not runtime.background.results("chat")
         assert not child._seen
 
         await runtime.invoke(AgentRequest("chat", "Retry"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
-        assert events[0].kind == "started"
         assert any(
             "Worker finished" in result for result in runtime.background.results("chat").values()
         )
@@ -860,7 +820,9 @@ async def test_delegate_web_search(
 ) -> None:
     _write_agent(tmp_path, "[fetch_url]")
     search = AIMessage(content="", tool_calls=[_call("web_search", query="guide")])
-    task = _call("task", subagent_type="researcher", description="Find it", tools=["web_search"])
+    task = _call(
+        "task", subagent_type="researcher", description="Find it", tools=["fetch_url", "web_search"]
+    )
     parent = ToolModel(
         responses=[AIMessage(content="", tool_calls=[task]), AIMessage(content="Done")]
     )
@@ -874,14 +836,14 @@ async def test_delegate_web_search(
     runtime = _runtime(
         tmp_path, monkeypatch, parent, child, include_web_tools=True, env={"TAVILY_API_KEY": "key"}
     )
-    done = asyncio.Event()
-    pool = runtime.planner_background if planner else runtime.background
-    pool.set_completion_handler(lambda _: done.set())
     await runtime.start()
     try:
-        invoke = runtime.invoke_planner if planner else runtime.invoke
-        await invoke(AgentRequest("chat", "Find it"))
-        await asyncio.wait_for(done.wait(), 3)
+        await runtime.invoke(
+            AgentRequest(
+                "chat", "Find it", planning=PlanningContext(lambda: True, scheduled=planner)
+            )
+        )
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         if planner:
             assert "web_search" not in parent._tools[0]
         else:

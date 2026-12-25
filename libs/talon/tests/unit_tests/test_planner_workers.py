@@ -665,6 +665,9 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
         names = [match["name"] for match in result["selectable_matches"]]
         assert names == ["ReadMe_ListIssues"]
         assert result["worker"] == "worker"
+        compound = await discover.ainvoke({"query": "+ReadMe_ListIssues"})
+        assert [match["name"] for match in compound["selectable_matches"]] == names
+        assert (await discover.ainvoke({"query": "+hidden_issues"}))["selectable_matches"] == []
         reader = await discover.ainvoke({"worker": "reader", "query": "+issues"})
         assert reader["attached_tools"] == names
         assert reader["selectable_matches"] == []

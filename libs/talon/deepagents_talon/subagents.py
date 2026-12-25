@@ -65,6 +65,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Match BM25ToolRetriever's token boundaries so each part of a +word is required.
+_SEARCH_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
 
 class LocalSubAgent(SubAgent):
     """Local frontmatter additions resolved before SDK graph construction."""
@@ -296,9 +299,9 @@ class TaskTools(AgentMiddleware):
             store=None,
             tools=tools,
         )
-        for word in query.split():
-            if word.startswith("+"):
-                tools = [hit.tool for hit in self._selection_index.retrieve(word, tools, runtime)]
+        required = " ".join(word for word in query.split() if word.startswith("+"))
+        for term in _SEARCH_TOKEN.findall(required):
+            tools = [hit.tool for hit in self._selection_index.retrieve(term, tools, runtime)]
         hits = self._selection_index.retrieve(query, tools, runtime)
         return [
             {

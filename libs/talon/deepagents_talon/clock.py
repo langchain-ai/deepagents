@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables.config import ensure_config
 from langchain_core.tools import tool
 
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
@@ -107,6 +108,16 @@ class TalonContentMiddleware(UnsupportedContentMiddleware):
     ) -> ModelResponse:
         """Replay each turn's own timestamp without changing the system prefix."""
         messages = [_with_turn_time(message) for message in request.messages]
+        stamp = _TURN_TIME.get()
+        if (
+            stamp
+            and not any(
+                msg.additional_kwargs.get("talon_turn_time") == stamp for msg in request.messages
+            )
+            and ensure_config()["metadata"].get("lc_source") != "summarization"
+        ):
+            # Compaction can evict the opener mid-turn. Keep the retained prefix intact.
+            messages.append(HumanMessage(content=stamp.strip()))
         return await super().awrap_model_call(request.override(messages=messages), handler)
 
 

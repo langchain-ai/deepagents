@@ -1167,7 +1167,7 @@ class SummarizingToolModel(ToolModel):
         return super()._generate(messages, *args, **kwargs)
 
 
-async def test_fresh_subagent_archives_history_in_state() -> None:
+async def test_fresh_subagent_archives_history_in_state(turn_clock: dict[str, str]) -> None:
     @tool
     def read_transcript(page: int) -> str:
         """Read a transcript page."""
@@ -1195,6 +1195,11 @@ async def test_fresh_subagent_archives_history_in_state() -> None:
     result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Review")]})
     assert result["messages"][-1].content == "Reviewed"
     assert len(model._summaries) > 1
+    for messages in model._seen:
+        assert (
+            sum(isinstance(msg, HumanMessage) and turn_clock["utc"] in msg.text for msg in messages)
+            == 1
+        )
     history = next(iter(result["files"].values()))["content"]
     assert "Transcript page 0:" in history
     assert "Transcript page 10:" in history

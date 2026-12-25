@@ -69,6 +69,7 @@ def _matrix_expectations() -> list[tuple[str, str, set[str]]]:
         ("sub/**/*.py", "/", {"/sub/b.py", "/sub/nested/c.py"}),
         ("/*.py", "/", {"/a.py"}),
         ("a.py/**", "/", set()),
+        ("sub/**/", "/", set()),
         ("*.py", "/sub", {"/sub/b.py", "/sub/nested/c.py"}),
         # Dot handling: bare `*.yml` reaches into `.github/`, `**/` does not,
         # and an explicit dot segment is the escape hatch.
@@ -77,6 +78,10 @@ def _matrix_expectations() -> list[tuple[str, str, set[str]]]:
         (".github/**/*.yml", "/", {"/.github/workflows/ci.yml"}),
         (".hidden.py", "/", {"/.hidden.py"}),
         (".*.py", "/", {"/.hidden.py"}),
+        ("*.hidden.py", "/", set()),
+        ("*.hidden/x.py", "/", set()),
+        (".hidden/x.py", "/", {"/.hidden/x.py"}),
+        ("{.hidden.py,a.py}", "/", {"/.hidden.py", "/a.py"}),
         ("*", "/", {"/a.py", "/sub/b.py", "/sub/nested/c.py", "/readme.md", "/.hidden/x.py", "/.github/workflows/ci.yml"}),
         # Brace, single-char and character-class syntax the contract advertises.
         ("*.{py,md}", "/", bare_py | {"/readme.md"}),
@@ -266,12 +271,13 @@ class TestSandboxGlobScriptMatrix:
             (".hidden/*.py", {".hidden/x.py"}),
             (".hidden/**/*.py", {".hidden/x.py", ".hidden/nested/y.py"}),
             (".github/**/*.yml", {".github/workflows/ci.yml"}),
-            # A leading `*` may match nothing, leaving the rest of the segment
-            # to match the dot. The `*` itself still cannot take it.
-            ("*.hidden.py", {".hidden.py"}),
-            ("*?hidden.py", {".hidden.py"}),
-            ("*.hidden/x.py", {".hidden/x.py"}),
-            ("**/*.github/**/*.yml", {".github/workflows/ci.yml"}),
+            # The dot must be literal at the start of the segment, even when
+            # the leading wildcard could otherwise match nothing.
+            ("*.hidden.py", set()),
+            ("*?hidden.py", set()),
+            ("*.hidden/x.py", set()),
+            ("**/*.github/**/*.yml", set()),
+            ("**/.github/**/*.yml", {".github/workflows/ci.yml"}),
             ("*hidden.py", set()),
             ("?hidden.py", set()),
             ("[.]hidden.py", set()),

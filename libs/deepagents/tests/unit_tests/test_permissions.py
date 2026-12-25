@@ -1,6 +1,7 @@
 """Unit tests for filesystem permission enforcement in `FilesystemMiddleware`."""
 
 import json
+import os
 import threading
 
 import pytest
@@ -1162,6 +1163,43 @@ class TestCheckFsPermissionGlobbing:
             FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="allow"),
         ]
         assert _check_fs_permission(rules, "read", "/secrets/key.txt") == "deny"
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["/private/**/", "/private/**//", r"/private/**\/", "/{private/**/,team/**}", "/private/{*,notes}*/"],
+    )
+    def test_terminal_globstar_keeps_covering_files_without_a_trailing_slash(self, pattern):
+        rules = [FilesystemPermission(operations=["read", "write"], paths=[pattern], mode="deny")]
+        path = "/private/.nested/report.txt"
+        assert _check_fs_permission(rules, "read", path) == "deny"
+        assert _filter_paths_by_permission(rules, "read", [path, "/public/report.txt"]) == ["/public/report.txt"]
+        assert _find_delete_deny_patterns(rules, path, has_descendants=False) == [pattern]
+
+    @pytest.mark.parametrize(
+        ("pattern", "path"),
+        [
+            ("/private/*/", "/private/report.txt"),
+            ("/private/***/", "/private/report.txt"),
+            (r"/private/\**/", "/private/*folder"),
+            ("/{private/**/,public/*/}", "/public/report.txt"),
+        ],
+    )
+    def test_other_trailing_slashes_still_only_match_directories(self, pattern, path):
+        rules = [FilesystemPermission(operations=["read"], paths=[pattern], mode="deny")]
+        assert _check_fs_permission(rules, "read", path) == "allow"
+
+    @pytest.mark.skipif(os.name != "nt", reason="wcmatch only treats escaped backslashes as separators on Windows")
+    def test_terminal_globstar_with_windows_separators(self):
+        rules = [FilesystemPermission(operations=["read"], paths=[r"/private\\**\\"], mode="deny")]
+        assert _check_fs_permission(rules, "read", "/private/nested/report.txt") == "deny"
+        assert _check_fs_permission(rules, "read", "/public/report.txt") == "allow"
+
+    def test_terminal_globstar_preserves_first_match(self):
+        allow_rule = FilesystemPermission(operations=["read"], paths=["/workspace/share/**/"], mode="allow")
+        deny_rule = FilesystemPermission(operations=["read"], paths=["/workspace/**/"], mode="deny")
+        path = "/workspace/share/report.txt"
+        assert _check_fs_permission([allow_rule, deny_rule], "read", path) == "allow"
+        assert _check_fs_permission([deny_rule, allow_rule], "read", path) == "deny"
 
     def test_no_rules_returns_allow(self):
         assert _check_fs_permission([], "read", "/anything/goes.txt") == "allow"

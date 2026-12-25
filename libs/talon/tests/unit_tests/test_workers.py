@@ -166,7 +166,7 @@ async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attach
         assert memory.read_text() == private
         assert effects == (["lookup"] if attached else [])
         assert child._tools == ([selected, selected] if attached else [])
-        assert child._seen[0][-1].content == "Find evidence"
+        assert child._seen[0][-1].text.startswith("Find evidence")
         assert private not in str(child._seen)
         assert "Parent history" not in str(child._seen[0])
         if name == "prepared" and attached:

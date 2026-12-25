@@ -22,7 +22,7 @@ from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, convert_to_messages
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -30,7 +30,7 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.background import _IN_SUBAGENT, _result_text, _worker_failure
-from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time
+from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time, turn_time_metadata
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain.tools.tool_node import ToolCallRequest
     from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import MessageLikeRepresentation
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.types import Checkpointer
@@ -435,6 +436,14 @@ def _task_only(state: dict[str, object]) -> dict[str, object]:
     return {"messages": state["messages"]}
 
 
+def _worker_task(state: dict[str, object]) -> dict[str, object]:
+    messages = convert_to_messages(cast("list[MessageLikeRepresentation]", state["messages"]))
+    if messages and isinstance(opener := messages[-1], HumanMessage):
+        metadata = {**opener.additional_kwargs, **turn_time_metadata()}
+        messages[-1] = opener.model_copy(update={"additional_kwargs": metadata})
+    return {"messages": messages}
+
+
 def _extract_thread_id(config: RunnableConfig) -> str | None:
     configurable = config.get("configurable") if isinstance(config, dict) else None
     raw = configurable.get("thread_id") if isinstance(configurable, dict) else None
@@ -449,7 +458,7 @@ async def _invoke_fresh_graph(
     checkpointer: Checkpointer,
     thread_id: str | None,
 ) -> dict[str, object]:
-    task = _task_only(state)
+    task = _worker_task(state)
     if hooks is None and checkpointer is False:
         return await graph.ainvoke(task)
     resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)

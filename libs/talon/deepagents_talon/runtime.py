@@ -59,7 +59,12 @@ from deepagents_talon.claude_sessions import (
     ClaudeSessions,
     enabled as claude_sessions_enabled,
 )
-from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time, current_time
+from deepagents_talon.clock import (
+    TalonContentMiddleware,
+    bind_turn_time,
+    current_time,
+    turn_time_metadata,
+)
 from deepagents_talon.codex_sessions import (
     SEND_TOOL as CODEX_SEND_TOOL,
     CodexSessions,
@@ -1785,7 +1790,10 @@ class DeepAgentRuntime:
                     "role": "user",
                     "content": content,
                     "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
+                    "additional_kwargs": {
+                        "talon_history_source": opener_source or "internal",
+                        **(turn_time_metadata() if opener_source else {}),
+                    },
                 },
             ]
         }

@@ -10,15 +10,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
-from deepagents_talon.planner import _append_system_text
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain_core.messages import AnyMessage
 
 _TURN_TIME = ContextVar[str]("talon_turn_time", default="")
 _UNKNOWN_ZONE_NOTE = (
@@ -70,14 +71,29 @@ def bind_turn_time() -> Token[str]:
     timezone = now["timezone"] or "IANA timezone unknown"
     return _TURN_TIME.set(
         f"\n\nCurrent time at turn start: {now['utc']} UTC. Host local time: {now['local']} "
-        f"({timezone}).\n"
-        "Use this reference to resolve relative time windows. Preserve explicit dates "
-        "and infer missing years from context, accounting for year boundaries."
+        f"({timezone})."
     )
 
 
+def turn_time_metadata() -> dict[str, str]:
+    """Keep each opener's clock stable across checkpoint replays."""
+    return {"talon_turn_time": _TURN_TIME.get()}
+
+
+def _with_turn_time(message: AnyMessage) -> AnyMessage:
+    if not isinstance(message, HumanMessage) or "talon_turn_time" not in message.additional_kwargs:
+        return message
+    metadata = message.additional_kwargs.copy()
+    stamp = metadata.pop("talon_turn_time")
+    content = message.content
+    timed = (
+        content + stamp if isinstance(content, str) else [*content, {"type": "text", "text": stamp}]
+    )
+    return message.model_copy(update={"content": timed, "additional_kwargs": metadata})
+
+
 class TalonContentMiddleware(UnsupportedContentMiddleware):
-    """Add the turn clock after prompt caching and memory injection."""
+    """Render turn clocks only in model inputs, keeping archived user text unchanged."""
 
     @property
     def name(self) -> str:
@@ -89,11 +105,9 @@ class TalonContentMiddleware(UnsupportedContentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Include the same timestamp on every model call in the turn."""
-        if context := _TURN_TIME.get():
-            system = _append_system_text(request.system_message, context)
-            request = request.override(system_message=system)
-        return await super().awrap_model_call(request, handler)
+        """Replay each turn's own timestamp without changing the system prefix."""
+        messages = [_with_turn_time(message) for message in request.messages]
+        return await super().awrap_model_call(request.override(messages=messages), handler)
 
 
 @tool

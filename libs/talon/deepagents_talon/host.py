@@ -1070,7 +1070,7 @@ class TalonHost:
                 home=home or previous.home,
                 home_generation=previous.home_generation + int(rebound),
                 thread_generation=previous.thread_generation + int(rebound or action == "reset"),
-                pending_updates=() if rebound else previous.pending_updates,
+                pending_updates=() if rebound else self._planner_state.pending_updates,
                 last_wake_at=None if rebound else previous.last_wake_at,
             )
             self._save_planner_transition(action, updated, rebound=rebound)

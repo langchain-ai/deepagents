@@ -30,6 +30,7 @@ from deepagents.backends.protocol import (
     execute_accepts_timeout,
 )
 from deepagents.backends.state import StateBackend
+from deepagents.backends.utils import InvalidGlobPatternError, compile_grep_include_glob
 
 _DELETE_UNSUPPORTED_ERROR = "Error: deletion is not supported for '{file_path}'."
 
@@ -57,53 +58,64 @@ def _remaining_grep_budget(max_count: int | None, collected: int) -> int | None:
     return max(max_count - collected, 0)
 
 
-def _strip_route_from_pattern(pattern: str, route_prefix: str) -> str:
-    """Strip a route prefix from a glob pattern when the pattern targets that route.
+def _route_glob_patterns(pattern: str, route_prefix: str) -> list[str]:
+    """Rewrite a root search `pattern` for the backend mounted at `route_prefix`.
 
-    If the pattern (ignoring a leading `/`) starts with the route prefix
-    (also ignoring its leading `/`), the overlapping prefix is removed so
-    the pattern is relative to the backend's internal root. The stripped
-    remainder retains a leading `/` so a formerly slash-containing pattern
-    remains anchored instead of becoming a recursive basename pattern.
-
-    Args:
-        pattern: The glob pattern, possibly absolute (e.g. `/memories/**/*.md`).
-        route_prefix: The route prefix (e.g. `/memories/`).
-
-    Returns:
-        The pattern with the route prefix replaced by a leading `/`
-            (e.g. `/memories/**/*.md` -> `/**/*.md`), or the original pattern
-            if it doesn't match the route.
-    """
-    bare_pattern = pattern.lstrip("/")
-    bare_prefix = route_prefix.strip("/") + "/"
-    if bare_pattern.startswith(bare_prefix):
-        return f"/{bare_pattern[len(bare_prefix) :]}"
-    return pattern
-
-
-def _route_glob_pattern(pattern: str, route_prefix: str) -> str | None:
-    """Adapt `pattern` for a routed backend, or `None` if the route cannot match.
-
-    A leading `/` anchors a pattern to the search root, so `/*.py` means
-    top-level files only. Every result from a routed backend is prefixed with
-    its route (`/memories/foo.py`), which is by construction deeper than the
-    anchor allows. Unless the pattern explicitly targets this route, an anchored
-    pattern therefore cannot legitimately match anything here -- forwarding it
-    anyway is what made the composite root violate the anchoring contract that
-    `BackendProtocol.glob` documents.
+    A pattern without `/` matches basenames at any depth, so the route gets it
+    unchanged. Any other pattern matches paths relative to the search root, where
+    every routed path starts with the route's directories (`memories/...`). Those
+    directories are matched against the pattern's leading segments, and what is
+    left of the pattern is anchored at the route's root. A `**` can cover any
+    number of the route's directories, so more than one remainder can be left.
 
     Args:
         pattern: The glob pattern as supplied to the composite backend.
         route_prefix: The route prefix (e.g. `/memories/`).
 
     Returns:
-        The pattern to hand the routed backend, or `None` to skip the route.
+        The patterns to hand the routed backend, or an empty list if nothing
+            under the route can match. For the route `/memories/`: `src/*.py`
+            gives `[]`, `*/notes.md` gives `["/notes.md"]`, and `**/*.md` gives
+            `["/**/*.md"]`.
     """
-    rewritten = _strip_route_from_pattern(pattern, route_prefix)
-    if rewritten == pattern and pattern.startswith("/"):
-        return None
-    return rewritten
+    if "/" not in pattern:
+        return [pattern]
+    segments = pattern.lstrip("/").split("/")
+    # Indexes of the pattern segments that could match the next directory.
+    positions = {0}
+    try:
+        for name in route_prefix.strip("/").split("/"):
+            positions = {after for position in _skip_globstars(segments, positions) for after in _match_directory(segments, position, name)}
+    except InvalidGlobPatternError:
+        # Leave the error to the routed backend, which reports it as a plain backend would.
+        return [pattern]
+    return sorted({"/" + "/".join(segments[position:]) for position in positions if position < len(segments)})
+
+
+def _skip_globstars(segments: list[str], positions: set[int]) -> set[int]:
+    """Add the positions reached when a `**` at one of `positions` matches no directory."""
+    reached = set(positions)
+    for start in positions:
+        position = start
+        while position < len(segments) and segments[position] == "**":
+            position += 1
+            reached.add(position)
+    return reached
+
+
+def _match_directory(segments: list[str], position: int, name: str) -> set[int]:
+    """Return where the pattern continues after `segments[position]` matches the directory `name`.
+
+    A `**` stays in place to match further directories, but never matches a
+    dot-directory. Other segments go through `compile_grep_include_glob`, so case
+    and leading-dot rules are the ones every backend applies.
+    """
+    if position == len(segments):
+        return set()
+    segment = segments[position]
+    if segment == "**":
+        return set() if name.startswith(".") else {position}
+    return {position + 1} if compile_grep_include_glob(f"/{segment}")(name) else set()
 
 
 def _remap_file_info_path(fi: FileInfo, route_prefix: str) -> FileInfo:
@@ -160,11 +172,14 @@ def _merge_glob_results(
     in order — short-circuits and is surfaced instead of returning
     default-only or partial matches. On success, `truncated` is OR-ed across
     all sources and each routed match's path is remapped under its route prefix.
+    A routed file is listed once, even when several of the patterns its route
+    was searched with match it.
 
     Args:
         default_result: Result from the default backend (searched at the root).
         routed_results: `(route_prefix, result)` pairs from each routed backend,
-            in route iteration order.
+            in route iteration order. A route searched with several patterns
+            appears once per pattern.
 
     Returns:
         A merged `GlobResult`, or the first erroring result unchanged.
@@ -180,11 +195,16 @@ def _merge_glob_results(
     truncated = truncated or _glob_truncated(default_result)
     reason = _merge_truncation_reason(reason, _glob_truncation_reason(default_result))
 
+    routed_paths: set[str] = set()
     for route_prefix, sub_result in routed_results:
         if isinstance(sub_result, GlobResult) and sub_result.error:
             return sub_result
         sub_matches = sub_result.matches if isinstance(sub_result, GlobResult) else sub_result
-        results.extend(_remap_file_info_path(fi, route_prefix) for fi in (sub_matches or []))
+        for fi in sub_matches or []:
+            remapped = _remap_file_info_path(fi, route_prefix)
+            if remapped["path"] not in routed_paths:
+                routed_paths.add(remapped["path"])
+                results.append(remapped)
         truncated = truncated or _glob_truncated(sub_result)
         reason = _merge_truncation_reason(reason, _glob_truncation_reason(sub_result))
 
@@ -622,12 +642,12 @@ class CompositeBackend(BackendProtocol):
         `"/"` or `None` searches every backend, and a non-route path searches
         only the default backend.
 
-        When merging across routes, a pattern that targets a route is rewritten
-        relative to that route's internal root (see `_strip_route_from_pattern`);
-        a bare pattern is forwarded unchanged and matches recursively within
-        every route; and a root-anchored pattern that targets no route skips the
-        routed backends entirely, since their results are always deeper than the
-        anchor permits (see `_route_glob_pattern`).
+        When merging across routes, a bare pattern is forwarded unchanged and
+        matches recursively within every route. A pattern containing `/` is
+        matched against the route's directories first, and only what is left
+        of it is sent to the route, so the composite returns the same paths as
+        a single backend holding every file (see `_route_glob_patterns`). A
+        route that cannot match, as for `/*.py` or `src/*.py`, is not searched.
         """
         if path is not None:
             backend, backend_path, route_prefix = _route_for_path(
@@ -655,13 +675,11 @@ class CompositeBackend(BackendProtocol):
 
             routed_results: list[tuple[str, GlobBackendResult]] = []
             for route_prefix, backend in self.routes.items():
-                routed_pattern = _route_glob_pattern(pattern, route_prefix)
-                if routed_pattern is None:
-                    continue
-                sub_result = backend.glob(routed_pattern, "/")
-                routed_results.append((route_prefix, sub_result))
-                if isinstance(sub_result, GlobResult) and sub_result.error:
-                    return _merge_glob_results(default_result, routed_results)
+                for routed_pattern in _route_glob_patterns(pattern, route_prefix):
+                    sub_result = backend.glob(routed_pattern, "/")
+                    routed_results.append((route_prefix, sub_result))
+                    if isinstance(sub_result, GlobResult) and sub_result.error:
+                        return _merge_glob_results(default_result, routed_results)
 
             return _merge_glob_results(default_result, routed_results)
 
@@ -698,13 +716,11 @@ class CompositeBackend(BackendProtocol):
 
             routed_results: list[tuple[str, GlobBackendResult]] = []
             for route_prefix, backend in self.routes.items():
-                routed_pattern = _route_glob_pattern(pattern, route_prefix)
-                if routed_pattern is None:
-                    continue
-                sub_result = await backend.aglob(routed_pattern, "/")
-                routed_results.append((route_prefix, sub_result))
-                if isinstance(sub_result, GlobResult) and sub_result.error:
-                    return _merge_glob_results(default_result, routed_results)
+                for routed_pattern in _route_glob_patterns(pattern, route_prefix):
+                    sub_result = await backend.aglob(routed_pattern, "/")
+                    routed_results.append((route_prefix, sub_result))
+                    if isinstance(sub_result, GlobResult) and sub_result.error:
+                        return _merge_glob_results(default_result, routed_results)
 
             return _merge_glob_results(default_result, routed_results)
 

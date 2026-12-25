@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+from functools import partial
 from itertools import pairwise
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -20,6 +22,7 @@ from langchain_core.tools import StructuredTool, tool
 from mcp.shared.exceptions import MCPError
 from pydantic import PrivateAttr
 
+from deepagents_code.agent import load_async_subagents
 from deepagents_talon.authorization import (
     CallbackURLRequested,
     current_authorization_attempt,
@@ -35,6 +38,7 @@ from deepagents_talon.subagents import prepare_subagents
 from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationEvent
@@ -711,6 +715,72 @@ async def test_named_task_adds_mcp_tools_for_one_invocation(
             item for item in (await _inventory(runtime))["agents"] if item["name"] == "researcher"
         )["tools"] == ["first"]
     finally:
+        await runtime.stop()
+
+
+@pytest.fixture
+def remote_stream(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stream(_thread: None, graph: str, **_: object) -> AsyncIterator[SimpleNamespace]:
+        started.set()
+        await release.wait()
+        yield SimpleNamespace(event="values", data={"messages": [AIMessage(content=graph)]})
+
+    def client(*, url: str, headers: dict[str, str]) -> SimpleNamespace:
+        assert url == "https://example.invalid"
+        assert headers["X-Test"] == "fixture"
+        return SimpleNamespace(runs=SimpleNamespace(stream=stream))
+
+    monkeypatch.setattr("deepagents_talon.background.get_client", client)
+    return started, release
+
+
+async def test_partial_remote_reload_preserves_running_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remote_stream: tuple[asyncio.Event, asyncio.Event],
+) -> None:
+    started, release = remote_stream
+    path = tmp_path / "config.toml"
+    original = """
+[async_subagents.a]
+description = "Research"
+graph_id = "original-a"
+url = "https://example.invalid"
+headers = { X-Test = "fixture" }
+[async_subagents.b]
+description = "Review"
+graph_id = "original-b"
+url = "https://example.invalid"
+headers = { X-Test = "fixture" }
+"""
+    path.write_text(original)
+    (tmp_path / "tools.json").write_text('{"start_async_task": false}')
+    responses = []
+    for name in ("b", "a"):
+        call = _call("start_async_task", subagent_type=name, description="Work")
+        responses.extend([AIMessage(content="", tool_calls=[call]), AIMessage(content="Done")])
+    model = ToolModel(responses=responses)
+    runtime = _runtime(
+        tmp_path, monkeypatch, model, model, load_subagents=partial(load_async_subagents, path)
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("first", "Review"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        path.write_text(
+            original.replace("original-a", "updated-a").replace('description = "Review"', "")
+        )
+        await runtime.reload_subagent_configuration()
+        assert "Unknown worker" in (await _inventory(runtime, worker="b"))["error"]
+        await runtime.invoke(AgentRequest("second", "Research"))
+        release.set()
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert "original-b" in str(runtime.background.results("first"))
+        assert "updated-a" in str(runtime.background.results("second"))
+    finally:
+        release.set()
         await runtime.stop()
 
 

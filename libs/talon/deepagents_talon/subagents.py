@@ -16,7 +16,6 @@ from deepagents.backends import StateBackend
 from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
-from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import BM25ToolRetriever, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -32,18 +31,14 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
-from deepagents_talon.clock import current_time_snapshot
+from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import DEFERRED_MCP_TURN, talon_mcp_middleware
 from deepagents_talon.model_selection import ACTIVE_MODEL, _summarization_middleware, _with_effort
-from deepagents_talon.planner import (
-    PLANNER_HOME_ONLY_TOOLS,
-    SOURCE_INSTRUCTIONS,
-    _append_system_text,
-)
+from deepagents_talon.planner import PLANNER_HOME_ONLY_TOOLS, SOURCE_INSTRUCTIONS
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
@@ -528,18 +523,6 @@ def _worker_failure(result: dict[str, object]) -> str | None:
     return None
 
 
-def _worker_time_context(context: str) -> AgentMiddleware[Any, Any, Any]:
-    @wrap_model_call
-    async def append_time(
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
-    ) -> ModelResponse[Any]:
-        message = _append_system_text(request.system_message, context)
-        return await handler(request.override(system_message=message))
-
-    return append_time
-
-
 def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model settings explicit
     spec: LocalSubAgent,
     model: str | BaseChatModel,
@@ -593,25 +576,14 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
         effective_checkpointer: Checkpointer = (
             checkpointer if checkpointer is not None else (InMemorySaver() if hooks else False)
         )
-        now = current_time_snapshot()
-        timezone = now["timezone"] or "IANA timezone unknown"
-        time_context = (
-            f"\n\nCurrent time at dispatch: {now['utc']} UTC. Host local time: {now['local']} "
-            f"({timezone}).\n"
-            "Use this reference to resolve relative time windows. Preserve explicit dates "
-            "and infer missing years from the requested window and surrounding context, "
-            "accounting for year boundaries."
-        )
         layers: list[AgentMiddleware[Any, Any, Any]] = [
             *fresh_middleware,
             *middleware,
             *hook_middleware,
             _summarization_middleware(effective_model, storage),
             AnthropicPromptCachingMiddleware(ttl="5m", unsupported_model_behavior="ignore"),
-            # Append the changing clock after the static system block has been tagged for caching.
-            _worker_time_context(time_context),
             talon_mcp_middleware(),
-            UnsupportedContentMiddleware(),
+            TalonContentMiddleware(),
         ]
         graph = create_agent(
             model=effective_model,
@@ -624,7 +596,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             checkpointer=effective_checkpointer,
         ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
-        with DEFERRED_MCP_TURN.set(None):
+        with bind_turn_time(), DEFERRED_MCP_TURN.set(None):
             result = await _invoke_fresh_graph(
                 graph,
                 state,

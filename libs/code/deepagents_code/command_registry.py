@@ -59,16 +59,32 @@ class SlashCommand:
     experimental: bool = False
     """Whether autocomplete requires experimental mode."""
 
-    def to_entry(self) -> CommandEntry:
+    hosted_description: str = ""
+    """What the command does in a hosted thread, when that differs.
+
+    Some commands keep their name and do the hosting service's version of the
+    job: `/cost` shows what the service counted, not what this machine did.
+    `{service}` stands for the service's name.
+    """
+
+    def to_entry(self, *, hosted: str | None = None) -> CommandEntry:
         """Project this command into a `CommandEntry` for autocomplete.
+
+        Args:
+            hosted: Name of the service that runs the thread, when the session
+                is not one on this machine.
 
         Returns:
             A `CommandEntry` carrying only the fields the autocomplete
-                layer needs.
+                layer needs, worded for the kind of session.
         """
+        description = self.description
+        if hosted is not None:
+            described = self.hosted_description.replace("{service}", hosted)
+            description = described or description
         return CommandEntry(
             name=self.name,
-            description=self.description,
+            description=description,
             hidden_keywords=self.hidden_keywords,
             argument_hint=self.argument_hint,
             aliases=self.aliases,
@@ -151,6 +167,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/cost",
         description="Show estimated thread cost",
         bypass_tier=BypassTier.QUEUED,
+        hosted_description="Show what this thread has cost",
         hidden_keywords="price spend usage tokens dollars usd",
     ),
     SlashCommand(
@@ -248,6 +265,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="title name",
         argument_hint="[name]",
+        hosted_description="Rename this thread",
     ),
     SlashCommand(
         name="/threads",
@@ -502,17 +520,22 @@ class CommandEntry(NamedTuple):
         return self.display_name or self.name
 
 
-def get_slash_commands() -> list[CommandEntry]:
+def get_slash_commands(*, hosted: str | None = None) -> list[CommandEntry]:
     """Return autocomplete entries for slash commands.
 
+    Args:
+        hosted: Name of the service that runs the thread, when the session is
+            not one on this machine.
+
     Returns:
-        Autocomplete entries derived from `COMMANDS`.
+        Autocomplete entries derived from `COMMANDS`, worded for the kind
+            of session.
     """
     from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
 
     experimental = is_env_truthy(EXPERIMENTAL)
     return [
-        command.to_entry()
+        command.to_entry(hosted=hosted)
         for command in COMMANDS
         if experimental or not command.experimental
     ]

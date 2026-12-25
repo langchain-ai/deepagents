@@ -211,6 +211,7 @@ class WelcomeBanner(Static):
         mcp_errored: int = 0,
         mcp_awaiting_reconnect: int = 0,
         mcp_loading: bool = False,
+        hosted: tuple[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the welcome banner.
@@ -229,8 +230,13 @@ class WelcomeBanner(Static):
             mcp_awaiting_reconnect: Number of MCP servers awaiting reconnect.
             mcp_loading: Show the MCP row as loading until a tool count
                 arrives, so the banner does not grow a row when it does.
+            hosted: Name of the service hosting the session's agent, and which
+                of its deployments, when the agent does not run on this
+                machine. Such a session shows that in place of the model and
+                tracing rows, which describe an agent that would run here.
             **kwargs: Additional arguments passed to parent.
         """
+        self._hosted = hosted
         self._model_provider = model_provider
         self._model_name = model_name
         self._cwd = cwd if cwd is not None else str(Path.cwd())
@@ -239,7 +245,7 @@ class WelcomeBanner(Static):
         # gates the working-directory row (opt-in), while `_hide_cwd` gates the
         # editable-install path below. They govern different surfaces, so both
         # can be set without contradiction.
-        self._show_cwd = is_env_truthy(SPLASH_SHOW_CWD)
+        self._show_cwd = is_env_truthy(SPLASH_SHOW_CWD) and hosted is None
         self._hide_cwd = is_env_truthy(HIDE_CWD)
         self._hide_version = is_env_truthy(HIDE_SPLASH_VERSION)
         self._version = __version__
@@ -253,7 +259,9 @@ class WelcomeBanner(Static):
         self._mcp_loading = mcp_loading
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
-            None if self._hide_langsmith_tracing else get_langsmith_project_name()
+            None
+            if self._hide_langsmith_tracing or hosted is not None
+            else get_langsmith_project_name()
         )
         show_replica_tracing = is_env_truthy(
             SHOW_LANGSMITH_REPLICA_TRACING,
@@ -535,7 +543,16 @@ class WelcomeBanner(Static):
         # Row labels share a common column width so values stay aligned; the
         # longest label ("directory:") needs 11 columns including its space.
         rows: list[list[tuple[str, str | TStyle]]] = []
-        if self._show_model and self._model_name:
+        if self._hosted is not None:
+            service, place = self._hosted
+            hosted_row: list[tuple[str, str | TStyle]] = [
+                ("agent:     ", "dim"),
+                (service, accent),
+            ]
+            if place:
+                hosted_row.append((f" at {place}", "dim"))
+            rows.append(hosted_row)
+        elif self._show_model and self._model_name:
             model_value = (
                 f"{self._model_provider}:{self._model_name}"
                 if self._model_provider

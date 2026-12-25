@@ -11,6 +11,11 @@ launching the Textual app:
 - `auth status <provider>` — print the resolution source (`stored`,
     `env: VAR`, `missing`, ...) for one provider.
 - `auth path` — print the resolved `auth.json` path.
+- `auth login [langsmith]` — sign in to LangSmith through the browser.
+- `auth login <provider>` — interactive sign-in for ACP clients: store a model
+    provider's key in a small Textual app, pick a model if none is saved, and
+    exit `0` only when a new session would start.
+- `auth logout [langsmith]` — sign out of LangSmith.
 
 Security notes:
 
@@ -37,6 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from deepagents_code.model_config import ProviderAuthStatus
+    from deepagents_code.model_readiness import LaunchOptions
 
 
 def _lazy_ui_help(fn_name: str) -> Callable[[], None]:
@@ -126,10 +132,18 @@ def setup_auth_parser(
 
     login_parser = auth_sub.add_parser(
         "login",
-        help="Sign in to LangSmith through the browser (turns on tracing)",
+        help="Sign in to LangSmith through the browser, or to a model provider",
         add_help=False,
     )
-    login_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
+    login_parser.add_argument(
+        "provider",
+        nargs="?",
+        default=None,
+        help=(
+            "What to sign in to: `langsmith` (the default) or a model provider "
+            "(e.g. anthropic), which stores its key and picks a model"
+        ),
+    )
     login_parser.add_argument(
         "--base-url",
         dest="base_url",
@@ -154,7 +168,12 @@ def setup_auth_parser(
         help="Sign out of LangSmith",
         add_help=False,
     )
-    logout_parser.add_argument("provider", nargs="?", default=None, help=_SIGNS_IN)
+    logout_parser.add_argument(
+        "provider",
+        nargs="?",
+        default=None,
+        help="What to sign out of. Only `langsmith` so far, so it may be left out",
+    )
     logout_parser.add_argument(
         "-h",
         "--help",
@@ -226,17 +245,12 @@ def run_auth_command(args: argparse.Namespace) -> int:
         return _run_status(getattr(args, "provider", None))
     if command == "path":
         return _run_path()
-    if command in {"login", "logout"} and (
-        refusal := _no_browser_sign_in(getattr(args, "provider", None))
-    ):
-        print(f"Error: {refusal}", file=sys.stderr)  # noqa: T201
-        return 1
     if command == "login":
-        return _run_login(
-            base_url=getattr(args, "base_url", None),
-            open_browser=not getattr(args, "no_browser", False),
-        )
+        return _run_login(args)
     if command == "logout":
+        if refusal := _no_browser_sign_in(getattr(args, "provider", None)):
+            print(f"Error: {refusal}", file=sys.stderr)  # noqa: T201
+            return 1
         return _run_logout()
     from deepagents_code.ui import show_auth_help
 
@@ -630,20 +644,110 @@ def _run_path() -> int:
     return 0
 
 
-_SIGNS_IN = "What to sign in to. Only `langsmith` so far, so it may be left out"
-"""Help for the optional provider of `auth login` and `auth logout`."""
+def _run_login(args: argparse.Namespace) -> int:
+    """Sign in to LangSmith or, when one is named, to a model provider.
+
+    Returns:
+        Process exit code from the sign-in that ran.
+    """
+    provider = getattr(args, "provider", None)
+    base_url = getattr(args, "base_url", None)
+    no_browser = getattr(args, "no_browser", False)
+    if _is_langsmith(provider):
+        return _run_langsmith_login(base_url=base_url, open_browser=not no_browser)
+    if base_url or no_browser:
+        print(  # noqa: T201
+            "Error: `--base-url` and `--no-browser` only apply to signing in to "
+            f"langsmith, not {provider}.",
+            file=sys.stderr,
+        )
+        return 1
+    return _run_provider_login(args)
+
+
+def _is_langsmith(provider: str | None) -> bool:
+    """Whether `login` or `logout` is for LangSmith, named or implied.
+
+    Returns:
+        `True` when `provider` is left out or is LangSmith.
+    """
+    return provider is None or provider.casefold() == "langsmith"
+
+
+def _run_provider_login(args: argparse.Namespace) -> int:
+    """Run the interactive sign-in app and report whether dcode is ready.
+
+    ACP clients run this in a terminal and treat exit `0` as signed in, so `0`
+    means a new session would start: a permitted model resolves, its provider
+    has credentials, and it constructs. ACP clients append `auth login` to
+    their launch args, so a launch `--model` (and the flags that change how it
+    constructs) are what their sessions use; check those.
+
+    Returns:
+        Process exit code (`0` when ready, `1` otherwise).
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(  # noqa: T201
+            "Error: `auth login` needs an interactive terminal.\n"
+            "To store a key without one, pipe it to `dcode auth set <provider>`.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        options = _launch_options(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+
+    from deepagents_code.model_readiness import CanStart
+    from deepagents_code.tui.auth_login import run_login
+
+    outcome = run_login(
+        getattr(args, "provider", None),
+        model_override=getattr(args, "model", None),
+        options=options,
+    )
+    if isinstance(outcome, CanStart):
+        print(f"Signed in. New sessions use {outcome.model_spec}.")  # noqa: T201
+        return 0
+    reason = outcome.message.rstrip(".")
+    print(f"Error: not signed in: {reason}.", file=sys.stderr)  # noqa: T201
+    return 1
+
+
+def _launch_options(args: argparse.Namespace) -> LaunchOptions:
+    """Read the launch flags that change how the session model constructs.
+
+    Returns:
+        The parsed options.
+
+    Raises:
+        ValueError: When `--model-params` or `--profile-override` is invalid.
+    """  # noqa: DOC502 - raised by `parse_json_object_flag`
+    from deepagents_code.config import parse_json_object_flag
+    from deepagents_code.model_readiness import LaunchOptions
+
+    return LaunchOptions(
+        model_params=parse_json_object_flag(
+            getattr(args, "model_params", None), "--model-params"
+        ),
+        profile_overrides=parse_json_object_flag(
+            getattr(args, "profile_override", None), "--profile-override"
+        ),
+        max_retries=getattr(args, "max_retries", None),
+    )
 
 
 def _no_browser_sign_in(provider: str | None) -> str | None:
     """Say why `provider` cannot be signed in to through the browser.
 
     Args:
-        provider: The provider named after `login` or `logout`, if one was.
+        provider: The provider named after `logout`, if one was.
 
     Returns:
         A sentence for the person, or `None` for LangSmith, named or implied.
     """
-    if provider is None or provider.casefold() == "langsmith":
+    if _is_langsmith(provider):
         return None
     from deepagents_code._invocation import invoked_name
 
@@ -653,7 +757,7 @@ def _no_browser_sign_in(provider: str | None) -> str | None:
     )
 
 
-def _run_login(*, base_url: str | None, open_browser: bool) -> int:
+def _run_langsmith_login(*, base_url: str | None, open_browser: bool) -> int:
     """Sign in to LangSmith through the browser and trace with the sign-in.
 
     Returns:

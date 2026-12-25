@@ -17,6 +17,7 @@ from deepagents_code._paths import PATHS
 from deepagents_code.app import DeepAgentsApp, _extract_model_params_flag
 from deepagents_code.client.remote_client import RemoteAgent
 from deepagents_code.config import runtime_state
+from deepagents_code.config_manifest import MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT
 from deepagents_code.model_config import (
     ModelSpec,
     ProviderAuthSource,
@@ -141,8 +142,7 @@ class TestModelSwitchWarning:
     @pytest.mark.parametrize("result", [False, None])
     async def test_cancel_or_dismissal_fails_closed(self, result: bool | None) -> None:
         app = DeepAgentsApp()
-        app._context_tokens = 100_001
-        app._model_switch_warning_threshold = 100_000
+        app._context_tokens = MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT + 1
         app._push_screen_wait = AsyncMock(return_value=result)  # ty: ignore
         app._switch_model = AsyncMock()  # ty: ignore
         runtime_state.model_provider = "anthropic"
@@ -600,7 +600,7 @@ class TestModelSwitchErrorHandling:
         await app._switch_model("ollama:qwen3", persist=False)
         await app._switch_model("anthropic:claude-opus-5", persist=False)
 
-        assert app._auto_classifier_model == "anthropic:claude-sonnet-5-5"
+        assert app._auto_classifier_model == "anthropic:claude-sonnet-5-6"
 
     @pytest.mark.parametrize("chosen", ["anthropic:claude-sonnet-4-5", None])
     async def test_auto_model_command_stops_classifier_following(
@@ -689,8 +689,7 @@ class TestModelSwitchConcurrencyGuard:
         """Late lookup or confirmation preserves the newer model and preference."""
         app = DeepAgentsApp()
         app._agent = _make_remote_agent()
-        app._context_tokens = 100_001
-        app._model_switch_warning_threshold = 100_000
+        app._context_tokens = MODEL_SWITCH_WARNING_THRESHOLD_DEFAULT + 1
         runtime_state.model_provider = "openai"
         runtime_state.model_name = "original"
         mount = AsyncMock()

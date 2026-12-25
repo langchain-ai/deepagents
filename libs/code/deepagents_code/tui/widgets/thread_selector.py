@@ -8,6 +8,7 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from rich.cells import cell_len
@@ -202,6 +203,123 @@ def _safe_cwd_string() -> str | None:
             exc_info=True,
         )
         return None
+
+
+class ThreadSource:
+    """Where the thread selector's rows come from.
+
+    This one reads the threads saved on this machine, which is what the
+    selector lists unless it is handed another source. A subclass lists the
+    threads kept somewhere else in the same selector, by answering the same
+    questions about them and saying which of the selector's controls apply.
+    """
+
+    name: str = ""
+    """What to call the threads in the title, such as the service that keeps
+    them. Empty for the threads saved on this machine."""
+
+    scopes_to_cwd: bool = True
+    """Whether the threads can be narrowed to the ones used in a directory."""
+
+    deletes: bool = True
+    """Whether a thread can be deleted from the selector."""
+
+    columns: frozenset[str] = frozenset(_COLUMN_ORDER)
+    """The columns the source has values for. The others are not offered, and
+    neither is the agent filter without `agent_name`."""
+
+    column_labels: Mapping[str, str] = MappingProxyType({})
+    """What the source calls a column, where the usual name would mislead."""
+
+    starts_with: frozenset[str] = frozenset()
+    """Columns the list opens with whatever is saved, because the source's
+    threads are hard to tell apart without them. Hiding one lasts for as long
+    as the list is open: the saved choice is about this machine's threads."""
+
+    async def fetch(  # noqa: PLR6301 - a subclass answers from its own state
+        self, limit: int, *, sort_by: str, cwd: str | None
+    ) -> list[ThreadInfo]:
+        """List the newest threads.
+
+        Args:
+            limit: The most threads to return.
+            sort_by: `"updated"` or `"created"`, newest first.
+            cwd: Only threads last used in this directory, when given.
+
+        Returns:
+            Up to `limit` threads in that order.
+        """
+        from deepagents_code.sessions import list_threads
+
+        return await list_threads(
+            limit=limit,
+            include_message_count=False,
+            sort_by=sort_by,
+            cwd=cwd,
+        )
+
+    def apply_known_details(self, threads: list[ThreadInfo]) -> None:  # noqa: PLR6301 - a subclass answers from its own state
+        """Fill in the message counts and first prompts already at hand.
+
+        Args:
+            threads: Rows to fill in place, without waiting on anything.
+        """
+        from deepagents_code.sessions import (
+            apply_cached_thread_initial_prompts,
+            apply_cached_thread_message_counts,
+        )
+
+        apply_cached_thread_message_counts(threads)
+        apply_cached_thread_initial_prompts(threads)
+
+    async def load_details(  # noqa: PLR6301 - a subclass answers from its own state
+        self, threads: list[ThreadInfo], *, message_counts: bool, initial_prompts: bool
+    ) -> None:
+        """Look up the message counts and first prompts still missing.
+
+        Args:
+            threads: Rows to fill in place.
+            message_counts: Whether a shown column needs message counts.
+            initial_prompts: Whether a shown column needs first prompts.
+        """
+        from deepagents_code.sessions import populate_thread_checkpoint_details
+
+        await populate_thread_checkpoint_details(
+            threads,
+            include_message_count=message_counts,
+            include_initial_prompt=initial_prompts,
+        )
+
+    async def agent_names(self) -> list[str]:  # noqa: PLR6301 - a subclass answers from its own state
+        """Name the agents whose threads can be filtered for.
+
+        Returns:
+            The configured agents, including ones with no threads yet.
+        """
+        from deepagents_code.agent import get_available_agent_names
+
+        return await asyncio.to_thread(get_available_agent_names)
+
+    async def thread_url(self, thread_id: str) -> str | None:  # noqa: PLR6301 - a subclass answers from its own state
+        """Find the page that shows a thread, for the title to link to.
+
+        Args:
+            thread_id: The thread.
+
+        Returns:
+            The page's URL, or `None` when the thread has none.
+        """
+        return await asyncio.to_thread(build_langsmith_thread_url, thread_id)
+
+    async def delete(self, thread_id: str) -> None:  # noqa: PLR6301 - a subclass answers from its own state
+        """Delete a thread for good.
+
+        Args:
+            thread_id: The thread.
+        """
+        from deepagents_code.sessions import delete_thread
+
+        await delete_thread(thread_id)
 
 
 _FormatFns = tuple[
@@ -983,6 +1101,17 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         text-overflow: ellipsis;
     }
 
+    /* A name that fills its row is followed by other columns, so the header
+       keeps the room the list keeps for its scrollbar to stay aligned. */
+    ThreadSelectorScreen.-names-fill .thread-cell-thread_name {
+        max-width: 100%;
+    }
+
+    ThreadSelectorScreen.-names-fill .thread-list-header {
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+    }
+
     ThreadSelectorScreen .thread-cell-agent_name {
         width: auto;
         overflow-x: hidden;
@@ -1043,6 +1172,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         initial_query: str = "",
         reference_mode: bool = False,
         validate_selection: Callable[[str], None] | None = None,
+        source: ThreadSource | None = None,
     ) -> None:
         """Initialize the `ThreadSelectorScreen`.
 
@@ -1064,8 +1194,11 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             reference_mode: Whether selection returns a reference instead of
                 resuming the selected thread.
             validate_selection: Optional check that raises if selection is blocked.
+            source: Where the threads come from. The threads saved on this
+                machine when `None`.
         """
         super().__init__()
+        self._source = source if source is not None else ThreadSource()
         self._current_thread = current_thread
         if thread_limit is None:
             from deepagents_code.sessions import get_thread_limit
@@ -1093,6 +1226,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             )
         else:
             self._filter_cwd = filter_cwd
+        if not self._source.scopes_to_cwd:
+            self._filter_cwd = None
         initial = list(initial_threads) if initial_threads is not None else []
         # The cached `initial_threads` are unfiltered, so apply the active cwd
         # filter here to avoid showing all threads on first paint when we are
@@ -1123,7 +1258,17 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         self._filter_controls: list[Input | Checkbox | Select[str]] | None = None
         self._cell_text: dict[tuple[str, str], str] = {}
 
-        self._columns = dict(cfg.columns)
+        # A thread's first prompt has the room a row can spare. A source with
+        # no prompts to show leaves a name as all a row says, so it gets it.
+        self.set_class("initial_prompt" not in self._source.columns, "-names-fill")
+        # What is saved covers every column. A source without values for some
+        # shows the rest, and leaves the saved choice for the others alone.
+        self._stored_columns = dict(cfg.columns)
+        self._columns = {
+            key: (shown or key in self._source.starts_with)
+            and key in self._source.columns
+            for key, shown in cfg.columns.items()
+        }
         self._relative_time = cfg.relative_time
         self._sort_by_updated = cfg.sort_order == "updated_at"
         # The sort and scope the shown rows were loaded with. A failed reload
@@ -1160,13 +1305,16 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             return None
         return switch_id.removeprefix(_SWITCH_ID_PREFIX)
 
-    def _sync_selected_index(self) -> None:
-        """Select the current thread when it exists in the loaded rows."""
-        self._selected_index = 0
+    def _opening_index(self) -> int:
+        """Return the row the list opens on: the current thread's, else the first."""
         for i, thread in enumerate(self._filtered_threads):
             if thread["thread_id"] == self._current_thread:
-                self._selected_index = i
-                break
+                return i
+        return 0
+
+    def _sync_selected_index(self) -> None:
+        """Select the current thread when it exists in the loaded rows."""
+        self._selected_index = self._opening_index()
 
     def _build_title(self, thread_url: str | None = None) -> str | Content:
         """Build the title, optionally with a clickable thread ID link.
@@ -1180,11 +1328,13 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         """
         if self._reference_mode:
             return "Reference Thread"
+        name = self._source.name
+        select = f"Select {name} Thread" if name else "Select Thread"
         if not self._current_thread:
-            return "Select Thread"
+            return select
         if thread_url:
             return Content.assemble(
-                "Select Thread (current: ",
+                f"{select} (current: ",
                 (
                     self._current_thread,
                     TStyle(
@@ -1194,7 +1344,21 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
                 ),
                 ")",
             )
-        return f"Select Thread (current: {self._current_thread})"
+        return f"{select} (current: {self._current_thread})"
+
+    def _header_label(self, key: str) -> str:
+        """Return a column's header, as the source of the threads names it.
+
+        Args:
+            key: The column.
+
+        Returns:
+            The label, cut to the column's width.
+        """
+        label = self._source.column_labels.get(key)
+        if label is None:
+            return _format_header_label(key)
+        return _truncate_value(label, _COLUMN_WIDTHS[key])
 
     def _selected_thread_id(self) -> str | None:
         """Return the highlighted thread ID, or `None` off the thread rows."""
@@ -1241,10 +1405,11 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             if isinstance(self.focused, (Checkbox, Select))
             else ""
         )
+        delete_hint = f" {glyphs.bullet} Ctrl+D delete" if self._source.deletes else ""
         thread_hints = (
             ""
             if self._load_more_selected()
-            else f" {glyphs.bullet} Ctrl+C copy ID {glyphs.bullet} Ctrl+D delete"
+            else f" {glyphs.bullet} Ctrl+C copy ID{delete_hint}"
         )
         return (
             f"{glyphs.arrow_up}/{glyphs.arrow_down} navigate"
@@ -1387,9 +1552,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         `_preload_window_details` additionally guards against any unexpected
         error so the picker is never stranded if the scan fails.
         """
-        from deepagents_code.agent import get_available_agent_names
-
-        self._available_agent_names = await asyncio.to_thread(get_available_agent_names)
+        self._available_agent_names = await self._source.agent_names()
 
     def _get_select(self, select_id: str) -> Select[str]:
         """Return an Options panel dropdown widget by ID."""
@@ -1484,7 +1647,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
                         sort_key = _active_sort_key(self._sort_by_updated)
                         for key in _visible_column_keys(self._columns):
                             cell = Static(
-                                _format_header_label(key),
+                                self._header_label(key),
                                 classes=_header_cell_classes(key, sort_key=sort_key),
                                 expand=key == "initial_prompt",
                                 markup=False,
@@ -1502,12 +1665,17 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
 
                 with Vertical(classes="thread-controls"):
                     yield Static("Options", classes="thread-controls-title")
-                    yield Static(
+                    # A control the source has no use for is composed and
+                    # hidden, so everything that looks one up still finds it.
+                    scoped = self._source.scopes_to_cwd
+                    scope_label = Static(
                         "Show threads from:",
                         classes="thread-controls-label",
                         markup=False,
                     )
-                    yield ContainedSelect(
+                    scope_label.display = scoped
+                    yield scope_label
+                    scope_select = ContainedSelect(
                         [
                             ("Current directory", _SCOPE_VALUE_CWD),
                             ("All directories", _SCOPE_VALUE_ALL),
@@ -1522,6 +1690,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
                         id=_SCOPE_SELECT_ID,
                         classes="thread-option-select",
                     )
+                    scope_select.display = scoped
+                    yield scope_select
                     yield Static(
                         "Sort threads by:",
                         classes="thread-controls-label",
@@ -1542,18 +1712,21 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
                         id=_SORT_SELECT_ID,
                         classes="thread-option-select",
                     )
-                    yield Static(
+                    names_agents = "agent_name" in self._source.columns
+                    agent_label = Static(
                         "Show agent:",
                         classes="thread-controls-label",
                         markup=False,
                     )
+                    agent_label.display = names_agents
+                    yield agent_label
                     agent_options = self._collect_agent_options()
                     agent_value = (
                         _AGENT_VALUE_LOADING
                         if agent_options[0][1] == _AGENT_VALUE_LOADING
                         else _AGENT_VALUE_ALL
                     )
-                    yield ContainedSelect(
+                    agent_select = ContainedSelect(
                         agent_options,
                         value=agent_value,
                         allow_blank=False,
@@ -1561,17 +1734,23 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
                         id=_AGENT_SELECT_ID,
                         classes="thread-agent-select",
                     )
+                    agent_select.display = names_agents
+                    yield agent_select
                     with ThreadControlsScroll(
                         id=_CONTROLS_SCROLL_ID, classes="thread-controls-scroll"
                     ):
                         for key in _COLUMN_ORDER:
-                            yield Checkbox(
-                                _COLUMN_TOGGLE_LABELS[key],
+                            toggle = Checkbox(
+                                self._source.column_labels.get(
+                                    key, _COLUMN_TOGGLE_LABELS[key]
+                                ),
                                 self._columns.get(key, False),
                                 id=self._switch_id(key),
                                 classes="thread-column-toggle",
                                 compact=True,
                             )
+                            toggle.display = key in self._source.columns
+                            yield toggle
                             if key == "updated_at":
                                 relative_switch = Checkbox(
                                     "Relative Timestamps",
@@ -1754,13 +1933,16 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         if event.value and column_key in {"messages", "initial_prompt"}:
             self._schedule_checkpoint_enrichment()
 
-        from deepagents_code.model_config import save_thread_columns
+        # A column the source opens with is its own choice, not a saved one.
+        if column_key not in self._source.starts_with:
+            from deepagents_code.model_config import save_thread_columns
 
-        snapshot = dict(self._columns)
-        self.run_worker(
-            asyncio.to_thread(save_thread_columns, snapshot),
-            group="thread-selector-save",
-        )
+            self._stored_columns[column_key] = event.value
+            snapshot = dict(self._stored_columns)
+            self.run_worker(
+                asyncio.to_thread(save_thread_columns, snapshot),
+                group="thread-selector-save",
+            )
         self._schedule_list_rebuild()
 
     def _agent_filtered_threads(self) -> list[ThreadInfo]:
@@ -1874,7 +2056,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         for key in _AUTO_WIDTH_COLUMNS:
             if key not in visible:
                 continue
-            header_len = cell_len(_format_header_label(key))
+            header_len = cell_len(self._header_label(key))
             max_cell = max(
                 (
                     cell_len(cell_text[t["thread_id"], key])
@@ -2024,16 +2206,14 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         Returns:
             Tuple indicating whether message counts and prompts were requested.
         """
-        from deepagents_code.sessions import populate_thread_checkpoint_details
-
         load_counts, load_prompts = self._pending_checkpoint_fields()
         if not load_counts and not load_prompts:
             return False, False
 
-        await populate_thread_checkpoint_details(
+        await self._source.load_details(
             self._threads,
-            include_message_count=load_counts,
-            include_initial_prompt=load_prompts,
+            message_counts=load_counts,
+            initial_prompts=load_prompts,
         )
         return load_counts, load_prompts
 
@@ -2079,14 +2259,9 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         Returns:
             Up to `limit + 1` threads in the active sort order.
         """
-        from deepagents_code.sessions import list_threads
-
         sort_by = "updated" if self._sort_by_updated else "created"
-        return await list_threads(
-            limit=limit + 1,
-            include_message_count=False,
-            sort_by=sort_by,
-            cwd=self._filter_cwd,
+        return await self._source.fetch(
+            limit + 1, sort_by=sort_by, cwd=self._filter_cwd
         )
 
     async def _load_threads(self) -> None:
@@ -2223,30 +2398,29 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             limit: Number of rows in the loaded window.
             load_more: Whether this extends the shown rows. Keeps the
                 highlighted row and skips lookups that do not change between
-                batches.
+                batches. A reload keeps the highlight too once it has been
+                moved off the row the list opens on.
         """
-        from deepagents_code.sessions import (
-            apply_cached_thread_initial_prompts,
-            apply_cached_thread_message_counts,
-        )
-
         old_threads = list(self._threads)
-        selected_id = self._selected_thread_id()
-        selected_index = self._selected_index
 
         self._loaded_limit = limit
         self._has_more = len(threads) > limit
         self._threads = threads[:limit]
         self._disk_load_complete = True
-        apply_cached_thread_message_counts(self._threads)
-        apply_cached_thread_initial_prompts(self._threads)
+        self._source.apply_known_details(self._threads)
         await self._preload_window_details(load_more=load_more)
+        # Read after the wait above: the shown rows take keys until here, and
+        # the filtered rows still describe them. A highlight off the row the
+        # list opens on was moved there, so a reload must not take it back.
+        selected_id = self._selected_thread_id()
+        selected_index = self._selected_index
+        moved = selected_index != self._opening_index()
         self._update_filtered_list()
         self._sync_selected_index()
         if self._refresh_agent_select_options():
             self._update_filtered_list()
             self._sync_selected_index()
-        if load_more:
+        if load_more or moved:
             self._select_thread_id(selected_id, selected_index)
         await self._render_window(old_threads)
 
@@ -2423,7 +2597,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         started = loop.time()
         try:
             thread_url = await asyncio.wait_for(
-                asyncio.to_thread(build_langsmith_thread_url, self._current_thread),
+                self._source.thread_url(self._current_thread),
                 timeout=_URL_FETCH_TIMEOUT,
             )
         except TimeoutError, OSError:
@@ -2795,7 +2969,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             cells: list[Static] = [Static("", classes="thread-cell thread-cell-cursor")]
             for key in _visible_column_keys(self._columns):
                 cell = Static(
-                    _format_header_label(key),
+                    self._header_label(key),
                     classes=_header_cell_classes(key, sort_key=sort_key),
                     expand=key == "initial_prompt",
                     markup=False,
@@ -3123,6 +3297,11 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             # ctrl+d.
             self.app.exit()
             return
+        if not self._source.deletes:
+            self.app.notify(
+                "These threads cannot be deleted from here.", markup=False, timeout=3
+            )
+            return
         tid = self._selected_thread_id()
         if tid is None:
             return
@@ -3160,8 +3339,6 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         Args:
             thread_id: Thread ID to delete.
         """
-        from deepagents_code.sessions import delete_thread
-
         preferred_thread_id: str | None = None
         if self._selected_index + 1 < len(self._filtered_threads):
             preferred_thread_id = self._filtered_threads[self._selected_index + 1][
@@ -3173,7 +3350,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             ]
 
         try:
-            await delete_thread(thread_id)
+            await self._source.delete(thread_id)
         except (OSError, sqlite3.Error) as exc:
             logger.warning("Failed to delete thread %s", thread_id, exc_info=True)
             self.app.notify(

@@ -344,10 +344,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
         return {
             "trigger": ("fraction", 0.85),
             "keep": ("fraction", 0.10),
-            "truncate_args_settings": {
-                "trigger": ("fraction", 0.85),
-                "keep": ("fraction", 0.10),
-            },
+            "truncate_args_settings": {"trigger": None},
         }
 
     # Defaults for models without profile info are more conservative to avoid
@@ -355,10 +352,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
     return {
         "trigger": ("tokens", 170000),
         "keep": ("messages", 6),
-        "truncate_args_settings": {
-            "trigger": ("messages", 20),
-            "keep": ("messages", 20),
-        },
+        "truncate_args_settings": {"trigger": None},
     }
 
 

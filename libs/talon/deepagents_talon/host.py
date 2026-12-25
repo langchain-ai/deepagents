@@ -120,6 +120,7 @@ from deepagents_talon.planner import (
     format_planner_worker_event,
     is_planner_dm,
     load_planner_state,
+    planner_owner_requests,
     planner_thread_id,
     save_planner_state,
 )
@@ -143,14 +144,6 @@ SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 logger = logging.getLogger(__name__)
 
-_STOP_COMMAND = chat_commands.STOP
-_NEW_COMMAND = chat_commands.NEW
-_MCP_RELOAD_COMMAND = chat_commands.MCP_RELOAD
-_HELP_COMMAND = chat_commands.HELP
-_CONTEXT_DOCTOR_COMMAND = chat_commands.CONTEXT_DOCTOR
-_MODEL_COMMAND = chat_commands.MODEL
-_EFFORT_COMMAND = chat_commands.EFFORT
-_PLANNER_COMMAND = chat_commands.PLANNER
 _PLANNER_OPERATOR_ONLY_MESSAGE = "Only an operator can manage the Planner."
 _PLANNER_DM_ONLY_MESSAGE = "Run /planner on in a private DM to bind your Home Conversation."
 _PLANNER_SAVE_FAILURE_MESSAGE = "Could not save Planner state. Check Talon logs."
@@ -159,7 +152,6 @@ _PLANNER_QUIESCE_FAILURE_MESSAGE = (
     "Could not stop all Planner work. Planner is paused; retry the command or restart Talon."
 )
 _PLANNER_USAGE_MESSAGE = "Usage: /planner [on | off | reset]"
-_PAIR_COMMAND = chat_commands.PAIR
 _PAIR_OPERATOR_ONLY_MESSAGE = "Only an operator can manage sender pairing."
 _PAIR_DM_ONLY_MESSAGE = "Run /pair in a direct message with this assistant."
 _PAIR_DISABLED_MESSAGE = "Sender pairing is not enabled on this channel."
@@ -331,6 +323,7 @@ class _PendingToolApproval:
     sender_id: str | None
     action_count: int = 1
     planner_binding: _PlannerBinding | None = None
+    planner_summary: str = ""
 
 
 _ApprovalKey = tuple["Literal['main', 'planner']", str]
@@ -741,7 +734,7 @@ class TalonHost:
         provider = await _channel_provider(channel)
         command = _command_name(message.text)
         channel_conversation_id = message.conversation_id
-        if command == _HELP_COMMAND:
+        if command == chat_commands.HELP:
             await send_with_retry(
                 lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
             )
@@ -828,32 +821,32 @@ class TalonHost:
     ) -> bool:
         """Dispatch commands while the caller holds the conversation lock."""
         command = _command_name(message.text)
-        if command == _NEW_COMMAND:
+        if command == chat_commands.NEW:
             await self._start_new_conversation(
                 channel,
                 message.conversation_id,
                 conversation_root=conversation_root,
             )
-        elif command == _STOP_COMMAND:
+        elif command == chat_commands.STOP:
             await self._cancel_conversation(
                 channel,
                 self._agent_conversation_id(conversation_root),
                 reply_conversation_id=message.conversation_id,
             )
-        elif command == _MCP_RELOAD_COMMAND:
+        elif command == chat_commands.MCP_RELOAD:
             await self._reload_mcp_configuration(channel, message.conversation_id)
-        elif command == _CONTEXT_DOCTOR_COMMAND:
+        elif command == chat_commands.CONTEXT_DOCTOR:
             await self._context_doctor(channel, message.conversation_id, conversation_root)
-        elif command == _PAIR_COMMAND:
+        elif command == chat_commands.PAIR:
             reply = await self._pair_command(channel, message, provider)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _MODEL_COMMAND:
+        elif command == chat_commands.MODEL:
             reply = await self._model_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _EFFORT_COMMAND:
+        elif command == chat_commands.EFFORT:
             reply = await self._effort_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _PLANNER_COMMAND:
+        elif command == chat_commands.PLANNER:
             reply = await self._planner_command(
                 channel,
                 message,
@@ -1085,7 +1078,14 @@ class TalonHost:
                 if isinstance(self.agent, PlannerWorkerRuntime)
                 else ()
             )
-            return format_planner_status(self._planner_state, wakes=wakes, workers=workers)
+            needs_you: list[str] = []
+            if is_planner_dm(message) and self._is_home_conversation(
+                channel, message, conversation_root=conversation_root, provider=provider
+            ):
+                needs_you = await self._planner_owner_requests(conversation_root)
+            return format_planner_status(
+                self._planner_state, wakes=wakes, workers=workers, needs_you=needs_you
+            )
         if argument == "on":
             return await self._enable_planner(
                 channel, message, conversation_root=conversation_root, provider=provider
@@ -1095,6 +1095,17 @@ class TalonHost:
         if argument == "reset":
             return await self._reset_planner_thread()
         return _PLANNER_USAGE_MESSAGE
+
+    async def _planner_owner_requests(self, conversation_root: str) -> list[str]:
+        binding = self._planner_binding()
+        requests = await asyncio.to_thread(planner_owner_requests, self.config.planner_dir)
+        if not self._planner_binding_is_current(binding):
+            return []
+        items = [f"Last goal update: {request}" for request in requests]
+        pending = self._approval_broker.pending.get(("planner", conversation_root))
+        if pending and pending.planner_binding == binding and not pending.future.done():
+            items.insert(0, pending.planner_summary)
+        return items
 
     async def _enable_planner(
         self,
@@ -2261,14 +2272,31 @@ class TalonHost:
                 self._scheduled_runs.pop(job.id, None)
                 self._revoked_runs.discard(job.id)
 
+    def _scheduled_planner_binding(self, origin: CronOrigin) -> _PlannerBinding | None:
+        binding = self._planner_binding()
+        home = binding.home
+        if (
+            home is not None
+            and origin.channel == home.channel
+            and origin.conversation_id == home.conversation_id
+            and origin.sender_id == home.sender_id
+        ):
+            return binding
+        return None
+
     async def _bounded_scheduled_run(self, job: CronJob, conversation_id: str) -> str:
         """Run one scheduled job under its timeout, repairing the thread on expiry."""
+        binding = self._scheduled_planner_binding(job.origin)
+        active = True
         try:
             async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
                 result = await self._invoke_agent(
                     conversation_id=conversation_id,
                     text=job.prompt,
                     metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
+                    planner_message_handler=self._planner_turn_handler(
+                        binding, unattended=True, is_active=lambda: active
+                    ),
                 )
         except TimeoutError:
             log_event(
@@ -2280,6 +2308,8 @@ class TalonHost:
             with contextlib.suppress(Exception):
                 await self.agent.recover_interrupted(conversation_id)
             raise
+        finally:
+            active = False
         return redact_credentials(result.text)
 
     async def _scheduled_history(self, job: CronJob) -> dict[str, str]:
@@ -2312,13 +2342,21 @@ class TalonHost:
         now = clock() if callable(clock) else None
         return now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
 
-    @staticmethod
-    def _planner_wake_event(job: CronJob) -> PlannerEvent:
+    def _planner_wake_event(self, job: CronJob) -> PlannerEvent:
         label = f" ({job.name})" if job.name else ""
         text = (
             f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
             "This wake may be a retry. Verify effects before repeating any action."
         )
+        if job.schedule.kind == "one_shot":
+            text += " This one-shot wake provides no future follow-up."
+        elif (following := job.next_wake_at(now=self._planner_wake_now())) is not None:
+            text += (
+                f" This recurring wake ({job.schedule.display}) already covers the Goal. "
+                f"Next run after success: {following.isoformat()}."
+            )
+        else:
+            text += " This is the final occurrence of this recurring wake. No follow-up remains."
         return PlannerEvent(source="wake", text=text, goal=job.goal, wake=job)
 
     def _dispatch_planner_wake(self, job: CronJob) -> str:
@@ -2876,7 +2914,13 @@ class TalonHost:
         flow = self._authorization_flows.get(agent_conversation_id)
         pending = self._pending_authorizations.get(agent_conversation_id)
         active = flow.binding if flow is not None else pending.binding if pending else None
-        if active is None:
+        # After the callback, the same invocation may request additional scopes.
+        if active is None or (
+            pending is None
+            and active.redirect_uri is not None
+            and active.server_name == binding.server_name
+            and active.invocation_id == binding.invocation_id
+        ):
             return
         msg = (
             f"Authorization for MCP server `{active.server_name}` is still pending in this "
@@ -3026,6 +3070,11 @@ class TalonHost:
                 sender_id=home.sender_id,
             )
             pending.planner_binding = binding
+            tools = ", ".join(
+                str(action.get("name") or "unknown") for action in approval.action_requests
+            )
+            source = approval.goal or approval.source_label or "Planner"
+            pending.planner_summary = f"{source}: review {tools} on the original approval prompt."
             return await self._await_tool_approval(channel, approval, pending)
 
     async def _await_tool_approval(

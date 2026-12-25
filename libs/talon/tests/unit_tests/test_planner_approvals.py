@@ -32,12 +32,11 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
+from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.planner import PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
     TaskTools,
-    planner_subagent_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import ToolApprovalStore
@@ -71,11 +70,9 @@ class _BindingFakeModel(FakeMessagesListChatModel):
         return self
 
 
-@pytest.mark.parametrize("defer_mcp", [True, False])
-async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
-    tmp_path: Path,
-    *,
-    defer_mcp: bool,
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
+    decision: ToolApprovalDecision,
 ) -> None:
     executed: list[str] = []
 
@@ -85,22 +82,15 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         executed.append(target)
         return f"deployed:{target}"
 
-    deploy_fix.metadata = {"_deepagents_talon_mcp": True}
+    deploy_fix.metadata = {MCP_TOOL_METADATA_KEY: True}
+    outcome = "Deployment complete." if decision == "approve" else "Skipped deployment."
     worker_model = _BindingFakeModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[
-                    {
-                        "name": "call_mcp_tool" if defer_mcp else "deploy_fix",
-                        "args": {"name": "deploy_fix", "arguments": {"target": "prod-1"}}
-                        if defer_mcp
-                        else {"target": "prod-1"},
-                        "id": "call-1",
-                    }
-                ],
+                tool_calls=[{"name": "deploy_fix", "args": {"target": "prod-1"}, "id": "call-1"}],
             ),
-            AIMessage(content="Deployment complete for prod-1."),
+            AIMessage(content=outcome),
         ]
     )
     saver = InMemorySaver()
@@ -110,7 +100,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
             "name": "worker",
             "description": "General Worker",
             "system_prompt": "Run the requested task.",
-            "tools": [deploy_fix],
+            "tools": [],
         }
     ]
     prepared, _ = prepare_subagents(
@@ -118,8 +108,6 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         worker_model,
         interrupt_on,
         checkpointer=saver,
-        defer_mcp=defer_mcp,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools = TaskTools(
         worker_model,
@@ -128,19 +116,15 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
-        defer_mcp=defer_mcp,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
-    assert task_tools._task is not None
 
-    seen_requests: list[ToolApprovalRequest] = []
+    pending: asyncio.Future[ToolApprovalRequest] = asyncio.get_running_loop().create_future()
     approval_gate: asyncio.Future[ToolApprovalDecision] = asyncio.get_running_loop().create_future()
 
-    async def approve_handler(request: ToolApprovalRequest) -> ToolApprovalDecision:
-        seen_requests.append(request)
+    async def request_approval(request: ToolApprovalRequest) -> ToolApprovalDecision:
+        pending.set_result(request)
         return await approval_gate
 
     completed: list[BackgroundJobInfo] = []
@@ -152,111 +136,40 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
 
     pool = BackgroundSubagents(max_running=2, pool_scope="dedicated to Planner Workers")
     pool.set_completion_handler(on_complete)
-    pool.set_approval_handler(approve_handler)
+    pool.set_approval_handler(request_approval)
 
     req = _make_task_request(
-        task_tools._task,
+        task_tools.tools[0],
         "planner:0",
         description="Deploy the security fix to prod-1",
         goal="patch-cve",
     )
-    msg = await pool.awrap_tool_call(req, _unused_handler)
+    req.tool_call["args"]["tools"] = ["deploy_fix"]
+    msg = await task_tools.awrap_tool_call(
+        req, lambda request: pool.awrap_tool_call(request, _unused_handler)
+    )
     assert "Started background subagent" in str(msg.content)
 
-    # Wait until the Worker pauses at the gated tool.
-    for _ in range(50):
-        if seen_requests:
-            break
-        await asyncio.sleep(0.01)
-
-    assert len(seen_requests) == 1
+    request = await asyncio.wait_for(pending, timeout=2.0)
     assert executed == []
-    assert seen_requests[0].goal == "patch-cve"
-    assert seen_requests[0].source_label is not None
-    assert "worker" in seen_requests[0].source_label
-    assert [a["args"] for a in seen_requests[0].action_requests] == [{"target": "prod-1"}]
-    assert [a["name"] for a in seen_requests[0].action_requests] == ["deploy_fix"]
-    assert ("deploy_fix" in worker_model._bound_tools[0]) is not defer_mcp
+    assert request.goal == "patch-cve"
+    assert request.source_label is not None
+    assert "worker" in request.source_label
+    assert [a["args"] for a in request.action_requests] == [{"target": "prod-1"}]
+    assert [a["name"] for a in request.action_requests] == ["deploy_fix"]
+    assert worker_model._bound_tools[0] == ["deploy_fix"]
 
-    # Approve and verify Worker resumes, runs the tool, and reports completion.
-    approval_gate.set_result("approve")
+    approval_gate.set_result(decision)
     await asyncio.wait_for(done.wait(), timeout=2.0)
 
-    assert executed == ["prod-1"]
+    assert executed == (["prod-1"] if decision == "approve" else [])
     assert len(completed) == 1
     assert completed[0].goal == "patch-cve"
-    assert "Deployment complete for prod-1." in (completed[0].result or "")
-
-
-async def test_planner_worker_rejection_skips_tool_and_resumes_cleanly(tmp_path: Path) -> None:
-    executed: list[str] = []
-
-    @tool
-    def deploy_fix(target: str) -> str:
-        """Apply a gated deployment fix."""
-        executed.append(target)
-        return f"deployed:{target}"
-
-    worker_model = _BindingFakeModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[{"name": "deploy_fix", "args": {"target": "prod-2"}, "id": "call-1"}],
-            ),
-            AIMessage(content="Skipped deployment after operator denial."),
-        ]
-    )
-    saver = InMemorySaver()
-    interrupt_on = {"deploy_fix": True}
-    specs = [
-        {
-            "name": "worker",
-            "description": "General Worker",
-            "system_prompt": "Run the requested task.",
-            "tools": [deploy_fix],
-        }
-    ]
-    prepared, _ = prepare_subagents(
-        specs,
-        worker_model,
-        interrupt_on,
-        checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
-    )
-    task_tools = TaskTools(
-        worker_model,
-        interrupt_on,
-        subagents=specs,
-        prepared=prepared,  # type: ignore[arg-type]
-        backend=None,  # type: ignore[arg-type]
-        checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
-        support_goal=True,
-    )
-    task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
-    assert task_tools._task is not None
-
-    async def reject_handler(_request: ToolApprovalRequest) -> ToolApprovalDecision:
-        return "reject"
-
-    completed: list[BackgroundJobInfo] = []
-    done = asyncio.Event()
-    pool = BackgroundSubagents(max_running=2, pool_scope="dedicated to Planner Workers")
-    pool.set_completion_handler(lambda info: (completed.append(info), done.set()))
-    pool.set_approval_handler(reject_handler)
-
-    req = _make_task_request(task_tools._task, "planner:0", description="Deploy prod-2", goal="ops")
-    await pool.awrap_tool_call(req, _unused_handler)
-    await asyncio.wait_for(done.wait(), timeout=2.0)
-
-    assert executed == []
-    assert len(completed) == 1
-    assert "Skipped deployment" in (completed[0].result or "")
+    assert outcome in (completed[0].result or "")
 
 
 async def test_planner_worker_pauses_execution_timer_during_approval_and_handles_expiry(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     executed: list[str] = []
 
@@ -290,7 +203,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         worker_model,
         interrupt_on,
         checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools = TaskTools(
         worker_model,
@@ -299,20 +211,29 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
     assert task_tools._task is not None
 
-    # Execution timeout is 0.12s, but approval wait takes 0.22s — timer must be paused!
+    # The execution budget also has to cover the Worker's real work (graph build, model
+    # turns, checkpoints), which takes arbitrarily long on a loaded machine. So the budget
+    # is generous, and the approval wait outlasts it by advancing the loop clock rather
+    # than by sleeping past a tight wall-clock deadline.
+    execution_budget = 5.0
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    skipped = 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
     saw_awaiting_status = False
 
     async def slow_approve(_request: ToolApprovalRequest) -> ToolApprovalDecision:
-        nonlocal saw_awaiting_status
+        nonlocal saw_awaiting_status, skipped
         saw_awaiting_status = any(j.status == "awaiting_approval" for j in pool.active_jobs())
-        await asyncio.sleep(0.22)
+        # Twice the budget passes while approval is pending — timer must be paused! One
+        # still armed is now overdue and fires during this sleep, timing the Worker out.
+        skipped += execution_budget * 2
+        await asyncio.sleep(0.01)
         return "approve"
 
     completed: list[BackgroundJobInfo] = []
@@ -320,14 +241,15 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
     pool = BackgroundSubagents(
         max_running=2,
         pool_scope="dedicated to Planner Workers",
-        task_timeout=0.12,
+        task_timeout=execution_budget,
     )
     pool.set_completion_handler(lambda info: (completed.append(info), done.set()))
     pool.set_approval_handler(slow_approve)
 
     req = _make_task_request(task_tools._task, "planner:0", description="Slow approval", goal="g1")
     await pool.awrap_tool_call(req, _unused_handler)
-    await asyncio.wait_for(done.wait(), timeout=2.0)
+    # This deadline is on the same clock, so it has to outlast the skipped approval wait.
+    await asyncio.wait_for(done.wait(), timeout=execution_budget * 3)
 
     assert saw_awaiting_status is True
     assert executed == ["prod-3"]
@@ -351,7 +273,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         expiry_model,
         interrupt_on,
         checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools2 = TaskTools(
         expiry_model,
@@ -360,8 +281,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared2,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools2.bind({"deploy_fix": deploy_fix}, task_tool=task_tools2.tools[0])
@@ -539,6 +458,21 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
         assert "security-audit" in first_prompt
         assert "Planner Worker `worker` (subagent-1)" in first_prompt
         assert "deploy_fix" in first_prompt
+
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="/planner",
+                sender_id="U_OWNER",
+                metadata={"is_dm": True},
+            ),
+        )
+        status = channel.sent[-1][1]
+        assert "Needs you:" in status
+        assert "security-audit: review deploy_fix" in status
+        assert "prod-a" not in status
+        assert "rotate_key" not in status
 
         # Non-Owner cannot approve via quoted reply or reaction!
         await host.receive_message(
@@ -1005,13 +939,19 @@ async def test_restart_does_not_wake_planner_when_disabled_or_after_normal_compl
         await host2.stop()
 
 
-async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
+async def test_planner_worker_checks_release_notes_then_waits_for_home_approval_to_upgrade(
     tmp_path: Path,
 ) -> None:
     executed: list[str] = []
 
     @tool
-    def deploy_fix(target: str) -> str:
+    def release_notes() -> str:
+        """Read the latest release notes."""
+        executed.append("notes")
+        return "Version 1.2.3 fixes the synchronization bug."
+
+    @tool
+    def upgrade(target: str) -> str:
         """Apply a gated deployment fix."""
         executed.append(target)
         return f"deployed:{target}"
@@ -1021,7 +961,7 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
     approval_store = ToolApprovalStore(assistant_dir / "tools.json")
     approval_store.ensure()
     snapshot = approval_store.read()
-    approval_store.update({"deploy_fix": True}, snapshot.revision)
+    approval_store.update({"upgrade": True}, snapshot.revision)
 
     planner_model = _BindingFakeModel(
         responses=[
@@ -1031,9 +971,8 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
                     {
                         "name": "task",
                         "args": {
-                            "description": "Deploy patch to prod-e2e",
-                            "subagent_type": "worker",
-                            "tools": ["deploy_fix"],
+                            "description": "Check release notes and install the approved patch",
+                            "tools": ["release_notes", "upgrade"],
                             "goal": "patch-e2e",
                         },
                         "id": "call-task-1",
@@ -1041,23 +980,25 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
                 ],
             ),
             AIMessage(content="Delegated patch-e2e to worker."),
-            AIMessage(content="Planner recorded prod-e2e completion."),
+            AIMessage(content="Planner recorded 1.2.3 completion."),
         ]
     )
     worker_model = _BindingFakeModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[
-                    {"name": "deploy_fix", "args": {"target": "prod-e2e"}, "id": "call-d1"}
-                ],
+                tool_calls=[{"name": "release_notes", "args": {}, "id": "call-notes"}],
             ),
-            AIMessage(content="Worker deployed prod-e2e successfully."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "upgrade", "args": {"target": "1.2.3"}, "id": "call-d1"}],
+            ),
+            AIMessage(content="Worker deployed 1.2.3 successfully."),
         ]
     )
     runtime = DeepAgentRuntime(
         model=planner_model,
-        tools=[deploy_fix],
+        tools=[release_notes, upgrade],
         subagents=[
             {
                 "name": "worker",
@@ -1096,22 +1037,27 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
         channel.next_message_id = "e2e-prompt"
 
         assert host.enqueue_planner_event(
-            PlannerEvent(source="main_agent", text="Deploy patch to prod-e2e", goal="patch-e2e")
+            PlannerEvent(
+                source="main_agent",
+                text="Check release notes and install the approved patch",
+                goal="patch-e2e",
+            )
         )
 
         # Wait for the Worker's labeled approval prompt in Home Conversation.
         for _ in range(200):
-            if any("deploy_fix" in text for _, text in channel.sent):
+            if any("upgrade" in text for _, text in channel.sent):
                 break
             await asyncio.sleep(0.01)
 
-        prompts = [text for chat, text in channel.sent if chat == "D_HOME" and "deploy_fix" in text]
+        prompts = [text for chat, text in channel.sent if chat == "D_HOME" and "upgrade" in text]
         assert len(prompts) == 1
         assert "patch-e2e" in prompts[0]
-        assert executed == []
+        assert executed == ["notes"]
+        assert len(host.planner_state.in_flight_workers) == 1
         # Persisted state recorded the awaiting_approval Worker before approval.
         assert any(
-            rec.status == "awaiting_approval" and "deploy_fix" in rec.pending_tools
+            rec.status == "awaiting_approval" and "upgrade" in rec.pending_tools
             for rec in host.planner_state.in_flight_workers
         )
 
@@ -1128,13 +1074,13 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
             ),
         )
 
-        # Wait until Worker executes deploy_fix and clears in-flight state.
+        # Wait until Worker executes upgrade and clears in-flight state.
         for _ in range(200):
-            if executed and host.planner_state.in_flight_workers == ():
+            if len(executed) == 2 and host.planner_state.in_flight_workers == ():
                 break
             await asyncio.sleep(0.01)
 
-        assert executed == ["prod-e2e"]
+        assert executed == ["notes", "1.2.3"]
         assert host.planner_state.in_flight_workers == ()
     finally:
         await host.stop()

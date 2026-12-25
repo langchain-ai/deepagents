@@ -33,6 +33,7 @@ from langchain.agents.middleware.human_in_the_loop import (
     ReviewConfig,
 )
 from langchain.agents.middleware.types import (
+    AgentMiddleware,
     AgentState,
     ExtendedModelResponse,
     ModelRequest,
@@ -52,6 +53,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import BaseTool, tool
+from langgraph.channels.delta import DeltaChannel
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -436,6 +438,24 @@ def _merge_classifier_conversation(
     return current_valid
 
 
+def _reduce_classifier_conversation(
+    current: AutoClassifierConversation | None,
+    updates: Sequence[AutoClassifierConversation | None],
+) -> AutoClassifierConversation | None:
+    """Fold a batch of updates with `_merge_classifier_conversation`.
+
+    `DeltaChannel` hands its reducer every write since the stored value at once.
+    A left fold gives the same result however those writes are batched, which
+    the channel requires.
+
+    Returns:
+        The valid conversation with the greatest revision.
+    """
+    for update in updates:
+        current = _merge_classifier_conversation(current, update)
+    return current
+
+
 class AutoModeCounters(TypedDict):
     """Server-owned denial and availability counters for one thread."""
 
@@ -635,11 +655,15 @@ def _merge_temp_artifacts(
 class AutoModeState(AgentState[Any]):
     """Agent state carrying private Auto decisions and scratch provenance."""
 
+    # A `DeltaChannel` keeps the history out of every checkpoint that does not
+    # change it. As a plain channel its 70-120 KB were rewritten at each graph
+    # step and made up about two thirds of an Auto-mode checkpoint. A snapshot
+    # on every update means a read never replays more than the latest write.
     _auto_classifier_conversation: NotRequired[
         Annotated[
-            AutoClassifierConversation | None,
+            AutoClassifierConversation,
             PrivateStateAttr,
-            _merge_classifier_conversation,
+            DeltaChannel(_reduce_classifier_conversation, snapshot_frequency=1),
         ]
     ]
     _auto_decision_plan: NotRequired[
@@ -4584,7 +4608,7 @@ class AutoModeHITLMiddleware(HumanInTheLoopMiddleware[AutoModeState, Any, Any]):
         }
 
 
-class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, Any]):
+class HeadlessMCPGuardMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Reject dynamically gated MCP calls when no approval UI exists.
 
     A call passes only when a `PreToolUse` hook explicitly allowed it. A hook
@@ -4600,7 +4624,7 @@ class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, 
         Args:
             tool_names: Mutating, contradictory, malformed, or unannotated MCP names.
         """
-        super().__init__({})
+        super().__init__()
         self._tool_names = frozenset(tool_names)
 
     def _rejection(self, request: ToolCallRequest) -> ToolMessage | None:

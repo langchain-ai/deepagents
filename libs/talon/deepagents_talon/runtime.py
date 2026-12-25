@@ -130,14 +130,15 @@ from deepagents_talon.observability import (
 )
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+    OUTCOME_OWNERSHIP_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
-    PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
     PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
+    SOURCE_INSTRUCTIONS,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
@@ -149,14 +150,13 @@ from deepagents_talon.planner import (
 )
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
+    _MAIN_ONLY_TOOLS,
     Attachment,
     LocalSubAgent,
     TaskTools,
     _load_local_subagents,
     _resolve_local_tools,
     _tool_map,
-    planner_subagent_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import (
@@ -191,12 +191,10 @@ RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
 MAX_BACKGROUND_TASKS_ENV_KEY = "DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS"
 MAX_PLANNER_WORKERS_ENV_KEY = "DEEPAGENTS_TALON_MAX_PLANNER_WORKERS"
-_PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
+_PLANNER_WORKER_EXCLUDED_TOOLS = _MAIN_ONLY_TOOLS | frozenset(
     {
         "delete_conversations",
         "message_main_agent",
-        "breakout",
-        "ask_user",
         "get_agent_tools",
         "reload_subagent_configuration",
     }
@@ -429,6 +427,7 @@ class DeepAgentRuntime:
         refresh_tools: Optional callback that supplies replacement runtime tools
             after an external authorization changes their availability.
         reload_tools: Optional callback that reloads runtime tools on demand.
+        mcp_server_statuses: Optional read-only callback for effective MCP server statuses.
         system_prompt: Optional system prompt. When omitted and `assistant_dir`
             is supplied, `AGENTS.md` is loaded from that directory.
         subagents: Optional subagent specs available to the main agent.
@@ -448,7 +447,7 @@ class DeepAgentRuntime:
             assistant-local memory file.
         checkpointer: Optional LangGraph checkpointer. Defaults to in-memory
             checkpointing so turns in the same conversation share chat history.
-        include_web_tools: Whether to attach built-in web tools to external research.
+        include_web_tools: Whether to enable built-in web tools for Main and Workers.
         recursion_limit: Per-invocation graph recursion limit.
         max_retries: Retries for transient provider, parse, context-limit, and
             transport errors.
@@ -469,6 +468,7 @@ class DeepAgentRuntime:
         | None = None,
         reload_tools: Callable[[], Awaitable[Sequence[BaseTool | Callable[..., object]]]]
         | None = None,
+        mcp_server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
         system_prompt: str | None = None,
         subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         load_subagents: Callable[[], Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent]]
@@ -506,6 +506,7 @@ class DeepAgentRuntime:
         self.tools = tuple(tools)
         self.refresh_tools = refresh_tools
         self.reload_tools = reload_tools
+        self._mcp_server_statuses = mcp_server_statuses
         self.system_prompt = system_prompt
         self.subagents = tuple(subagents) if subagents is not None else None
         self.load_subagents = load_subagents
@@ -602,13 +603,15 @@ class DeepAgentRuntime:
         subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         approvals: ApprovalSnapshot | None = None,
     ) -> object:
-        resolved = [
-            spec.copy() for spec in (self._resolved_subagents if subagents is None else subagents)
-        ]
+        base = self._base_system_prompt() or ""
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
+        tools.extend(self._web_tools_map().values())
         deferred = deferred_mcp_middleware(
-            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+            tools,
+            enabled=self._defer_mcp,
+            eager_tool_limit=self.eager_mcp_tool_limit,
+            server_statuses=self._mcp_server_statuses,
         )
         skill_tools = [
             item
@@ -622,34 +625,21 @@ class DeepAgentRuntime:
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
-        for spec in resolved:
-            if (
-                "runnable" not in spec
-                and "graph_id" not in spec
-                and isinstance(spec.get("model"), str)
-            ):
-                local = cast("LocalSubAgent", spec)
-                local["model"] = _resolve_model_from_env(
-                    cast("str", local["model"]), self.env, context_size=context_size
-                )
-        local_subagents = [
-            spec for spec in resolved if "runnable" not in spec and "graph_id" not in spec
-        ]
+        resolved, local_subagents = self._worker_definitions(
+            base, context_size=context_size, subagents=subagents
+        )
         attachments_tools = [*FilesystemMiddleware(backend=self.backend).tools, *tools]
         catalog = _tool_map(attachments_tools)
-        web_tools = self._web_tools_map()
         for spec in local_subagents:
-            _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
+            _resolve_local_tools(spec, catalog)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
             resolved,
             model,
             interrupt_on,
             backend=self.backend,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
+            inherit_model_selection=True,
         )
-        tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
         # selection middleware still swaps the model for everything after it.
         default_model = (
@@ -684,13 +674,13 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             subagents=local_subagents,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
+            inherit_model_selection=True,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
             ],
             backend=self.backend,
         )
+        tools.append(self._attachment_tool(attachments, task_tools))
         middleware.append(task_tools)
         middleware.append(background)
         diagnostics = ContextDoctor(
@@ -698,7 +688,7 @@ class DeepAgentRuntime:
             if deferred
             else frozenset(),
             backend=self.backend,
-            system_prompt=self._resolve_system_prompt(),
+            system_prompt=self._resolve_system_prompt(base),
             skills=tuple(self._resolve_skills() or ()),
             memory=tuple(self._resolve_memory() or ()),
         )
@@ -759,7 +749,6 @@ class DeepAgentRuntime:
         self._bind_main_delegation(
             graph,
             task_tools,
-            local_subagents,
             attachments,
             excluded_tools=frozenset(item.name for item in deferred.tools)
             if deferred
@@ -773,7 +762,6 @@ class DeepAgentRuntime:
         self,
         graph: object,
         task_tools: TaskTools,
-        local_subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent],
         attachments: list[Attachment],
         *,
         excluded_tools: frozenset[str],
@@ -793,11 +781,7 @@ class DeepAgentRuntime:
                 if name not in excluded_tools
             }
             if "task" in self._full_tool_catalog:
-                selectable = task_tools.bind(self._full_tool_catalog)
-                local_names = {spec["name"] for spec in local_subagents}
-                for attachment in attachments:
-                    if attachment["name"] in local_names:
-                        attachment["selectable_tools"] = selectable
+                task_tools.bind(self._full_tool_catalog)
             else:
                 logger.warning("Delegation is unavailable; per-task tool selection is disabled")
         attachments.insert(
@@ -826,22 +810,6 @@ class DeepAgentRuntime:
             tools.extend(PlannerWakeTools(store=self.cron_store).as_langchain_tools())
         return tools
 
-    def _default_planner_worker_spec(self) -> LocalSubAgent:
-        planner_dir = self._planner_dir()
-        return {
-            "name": "worker",
-            "description": (
-                "General-purpose Planner Worker for executing concrete delegated tasks "
-                "with tools selected from the assistant catalog."
-            ),
-            "system_prompt": (
-                "Execute the delegated task using the attached tools. Write bulky logs, "
-                f"command output, or raw artifacts to files under `{planner_dir}` and "
-                "return a concise summary with key results, file paths, and blockers."
-            ),
-            "tools": [],
-        }
-
     def _web_tools_map(self) -> dict[str, BaseTool]:
         web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
         tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
@@ -855,23 +823,36 @@ class DeepAgentRuntime:
             name: item for name, item in base.items() if name not in _PLANNER_WORKER_EXCLUDED_TOOLS
         }
 
-    def _resolve_planner_subagents(
-        self, *, context_size: int | None
+    def _worker_definitions(
+        self,
+        base: str | None,
+        *,
+        context_size: int | None,
+        subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
     ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
-        resolved = [spec.copy() for spec in self._resolved_subagents]
-        if not any(spec.get("name") == "worker" for spec in resolved):
-            resolved.insert(0, self._default_planner_worker_spec())
-        web_tools = self._web_tools_map()
-        worker_catalog = self._planner_worker_catalog({})
+        definitions = self._resolved_subagents if subagents is None else subagents
+        resolved = [spec.copy() for spec in definitions]
         local_subagents: list[LocalSubAgent] = []
         for spec in resolved:
             if "runnable" in spec or "graph_id" in spec:
                 continue
             local = cast("LocalSubAgent", spec)
+            local["system_prompt"] = "\n\n".join(filter(None, [base, local.get("system_prompt")]))
             if isinstance(local.get("model"), str):
                 local["model"] = _resolve_model_from_env(
                     cast("str", local["model"]), self.env, context_size=context_size
                 )
+            local_subagents.append(local)
+        return resolved, local_subagents
+
+    def _resolve_planner_subagents(
+        self, *, context_size: int | None
+    ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
+        resolved, local_subagents = self._worker_definitions(
+            self._base_system_prompt(), context_size=context_size
+        )
+        worker_catalog = self._planner_worker_catalog({})
+        for local in local_subagents:
             if "tool_names" in local:
                 local["tool_names"] = [
                     name
@@ -884,52 +865,8 @@ class DeepAgentRuntime:
                     for item in local["tools"]
                     if getattr(item, "name", "") not in _PLANNER_WORKER_EXCLUDED_TOOLS
                 ]
-            _resolve_local_tools(local, worker_catalog, web_tools)
-            local_subagents.append(local)
+            _resolve_local_tools(local, worker_catalog)
         return resolved, local_subagents
-
-    def _planner_attachment_tool(
-        self, attachments: list[Attachment], task_tools: TaskTools
-    ) -> BaseTool:
-        @tool
-        async def get_agent_tools(
-            worker: str | None = None, query: str | None = None
-        ) -> dict[str, object]:
-            """List Planner Workers, or inspect a named Worker and search its launchable tools.
-
-            Omit both inputs to list roles. Pass worker to see configured attachments
-            and add keyword query (+term is required) for up to 10 selectable matches.
-            Use exact matching names in task(tools=[...]); attached tools need not be added.
-            Empty matches mean no hits; null means launch-time selection is unavailable.
-            """
-            if worker is None:
-                if query is not None:
-                    return {"error": "Specify a worker name to search for tools."}
-                return {
-                    "agents": [
-                        {"name": item["name"], "mode": item["mode"]} for item in attachments
-                    ],
-                    "current_turn_uses_previous_graph": attachments
-                    is not self._planner_attachments,
-                }
-            attachment = next((item for item in attachments if item["name"] == worker), None)
-            if attachment is None:
-                return {"error": "Unknown worker. Omit inputs to list available workers."}
-            result: dict[str, object] = {"worker": worker, "attached_tools": attachment["tools"]}
-            if query is not None:
-                if not query.strip():
-                    return {"error": "Provide a non-empty keyword query."}
-                result["selectable_matches"] = (
-                    [
-                        {**match, "summary": _catalog_description(match["summary"])}
-                        for match in task_tools.search_selectable_tools(query, 10)
-                    ]
-                    if "selectable_tools" in attachment
-                    else None
-                )
-            return result
-
-        return get_agent_tools
 
     def _planner_middleware(
         self,
@@ -966,25 +903,15 @@ class DeepAgentRuntime:
         )
         return middleware
 
-    def _bind_planner_task_tools(
-        self,
-        graph: object,
-        planner_task_tools: TaskTools,
-        local_subagents: Sequence[LocalSubAgent],
-        attachments: list[Attachment],
-    ) -> None:
+    def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
         node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
         if not isinstance(node, ToolNode) or "task" not in node.tools_by_name:
             return
-        selectable = planner_task_tools.bind(
+        planner_task_tools.bind(
             self._planner_worker_catalog(node.tools_by_name),
             task_tool=node.tools_by_name["task"],
             excluded_tools=_PLANNER_WORKER_EXCLUDED_TOOLS,
         )
-        local_names = {spec["name"] for spec in local_subagents}
-        for attachment in attachments:
-            if attachment["name"] in local_names:
-                attachment["selectable_tools"] = selectable
 
     def _create_planner_graph(self, *, approvals: ApprovalSnapshot | None = None) -> object:
         snapshot = self._approval_snapshot(approvals)
@@ -995,7 +922,6 @@ class DeepAgentRuntime:
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
         resolved, local_subagents = self._resolve_planner_subagents(context_size=context_size)
-        worker_contract = planner_subagent_contract(self._planner_dir())
         planner_background = self.planner_background.configured(resolved)
         prepared, attachments = prepare_subagents(
             resolved,
@@ -1003,30 +929,23 @@ class DeepAgentRuntime:
             interrupt_on,
             backend=self.backend,
             checkpointer=self.checkpointer,
-            subagent_contract=worker_contract,
             inherit_model_selection=True,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
         planner_task_tools = TaskTools(
             model,
             interrupt_on,
             subagents=local_subagents,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in prepared if "graph_id" not in spec
             ],
             backend=self.backend,
             checkpointer=self.checkpointer,
-            delegation_contract=PLANNER_DELEGATION_CONTRACT,
-            subagent_contract=worker_contract,
             inherit_model_selection=True,
             support_goal=True,
         )
         tools = [
             *self._build_planner_tools(),
-            self._planner_attachment_tool(attachments, planner_task_tools),
+            self._attachment_tool(attachments, planner_task_tools, planner=True),
         ]
         middleware = self._planner_middleware(
             default_model=default_model,
@@ -1042,7 +961,7 @@ class DeepAgentRuntime:
             state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
         )
-        self._bind_planner_task_tools(graph, planner_task_tools, local_subagents, attachments)
+        self._bind_planner_task_tools(graph, planner_task_tools)
         self._planner_attachments = attachments
         return graph
 
@@ -1638,33 +1557,67 @@ class DeepAgentRuntime:
             self._resolved_subagents = replacement
             self._graph = graph
 
-    def _attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
-        @tool
-        async def get_agent_tools() -> dict[str, object]:
-            """Inspect active tool attachments without credentials or prompt contents.
+    def _attachment_tool(
+        self, attachments: list[Attachment], task_tools: TaskTools, *, planner: bool = False
+    ) -> BaseTool:
+        workers = {item["name"]: item for item in attachments if item["mode"] != "conversation"}
 
-            Each agent's `tools` are what its configuration attached; only the names in
-            its `selectable_tools` can be passed to task(tools=[...]). The two lists come
-            from different catalogs, so a name in one may be absent from the other.
-            Null tools mean an opaque compiled/remote agent has not been inspected.
-            Saved edits require reload. Running turns and tasks retain old capabilities;
-            use list_subagents and cancel_subagent before claiming revocation is complete.
+        @tool
+        async def get_agent_tools(
+            worker: str | None = None, query: str | None = None
+        ) -> dict[str, object]:
+            """Inspect configured Worker tools or search for additions to task(tools=[...]).
+
+            Defaults to worker. Omit both inputs for agent and graph status. Use a
+            keyword query (+term is required) for up to 10 selectable matches.
+            Empty matches mean no hits. Null means selection is unavailable.
+            Known names can be passed directly to task without searching first.
             """
-            try:
-                resolved = await asyncio.to_thread(self._resolve_subagents)
-            except Exception:  # noqa: BLE001  # never return configuration contents
-                changed = True
-            else:
-                changed = resolved != self._resolved_subagents
-            return {
-                "agents": attachments,
-                "latest_agents": self._attachments,
-                "saved_changes_inactive": changed or self._mcp_reload_failed,
-                "current_turn_uses_previous_graph": attachments is not self._attachments,
-                "running_tasks": "Running turns and tasks retain their original capabilities.",
-            }
+            name = "worker" if worker is None else worker
+            attachment = workers.get(name)
+            if attachment is None:
+                return {"error": "Unknown worker. Omit inputs to list available workers."}
+            result: dict[str, object] = {"worker": name, "attached_tools": attachment["tools"]}
+            if worker is None and query is None:
+                result.update(await self._attachment_status(attachments, planner=planner))
+            if query is not None:
+                if not query.strip():
+                    return {"error": "Provide a non-empty keyword query."}
+                attached = set(attachment["tools"] or ())
+                result["selectable_matches"] = (
+                    [
+                        {**match, "summary": _catalog_description(match["summary"])}
+                        for match in task_tools.search_selectable_tools(query, 10 + len(attached))
+                        if match["name"] not in attached
+                    ][:10]
+                    if task_tools.can_select_tools(name)
+                    else None
+                )
+            return result
 
         return get_agent_tools
+
+    async def _attachment_status(
+        self, attachments: list[Attachment], *, planner: bool
+    ) -> dict[str, object]:
+        if planner:
+            return {
+                "agents": [{"name": item["name"], "mode": item["mode"]} for item in attachments],
+                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
+            }
+        try:
+            resolved = await asyncio.to_thread(self._resolve_subagents)
+        except Exception:  # noqa: BLE001  # never return configuration contents
+            changed = True
+        else:
+            changed = resolved != self._resolved_subagents
+        return {
+            "agents": attachments,
+            "latest_agents": self._attachments,
+            "saved_changes_inactive": changed or self._mcp_reload_failed,
+            "current_turn_uses_previous_graph": attachments is not self._attachments,
+            "running_tasks": "Running turns and tasks retain their original capabilities.",
+        }
 
     def _subagent_reload_tool(self) -> BaseTool:
         @tool(
@@ -1882,17 +1835,12 @@ class DeepAgentRuntime:
         planner = PLANNER_TURN_ACTIVE.get()
         if planner:
             config["configurable"] = {"thread_id": conversation_id, "checkpoint_ns": ""}
-        archive_scope = ACTIVE_ARCHIVE_SCOPE.get()
-        if archive_scope is not None:
-            config["metadata"] = {
-                **archive_scope,
-                "talon_history_read_only": False,
-            }
+        metadata: dict[str, object] = {"talon_agent": "planner" if planner else "main"}
+        if (archive_scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
+            metadata.update(archive_scope, talon_history_read_only=False)
         elif (scope := _HISTORY_SCOPE.get()) is not None:
-            config["metadata"] = {
-                **scope,
-                "talon_history_read_only": True,
-            }
+            metadata.update(scope, talon_history_read_only=True)
+        config["metadata"] = metadata
         if activity is not None:
             config["callbacks"] = [activity]
         if planner:
@@ -2037,8 +1985,9 @@ class DeepAgentRuntime:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
         return batch.resume(decision, reject_message)
 
-    def _resolve_system_prompt(self) -> str | None:
-        prompt = self._base_system_prompt()
+    def _resolve_system_prompt(self, prompt: str | None = None) -> str:
+        if prompt is None:
+            prompt = self._base_system_prompt()
         progress = {
             1: (
                 "Do not send interim progress updates or narrate tool calls; "
@@ -2056,7 +2005,16 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress, EXTERNAL_CODING_HANDOFF_INSTRUCTIONS]
+        parts = [
+            prompt,
+            OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "Make routine implementation decisions yourself. Deliver promised results, including "
+            "verified links, without waiting for unrelated checks. Distinguish what is delivered "
+            "from what remains pending.",
+            SOURCE_INSTRUCTIONS,
+            progress,
+            EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+        ]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         elif self._uses_default_backend:
@@ -2110,6 +2068,15 @@ class DeepAgentRuntime:
         if len(names) != len(set(names)):
             msg = "Subagent names must be unique across local and remote definitions"
             raise ValueError(msg)
+        if "worker" not in names:
+            resolved.append(
+                {
+                    "name": "worker",
+                    "description": "Complete a bounded task using the tools selected at dispatch.",
+                    "system_prompt": "",
+                    "tools": [],
+                }
+            )
         snapshots = []
         for agent in resolved:
             snapshot = agent.copy()
@@ -2291,7 +2258,6 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     handler = (
         None
         if request is None
-        or request.metadata.get("trigger") == "cron"
         or (
             (
                 request.metadata.get("background_delivery")
@@ -2667,12 +2633,16 @@ def _contains_marker(text: str, markers: Sequence[str]) -> bool:
 def _silence_allowed(request: AgentRequest, state: object) -> bool:
     """Return whether an empty reply is a silence the unattended turn's prompt allowed.
 
-    A Planner relay may end quietly, and a background delivery may answer the Planner
-    with a `message_planner` receipt instead of chat.
+    A Planner relay may end quietly. Background deliveries and scheduled jobs may
+    also end quietly after queueing a Planner receipt.
     """
     if request.metadata.get("planner_delivery") is True:
         return True
-    return request.metadata.get("background_delivery") is True and _sent_planner_receipt(state)
+    unattended = (
+        request.metadata.get("background_delivery") is True
+        or request.metadata.get("trigger") == "cron"
+    )
+    return unattended and _sent_planner_receipt(state)
 
 
 def _sent_planner_receipt(state: object) -> bool:

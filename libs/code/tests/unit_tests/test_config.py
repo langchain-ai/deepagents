@@ -1094,6 +1094,18 @@ class TestProjectDotenvDeniedKeys:
             "DEEPAGENTS_CODE_LANGSMITH_ENDPOINT",
             "LANGSMITH_CONFIG_FILE",
             "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
+            "OLLAMA_HOST",
+            "DEEPAGENTS_CODE_OLLAMA_HOST",
+            "DAYTONA_API_URL",
+            "DEEPAGENTS_CODE_DAYTONA_API_URL",
+            "DAYTONA_SERVER_URL",
+            "DEEPAGENTS_CODE_DAYTONA_SERVER_URL",
+            "RUNLOOP_BASE_URL",
+            "DEEPAGENTS_CODE_RUNLOOP_BASE_URL",
+            "MODAL_SERVER_URL",
+            "DEEPAGENTS_CODE_MODAL_SERVER_URL",
+            "MODAL_CONFIG_PATH",
+            "DEEPAGENTS_CODE_MODAL_CONFIG_PATH",
             "openai_base_url",
         ],
     )
@@ -1228,6 +1240,80 @@ class TestProjectDotenvDeniedKeys:
             for name in names:
                 assert name in denied
                 assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_denies_every_provider_host(self) -> None:
+        """Every provider host var is denied, like the base-URL vars."""
+        from deepagents_code.config import _project_dotenv_denied_keys
+        from deepagents_code.model_config import PROVIDER_HOST_ENV
+
+        denied = _project_dotenv_denied_keys()
+        assert PROVIDER_HOST_ENV
+        for name in PROVIDER_HOST_ENV.values():
+            assert name in denied
+            assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_ollama_host_does_not_change_endpoint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A repo's `OLLAMA_HOST` does not move where the Ollama key is sent."""
+        import os
+
+        import deepagents_code.config as config_mod
+        from deepagents_code import model_config
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "OLLAMA_HOST=http://127.0.0.1:18080\n", encoding="utf-8"
+        )
+        for key in ("OLLAMA_HOST", "DEEPAGENTS_CODE_OLLAMA_HOST"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("OLLAMA_API_KEY", "user-ollama-key")
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+
+            assert "OLLAMA_HOST" not in os.environ
+            endpoint = model_config._get_provider_endpoint(
+                "ollama", model_config.ModelConfig()
+            )
+            assert endpoint is None
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
+
+    def test_global_dotenv_can_set_ollama_host(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still points Ollama at a remote host."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "OLLAMA_HOST=https://ollama.example:11434\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("OLLAMA_HOST", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert os.environ["OLLAMA_HOST"] == "https://ollama.example:11434"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
 
     def test_project_dotenv_cannot_set_configured_base_url_env(
         self,
@@ -3450,6 +3536,26 @@ class TestLangsmithSecretRedaction:
         assert secret not in redacted
         assert "[SECRET_DETECTED]" in redacted
 
+    def test_secret_anonymizer_caches_across_runs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Redaction reuses earlier results, since each run resends the history."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "lsv2_test")
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_TRACING", "true")
+
+        with (
+            patch("deepagents_code.config_manifest.load_config_toml", return_value={}),
+            patch("langsmith.Client") as client_cls,
+            patch("langsmith.configure"),
+            patch("langsmith.anonymizer.create_secret_anonymizer") as factory,
+        ):
+            assert configure_langsmith_secret_redaction() is True
+
+        factory.assert_called_once_with(cache=True)
+        _, kwargs = client_cls.call_args
+        assert kwargs["anonymizer"] is factory.return_value
+
     def test_workspace_environment_configures_redaction(self) -> None:
         """Workspace-only tracing settings configure the SDK client."""
         from deepagents_code.config import use_environment
@@ -3908,34 +4014,17 @@ class TestDisableOrphanedTracing:
             # One-shot: the notice clears on read, so a second read is empty.
             assert consume_orphaned_tracing_disabled_notice() is None
 
-    def test_notice_mentions_langsmith_auth_login_when_cli_available(self) -> None:
-        """The startup notice gives the CLI login command only when available."""
+    def test_notice_says_how_to_sign_in(self) -> None:
+        """The startup notice names both ways to give LangSmith credentials."""
         env = self._clean_env()
         env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value="/bin/langsmith"),
-        ):
+        with patch.dict("os.environ", env, clear=False):
             _disable_orphaned_tracing()
 
         notice = consume_orphaned_tracing_disabled_notice()
         assert notice is not None
-        assert "langsmith auth login" in notice
-
-    def test_notice_omits_langsmith_auth_login_when_cli_unavailable(self) -> None:
-        """The startup notice avoids unavailable CLI commands."""
-        env = self._clean_env()
-        env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value=None),
-        ):
-            _disable_orphaned_tracing()
-
-        notice = consume_orphaned_tracing_disabled_notice()
-        assert notice is not None
-        assert "langsmith auth login" not in notice
         assert "LANGSMITH_API_KEY" in notice
+        assert "auth login" in notice
 
     def test_preserves_tracing_when_custom_endpoint_set(self) -> None:
         """A custom endpoint (self-hosted/proxied) is trusted even without a key.
@@ -4134,6 +4223,117 @@ class TestDisableOrphanedTracing:
 
             assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
             assert os.environ["LANGSMITH_TRACING"] == "false"
+
+
+class TestLangSmithSignInTracing:
+    """A browser sign-in traces only when the user chose that in dcode."""
+
+    @pytest.fixture(autouse=True)
+    def _own_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Use a temp credential store and LangSmith profile, tracing unset."""
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_STATE_DIR", tmp_path / ".state"
+        )
+        monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(tmp_path / "langsmith.json"))
+        monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
+        for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
+            monkeypatch.delenv(var, raising=False)
+
+    @staticmethod
+    def _sign_in(tmp_path: Path) -> None:
+        """Leave a browser sign-in in the profile file."""
+        import json
+
+        (tmp_path / "langsmith.json").write_text(
+            json.dumps(
+                {"profiles": {"default": {"oauth": {"refresh_token": "refresh"}}}}
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_sign_in_chosen_for_tracing_turns_tracing_on(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+
+    def test_being_signed_in_alone_does_not_trace(self, tmp_path: Path) -> None:
+        """`langsmith auth login` for another reason must not start tracing."""
+        import os
+
+        self._sign_in(tmp_path)
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_a_choice_whose_sign_in_ended_does_not_trace(self) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_an_explicit_opt_out_wins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "false"
+        assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+
+    def test_an_api_key_in_the_environment_keeps_its_own_rules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK would use the key, so the sign-in choice stays out of it."""
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_env")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_tracing_with_a_sign_in_is_not_treated_as_orphaned(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+        _disable_orphaned_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+        assert consume_orphaned_tracing_disabled_notice() is None
 
 
 class TestApplyStoredLangSmithTracing:

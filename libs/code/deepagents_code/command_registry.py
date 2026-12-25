@@ -319,6 +319,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="diff gutter numbers lines",
     ),
     SlashCommand(
+        name="/vim",
+        description="Toggle Vim keybindings for input prompts",
+        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+        hidden_keywords="vi keybindings modal normal insert",
+    ),
+    SlashCommand(
         name="/update",
         description="Check for and install updates",
         bypass_tier=BypassTier.QUEUED,

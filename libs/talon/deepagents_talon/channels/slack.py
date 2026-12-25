@@ -726,17 +726,7 @@ class SlackChannel:
         if sink is not None and sink.conversation_id == conversation_id:
             return await self._send_command_reply(sink, text)
         channel_id, thread_ts = _parse_conversation_id(conversation_id)
-        chunks = chunk_text(
-            format_markdown_for_slack(
-                text,
-                mention_allowlist=(
-                    frozenset()
-                    if _TOOL_APPROVAL_PROMPT.get()
-                    else self.config.mention_allowlist_user_ids
-                ),
-            ),
-            limit=MAX_TEXT_CHARS,
-        )
+        chunks = self._outbound_chunks(text)
         log_debug_event(
             logger,
             "slack.outbound.text.started",
@@ -890,18 +880,15 @@ class SlackChannel:
         await self.send_message(conversation_id, caption)
         return None
 
-    async def _send_command_reply(self, sink: _CommandSink, text: str) -> SendResult:
-        chunks = chunk_text(
-            format_markdown_for_slack(
-                text,
-                mention_allowlist=(
-                    frozenset()
-                    if _TOOL_APPROVAL_PROMPT.get()
-                    else self.config.mention_allowlist_user_ids
-                ),
-            ),
-            limit=MAX_TEXT_CHARS,
+    def _outbound_chunks(self, text: str) -> list[str]:
+        allowlist = (
+            frozenset() if _TOOL_APPROVAL_PROMPT.get() else self.config.mention_allowlist_user_ids
         )
+        formatted = format_markdown_for_slack(text, mention_allowlist=allowlist)
+        return chunk_text(formatted, limit=MAX_TEXT_CHARS)
+
+    async def _send_command_reply(self, sink: _CommandSink, text: str) -> SendResult:
+        chunks = self._outbound_chunks(text)
         message_id: str | None = None
         for chunk in chunks:
             # Marked before the send so a partial failure still counts as answered:

@@ -2043,9 +2043,12 @@ def _auto_install_ripgrep_cli(
         prepend_managed_bin_to_path,
     )
 
-    warn_console.print("Installing ripgrep...")
     try:
-        installed = asyncio.run(ensure_ripgrep())
+        installed = asyncio.run(
+            ensure_ripgrep(
+                on_download=lambda: warn_console.print("Installing ripgrep...")
+            )
+        )
     except ChecksumMismatchError:
         logger.exception(
             "ripgrep auto-install aborted: SHA-256 mismatch on downloaded archive"
@@ -2688,7 +2691,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="auto_classifier_model",
         metavar="MODEL",
         help="Model the Auto approval classifier reviews actions with "
-        "(e.g. anthropic:claude-sonnet-5-5). Local TUI or ACP only. Defaults to "
+        "(e.g. anthropic:claude-sonnet-5-6). Local TUI or ACP only. Defaults to "
         "DEEPAGENTS_CODE_AUTO_CLASSIFIER_MODEL, then [models].auto_classifier, "
         "then a provider-specific model or the main agent model. A weaker model "
         "weakens Auto's review.",
@@ -3708,7 +3711,7 @@ async def _run_acp_cli_async(
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
-    from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+    from deepagents_code.tools import fetch_url, web_search
 
     try:
         model_result = create_model(
@@ -3770,7 +3773,7 @@ async def _run_acp_cli_async(
         )
     ]
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     if credentials.has_tavily:
         tools.append(web_search)
 
@@ -6821,6 +6824,7 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
+                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(
@@ -7121,6 +7125,10 @@ def cli_main() -> None:
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.
             _skip_final_gc()
+            if return_code:
+                # A crash inside the TUI (e.g. a dependency that fails to
+                # import) must not look like a clean exit to the shell.
+                sys.exit(return_code)
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.

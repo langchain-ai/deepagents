@@ -27,6 +27,7 @@ from deepagents.middleware.summarization import (
     SummarizationMiddleware,
     _token_counter_accepts_tools,
     _upload_response_error,
+    create_summarization_middleware,
 )
 from tests.unit_tests.chat_model import GenericFakeChatModel
 
@@ -2716,6 +2717,23 @@ async def test_truncate_async_works() -> None:
 
     first_ai_msg = cleaned_messages[0]
     assert first_ai_msg.tool_calls[0]["args"]["content"] == "x" * 20 + "...(argument truncated)"
+
+
+def test_default_factory_leaves_earlier_write_arguments_whole() -> None:
+    model = GenericFakeChatModel(messages=iter([]))
+    model.profile = None
+    middleware = create_summarization_middleware(model, MockBackend())
+    call = {"id": "tc1", "name": "write_file", "args": {"file_path": "/test.txt", "content": "x" * 5000}}
+    messages = [
+        AIMessage(content="", id="a1", tool_calls=[call]),
+        ToolMessage(content="Updated file /test.txt", tool_call_id="tc1", id="t1"),
+        *(HumanMessage(content=f"Request {i}", id=f"h{i}") for i in range(30)),
+    ]
+
+    _, request = call_wrap_model_call(middleware, {"messages": messages}, make_mock_runtime())
+
+    assert request is not None
+    assert request.messages == messages
 
 
 # -----------------------------------------------------------------------------

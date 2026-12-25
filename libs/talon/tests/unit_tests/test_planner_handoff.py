@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -14,11 +15,13 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
+from deepagents_talon.cron.jobs import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.history.archive import conversation_tools
+from deepagents_talon.history.records import ScanLimitError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -51,7 +54,7 @@ if TYPE_CHECKING:
 
     from langchain_core.runnables import Runnable
 
-    from deepagents_talon.archive import ArchiveScope, SearchPage
+    from deepagents_talon.history.records import ArchiveScope, SearchPage
 
 
 def test_planner_thread_id_tracks_thread_generation() -> None:
@@ -623,6 +626,63 @@ class _PlannerCapableAgent:
         self.recovered_planner.append(conversation_id)
 
 
+async def test_scheduled_home_job_can_only_send_one_receipt(tmp_path: Path) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner")
+    agent = _PlannerCapableAgent()
+    duplicate = AIMessage(
+        content="",
+        tool_calls=[{"id": "call-2", "name": "message_planner", "args": {"message": "duplicate"}}],
+    )
+    model = _ScriptedChatModel(responses=[_RECEIPT_CALL, duplicate, AIMessage(content="")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={}, include_web_tools=False)
+    agent.on_main = runtime.invoke
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    origin = CronOrigin(conversation_id="dm-home", channel="slack", sender_id="owner")
+    job = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir).create_job(
+        prompt="Report CI", schedule=CronSchedule.parse("in 5m"), origin=origin
+    )
+    await runtime.start()
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner", "/planner on"))
+        assert await host.run_scheduled_job(job) == ""
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert "message_planner" in model.bound_tool_names[0]
+        assert not any("<planner_goals" in msg.text for msg in model.model_messages[0])
+        assert agent.main_requests[0].planner_home_check is None
+        assert agent.main_requests[0].approval_handler is None
+        assert agent.main_requests[0].metadata["tool_approval_operator"] is False
+        assert len(agent.planner_requests) == 1
+        assert "Scheduled job receipt" in agent.planner_requests[0].text
+        assert agent.planner_requests[0].text.endswith("receipt")
+        assert any("Only one Planner receipt" in msg.text for msg in model.model_messages[-1])
+
+        for other in (
+            replace(origin, channel="discord"),
+            replace(origin, conversation_id="other"),
+            replace(origin, sender_id="other"),
+            replace(origin, sender_id=None),
+        ):
+            await host.run_scheduled_job(replace(job, origin=other))
+            assert "message_planner" not in model.bound_tool_names[-1]
+            assert agent.main_requests[-1].planner_message_handler is None
+
+        async def disable_before_receipt(request: AgentRequest) -> AgentResult:
+            assert request.planner_message_handler is not None
+            await host.receive_message(channel, _dm("owner", "/planner off"))
+            return AgentResult(text=await request.planner_message_handler("stale"))
+
+        agent.on_main = disable_before_receipt
+        assert "no longer available" in await host.run_scheduled_job(job)
+        agent.on_main = runtime.invoke
+        await host.run_scheduled_job(job)
+        assert "message_planner" not in model.bound_tool_names[-1]
+    finally:
+        await host.stop()
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("work_request", [False, True])
 async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
     tmp_path: Path,
@@ -770,7 +830,7 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
@@ -826,7 +886,7 @@ async def test_host_planner_off_cancels_in_flight_and_reset_vs_new_are_isolated(
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
@@ -938,7 +998,10 @@ async def test_planner_delivery_survives_busy_home(tmp_path: Path, *, blocked: b
     agent.on_main = handle_main
     agent.on_planner = _queue_planner_delivery
     host = TalonHost(
-        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+        config=TalonConfig.from_env({}, base_home=tmp_path),
+        agent=agent,
+        channels=[channel],
+        planner_debounce_seconds=0,
     )
     await host.start()
     try:
@@ -1150,7 +1213,7 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item

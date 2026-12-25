@@ -52,6 +52,7 @@ from deepagents_talon.mcp_auth import (
     _no_authorization_channel_error,
     _present_device_code,
 )
+from deepagents_talon.mcp_middleware import deferred_mcp_middleware
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -397,11 +398,25 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
         "reason": "MCP server needs authentication",
     }
 
+    middleware = deferred_mcp_middleware(
+        tools.values(), enabled=True, server_statuses=provider.server_statuses
+    )
+    assert middleware is not None
+    search = next(tool for tool in middleware.tools if tool.name == "list_mcp_tools")
+    assert search.invoke({"query": "missing"}) == []
     assert status.invoke({}) == (ok,)
     with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
         await tools["remote_read"].ainvoke({})
     assert status.invoke({}) == (login_required,)
     assert status.invoke({"server_name": "remote"}) == login_required
+    assert search.invoke({"query": "missing"}) == [
+        {
+            "type": "unavailable_server",
+            "server_name": "remote",
+            "status": "unauthenticated",
+            "reason": "MCP server needs authentication",
+        }
+    ]
 
     available = False
     assert await provider.refresh_if_needed() is not None
@@ -420,6 +435,7 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     available = True
     await provider.reload()
     assert status.invoke({}) == (ok,)
+    assert search.invoke({"query": "missing"}) == []
 
 
 @pytest.mark.parametrize("reload_fails", [False, True])
@@ -665,9 +681,12 @@ async def test_unchallenged_session(
     assert await provider.refresh_if_needed() is None
 
 
+@pytest.mark.parametrize("step_up_timeout", [False, True])
 async def test_mcp_tool_provider_forces_explicit_reauthentication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    step_up_timeout: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -699,6 +718,11 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
+        if step_up_timeout:
+            attempt.bind(
+                AuthorizationBinding("notion", "tool-call", asyncio.get_running_loop().time() + 60)
+            )
+            raise TimeoutError
 
     monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
@@ -706,7 +730,7 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
     result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
 
     assert forced == [True]
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == ("failed" if step_up_timeout else "completed")
     await _assert_refresh_scheduled(provider, monkeypatch)
 
 

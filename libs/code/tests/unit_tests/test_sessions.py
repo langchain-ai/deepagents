@@ -483,6 +483,24 @@ class TestThreadFunctions:
 
         assert updated_at is None
 
+    def test_get_thread_agent_skips_checkpoints_without_agent(self, temp_db):
+        """Subgraph checkpoints without `agent_name` don't hide the owner."""
+        conn = sqlite3.connect(str(temp_db))
+        conn.executemany(
+            "INSERT INTO checkpoints "
+            "(thread_id, checkpoint_ns, checkpoint_id, metadata) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                ("mixed", "", "a_first", json.dumps({"source": "loop"})),
+                ("mixed", "", "b_root", json.dumps({"agent_name": "agent1"})),
+                ("mixed", "tools:x", "c_sub", json.dumps({"thread_id": "mixed"})),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            assert asyncio.run(sessions.get_thread_agent("mixed")) == "agent1"
+
     def test_get_thread_cwd(self, temp_db):
         """Get thread cwd returns the stored working directory."""
         with patch.object(sessions, "get_db_path", return_value=temp_db):
@@ -3208,3 +3226,37 @@ def test_tail_truncated_thread_id_keeps_distinguishing_suffix() -> None:
     assert len(narrow) <= 12
     assert narrow.endswith("019b7eac64")
     assert not narrow.startswith("01a2")
+
+
+async def test_find_similar_threads_escapes_like_wildcards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r"""SQLite LIKE wildcards (`%`, `_`, `\`) in thread_id must match literally."""
+    db_path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT)")
+    conn.executemany(
+        "INSERT INTO checkpoints VALUES (?, ?)",
+        [
+            ("feat_123", "1"),
+            ("featX999", "1"),
+            ("100%_ok", "1"),
+            ("100abc", "1"),
+            ("a\\b_1", "1"),
+            ("a\\bX1", "1"),
+            ("dir\\sub", "1"),
+            ("dir%other", "1"),
+            ("\\%_mix", "1"),
+            ("abc_mix", "1"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: db_path)
+
+    assert await sessions.find_similar_threads("feat_") == ["feat_123"]
+    assert await sessions.find_similar_threads("100%") == ["100%_ok"]
+    assert await sessions.find_similar_threads("a\\b_") == ["a\\b_1"]
+    assert await sessions.find_similar_threads("dir\\") == ["dir\\sub"]
+    assert await sessions.find_similar_threads("\\%_") == ["\\%_mix"]

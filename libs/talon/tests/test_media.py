@@ -94,6 +94,18 @@ def test_build_inbound_text_without_media_is_unchanged() -> None:
     assert build_inbound_text("hello", {}) == "hello"
 
 
+def test_mixed_media_preserves_order_within_documents_and_fallbacks() -> None:
+    metadata: dict[str, object] = {
+        "media_paths": ["b.mp4", "z.txt", "a.mp4", "y.pdf", "b.mp4"],
+        "media_mime_types": ["video/mp4", "text/plain", "video/mp4", "application/pdf"],
+        "media_error": True,
+    }
+    text = build_inbound_text("look", metadata)
+    assert text.index("z.txt") < text.index("y.pdf") < text.index("unavailable")
+    assert text.index("unavailable") < text.index("b.mp4") < text.index("a.mp4")
+    assert text.count("b.mp4") == 1
+
+
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])
 def test_mixed_image_and_document_uses_path_notice_and_only_image_block(
     tmp_path: Path, mime: str

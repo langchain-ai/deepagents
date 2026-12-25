@@ -44,7 +44,7 @@ from langchain.agents.middleware.types import (
     TracePolicy,
     omit_payload,
 )
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, add_notification_metadata
 
 from deepagents_code._constants import (
     LOCAL_CONTEXT_MESSAGE_SOURCE,
@@ -181,9 +181,10 @@ def _build_mcp_context(servers: list[MCPServerInfo]) -> str:
                 lines.append(
                     f"- **{server.name}** ({server.transport}): "
                     f"NEEDS LOGIN — <error>{detail}</error>. "
-                    "This integration requires authentication before its "
-                    "tools are available; tell the user and suggest running "
-                    "`/mcp` to log in."
+                    "Tell the user to run "
+                    f"`/mcp login {server.name}` in the interactive session, "
+                    "then choose Reconnect after signing in to load its tools. "
+                    "Do not attempt the login through a shell tool."
                 )
             elif server.status == "disabled":
                 lines.append(
@@ -1027,14 +1028,13 @@ class LocalContextMiddleware(AgentMiddleware):
             f"<local_context_data>{html.escape(context)}</local_context_data>"
         )
         fingerprint = hashlib.sha256(context.encode()).hexdigest()
-        return HumanMessage(
-            content=content,
-            id=f"local-context-{cutoff}-{fingerprint[:12]}",
-            additional_kwargs={
-                "lc_source": LOCAL_CONTEXT_MESSAGE_SOURCE,
-                "local_context_fingerprint": fingerprint,
-                "summarization_cutoff": cutoff,
-            },
+        return add_notification_metadata(
+            HumanMessage(
+                content=content,
+                id=f"local-context-{cutoff}-{fingerprint[:12]}",
+            ),
+            source=LOCAL_CONTEXT_MESSAGE_SOURCE,
+            data={"fingerprint": fingerprint, "summarization_cutoff": cutoff},
         )
 
     @classmethod

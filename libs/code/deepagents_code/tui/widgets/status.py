@@ -598,6 +598,34 @@ class StatusBar(Vertical):
         text-style: bold;
     }
 
+    StatusBar .status-vim-mode {
+        width: auto;
+        padding: 0 1;
+        margin-right: 1;
+    }
+
+    StatusBar .status-vim-mode.hidden {
+        display: none;
+    }
+
+    StatusBar .status-vim-mode.insert {
+        background: $surface;
+        color: $text;
+        text-style: bold;
+    }
+
+    StatusBar .status-vim-mode.normal {
+        background: $primary;
+        color: $background;
+        text-style: bold;
+    }
+
+    StatusBar .status-vim-mode.visual {
+        background: $warning;
+        color: $background;
+        text-style: bold;
+    }
+
     StatusBar .status-auto-approve {
         width: auto;
         padding: 0 1;
@@ -693,6 +721,7 @@ class StatusBar(Vertical):
     """Mode badges color the input mode; the approval mode is colored text."""
 
     mode: reactive[str] = reactive("normal", init=False)
+    vim_mode: reactive[str] = reactive("", init=False)
     status_message: reactive[str] = reactive("", init=False)
     connection_state: reactive[ConnectionState] = reactive("", init=False)
     queued_count: reactive[int] = reactive(0, init=False)
@@ -741,6 +770,7 @@ class StatusBar(Vertical):
             The model/workspace line followed by cache and context metrics.
         """
         with Horizontal(classes="status-session"):
+            yield Static("", classes="status-vim-mode hidden", id="vim-mode-indicator")
             yield Static("", classes="status-mode normal", id="mode-indicator")
             yield Static(
                 "manual",
@@ -823,6 +853,33 @@ class StatusBar(Vertical):
         else:
             indicator.update("")
             indicator.add_class("normal")
+
+    def watch_vim_mode(self, mode: str) -> None:
+        """Update the Vim mode indicator badge in the status bar."""
+        try:
+            indicator = self.query_one("#vim-mode-indicator", Static)
+        except NoMatches:
+            return
+        indicator.remove_class("hidden", "insert", "normal", "visual")
+        if mode == "insert":
+            indicator.update("INSERT")
+            indicator.add_class("insert")
+        elif mode == "normal":
+            indicator.update("NORMAL")
+            indicator.add_class("normal")
+        elif mode == "visual":
+            indicator.update("VISUAL")
+            indicator.add_class("visual")
+        elif mode == "visual_line":
+            indicator.update("V-LINE")
+            indicator.add_class("visual")
+        else:
+            indicator.update("")
+            indicator.add_class("hidden")
+
+    def set_vim_mode(self, mode: str) -> None:
+        """Set the displayed Vim editing mode (`''` hides the badge)."""
+        self.vim_mode = mode
 
     def watch_approval_mode(self, new_value: str) -> None:
         """Update the three-state approval indicator."""
@@ -1162,11 +1219,11 @@ class StatusBar(Vertical):
             count_text = f"{_compact_tokens(count)}{suffix}"
         muted = theme.get_theme_colors(self).muted
         return Content.assemble(
-            Content.styled("Context:", muted),
+            Content.styled("Ctx:", muted),
             " ",
             percent_content,
             " / ",
-            Content.styled("Tokens:", muted),
+            Content.styled("Tks:", muted),
             f" {count_text}",
         )
 
@@ -1188,7 +1245,7 @@ class StatusBar(Vertical):
                 color = colors.warning
             else:
                 color = colors.muted
-            hit_rate = Content.styled(f"{percent:.0f}% hit", color)
+            hit_rate = Content.styled(f"{percent:.0f}%", color)
         elif not self.cache_read_tokens and not self.cache_write_tokens:
             return (
                 Content.assemble(Content.styled("Cache", colors.muted), " ", timing)
@@ -1200,7 +1257,7 @@ class StatusBar(Vertical):
             f" / {_compact_tokens(self.cache_write_tokens)} write"
         )
         return Content.assemble(
-            Content.styled("Cache", colors.muted),
+            Content.styled("CH" if hit_rate.plain else "Cache", colors.muted),
             " ",
             hit_rate,
             f" {get_glyphs().bullet} " if hit_rate.plain else "",

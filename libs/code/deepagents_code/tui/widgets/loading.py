@@ -54,7 +54,7 @@ class Spinner:
 class LoadingWidget(Static):
     """Animated loading indicator with status text and elapsed time.
 
-    Displays: <spinner> Thinking... (high effort, 3s, esc to interrupt)
+    Displays: <spinner> Thinking… (high effort, 3s, esc to interrupt)
     """
 
     DEFAULT_CSS = """
@@ -128,9 +128,7 @@ class LoadingWidget(Static):
             )
             yield self._spinner_widget
 
-            self._status_widget = Static(
-                f" {self._status}... ", classes="loading-status"
-            )
+            self._status_widget = Static(self._status_text(), classes="loading-status")
             yield self._status_widget
 
             self._hint_widget = Static(self._hint_text(0), classes="loading-hint")
@@ -180,6 +178,9 @@ class LoadingWidget(Static):
             elapsed = int(time() - self._start_time)
             update_in_place(self._hint_widget, self._hint_text(elapsed))
 
+    def _status_text(self) -> str:
+        return f" {self._status}{get_glyphs().ellipsis} "
+
     def _hint_text(self, elapsed: int) -> str:
         """Build the running hint, leading with the effort when one is set.
 
@@ -212,7 +213,7 @@ class LoadingWidget(Static):
         if self._status_widget:
             # `_set_spinner` repeats the current status after every tool call,
             # and `Static.update` would relayout the whole screen each time.
-            update_in_place(self._status_widget, f" {self._status}... ")
+            update_in_place(self._status_widget, self._status_text())
 
     def pause(self, status: str = "Awaiting decision") -> None:
         """Pause the animation and update status.
@@ -225,7 +226,7 @@ class LoadingWidget(Static):
             self._paused_elapsed = time() - self._start_time
         self._status = status
         if self._status_widget:
-            self._status_widget.update(f" {status}... ")
+            self._status_widget.update(self._status_text())
         if self._hint_widget:
             # Display whole seconds to match the live counter in
             # `_update_animation`; `_paused_elapsed` stays a float only so
@@ -257,7 +258,7 @@ class LoadingWidget(Static):
         self._paused = False
         self._status = "Thinking"
         if self._status_widget:
-            self._status_widget.update(f" {self._status}... ")
+            self._status_widget.update(self._status_text())
 
     def stop(self) -> None:
         """Stop the animation (widget will be removed by caller)."""

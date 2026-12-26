@@ -4036,9 +4036,10 @@ class TestExecuteTaskTextualTextThenToolSpinner:
     disappearing as soon as the first text chunk arrives.
     """
 
-    async def test_spinner_not_hidden_when_text_chunk_arrives(self) -> None:
-        """Streaming a text block must not hide the Thinking spinner."""
+    async def test_spinner_distinguishes_model_wait_from_parallel_tools(self) -> None:
+        """Show Working until both tools finish, without hiding the spinner."""
         statuses: list[str | None] = []
+        result_statuses: list[str | None] = []
 
         async def record_spinner(status: str | None) -> None:
             await asyncio.sleep(0)
@@ -4047,7 +4048,9 @@ class TestExecuteTaskTextualTextThenToolSpinner:
         chunks = [
             ((), "messages", (_text_message("Now I'll call a tool..."), {})),
             ((), "messages", (_tool_call_message("ls", {"path": "."}, "tool-1"), {})),
+            ((), "messages", (_tool_call_message("ls", {"path": "src"}, "tool-2"), {})),
             ((), "messages", (ToolMessage(content="ok", tool_call_id="tool-1"), {})),
+            ((), "messages", (ToolMessage(content="ok", tool_call_id="tool-2"), {})),
         ]
 
         adapter = TextualUIAdapter(
@@ -4055,6 +4058,7 @@ class TestExecuteTaskTextualTextThenToolSpinner:
             update_status=_noop_status,
             request_approval=_mock_approval,
             set_spinner=record_spinner,
+            on_tool_complete=lambda: result_statuses.append(statuses[-1]),
         )
 
         # Patch AssistantMessage so it doesn't require a real Textual DOM.
@@ -4072,14 +4076,9 @@ class TestExecuteTaskTextualTextThenToolSpinner:
                 adapter=adapter,
             )
 
-        # The spinner is a stable turn-level indicator: it shows "Thinking"
-        # before the stream, stays up while text streams and while the tool
-        # runs (the tool's own progress shows in its collapsed group row), and
-        # is never hidden mid-turn — so it no longer flickers off for each tool.
         assert statuses[0] == "Thinking"
-        assert statuses[-1] == "Thinking"
-        assert None not in statuses, f"Spinner was hidden mid-turn: {statuses}"
-        assert all(s == "Thinking" for s in statuses)
+        assert None not in statuses
+        assert result_statuses == ["Working", "Thinking"]
 
 
 class TestExecuteTaskTextualRubricRevisionStreaming:

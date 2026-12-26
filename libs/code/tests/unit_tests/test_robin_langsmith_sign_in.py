@@ -107,6 +107,7 @@ class _Robin:
         self.robin_sign_ins = 0
         self.langsmith_sign_ins: list[str | None] = []
         self.chats = 0
+        self.clients = 0
         sync_client, async_client = httpx.Client, httpx.AsyncClient
 
         def robin_sign_in(http: httpx.Client) -> tuple[str, float | None]:
@@ -122,9 +123,11 @@ class _Robin:
             return SimpleNamespace(thread_id=None, relaunch=None)
 
         def offline(**kwargs: object) -> httpx.Client:
+            self.clients += 1
             return sync_client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
         def offline_async(**kwargs: object) -> httpx.AsyncClient:
+            self.clients += 1
             return async_client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(robin_command, "sign_in", robin_sign_in)
@@ -180,6 +183,44 @@ def _credentials_sent(deployment: _Robin) -> list[str]:
         for request in deployment.requests
         if "authorization" in request.headers
     ]
+
+
+def test_discovery_access_and_chat_share_one_connection_pool(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    assert _run() == 0
+    assert deployment.clients == 1
+    # The first two requests are discovery and access. Only the chat gets
+    # the long read timeout needed for streaming.
+    assert [r.extensions["timeout"]["read"] for r in deployment.requests] == [
+        15,
+        15,
+        300,
+        300,
+    ]
+
+
+def test_one_interrupt_at_consent_leaves_nothing_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    def interrupt(_prompt: str) -> str:
+        # Inside Runner.run the first Ctrl+C only queues cancellation. It
+        # cannot interrupt input(), so the person could still answer yes.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(builtins, "input", interrupt)
+    assert _run() == 1
+    assert not robin_session.shares_langsmith(_API, _LANGSMITH)
+    assert _credentials_sent(deployment) == []
+    assert deployment.chats == 0
 
 
 def test_ui_import_overlaps_consent_without_taking_over_the_terminal(

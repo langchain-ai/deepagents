@@ -22,8 +22,10 @@ from deepagents_code._paths import (
     ensure_user_skills_dir,
     get_built_in_skills_dir,
     get_project_agent_skills_dir,
+    get_project_claude_skills_dir,
     get_project_skills_dir,
     get_user_agent_skills_dir,
+    get_user_claude_skills_dir,
     get_user_skills_dir,
 )
 
@@ -165,6 +167,7 @@ def _list(
     project_skills_dir = get_project_skills_dir(credentials.project_root)
     user_agent_skills_dir = get_user_agent_skills_dir()
     project_agent_skills_dir = get_project_agent_skills_dir(credentials.project_root)
+    project_claude_skills_dir = get_project_claude_skills_dir(credentials.project_root)
 
     # If --project flag is used, only show project skills
     if project:
@@ -182,17 +185,14 @@ def _list(
             )
             return
 
-        # Check both project skill directories
-        has_deepagents_skills = project_skills_dir.exists() and any(
-            project_skills_dir.iterdir()
+        project_dirs = (
+            project_skills_dir,
+            project_agent_skills_dir,
+            project_claude_skills_dir,
         )
-        has_agent_skills = (
-            project_agent_skills_dir
-            and project_agent_skills_dir.exists()
-            and any(project_agent_skills_dir.iterdir())
-        )
-
-        if not has_deepagents_skills and not has_agent_skills:
+        if not any(
+            path and path.is_dir() and any(path.iterdir()) for path in project_dirs
+        ):
             if output_format == "json":
                 from deepagents_code.output import write_json
 
@@ -217,6 +217,7 @@ def _list(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=None,
             project_agent_skills_dir=project_agent_skills_dir,
+            project_claude_skills_dir=project_claude_skills_dir,
         )
 
         if output_format == "json":
@@ -234,6 +235,8 @@ def _list(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=user_agent_skills_dir,
             project_agent_skills_dir=project_agent_skills_dir,
+            user_claude_skills_dir=get_user_claude_skills_dir(),
+            project_claude_skills_dir=project_claude_skills_dir,
         )
 
         if output_format == "json":
@@ -250,11 +253,13 @@ def _list(
             console.print(
                 "[dim]Skills are loaded from these directories "
                 "(highest precedence first):\n"
-                "  1. .agents/skills/                 project skills\n"
-                "  2. .deepagents/skills/             project skills (alias)\n"
-                "  3. ~/.agents/skills/               user skills\n"
-                f"  4. {user_skills_display}   user skills (alias)\n"
-                "  5. <package>/built_in_skills/      built-in skills[/dim]",
+                "  1. .claude/skills/                 project Claude (experimental)\n"
+                "  2. ~/.claude/skills/               user Claude (experimental)\n"
+                "  3. .agents/skills/                 project skills\n"
+                "  4. .deepagents/skills/             project skills (alias)\n"
+                "  5. ~/.agents/skills/               user skills\n"
+                f"  6. {user_skills_display}   user skills (alias)\n"
+                "  7. <package>/built_in_skills/      built-in skills[/dim]",
                 style=theme.MUTED,
             )
             console.print(
@@ -269,6 +274,7 @@ def _list(
     user_skills = [s for s in skills if s["source"] == "user"]
     project_skills_list = [s for s in skills if s["source"] == "project"]
     built_in_skills_list = [s for s in skills if s["source"] == "built-in"]
+    claude_skills = [s for s in skills if s["source"] == "claude (experimental)"]
 
     # Show user skills
     if user_skills and not project:
@@ -289,13 +295,15 @@ def _list(
             )
             console.print()
 
-    # Show project skills
-    if project_skills_list:
-        if not project and user_skills:
-            console.print()
-        console.print("[bold green]Project Skills:[/bold green]", style=theme.PRIMARY)
+    for group, label in (
+        (project_skills_list, "[bold green]Project Skills:[/bold green]"),
+        (claude_skills, "[bold]Claude Skills (experimental):[/bold]"),
+    ):
+        if not group:
+            continue
+        console.print(label, style=theme.PRIMARY)
         bullet = get_glyphs().bullet
-        for skill in project_skills_list:
+        for skill in group:
             skill_path = Path(skill["path"])
             name = escape_markup(skill["name"])
             console.print(f"  {bullet} [bold]{name}[/bold]", style=theme.PRIMARY)
@@ -312,7 +320,7 @@ def _list(
 
     # Show built-in skills
     if built_in_skills_list and not project:
-        if user_skills or project_skills_list:
+        if user_skills or project_skills_list or claude_skills:
             console.print()
         console.print(
             "[bold magenta]Built-in Skills:[/bold magenta]", style=theme.PRIMARY
@@ -560,6 +568,7 @@ def _info(
     project_skills_dir = get_project_skills_dir(credentials.project_root)
     user_agent_skills_dir = get_user_agent_skills_dir()
     project_agent_skills_dir = get_project_agent_skills_dir(credentials.project_root)
+    project_claude_skills_dir = get_project_claude_skills_dir(credentials.project_root)
 
     # Load skills based on --project flag
     if project:
@@ -571,6 +580,7 @@ def _info(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=None,
             project_agent_skills_dir=project_agent_skills_dir,
+            project_claude_skills_dir=project_claude_skills_dir,
         )
     else:
         skills = list_skills(
@@ -579,6 +589,8 @@ def _info(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=user_agent_skills_dir,
             project_agent_skills_dir=project_agent_skills_dir,
+            user_claude_skills_dir=get_user_claude_skills_dir(),
+            project_claude_skills_dir=project_claude_skills_dir,
         )
 
     # Find the skill
@@ -606,6 +618,7 @@ def _info(
         "project": ("Project Skill", "green"),
         "user": ("User Skill", "cyan"),
         "built-in": ("Built-in Skill", "magenta"),
+        "claude (experimental)": ("Claude Skill (experimental)", "cyan"),
     }
     source_label, source_color = source_labels.get(skill["source"], ("Skill", "dim"))
 
@@ -681,7 +694,8 @@ def _delete(
 
     Validates the skill name, locates the skill in user or project directories,
     confirms the deletion with the user (unless `force` is `True`), and
-    recursively removes the skill directory.
+    recursively removes the skill directory. If the name resolves to a Claude
+    skill, neither that skill nor a shadowed copy is deleted.
 
     Args:
         skill_name: Name of the skill to delete.
@@ -712,6 +726,7 @@ def _delete(
     project_skills_dir = get_project_skills_dir(credentials.project_root)
     user_agent_skills_dir = get_user_agent_skills_dir()
     project_agent_skills_dir = get_project_agent_skills_dir(credentials.project_root)
+    project_claude_skills_dir = get_project_claude_skills_dir(credentials.project_root)
 
     # Load skills based on --project flag
     if project:
@@ -723,6 +738,7 @@ def _delete(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=None,
             project_agent_skills_dir=project_agent_skills_dir,
+            project_claude_skills_dir=project_claude_skills_dir,
         )
     else:
         skills = list_skills(
@@ -730,6 +746,8 @@ def _delete(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=user_agent_skills_dir,
             project_agent_skills_dir=project_agent_skills_dir,
+            user_claude_skills_dir=get_user_claude_skills_dir(),
+            project_claude_skills_dir=project_claude_skills_dir,
         )
 
     # Find the skill
@@ -745,6 +763,13 @@ def _delete(
 
     skill_path = Path(skill["path"])
     skill_dir = skill_path.parent
+
+    if skill["source"] == "claude (experimental)":
+        console.print(
+            "[bold red]Error:[/bold red] Cannot delete Claude skill "
+            f"'{escape_markup(skill_name)}' at {escape_markup(str(skill_dir))}."
+        )
+        raise SystemExit(1)
 
     # Validate the path is safe to delete
     base_dir = project_skills_dir if skill["source"] == "project" else user_skills_dir

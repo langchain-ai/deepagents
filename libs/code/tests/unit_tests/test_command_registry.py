@@ -60,7 +60,14 @@ class TestSlashCommands:
         local = {entry.name: entry for entry in get_slash_commands()}
         hosted = {entry.name: entry for entry in get_slash_commands(hosted="Elsewhere")}
 
-        assert "generated" in local["/rename"].description
+        assert local["/threads"].description == "Browse and resume past threads"
+        assert local["/threads"].argument_hint == "[-r [ID]]"
+        # Named for the service that hosts the thread, whichever it is.
+        assert hosted["/threads"].description == (
+            "Browse your Elsewhere threads and open one"
+        )
+        # Nothing saved on this machine to resume by ID.
+        assert hosted["/threads"].argument_hint == ""
         assert "generated" not in hosted["/rename"].description
         # A command that does the same job either way keeps its wording.
         assert hosted["/theme"] == local["/theme"]

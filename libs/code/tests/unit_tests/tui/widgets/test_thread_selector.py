@@ -1835,6 +1835,137 @@ class TestThreadSelectorSource:
         assert [(c["cwd"], c["git_branch"]) for c in saved] == [(False, True)]
 
 
+class _AnswersWhenTold(_ThreadsKeptElsewhere):
+    """A source that keeps count of being told to forget, and can be slow."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.forgot = 0
+        self.error: Exception | None = None
+        self.answer = asyncio.Event()
+        self.answer.set()
+
+    def forget_listing(self) -> None:
+        self.forgot += 1
+
+    async def fetch(
+        self, limit: int, *, sort_by: str, cwd: str | None
+    ) -> list[ThreadInfo]:
+        await self.answer.wait()
+        if self.error is not None:
+            raise self.error
+        return await super().fetch(limit, sort_by=sort_by, cwd=cwd)
+
+
+def _help_shown(screen: ThreadSelectorScreen) -> str:
+    return str(screen.query_one("#thread-help", Static).render())
+
+
+class TestThreadSelectorRefresh:
+    """Ctrl+R lists the threads again, as the source has them now."""
+
+    async def test_ctrl_r_asks_the_source_again_and_shows_what_it_has_now(
+        self,
+    ) -> None:
+        source = _AnswersWhenTold()
+        app = ThreadSelectorTestApp(current_thread=None)
+        async with app.run_test(size=(160, 40)) as pilot:
+            screen = ThreadSelectorScreen(
+                current_thread=None, filter_cwd=None, source=source
+            )
+            app.push_screen(screen)
+            await pilot.pause()
+            await pilot.pause()
+            assert source.forgot == 0
+            assert "Ctrl+R refresh " in _help_shown(screen)
+
+            source.threads.insert(
+                0,
+                {
+                    "thread_id": "elsewhere-0",
+                    "agent_name": None,
+                    "updated_at": "2025-01-16T10:30:00",
+                    "thread_name": "Started elsewhere since",
+                },
+            )
+            source.answer.clear()
+            await pilot.press("ctrl+r")
+            await pilot.pause()
+
+            # The rows stay until the source answers, and the footer says why.
+            assert source.forgot == 1
+            assert "Ctrl+R refreshing" in _help_shown(screen)
+            assert [t["thread_id"] for t in screen._filtered_threads] == [
+                "elsewhere-1",
+                "elsewhere-2",
+            ]
+
+            source.answer.set()
+            await pilot.pause(0.1)
+
+            assert [t["thread_id"] for t in screen._filtered_threads] == [
+                "elsewhere-0",
+                "elsewhere-1",
+                "elsewhere-2",
+            ]
+            assert "Ctrl+R refresh " in _help_shown(screen)
+            assert app.screen is screen
+
+    async def test_a_refresh_the_source_cannot_answer_keeps_the_rows(self) -> None:
+        source = _AnswersWhenTold()
+        app = ThreadSelectorTestApp(current_thread=None)
+        async with app.run_test(size=(160, 40)) as pilot:
+            screen = ThreadSelectorScreen(
+                current_thread=None, filter_cwd=None, source=source
+            )
+            app.push_screen(screen)
+            await pilot.pause()
+            await pilot.pause()
+            said: list[str] = []
+            with patch.object(
+                screen, "notify", side_effect=lambda message, **_: said.append(message)
+            ):
+                source.error = RuntimeError("the line dropped")
+                await pilot.press("ctrl+r")
+                await pilot.pause(0.1)
+
+            assert said == ["Could not reload threads: the line dropped"]
+            assert [t["thread_id"] for t in screen._filtered_threads] == [
+                "elsewhere-1",
+                "elsewhere-2",
+            ]
+            assert "Ctrl+R refresh " in _help_shown(screen)
+
+    async def test_ctrl_r_reads_the_threads_saved_on_this_machine_again(
+        self,
+    ) -> None:
+        saved = list(MOCK_THREADS[1:])
+        with patch(
+            "deepagents_code.sessions.list_threads",
+            new_callable=AsyncMock,
+            side_effect=lambda **kwargs: saved[: kwargs.get("limit")],
+        ) as list_threads:
+            app = ThreadSelectorTestApp(current_thread=None)
+            async with app.run_test(size=(140, 40)) as pilot:
+                screen = ThreadSelectorScreen(current_thread=None, filter_cwd=None)
+                app.push_screen(screen)
+                await pilot.pause()
+                await pilot.pause()
+                assert len(screen._threads) == 2
+                read = list_threads.await_count
+
+                saved.insert(0, MOCK_THREADS[0])
+                await pilot.press("ctrl+r")
+                await pilot.pause(0.1)
+
+                assert list_threads.await_count == read + 1
+                assert [t["thread_id"] for t in screen._threads] == [
+                    "abc12345",
+                    "def67890",
+                    "ghi11111",
+                ]
+
+
 class TestThreadSelectorColumnConfig:
     """Tests for column visibility configuration."""
 

@@ -20,7 +20,11 @@ from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
     from deepagents_code.app import DeepAgentsApp
-    from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
+    from deepagents_code.client.hosted_agent import (
+        HostedAgent,
+        HostedThread,
+        HostedThreadEntry,
+    )
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,10 @@ class HostedSession:
         """The thread a "Resumed thread" note was shown for, and the note."""
         self._pull_request: tuple[str, str] | None = None
         """The thread last asked about, and the pull request it had then."""
+        self._threads_listed: list[HostedThreadEntry] | None = None
+        """The threads the service last listed, shown while it is asked again."""
+        self._listed_ahead = False
+        """Whether the service was asked for its threads before anyone asked."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -76,6 +84,113 @@ class HostedSession:
         else:
             output = await self._open_thread(desktop=place == "desktop")
         await self._app._show_command_output(command, output)
+
+    async def handle_threads_command(self, command: str) -> None:
+        """List a hosting service's threads in place of this machine's.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        if command.split()[1:]:
+            output = (
+                f"In a {self.agent.label} thread, /threads takes no arguments. It "
+                f"lists your {self.agent.label} threads to choose from."
+            )
+            await self._app._show_command_output(command, output)
+            return
+        # The list is a modal, which cannot be awaited on the message pump.
+        self._app._schedule_off_message_pump(
+            self.pick_thread(), context="hosted-threads"
+        )
+
+    async def pick_thread(self) -> None:
+        """Show a hosting service's threads, and move to the one chosen.
+
+        The app's own thread selector lists them. It opens at once and asks
+        the service from inside, so a slow or failed answer shows there, and
+        Esc closes it like any list. From the second time on it opens with the
+        threads listed the time before, as it does for this machine's threads,
+        and what the service answers replaces them.
+        """
+        from deepagents_code.sessions import get_thread_limit
+        from deepagents_code.tui.hosted_thread_source import HostedThreads
+        from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
+
+        asked = self._app._lc_thread_id or ""
+        current = self.agent.service_thread(asked)
+        limit = get_thread_limit()
+        source = HostedThreads(self.agent, asked, known=self._threads_listed)
+        try:
+            chosen = await self._app._push_screen_wait(
+                ThreadSelectorScreen(
+                    current_thread=current,
+                    thread_limit=limit,
+                    initial_threads=source.known_rows(limit),
+                    source=source,
+                )
+            )
+        finally:
+            if source.listed is not None:
+                self._threads_listed = source.listed
+        if chosen is None:
+            return
+        if chosen == current:
+            self._app.notify("That thread is already open.", timeout=3)
+            return
+        await self.switch_thread(chosen)
+
+    async def switch_thread(self, thread: str) -> None:
+        """Show another thread of the hosting service in place of the open one.
+
+        The thread is resumed the way one of this machine's is. Work the
+        service is doing in the thread being left carries on there: only the
+        watching of it ends, which is not what Esc asks for.
+
+        Args:
+            thread: The thread to open, as the service knows it.
+        """
+        local = self.agent.open_thread(thread)
+        try:
+            await self._app._resume_same_agent_thread(local)
+        finally:
+            # Said whether or not the thread opened, and even when the app is
+            # closing: the agent holds what it read of the thread until then.
+            self.thread_changed(opened=self._app._lc_thread_id == local)
+
+    def thread_changed(self, *, opened: bool) -> None:
+        """Tell a hosting service which thread is shown, and show where it runs.
+
+        Args:
+            opened: Whether the app now shows another thread than before.
+        """
+        shown = self._app._lc_thread_id or ""
+        self.agent.thread_shown(shown)
+        if not opened:
+            return
+        # The service names its threads and says where they run. Until it has
+        # answered for this one, what it said of the last is not shown.
+        self.thread = None
+        self._app._thread_name = ""
+        self._app._thread_name_owner = shown
+        self._app._update_terminal_title()
+        if self._app._status_bar is not None:
+            self._app._status_bar.set_hosted_thread(repository="", branch="")
+        self.refresh_thread()
+
+    async def learn_where_thread_works(self) -> None:
+        """Ask where the open hosted thread works, if the service never said.
+
+        A new thread starts where the open one works. The service may not have
+        said yet: the thread was only just opened, or the service could not be
+        reached then. So it is asked once more, briefly.
+        """
+        if self.thread is not None:
+            return
+        try:
+            await asyncio.wait_for(self.show_thread(), timeout=_THREAD_ASK_WAIT_SECONDS)
+        except Exception:
+            # A new thread matters more than where the open one works.
+            logger.debug("Could not ask where a hosted thread works", exc_info=True)
 
     async def _open_thread(self, *, desktop: bool) -> str | Content:
         """Open the current thread in a hosting service's web or desktop app.
@@ -242,10 +357,30 @@ class HostedSession:
             return
         from deepagents_code.app import _log_task_exception
 
-        task = asyncio.create_task(self.show_thread(turn_ended=turn_ended))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(_log_task_exception)
+        lookups = [self.show_thread(turn_ended=turn_ended)]
+        if not self._listed_ahead:
+            self._listed_ahead = True
+            lookups.append(self._list_threads_ahead())
+        for lookup in lookups:
+            task = asyncio.create_task(lookup)
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(_log_task_exception)
+
+    async def _list_threads_ahead(self) -> None:
+        """Ask the service for its threads before the person asks for the list.
+
+        The list then opens with them the first time too, as the list of this
+        machine's threads does. Nothing depends on the answer: the list asks
+        again whenever it opens, and shows a failure there.
+        """
+        try:
+            listed = await self.agent.recent_threads(self._app._lc_thread_id or "")
+        except Exception:
+            logger.debug("Could not list a service's threads ahead", exc_info=True)
+            return
+        if self._threads_listed is None:
+            self._threads_listed = listed
 
     async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.

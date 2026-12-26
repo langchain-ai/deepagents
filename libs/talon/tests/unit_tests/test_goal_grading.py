@@ -8,7 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
-from deepagents_talon.goal_grading import criteria, grade
+from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.host import TalonHost
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.test_host import _config
@@ -54,8 +54,8 @@ async def test_unsupported_claim_cannot_reach_a_passing_grader(
             )
         ]
     )
-    passed, _ = await grade(model, "Fix CI", "- CI passes", messages)
-    assert not passed
+    verdict = await grade(model, "Fix CI", "- CI passes", messages)
+    assert verdict is None or not verdict.passed
     assert not model.seen
 
 
@@ -66,7 +66,10 @@ async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
                 "GraderResponse",
                 result="needs_revision",
                 explanation="Unverified",
-                criteria=[{"name": "Tests pass", "passed": False, "gap": "Run tests"}],
+                criteria=[
+                    {"name": "Build passes", "passed": True},
+                    {"name": "Tests pass", "passed": False, "gap": "Run tests"},
+                ],
             ),
             call(
                 "GraderResponse",
@@ -76,14 +79,20 @@ async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
             ),
         ]
     )
-    passed, feedback = await grade(
-        model, "Fix tests", "- Tests pass", [ToolMessage("Tests not run", tool_call_id="ci")]
+    verdict = await grade(
+        model,
+        "Fix tests",
+        "- Build passes\n- Tests pass",
+        [ToolMessage("Build successful; tests not run", tool_call_id="ci")],
     )
-    assert not passed
-    assert "Run tests" in feedback
+    assert verdict is not None
+    assert not verdict.passed
+    assert verdict.score == 1
+    assert verdict.missing == "Tests pass"
+    assert "Run tests" in verdict.feedback
     assert await grade(
         model, "Fix CI", "- CI passes", [ToolMessage("Build green", tool_call_id="ci")]
-    ) == (True, "Green")
+    ) == Verdict(passed=True, feedback="Green")
     assert model.schemas == [["GraderResponse"], ["GraderResponse"]]
     prompt = model.seen[-1][-1].text
     assert "Fix CI" in prompt
@@ -115,13 +124,13 @@ async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
 )
 async def test_no_success_without_verified_evidence(response: AIMessage) -> None:
     model = ToolRecorder(responses=[response])
-    passed, _ = await grade(model, "Fix CI", "- CI passes", [HumanMessage("Done")])
-    assert not passed
+    verdict = await grade(model, "Fix CI", "- CI passes", [HumanMessage("Done")])
+    assert verdict is None or not verdict.passed
     assert not model.seen
-    passed, _ = await grade(
+    verdict = await grade(
         model, "Fix CI", "- CI passes\n- Committed", [ToolMessage("Build green", tool_call_id="ci")]
     )
-    assert not passed
+    assert verdict is None or not verdict.passed
 
 
 @pytest.mark.parametrize("verdict", ["contradictory", "incomplete", "duplicate", "complete"])

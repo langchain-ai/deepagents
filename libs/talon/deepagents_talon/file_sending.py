@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 
 from deepagents_talon._files import open_private_writer
 from deepagents_talon.background import _IN_SUBAGENT
@@ -76,24 +76,28 @@ def build_send_file_tool(backend: BackendProtocol, *, max_bytes: int) -> BaseToo
         """
         return await _send(backend, path, caption, max_bytes)
 
+    send_file.handle_tool_error = True
     return send_file
 
 
 async def _send(backend: BackendProtocol, path: str, caption: str | None, max_bytes: int) -> str:
     if _IN_SUBAGENT.get():
-        return "Files cannot be sent from a subagent; return the path in your report instead."
+        msg = "Files cannot be sent from a subagent; return the path in your report instead."
+        raise ToolException(msg)
     handler = FILE_HANDLER.get()
     if handler is None:
-        return "No chat can receive files in this run, so nothing was sent."
+        msg = "No chat can receive files in this run, so nothing was sent."
+        raise ToolException(msg)
     data = await _read(backend, path, max_bytes)
     if isinstance(data, str):
-        return data
+        raise ToolException(data)
     name = display_filename(PurePosixPath(path).name)
     result = await handler(data, name, caption or None)
     if result.success:
         return f"Sent {name}."
     # Channel errors can carry transport details, so they go to the logs, not the model.
-    return f"Could not send {name} to the chat."
+    msg = f"Could not send {name} to the chat."
+    raise ToolException(msg)
 
 
 def display_filename(name: str) -> str:

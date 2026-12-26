@@ -1,8 +1,10 @@
-"""Durable goal decisions, serialized per channel identity across conversations."""
+"""Live and durable decisions, serialized per channel identity across conversations."""
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from functools import partial
 from time import time_ns
 from typing import TYPE_CHECKING
@@ -22,7 +24,7 @@ from deepagents_talon.interfaces import SendResult, ToolApprovalRequest
 from deepagents_talon.questions import Answer, Question, QuestionSession, format_answers
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncGenerator, Iterator
 
     from deepagents_talon.goal_state import Goal
     from deepagents_talon.goals import Goals
@@ -39,7 +41,6 @@ class Attention(BaseModel):
 
     approval: ToolApprovalRequest | None = None
     questions: list[Question] = Field(default_factory=list)
-    prompt: str = ""
     deferred: bool = False
     created: int = Field(default_factory=time_ns)
     code: str = Field(default_factory=lambda: uuid4().hex[:10])
@@ -77,7 +78,7 @@ def _prompt(goal: Goal, item: Attention) -> str:
             f"`{item.code} approve` or `{item.code} deny`."
         )
     else:
-        body = item.session().prompt() if item.questions else item.prompt
+        body = item.session().prompt()
     return redact_credentials(f"Goal {goal.number}: {body}\nUse `/goal defer` to decide later.")
 
 
@@ -91,22 +92,110 @@ def describe(goal: Goal) -> str:
     return ("Deferred: " if item.deferred else "") + _prompt(goal, item)
 
 
+@dataclass(eq=False, slots=True)
+class LivePrompt:
+    """A request whose originating turn is still waiting on its own handler."""
+
+    provider: str
+    owner: str
+    root: str
+    created: int = field(default_factory=time_ns)
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    delivered: bool = False
+    deferred: bool = False
+    message_id: str | None = None
+
+
+class AttentionQueue:
+    """Select one prompt per channel identity across live turns and persisted goals."""
+
+    def __init__(self, goals: Goals) -> None:
+        """Use the goal ledger as the durable part of the queue."""
+        self.goals = goals
+        self.live: list[LivePrompt] = []
+
+    @asynccontextmanager
+    async def turn(self, provider: str, owner: str, root: str) -> AsyncGenerator[LivePrompt]:
+        """Reserve a turn before sending, releasing it even on cancellation or send failure."""
+        prompt = LivePrompt(provider, owner, root)
+        self.live.append(prompt)
+        try:
+            self.advance()
+            await prompt.ready.wait()
+            yield prompt
+        finally:
+            self.live.remove(prompt)
+            self.advance()
+            self.goals.wake.set()
+
+    def advance(self) -> list[tuple[Goal, Attention]]:
+        """Wake eligible live handlers and return durable prompts for the goal scheduler."""
+        entries: list[tuple[bool, int, tuple[str, str], LivePrompt | tuple[Goal, Attention]]] = [
+            (not item.delivered, item.created, (goal.provider, goal.owner), (goal, item))
+            for goal, item in _pending(self.goals)
+            if not item.deferred
+        ]
+        entries.extend(
+            (not prompt.ready.is_set(), prompt.created, (prompt.provider, prompt.owner), prompt)
+            for prompt in self.live
+            if not prompt.deferred
+        )
+        heads: dict[tuple[str, str], LivePrompt | tuple[Goal, Attention]] = {}
+        for _, _, key, candidate in sorted(entries, key=lambda entry: entry[:2]):
+            heads.setdefault(key, candidate)
+        due = []
+        for head in heads.values():
+            if isinstance(head, LivePrompt):
+                head.ready.set()
+            elif not head[1].delivered:
+                due.append(head)
+        return due
+
+    def accepts(self, prompt: LivePrompt, quoted: object, *, approval: bool = False) -> bool:
+        """Allow implicit replies only when they cannot target a different prompt."""
+        if not prompt.delivered:
+            return False
+        if quoted is not None:
+            return quoted == prompt.message_id
+        if not prompt.deferred:
+            return True
+        if approval and prompt.message_id is not None:
+            return False
+        # Slack threads and channels without message IDs cannot quote a question.
+        return not any(
+            other is not prompt and other.root == prompt.root and other.delivered
+            for other in self.live
+        ) and not any(
+            not item.deferred for _, item in _shown(self.goals, prompt.root, prompt.owner)
+        )
+
+    def defer_live(self, root: str, owner: str | None) -> bool:
+        """Leave the original reply route open without holding up other requests."""
+        for prompt in self.live:
+            if (
+                prompt.root == root
+                and prompt.owner == owner
+                and prompt.delivered
+                and not prompt.deferred
+            ):
+                prompt.deferred = True
+                self.advance()
+                self.goals.wake.set()
+                return True
+        return False
+
+
 async def present(goals: Goals, channels: dict[str, ChannelAdapter]) -> None:
-    """Present only the oldest non-deferred request per owner, once."""
-    heads: dict[tuple[str, str], tuple[Goal, Attention]] = {}
-    for goal, item in sorted(
-        _pending(goals), key=lambda pair: (not pair[1].delivered, pair[1].created)
-    ):
+    """Restore reaction routes and send eligible goal prompts."""
+    for goal, item in _pending(goals):
         channel = channels.get(goal.provider)
         if item.approval and item.message_id and isinstance(channel, SlackChannel):
             channel.track_tool_approval_prompt(goal.chat, item.message_id)
-        if not item.deferred:
-            heads.setdefault((goal.provider, goal.owner), (goal, item))
     await asyncio.gather(
         *(
             _deliver(goals, channels[goal.provider], goal, item)
-            for goal, item in heads.values()
-            if not item.delivered and goal.provider in channels
+            for goal, item in goals.host.attention.advance()
+            if goal.provider in channels
         )
     )
 
@@ -177,6 +266,7 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
         )
     retire(goal, channel)
     goal.failures = 0
+    goal.stalls = 0
     goal.feedback = text
     goal.status = "active"
     goals.save()

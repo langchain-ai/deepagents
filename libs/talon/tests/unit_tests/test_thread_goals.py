@@ -13,8 +13,10 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from deepagents_talon import goals
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
+from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config
 
@@ -106,13 +108,11 @@ class Script(BlockingAgent):
 
     async def grade(
         self, model: object, objective: str, rubric: str, messages: Sequence[BaseMessage]
-    ) -> tuple[bool, str]:
+    ) -> Verdict:
         del model
         evidence = messages[-1].text
         self.grades.append((objective, rubric, evidence))
-        if evidence == "grader unavailable":
-            raise TimeoutError
-        return evidence == f"verified: {objective}", "Check the export fixture"
+        return Verdict(evidence == f"verified: {objective}", "Check the export fixture")
 
     def statuses(self, chat: str = "room") -> dict[int, str]:
         return {g.number: g.status for g in self.host.goals.items.values() if g.chat == chat}
@@ -256,13 +256,13 @@ async def test_late_pass_cannot_override_owner(
     release = asyncio.Event()
     returned = asyncio.Event()
 
-    async def slow_grade(*args: object, **kwargs: object) -> tuple[bool, str]:
+    async def slow_grade(*args: object, **kwargs: object) -> Verdict:
         del args, kwargs
         grading.set()
         with suppress(asyncio.CancelledError):
             await release.wait()
         returned.set()
-        return True, "stale pass"
+        return Verdict(passed=True, feedback="stale pass")
 
     monkeypatch.setattr(goals, "grade", slow_grade)
     await script.send("/goal original")
@@ -403,21 +403,67 @@ async def test_failed_check_then_fix_is_quiet_until_verified(script: Script) -> 
     assert len(script.channel.sent) == 2
 
 
-async def test_unproductive_runs_block_once_and_stay_dormant(script: Script) -> None:
-    await script.send("/goal repair")
-    first = await script.next_turn()
-    first.result.set_exception(TimeoutError())
-    await _until(lambda: script.statuses() == {1: "waiting"})
-    await script.tick(30)
-    second = await script.next_turn()
-    second.finish("grader unavailable")
+@pytest.mark.parametrize("restart", [False, True])
+async def test_timeout_regrades_saved_result_without_replaying_work(
+    script: Script, monkeypatch: pytest.MonkeyPatch, *, restart: bool
+) -> None:
+    async def flaky(*args: object) -> Verdict:
+        ledger = goals.Ledger.model_validate_json(script.host.goals.path.read_bytes())
+        (saved,) = ledger.items.values()
+        assert saved.verification
+        assert saved.verification.revision == saved.revision
+        assert saved.verification.result == "verified: export"
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise TimeoutError
+        return Verdict(passed=True, feedback="Verified")
+
+    attempts: list[tuple[object, ...]] = []
+    monkeypatch.setattr(goals, "grade", flaky)
+    await script.send("/goal export")
+    (await script.next_turn()).finish("verified: export")
     await _until(lambda: script.statuses() == {1: "waiting"})
     assert len(script.channel.sent) == 1
-    await script.tick(600)
-    third = await script.next_turn()
-    third.finish("done")
+    if restart:
+        await script.host.stop()
+        await script.open_host()
+    await script.tick(30)
+    await _until(lambda: len(script.channel.sent) == 2)
+    assert script.statuses() == {1: "completed"}
+    assert len(attempts) == 2
+    assert attempts[0] == attempts[1]
+    assert len(script.requests) == 1
+    assert "verified: export" in script.channel.sent[-1][1]
+
+
+async def test_progress_resets_stalls_and_only_repeated_gaps_escalate(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scores = iter([0, 1, 2, 3, 3, 3, 3])
+
+    async def partial_grade(*_args: object) -> Verdict:
+        return Verdict(
+            passed=False,
+            feedback="raw grader critique",
+            score=next(scores),
+            missing="Publish release",
+        )
+
+    monkeypatch.setattr(goals, "grade", partial_grade)
+    await script.send("/goal repair")
+    for _ in range(6):
+        (await script.next_turn()).finish("Checked the release registry")
+        await _until(lambda: script.statuses() == {1: "waiting"})
+        assert len(script.channel.sent) == 1
+        await script.tick(600)
+    (await script.next_turn()).finish("Checked registry and retried after rebuilding")
     await _until(lambda: len(script.channel.sent) == 2)
     assert script.statuses() == {1: "blocked"}
+    question = script.channel.sent[-1][1]
+    assert "Publish release" in question
+    assert "recommended" in question.lower()
+    assert "Checked registry and retried" in question
+    assert "raw grader critique" not in question
     await script.host.stop()
     await script.open_host()
     await script.tick(3600)
@@ -469,9 +515,18 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
         await wrong.act("direct", "wrong fixture", 1)
     wrong.finish("Not my goal")
     assert not export.result.done()
-    await export.act("block", "Which fixture should I use?")
-    if not export.result.done():
-        export.finish("Need a decision")
+    assert export.request.question_handler is not None
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await export.request.question_handler(
+            [
+                Question(
+                    header="Export",
+                    question="Which fixture should I use?",
+                    options=[QuestionOption(label="csv-v1"), QuestionOption(label="csv-v2")],
+                )
+            ]
+        )
+    export.result.set_exception(suspended.value)
     await _until(lambda: script.statuses()[1] == "blocked")
     await script.send("For goal 1 use csv-v2")
     answer = await script.next_turn()

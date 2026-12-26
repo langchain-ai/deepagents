@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -16,7 +17,7 @@ from deepagents_talon.interfaces import (
     ChannelMessage,
     ToolApprovalRequest,
 )
-from deepagents_talon.questions import Question, QuestionOption
+from deepagents_talon.questions import Answer, Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config
 
@@ -46,6 +47,7 @@ class Agent(BlockingAgent):
         super().__init__()
         self.decisions: list[tuple[str, str]] = []
         self.executed: list[str] = []
+        self.answers: list[tuple[Answer, ...] | None] = []
 
     def goal_model(self, model: str | None, effort: str | None) -> object:
         return model, effort
@@ -56,7 +58,7 @@ class Agent(BlockingAgent):
 
     async def invoke(self, request: AgentRequest) -> AgentResult:
         if request.metadata.get("trigger") != "goal":
-            return AgentResult(text="")
+            return await self._main(request)
         self.requests.append(request)
         if request.goal_resume or "publish report" in request.text:
             assert request.approval_handler is not None
@@ -86,9 +88,40 @@ class Agent(BlockingAgent):
                 ]
             )
         elif "select region" in request.text and "eu-west" not in request.text:
-            assert request.goal_handler is not None
-            await request.goal_handler("block", None, "Which region?")
+            assert request.question_handler is not None
+            await request.question_handler(
+                [
+                    Question(
+                        header="Deployment",
+                        question="Which region?",
+                        options=[QuestionOption(label="eu-west"), QuestionOption(label="us-east")],
+                    )
+                ]
+            )
         return AgentResult(text="Checked the selected outcome.")
+
+    async def _main(self, request: AgentRequest) -> AgentResult:
+        if request.text == "ask me":
+            assert request.question_handler is not None
+            answers = await request.question_handler(
+                [
+                    Question(
+                        header="Format",
+                        question="Which format?",
+                        options=[QuestionOption(label="PDF"), QuestionOption(label="CSV")],
+                    )
+                ]
+            )
+            self.answers.append(answers)
+        elif request.text == "request approval":
+            assert request.approval_handler is not None
+            decision = await request.approval_handler(
+                ToolApprovalRequest(
+                    request.conversation_id, "main-interrupt", [{"name": "publish", "args": {}}]
+                )
+            )
+            self.decisions.append((request.conversation_id, decision))
+        return AgentResult(text="")
 
 
 @pytest.fixture
@@ -96,7 +129,10 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
     monkeypatch.setattr(
         "deepagents_talon.goals.criteria", AsyncMock(return_value="- Verify outcome")
     )
-    monkeypatch.setattr("deepagents_talon.goals.grade", AsyncMock(return_value=(True, "Verified")))
+    monkeypatch.setattr(
+        "deepagents_talon.goals.grade",
+        AsyncMock(return_value=Verdict(passed=True, feedback="Verified")),
+    )
     return Chat()
 
 
@@ -294,3 +330,93 @@ async def test_approval_binds_to_original_prompt_even_after_clear(
         assert agent.decisions == [(thread, "approve")]
         assert agent.executed == [thread]
         assert agent.requests[-1].goal_resume
+
+
+async def test_live_question_goal_question_and_approval_share_one_queue(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "format"
+        await chat.say("main", "ask me")
+        await until(lambda: bool(chat.prompts("main", "Which format?")))
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
+        await chat.say("release", "request approval")
+        await until(lambda: len(host.attention.live) == 2)
+        assert not chat.prompts("db", "Which database?")
+        assert not chat.prompts("release", "Tool approval")
+
+        chat.next_message_id = "database"
+        await chat.say("main", "2", quote="format")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        assert agent.answers == [(Answer(("CSV",)),)]
+        assert not chat.prompts("release", "Tool approval")
+
+        chat.next_message_id = "approval"
+        await chat.say("db", "/goal defer")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        await chat.say("db", "1", quote="database")
+        await until(lambda: len(agent.requests) == 2)
+        assert agent.requests[1].conversation_id == agent.requests[0].conversation_id
+        assert "Postgres" in agent.requests[1].text
+        await chat.say("release", "approve", "bob", quote="approval")
+        await chat.say("release", "approve", quote="database")
+        await chat.say("release", "1", quote="approval")
+        assert not agent.decisions
+        await chat.say("release", "deny", quote="approval")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [("test:release", "reject")]
+
+
+@pytest.mark.parametrize("first", ["main", "goal"])
+async def test_targeted_goal_reply_bypasses_main_question_in_same_thread(
+    tmp_path: Path, chat: Chat, first: str
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = first
+        if first == "main":
+            await chat.say("room", "ask me")
+            await until(lambda: bool(chat.prompts("room", "Which format?")))
+            await chat.say("room", "/goal choose storage")
+            await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
+            assert not chat.prompts("room", "Which database?")
+            chat.next_message_id = "goal"
+            await chat.say("room", "/goal defer")
+            await until(lambda: bool(chat.prompts("room", "Which database?")))
+        else:
+            await chat.say("room", "/goal choose storage")
+            await until(lambda: bool(chat.prompts("room", "Which database?")))
+            await chat.say("room", "ask me")
+            await until(lambda: bool(host.attention.live))
+            assert not chat.prompts("room", "Which format?")
+            chat.next_message_id = "main"
+            await chat.say("room", "/goal defer")
+            await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "1", quote="goal")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[1].text
+        assert not agent.answers
+        await chat.say("room", "2", quote="main")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("CSV",)),)]
+
+
+async def test_deferred_live_approval_keeps_its_reaction_route(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "approval"
+        await chat.say("release", "request approval")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        await chat.say("main", "ask me")
+        await until(lambda: len(host.attention.live) == 2)
+        assert not chat.prompts("main", "Which format?")
+        chat.next_message_id = "format"
+        await chat.say("release", "/goal defer")
+        await until(lambda: bool(chat.prompts("main", "Which format?")))
+        await chat.say("main", "1", quote="format")
+        await until(lambda: bool(agent.answers))
+        assert not agent.decisions
+        await chat.receive_reaction(
+            "\U0001f44d", conversation_id="release", message_id="approval", sender_id="alice"
+        )
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [("test:release", "approve")]

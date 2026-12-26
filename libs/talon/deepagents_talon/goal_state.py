@@ -13,6 +13,13 @@ from deepagents_talon.interfaces import (
 )
 
 
+class Verification(BaseModel):
+    """A finished turn awaiting a verdict on its checkpointed evidence."""
+
+    revision: str
+    result: str
+
+
 class Goal(BaseModel):
     """One independent execution, including its next runnable condition."""
 
@@ -20,6 +27,8 @@ class Goal(BaseModel):
     root: str
     provider: str
     chat: str
+    history_chat: str
+    is_dm: bool
     owner: str
     from_self: bool
     number: int
@@ -32,7 +41,10 @@ class Goal(BaseModel):
     seed: list[AnyMessage] = Field(default_factory=list)
     status: Literal["active", "waiting", "paused", "blocked", "completed"] = "active"
     due: float = 0
+    verification: Verification | None = None
     failures: int = 0
+    stalls: int = 0
+    best_score: int = 0
     feedback: str = ""
     interrupted: bool = False
     attention: Attention | None = None

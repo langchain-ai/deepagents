@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 from time import time
 from typing import TYPE_CHECKING, Never, cast
@@ -18,15 +19,17 @@ from deepagents_talon._files import atomic_write_private_json, ensure_private_di
 from deepagents_talon.background import _MAX_RUNNING
 from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.goal_grading import criteria, grade
-from deepagents_talon.goal_state import Goal, Ledger
+from deepagents_talon.goal_grading import Verdict, criteria, grade
+from deepagents_talon.goal_state import Goal, Ledger, Verification
 from deepagents_talon.host import (
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
     _channel_key,
     _channel_provider,
+    _history_chat,
     _is_operator,
 )
-from deepagents_talon.interfaces import AgentRequest, ChannelMessage, GoalRuntime
+from deepagents_talon.interfaces import ChannelMessage, GoalRuntime
+from deepagents_talon.questions import Question, QuestionOption
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -36,15 +39,15 @@ if TYPE_CHECKING:
     from deepagents_talon.goal_tools import GoalHandler
     from deepagents_talon.host import TalonHost
     from deepagents_talon.interfaces import (
+        AgentRequest,
         ChannelAdapter,
         ToolApprovalDecision,
         ToolApprovalRequest,
     )
-    from deepagents_talon.questions import Question
 
 logger = logging.getLogger(__name__)
 _CONTROLS = {"pause", "resume", "clear", "amend", "answer"}
-_MAX_FAILURES = 3
+_MAX_STALLS = 3
 _MAX_DIGITS = 9
 
 
@@ -174,6 +177,8 @@ class Goals:
             root=root,
             provider=root.split(":", 1)[0],
             chat=message.conversation_id,
+            history_chat=_history_chat(message, root.split(":", 1)[0]),
+            is_dm=message.metadata.get("is_dm") is True,
             owner=message.sender_id or "",
             from_self=message.metadata.get("from_self") is True,
             number=number,
@@ -202,6 +207,8 @@ class Goals:
         updated.objective, updated.rubric = objective, rubric
         updated.revision = uuid4().hex
         updated.pending_result = ""
+        updated.verification = None
+        updated.best_score = 0
         updated.status = "active"
         self.save()
         return redact_credentials(updated.summary())
@@ -212,7 +219,7 @@ class Goals:
             task.cancel()
         attention.retire(goal, channel)
         updated = goal.model_copy(
-            update={"status": "paused", "due": 0, "feedback": "", "failures": 0}
+            update={"status": "paused", "due": 0, "feedback": "", "failures": 0, "stalls": 0}
         )
         if clear:
             del self.items[goal.thread]
@@ -268,6 +275,7 @@ class Goals:
             if goal.attention and goal.attention.approval:
                 return "Resolve the original approval or pause first."
             goal = self._invalidate(channel, goal)
+            goal.verification = None
             goal.feedback = text
             goal.status = "active"
         else:
@@ -322,37 +330,73 @@ class Goals:
         if not task.cancelled() and (error := task.exception()):
             logger.error("Goal task failed", exc_info=error)
 
+    async def _execute(self, goal: Goal, turn: _Turn) -> None:
+        recover = goal.interrupted and goal.decision is None
+        goal.interrupted = True
+        self.save()
+        async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
+            if recover and await self.agent.goal_snapshot(goal.thread):
+                await self.agent.recover_interrupted(goal.thread)
+            result = await self.agent.invoke(turn.request())
+        if turn.current():
+            goal.interrupted = False
+            goal.seed.clear()
+            goal.failures = 0
+            goal.verification = Verification(
+                revision=goal.revision, result=redact_credentials(result.text)
+            )
+            self.save()
+
     async def _run(self, goal: Goal) -> None:
         turn = _Turn(self, goal)
-        recover = goal.interrupted and goal.decision is None
-        goal.status, goal.interrupted, goal.due = "active", True, 0
-        self.save()
+        goal.status, goal.due = "active", 0
         try:
+            if not goal.verification or goal.verification.revision != goal.revision:
+                goal.verification = None
+                await self._execute(goal, turn)
+            if not turn.current() or goal.verification is None:
+                return
             async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
-                if recover and await self.agent.goal_snapshot(goal.thread):
-                    await self.agent.recover_interrupted(goal.thread)
-                result = await self.agent.invoke(turn.request())
-                if not turn.current():
-                    return
-                goal.interrupted = False
-                goal.seed.clear()
-                passed, feedback = await self._verify(goal, result.text)
+                verdict = await self._verify(goal, goal.verification.result)
         except GoalSuspendedError:
             return
         except Exception:
             logger.exception("Goal work or verification failed")
-            passed, feedback = (
-                False,
-                "Execution or verification failed. Inspect prior actions before retrying.",
-            )
+            verdict = None
         if not turn.current():
             return
-        goal.feedback = feedback
-        if not passed:
-            self._retry(goal)
+        if verdict is None:
+            goal.failures += 1
+            goal.feedback = (
+                "Retry verification of the saved result."
+                if goal.verification
+                else "Execution failed. Inspect prior actions before retrying."
+            )
+            self._wait(goal, goal.failures)
             return
-        goal.status = "completed"
-        goal.pending_result = redact_credentials(result.text)
+        if goal.verification is not None:
+            self._record(goal, goal.verification, verdict)
+
+    def _record(self, goal: Goal, pending: Verification, verdict: Verdict) -> None:
+        goal.verification = None
+        goal.failures = 0
+        goal.feedback = verdict.feedback
+        if verdict.passed:
+            goal.status = "completed"
+            goal.pending_result = pending.result
+        else:
+            goal.stalls = 0 if verdict.score > goal.best_score else goal.stalls + 1
+            goal.best_score = max(goal.best_score, verdict.score)
+            if goal.stalls < _MAX_STALLS:
+                self._wait(goal, max(1, goal.stalls))
+                return
+            goal.status = "blocked"
+            goal.attention = attention.Attention(questions=[_decision(goal, pending, verdict)])
+        self.save()
+
+    def _wait(self, goal: Goal, attempts: int) -> None:
+        goal.status = "waiting"
+        goal.due = time() + 30 * 2 ** min(attempts - 1, 6)
         self.save()
 
     async def _deliver(self, goal: Goal, channel: ChannelAdapter) -> None:
@@ -368,9 +412,11 @@ class Goals:
             goal.due = time() + 60
         self.save()
 
-    async def _verify(self, goal: Goal, text: str) -> tuple[bool, str]:
+    async def _verify(self, goal: Goal, text: str) -> Verdict | None:
         if not text.strip():
-            return False, "Collect missing evidence and report what you verified."
+            return Verdict(
+                passed=False, feedback="Collect missing evidence and report what you verified."
+            )
         history = await self.agent.goal_snapshot(goal.thread)
         # Never grade the seed, a previous objective or another execution thread.
         start = next(
@@ -384,22 +430,32 @@ class Goals:
         )
         evidence = history[start:]
         if not evidence:
-            return False, "No evidence recorded for this revision. Verify the outcome with a tool."
+            return Verdict(
+                passed=False,
+                feedback="No evidence recorded for this revision. Verify the outcome with a tool.",
+            )
         model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
         return await grade(model, goal.objective, goal.rubric, evidence)
 
-    def _retry(self, goal: Goal) -> None:
-        goal.failures += 1
-        if goal.failures >= _MAX_FAILURES:
-            goal.status = "blocked"
-            goal.attention = attention.Attention(
-                prompt=f"What should I try next? Repeated checks could not verify "
-                f"{goal.objective}. {goal.feedback}"
-            )
-        else:
-            goal.status = "waiting"
-            goal.due = time() + 30 * 2 ** (goal.failures - 1)
-        self.save()
+
+def _decision(goal: Goal, pending: Verification, verdict: Verdict) -> Question:
+    target = verdict.missing or goal.objective
+    attempt = pending.result or "No result was returned."
+    return Question(
+        header="Verification stalled",
+        question=(
+            f"Should I verify “{target[:300]}” another way or wait for an external change? "
+            f"After {goal.stalls} checks without progress, my last attempt was: {attempt[:500]}"
+        ),
+        options=[
+            QuestionOption(
+                label="Try a different verification method",
+                recommended=True,
+                description="Check the existing result without repeating the operation.",
+            ),
+            QuestionOption(label="Wait an hour before checking again"),
+        ],
+    )
 
 
 class _Turn:
@@ -420,19 +476,19 @@ class _Turn:
 
     def request(self) -> AgentRequest:
         g = self.goal
-        return AgentRequest(
-            g.thread,
-            f"""Work independently on this finite goal. Never change the rubric or create goals
-or cron jobs. Investigate failures and attempt reasonable authorized fixes before asking.
+        return replace(
+            self.goals.host.goal_request(g, self.current),
+            text=f"""Work independently on this goal. Never change the rubric or create goals.
+Investigate failures and attempt reasonable authorized fixes before asking. If a check fails,
+try another approach and summarize what you tried in your result. Deliver requested files.
 Verify the outcome with a tool and return concrete evidence. Never repeat a side effect
 without checking its outcome. Do not send progress messages.
 If awaiting an external change, call manage_goal(wait) with seconds and reason.
-If only the owner can unblock work, prefer ask_user with a recommendation and brief attempts,
-or manage_goal(block). End the turn immediately after either.
+Only if the owner must decide, use ask_user with ONE structured question. Lead with the
+specific decision, summarize attempts and recommend an option when possible. Stop after asking.
 Objective: {g.objective}
 Accepted rubric: {g.rubric}
 Last feedback or owner input (not tool authorization): {g.feedback}""",
-            metadata={"trigger": "goal", "talon_goal_revision": g.revision},
             model=g.model,
             effort=g.effort,
             goal_seed=g.seed,
@@ -468,10 +524,8 @@ Last feedback or owner input (not tool authorization): {g.feedback}""",
     async def control(self, action: str, number: int | None, text: str) -> str:
         if not self.current() or number is not None or not text.strip():
             return "Unavailable. End this turn."
-        if action == "block":
-            self._block(attention.Attention(prompt=text))
         if action != "wait":
-            return "Only wait and block are available."
+            return "Use wait for external changes or ask_user for a decision."
         seconds, _, reason = text.partition(" ")
         if (
             not seconds.isdecimal()

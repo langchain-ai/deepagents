@@ -9,12 +9,11 @@ checkout declares. Released installs (uv tool / PyPI wheel) carry no
 editable `direct_url.json` record and skip the check entirely, so end
 users pay no startup cost here.
 
-Interactive launches on a terminal stop on a blocking pre-TUI prompt
-(refresh / continue / mute / abort); headless launches, subcommands, and interactive
-launches whose stdin is piped get a single stderr warning per launch instead,
-since they have no answerable prompt and must never block. A dismissed
-(muted) mismatch is remembered per checkout as a fingerprint of the offending
-distributions and stays silent until the mismatch itself changes.
+Local and Robin chat launches on a terminal stop on a blocking pre-TUI prompt
+(refresh / continue / mute / abort). Headless launches, other subcommands, and
+chat launches whose stdin is piped get a single stderr warning per launch instead.
+A muted mismatch is remembered per checkout and stays silent until the
+mismatch itself changes.
 """
 
 from __future__ import annotations
@@ -676,6 +675,7 @@ def warn_if_editable_deps_stale() -> None:
             f"[bold yellow]Warning:[/bold yellow] "
             f"{escape(format_dep_floor_warning(violations))}",
             highlight=False,
+            soft_wrap=True,
         )
     except Exception:  # strictly best-effort: a check failure must never break startup
         logger.debug("Dependency floor check failed", exc_info=True)

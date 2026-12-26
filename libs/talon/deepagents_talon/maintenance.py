@@ -9,10 +9,12 @@ cannot see a host on another machine sharing remote checkpoint or history backen
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from deepagents_talon._files import open_regular
 from deepagents_talon.host import (
     _RESET_THREAD_SEPARATOR,
     _load_conversation_resets,
@@ -66,8 +68,22 @@ def host_lock(config: TalonConfig, *, exclusive: bool) -> Generator[None]:
         os.close(descriptor)
 
 
+def _was_planner_home(config: TalonConfig, scope: ArchiveScope) -> bool:
+    """Older installs archived Home handoffs under a separate, private scope."""
+    try:
+        with open_regular(config.home / "planner.json", ValueError("Invalid planner state")) as f:
+            home = json.load(f).get("home")
+    except FileNotFoundError:
+        return False
+    return (
+        isinstance(home, dict)
+        and home.get("channel") == scope["talon_history_channel"]
+        and (home.get("history_chat") or home.get("conversation_id")) == scope["talon_history_chat"]
+    )
+
+
 async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: ArchiveScope) -> None:
-    """Erase one chat's history.
+    """Erase one chat's history, including its legacy Planner archive if applicable.
 
     Conversations move to fresh threads before anything is deleted, so
     no erased thread is resumed. A failure can leave a partial reset; rerun to finish.
@@ -78,6 +94,7 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
         saver: Conversation saver over the assistant's stores.
         scope: Archive scope of the target chat.
     """
+    clear_planner = _was_planner_home(config, scope)
     channel = scope["talon_history_channel"]
     sessions = await saver.archive.sessions(scope)
     roots = {session.split(_RESET_THREAD_SEPARATOR)[0] for session in sessions}
@@ -87,3 +104,7 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
     )
     _save_conversation_resets(config.conversation_state_path, resets)
     await saver.clear_history(scope)
+    if clear_planner:
+        await saver.clear_history(
+            {"talon_history_channel": "planner", "talon_history_chat": "planner"}
+        )

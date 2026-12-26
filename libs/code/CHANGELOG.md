@@ -26,6 +26,11 @@
 
 * **code:** reduce chat input submission latency ([#8888](https://github.com/langchain-ai/deepagents/issues/8888)) ([ef6440d](https://github.com/langchain-ai/deepagents/commit/ef6440d5dd4b9b2637d1f0e29442b70c80d2c1b7))
 
+### Dependencies
+
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.3`
+
 ## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
 
 ### Features

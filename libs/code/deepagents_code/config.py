@@ -5076,7 +5076,7 @@ def resolve_auto_classifier_model_with_problem() -> tuple[str | None, str | None
 
 
 _DEFAULT_AUTO_CLASSIFIER_MODELS = {
-    "anthropic": "anthropic:claude-sonnet-5-5",
+    "anthropic": "anthropic:claude-sonnet-5-6",
     "google_genai": "google_genai:gemini-3.8-flash",
     "google_vertexai": "google_vertexai:gemini-3.8-flash",
     "openai": "openai:gpt-6-luna",
@@ -5200,15 +5200,16 @@ def configure_langsmith_secret_redaction() -> bool:
             return False
 
         from langsmith import Client, configure
-
-        from deepagents_code._trace_redaction import create_cached_secret_anonymizer
+        from langsmith.anonymizer import create_secret_anonymizer
 
         api_key = _resolve_env_var_from(
             env,
             "LANGSMITH_API_KEY",
         ) or _resolve_env_var_from(env, "LANGCHAIN_API_KEY")
         api_url = _tracing_endpoint_from(env)
-        kwargs: dict[str, Any] = {"anonymizer": create_cached_secret_anonymizer()}
+        # Each traced run carries the full message history. The cache keeps the
+        # redacted form of each string, so only new strings are scanned.
+        kwargs: dict[str, Any] = {"anonymizer": create_secret_anonymizer(cache=True)}
         if api_key:
             kwargs["api_key"] = api_key
         if api_url:

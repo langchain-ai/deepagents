@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "id": "digest",
+      "assistant_id": "assistant",
+      "name": "",
+      "prompt": "digest",
+      "schedule": {
+        "form": "daily",
+        "kind": "recurring",
+        "display": "daily at 08:00 America/New_York",
+        "timezone": "America/New_York",
+        "hour": 8,
+        "minute": 0
+      },
+      "repeat": {
+        "times": 3,
+        "completed": 1
+      },
+      "enabled": true,
+      "created_at": 1772798400,
+      "next_run_at": 1772888400,
+      "last_run_at": 1772802000,
+      "last_status": "ok",
+      "last_error": null,
+      "origin": {
+        "conversation_id": "C1:1.2",
+        "channel": "slack",
+        "message_id": "msg",
+        "sender_id": "sender",
+        "history_chat": "C1"
+      },
+      "until": null,
+      "claimed_at": null,
+      "deliver_to": "thread",
+      "skills": [
+        "inbox",
+        "notes"
+      ]
+    },
+    {
+      "id": "remind",
+      "assistant_id": "assistant",
+      "name": "",
+      "prompt": "remind",
+      "schedule": {
+        "form": "at",
+        "kind": "one_shot",
+        "display": "at 2026-03-07 08:30 America/New_York",
+        "timezone": "America/New_York",
+        "hour": 8,
+        "minute": 30,
+        "year": 2026,
+        "month": 3,
+        "day": 7
+      },
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": false,
+      "created_at": 1772884800,
+      "next_run_at": null,
+      "last_run_at": 1772890200,
+      "last_status": "error",
+      "last_error": "busy",
+      "origin": {
+        "conversation_id": "C1:1.2",
+        "channel": "slack",
+        "message_id": "msg",
+        "sender_id": "sender",
+        "history_chat": "C1"
+      },
+      "until": null,
+      "claimed_at": 1772890260,
+      "deliver_to": "thread",
+      "skills": [],
+      "occurrence_id": "event",
+      "attempt": 2
+    },
+    {
+      "id": "expired",
+      "assistant_id": "assistant",
+      "name": "",
+      "prompt": "expired",
+      "schedule": {
+        "form": "interval",
+        "kind": "recurring",
+        "display": "every 15m",
+        "minutes": 15
+      },
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": true,
+      "created_at": 1772884800,
+      "next_run_at": 1772885700,
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "origin": {
+        "conversation_id": "C1:1.2",
+        "channel": "slack",
+        "message_id": "msg",
+        "sender_id": "sender",
+        "history_chat": "C1"
+      },
+      "until": 1772886600,
+      "claimed_at": null,
+      "deliver_to": "channel",
+      "skills": []
+    },
+    {
+      "id": "weekly",
+      "assistant_id": "assistant",
+      "name": "",
+      "prompt": "weekly",
+      "schedule": {
+        "form": "cron",
+        "kind": "recurring",
+        "display": "cron 0 12 * * mon UTC",
+        "timezone": "UTC",
+        "expression": "0 12 * * mon"
+      },
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": true,
+      "created_at": 1772884800,
+      "next_run_at": 1773057600,
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "origin": {
+        "conversation_id": "C1:1.2",
+        "channel": "slack",
+        "message_id": "msg",
+        "sender_id": "sender",
+        "history_chat": "C1"
+      },
+      "until": null,
+      "claimed_at": null,
+      "deliver_to": "channel",
+      "skills": []
+    },
+    {
+      "id": "wake",
+      "assistant_id": "assistant",
+      "name": "",
+      "prompt": "review",
+      "schedule": {
+        "form": "interval",
+        "kind": "one_shot",
+        "display": "in 1h",
+        "minutes": 60
+      },
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": false,
+      "created_at": 1772884800,
+      "next_run_at": 1772888400,
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "origin": {
+        "conversation_id": "__planner__",
+        "channel": "__planner__",
+        "message_id": null,
+        "sender_id": null,
+        "history_chat": null
+      },
+      "until": null,
+      "claimed_at": null,
+      "deliver_to": "channel",
+      "skills": [],
+      "planner_wake": true,
+      "goal": "launch",
+      "paused_by_planner_off": true
+    }
+  ]
+}

@@ -172,15 +172,16 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             messages, settings = next(
                 (turn, kwargs)
                 for turn, kwargs in zip(worker._seen_messages, worker._seen_kwargs, strict=True)
-                if turn[-1].text == name
+                if turn[-1].text.startswith(name)
             )
             assert settings.get("reasoning_effort") == (None if configured else "high")
             system, assignment = messages
-            assert assignment.text == name
+            assert assignment.text.startswith(name)
             base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
             assert system.text.startswith(base)
             assert "Private context" not in system.text
-            suffixes.add(system.text.removeprefix(base).strip())
+            assert isinstance(system, SystemMessage)
+            suffixes.add(system.content_blocks[0]["text"].removeprefix(base).strip())
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
         assert len(suffixes) == 1
@@ -665,6 +666,9 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
         names = [match["name"] for match in result["selectable_matches"]]
         assert names == ["ReadMe_ListIssues"]
         assert result["worker"] == "worker"
+        compound = await discover.ainvoke({"query": "+ReadMe_ListIssues"})
+        assert [match["name"] for match in compound["selectable_matches"]] == names
+        assert (await discover.ainvoke({"query": "+hidden_issues"}))["selectable_matches"] == []
         reader = await discover.ainvoke({"worker": "reader", "query": "+issues"})
         assert reader["attached_tools"] == names
         assert reader["selectable_matches"] == []

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, tzinfo
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -21,6 +22,38 @@ from tests.unit_tests.test_workers import (
     _runtime,
     _write_agent,
 )
+
+
+async def test_local_worker_receives_current_time_on_each_dispatch(monkeypatch):
+    observed = []
+
+    class RecordingModel(ToolModel):
+        async def _agenerate(self, messages, *args: object, **kwargs: object):
+            observed.append(messages[1].text)
+            return await super()._agenerate(messages, *args, **kwargs)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr("deepagents_talon.clock.datetime", Clock)
+    monkeypatch.setattr("deepagents_talon.clock.system_timezone_name", lambda: "America/New_York")
+    model = RecordingModel(responses=[AIMessage(content="Done")])
+    spec = {"name": "researcher", "description": "Research", "system_prompt": "Research audits."}
+    graph = _compile_fresh(spec, model, {})["runnable"]
+    request = {"messages": [{"role": "user", "content": "Find audits from the last 72 hours"}]}
+
+    instant = datetime(2027, 1, 1, 2, tzinfo=UTC)
+    await graph.ainvoke(request)
+    instant = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    await graph.ainvoke(request)
+
+    assert "2027-01-01T02:00:00+00:00" in observed[0]
+    assert "2026-12-31T21:00:00-05:00" in observed[0]
+    assert "America/New_York" in observed[0]
+    assert "2027-01-01T06:00:00+00:00" in observed[1]
+    assert "2027-01-01T01:00:00-05:00" in observed[1]
 
 
 async def test_local_worker_receives_followup_after_running_tool():

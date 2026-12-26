@@ -321,14 +321,14 @@ class PlannerWakeTools:
             repeat_times=repeat_times,
             until=parse_until(until) if until else None,
         )
-        result = _tool_wake(job, upcoming=True)
+        result = _tool_job(job, upcoming=True)
         if requested.kind == "one_shot" and job.schedule.kind == "recurring":
             result["note"] = "Recurring wake already covers this Goal. Use edit_wake to change it."
         return result
 
     def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
         """List Planner Wakes, optionally filtered by `goal` label."""
-        return [_tool_wake(job) for job in self.store.list_planner_wakes(goal=goal)]
+        return [_tool_job(job) for job in self.store.list_planner_wakes(goal=goal)]
 
     def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
         self,
@@ -356,11 +356,11 @@ class PlannerWakeTools:
             until=parse_until(until) if until else None,
             clear_until=until == "",
         )
-        return _tool_wake(job, upcoming=True)
+        return _tool_job(job, upcoming=True)
 
     def remove_wake(self, wake_id: str) -> dict[str, object]:
         """Remove a Planner Wake by identifier."""
-        return _tool_wake(self.store.remove_planner_wake(wake_id))
+        return _tool_job(self.store.remove_planner_wake(wake_id))
 
     def as_langchain_tools(self) -> list[BaseTool]:
         """Return LangChain tools bound to this Planner Wake helper."""
@@ -437,13 +437,11 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
     return [schedule_wake, list_wakes, edit_wake, remove_wake]
 
 
-def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
+def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
     data = job.to_wire()
     payload: dict[str, object] = {
         "id": data["id"],
-        "goal": job.goal,
         "name": data["name"],
-        "reason": data["prompt"],
         "schedule": data["schedule"],
         "repeat": data["repeat"],
         "enabled": data["enabled"],
@@ -453,33 +451,10 @@ def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
         "last_error": data["last_error"],
         "until": data["until"],
     }
-    if upcoming:
-        payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
-    return payload
-
-
-def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:
-    data = job.to_wire()
-    payload: dict[str, Any] = {
-        "id": data["id"],
-        "name": data["name"],
-        "prompt": data["prompt"],
-        "schedule": data["schedule"],
-        "repeat": data["repeat"],
-        "enabled": data["enabled"],
-        "next_run_at": data["next_run_at"],
-        "last_run_at": data["last_run_at"],
-        "last_status": data["last_status"],
-        "last_error": data["last_error"],
-        "until": data["until"],
-        "deliver_to": data["deliver_to"],
-        "skills": data["skills"],
-        **(
-            {"occurrence_id": job.occurrence_id, "attempt": job.attempt}
-            if job.occurrence_id
-            else {}
-        ),
-    }
+    if job.planner_wake:
+        payload.update(goal=job.goal, reason=data["prompt"])
+    else:
+        payload.update(prompt=data["prompt"], deliver_to=data["deliver_to"], skills=data["skills"])
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
     return payload

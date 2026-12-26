@@ -8,7 +8,7 @@ Regenerate this file with `make commands-catalog` after changing command names,
 aliases, descriptions, visibility, or hidden-command metadata.
 
 
-## Public (47)
+## Public (48)
 
 | Command | Aliases | Description |
 | --- | --- | --- |
@@ -58,6 +58,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/uninstall` |  | Remove an installed optional extra |
 | `/update` |  | Check for and install updates |
 | `/version` | `/about` | Show version information |
+| `/vim` |  | Toggle Vim keybindings for input prompts |
 | `/yolo` |  | Switch to YOLO approval mode (no review) |
 
 ## Hidden (2)

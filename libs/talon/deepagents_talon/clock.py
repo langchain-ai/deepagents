@@ -5,13 +5,24 @@ Talon is an experimental runtime and is subject to change or removal at any time
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 from deepagents_talon.timezones import resolve_zone, system_timezone_name
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain_core.messages import AnyMessage
+
+_TURN_TIME = ContextVar[str]("talon_turn_time", default="")
 _UNKNOWN_ZONE_NOTE = (
     "The host timezone name could not be determined. The local time and UTC "
     "offset below are correct, but ask the user which IANA timezone to use "
@@ -55,13 +66,86 @@ def _snapshot(local: datetime, name: str | None) -> dict[str, Any]:
     }
 
 
+def bind_turn_time() -> Token[str]:
+    """Capture the time once for a Main, Planner, or Worker turn."""
+    now = current_time_snapshot()
+    timezone = now["timezone"] or "IANA timezone unknown"
+    return _TURN_TIME.set(
+        f"\n\nCurrent time at turn start: {now['utc']} UTC. Host local time: {now['local']} "
+        f"({timezone})."
+    )
+
+
+def turn_time_metadata() -> dict[str, str]:
+    """Keep each opener's clock stable across checkpoint replays."""
+    return {"talon_turn_time": _TURN_TIME.get()}
+
+
+def _summary_time(request: ModelRequest) -> str | None:
+    """Recover the clock of the turn that was compacted, even on later turns."""
+    if (
+        not request.messages
+        or request.messages[0].additional_kwargs.get("lc_source") != "summarization"
+    ):
+        return None
+    stamp = _TURN_TIME.get()
+    event = request.state.get(SUMMARIZATION_EVENT_KEY)
+    # A replayed summary must keep its original clock across later turns.
+    if isinstance(event, dict) and event.get("summary_message") is request.messages[0]:
+        history = request.state["messages"]
+        end = event.get("created_at_index")
+        if not isinstance(end, int):
+            return None
+        for index in reversed(range(min(end, len(history)))):
+            if stamp := history[index].additional_kwargs.get("talon_turn_time"):
+                break
+    if any(msg.additional_kwargs.get("talon_turn_time") == stamp for msg in request.messages):
+        return None
+    return stamp
+
+
+def _with_turn_time(message: AnyMessage, fallback: str | None = None) -> AnyMessage:
+    if not isinstance(message, HumanMessage):
+        return message
+    metadata = message.additional_kwargs.copy()
+    stamp = metadata.pop("talon_turn_time", fallback)
+    if not stamp:
+        return message
+    content = message.content
+    timed = (
+        content + stamp if isinstance(content, str) else [*content, {"type": "text", "text": stamp}]
+    )
+    return message.model_copy(update={"content": timed, "additional_kwargs": metadata})
+
+
+class TalonContentMiddleware(UnsupportedContentMiddleware):
+    """Render turn clocks only in model inputs, keeping archived user text unchanged."""
+
+    @property
+    def name(self) -> str:
+        """Keep the SDK's content middleware position after the cached prefix."""
+        return "UnsupportedContentMiddleware"
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        """Replay each turn's own timestamp without changing the system prefix."""
+        summary_time = _summary_time(request)
+        messages = [
+            _with_turn_time(msg, summary_time if index == 0 else None)
+            for index, msg in enumerate(request.messages)
+        ]
+        return await super().awrap_model_call(request.override(messages=messages), handler)
+
+
 @tool
 def current_time(timezone: str | None = None) -> dict[str, Any]:
     """Get the current date, time, and timezone.
 
-    Call this before scheduling anything, or whenever the user says something
-    relative like "tomorrow" or "in the morning" -- there is no other way to
-    know today's date or which timezone the user is in.
+    Call this before scheduling anything, for a fresh reading during a long
+    turn, or to check a specific timezone.
 
     Args:
         timezone: Optional IANA timezone name, such as `Europe/Berlin`. Defaults

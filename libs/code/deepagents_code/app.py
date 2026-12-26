@@ -269,7 +269,7 @@ _DEFERRED_START_NOTICE = (
 
 _AUTO_CLASSIFIER_RECOMMENDED_MODELS = {
     "anthropic:claude-haiku-5-5": "Claude Haiku 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic:claude-sonnet-5-6": "Claude Sonnet 5.6",
     "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "openai:gpt-6-luna": "GPT-6 Luna",
     "openai:gpt-6.2-sol": "GPT-6.2 Sol",
@@ -1667,6 +1667,19 @@ def _load_show_scrollbar() -> bool:
     return _load_bool_display_preference("display.show_scrollbar", fallback=False)
 
 
+def _load_vim_mode() -> bool:
+    """Resolve whether Vim keybindings are enabled for input prompts.
+
+    Toggled in-app with `/vim`, or preset with `DEEPAGENTS_CODE_VIM_MODE` /
+    `[ui].vim_mode`.
+
+    Returns:
+        The resolved preference, or `False` when unset, unreadable, or
+        malformed.
+    """
+    return _load_bool_display_preference("display.vim_mode", fallback=False)
+
+
 def _load_debug_console_click_to_copy() -> bool:
     r"""Resolve whether the `Ctrl+\` Debug Console copies a row on click.
 
@@ -2097,6 +2110,24 @@ def _save_show_scrollbar_result(visible: bool) -> _ConfigWriteResult:
         option_key="display.show_scrollbar",
         value=visible,
         failure_message="Scrollbar toggled for this session but could not be saved.",
+    )
+
+
+def _save_vim_mode_result(enabled: bool) -> _ConfigWriteResult:
+    """Persist the Vim keybindings preference.
+
+    Persists `[ui].vim_mode` through `_save_ui_bool_result`.
+
+    Returns:
+        Write status and a message suitable for a toast when the user needs to
+            know about a repair or failure, or a notice that managed config
+            keeps the saved preference from taking effect.
+    """
+    return _save_ui_bool_result(
+        toml_key="vim_mode",
+        option_key="display.vim_mode",
+        value=enabled,
+        failure_message="Vim mode toggled for this session but could not be saved.",
     )
 
 
@@ -4642,6 +4673,13 @@ class DeepAgentsApp(App):
         `[ui].show_scrollbar` and re-persisted on toggle. Off by default.
         """
 
+        self._vim_mode = _load_vim_mode()
+        """Whether Vim keybindings are active for input prompts.
+
+        Restored from `DEEPAGENTS_CODE_VIM_MODE` env var or `[ui].vim_mode` and
+        re-persisted on `/vim` toggle. Off by default.
+        """
+
         self._selection_action: SelectionAction | None = None
         """The mounted "Ask about this" action, if one is showing."""
 
@@ -5642,6 +5680,7 @@ class DeepAgentsApp(App):
         self._sync_status_rubric()
         self._chat_input.set_cursor_style(style=self._cursor_style)
         self._chat_input.set_cursor_blink(blink=self._cursor_blink_enabled)
+        self._apply_vim_mode()
 
         # Apply any skill commands discovered before the widget was mounted,
         # and leave out what a hosted thread cannot do.
@@ -19507,6 +19546,15 @@ class DeepAgentsApp(App):
                 timeout=5,
                 markup=False,
             )
+        elif cmd == "/vim":
+            await self._toggle_vim_mode()
+            label = "enabled" if self._vim_mode else "disabled"
+            self.notify(
+                f"Vim mode {label}.",
+                severity="information",
+                timeout=5,
+                markup=False,
+            )
         elif cmd == "/context":
             context_tokens, conversation_tokens = await self._get_context_usage_counts()
             if context_tokens is None and not self._tokens_approximate:
@@ -20032,6 +20080,10 @@ class DeepAgentsApp(App):
                 self._sync_status_model()
                 if not self._ask_about_selection:
                     self._dismiss_selection_action()
+                new_vim_mode = _load_vim_mode()
+                if new_vim_mode != self._vim_mode:
+                    self._vim_mode = new_vim_mode
+                    self._apply_vim_mode()
             except OSError, ValueError:
                 logger.exception("Failed to reload configuration")
                 await self._mount_message(
@@ -23750,6 +23802,92 @@ class DeepAgentsApp(App):
                 timeout=6,
                 markup=False,
             )
+
+    @property
+    def vim_mode(self) -> bool:
+        """Whether Vim keybindings are currently enabled for input prompts."""
+        return self._vim_mode
+
+    def _apply_vim_mode(self) -> None:
+        """Apply the current Vim mode preference to mounted prompts and status bar."""
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        if self._chat_input is not None:
+            self._chat_input.set_vim_mode(enabled=self._vim_mode)
+        for text_area in self.query(PasteBurstTextArea):
+            text_area.set_vim_mode(enabled=self._vim_mode)
+        if self._status_bar is not None:
+            focused = self.focused
+            if self._vim_mode and isinstance(focused, PasteBurstTextArea):
+                mode = focused.vim_mode
+                label = mode.value if mode is not None else "insert"
+                self._status_bar.set_vim_mode(label)
+            else:
+                self._status_bar.set_vim_mode("insert" if self._vim_mode else "")
+
+    async def _toggle_vim_mode(self) -> None:
+        """Toggle Vim keybindings for input prompts and persist the preference."""
+        self._vim_mode = not self._vim_mode
+        self._apply_vim_mode()
+        try:
+            status = await asyncio.to_thread(
+                _save_vim_mode_result,
+                self._vim_mode,
+            )
+            if status.message is not None:
+                self.notify(
+                    status.message,
+                    severity=status.severity,
+                    timeout=6,
+                    markup=False,
+                )
+        except Exception:
+            logger.warning(
+                "Failed to persist Vim mode preference",
+                exc_info=True,
+            )
+            self.notify(
+                "Vim mode toggled for this session but could not be saved.",
+                severity="error",
+                timeout=6,
+                markup=False,
+            )
+
+    def on_paste_burst_text_area_vim_mode_changed(self, event: object) -> None:
+        """Reflect the active prompt's Vim mode in the status bar."""
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        if not isinstance(event, PasteBurstTextArea.VimModeChanged):
+            return
+        if self._status_bar is None:
+            return
+        if not self._vim_mode or event.mode is None:
+            self._status_bar.set_vim_mode("")
+            return
+        self._status_bar.set_vim_mode(event.mode.value)
+
+    def _vim_wants_escape(self) -> bool:
+        """Return whether the focused prompt should consume Escape for Vim."""
+        if not self._vim_mode:
+            return False
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+        from deepagents_code.tui.widgets.chat_input import ChatTextArea
+
+        focused = self.focused
+        if not isinstance(focused, PasteBurstTextArea):
+            return False
+        if isinstance(focused, ChatTextArea) and focused._completion_active:
+            return False
+        return focused.vim_wants_escape()
+
+    def _vim_wants_ctrl_r(self) -> bool:
+        """Return whether the focused prompt should consume Ctrl+R for Vim redo."""
+        if not self._vim_mode or self._inline_prompt_search_active():
+            return False
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        focused = self.focused
+        return isinstance(focused, PasteBurstTextArea) and focused.vim_wants_ctrl_r()
 
     async def _mount_message(
         self,
@@ -29175,6 +29313,8 @@ class DeepAgentsApp(App):
                 self._thread_switching or self._exiting
             )
         if action == "open_prompt_clipboard":
+            if self._vim_wants_ctrl_r():
+                return False
             return not self._prompt_clipboard_blocked()
         if action == "open_notifications":
             from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
@@ -29194,6 +29334,11 @@ class DeepAgentsApp(App):
 
             if isinstance(self.focused, PromptSearchInput):
                 return False
+        # In Vim mode, Escape transitions Insert/Visual -> Normal (or clears a
+        # pending operator/count) inside the focused prompt before falling
+        # through to app-level interrupts.
+        if action == "interrupt" and self._vim_wants_escape():
+            return False
         if action == "quit_or_interrupt":
             from deepagents_code.tui.modals.prompt_clipboard import (
                 PromptClipboardScreen,

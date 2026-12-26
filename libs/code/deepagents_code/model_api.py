@@ -83,10 +83,7 @@ async def model_metadata(request: Request) -> JSONResponse:
     Returns:
         Model properties or a validation/availability error.
     """
-    from deepagents_code.server_graph import (
-        _resolve_bound_workspace_config,
-        _workspace_runtime,
-    )
+    from deepagents_code.server_graph import workspace_models
 
     try:
         body = await request.json()
@@ -126,20 +123,20 @@ async def model_metadata(request: Request) -> JSONResponse:
                 {"detail": "Model parameters require a model specification."},
                 status_code=422,
             )
-        runtime = await _workspace_runtime(binding)
+        models = await workspace_models(binding)
         if spec is None:
-            metadata = runtime.model_metadata
+            metadata = models.model_metadata
             if metadata is None:
                 return JSONResponse(
                     {"detail": "Model metadata is unavailable."}, status_code=503
                 )
         else:
-            if runtime.model_environment is None:
+            if models.model_environment is None:
                 return JSONResponse(
                     {"detail": "Model resolution environment is unavailable."},
                     status_code=503,
                 )
-            config = await _resolve_bound_workspace_config(binding)
+            config = models.config
 
             def resolve() -> ModelMetadata:
                 from deepagents_code.config import (
@@ -147,7 +144,7 @@ async def model_metadata(request: Request) -> JSONResponse:
                     use_environment,
                 )
 
-                with use_environment(runtime.model_environment):
+                with use_environment(models.model_environment):
                     result = create_model(
                         spec,
                         extra_kwargs=params,
@@ -196,10 +193,7 @@ async def model_catalog(request: Request) -> JSONResponse:
     Returns:
         A catalog containing only model presentation and readiness metadata.
     """
-    from deepagents_code.server_graph import (
-        _resolve_bound_workspace_config,
-        _workspace_runtime,
-    )
+    from deepagents_code.server_graph import workspace_models
 
     try:
         body = await request.json()
@@ -228,9 +222,9 @@ async def model_catalog(request: Request) -> JSONResponse:
         binding = await require_thread_workspace(
             request.path_params["thread_id"], body.get("workspace")
         )
-        runtime = await _workspace_runtime(binding)
-        config = await _resolve_bound_workspace_config(binding)
-        if runtime.model_environment is None:
+        models = await workspace_models(binding)
+        config = models.config
+        if models.model_environment is None:
             return JSONResponse(
                 {"detail": "Model environment is unavailable."}, status_code=503
             )
@@ -239,7 +233,7 @@ async def model_catalog(request: Request) -> JSONResponse:
             from deepagents_code.config import use_environment
             from deepagents_code.model_catalog import load_model_catalog
 
-            with use_environment(runtime.model_environment):
+            with use_environment(models.model_environment):
                 catalog = load_model_catalog(
                     profile_overrides=config.profile_overrides
                     if purpose == "main"

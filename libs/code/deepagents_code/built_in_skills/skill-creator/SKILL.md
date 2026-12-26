@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: "Guide for creating effective skills that extend agent capabilities with specialized knowledge, workflows, or tool integrations. Use this skill when the user asks to: (1) create a new skill, (2) make a skill, (3) build a skill, (4) set up a skill, (5) initialize a skill, (6) scaffold a skill, (7) update or modify an existing skill, (8) validate a skill, (9) learn about skill structure, (10) understand how skills work, or (11) get guidance on skill design patterns. Trigger on phrases like \"create a skill\", \"new skill\", \"make a skill\", \"skill for X\", \"how do I create a skill\", or \"help me build a skill\"."
+description: "Create, update, or validate reusable agent skills. Use for skill scaffolding, structure, trigger design, or packaging instructions and resources."
 license: MIT
 compatibility: designed for deepagents-code
 ---
@@ -9,7 +9,7 @@ compatibility: designed for deepagents-code
 
 ### Skill Location for Deep Agents Code
 
-Deep Agents Code loads skills from five sources, listed here from lowest to highest precedence:
+Deep Agents Code searches the following local skill directories when available, from lowest to highest precedence:
 
 | # | Directory | Scope | Notes |
 |---|-----------|-------|-------|
@@ -18,8 +18,10 @@ Deep Agents Code loads skills from five sources, listed here from lowest to high
 | 2 | `~/.agents/skills/` | User | Shared across agent tools |
 | 3 | `.deepagents/skills/` | Project (deepagents alias) | Default for `dcode skills create --project` |
 | 4 | `.agents/skills/` | Project | Shared across agent tools |
+| 5 | `~/.claude/skills/` | User | Experimental Claude Code compatibility |
+| 6 | `.claude/skills/` | Project | Experimental Claude Code compatibility |
 
-`<agent>` is the agent configuration name (default: `agent`). When two directories contain a skill with the same name, the higher-precedence version wins — project skills override user skills, and any user or project skill overrides built-in skills.
+`<agent>` is the agent configuration name (default: `agent`). For duplicate local skill names, the last source in the table wins; notably, user Claude skills come after project `.agents` skills. Installed plugins can also supply namespaced skills, such as `plugin_id:skill_name`.
 
 Example directory layout:
 

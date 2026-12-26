@@ -41,7 +41,7 @@ dependencies = [
     "httpx2>=2.5.0",
 
     # Core model providers - others are added as optional
-    "langchain-anthropic>=1.9.2,<2.0.0",
+    "langchain-anthropic>=1.9.3,<2.0.0",
     "langchain-google-genai>=4.4.3,<5.0.0",
     "langchain-openai>=1.8.11,<2.0.0",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
@@ -62,7 +62,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith>=0.18.2",
+    "langsmith>=0.18.3",
 
     # Tools
     "tavily-python>=0.7.26",
@@ -111,7 +111,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Model providers
-anthropic = ["langchain-anthropic>=1.9.2,<2.0.0"]
+anthropic = ["langchain-anthropic>=1.9.3,<2.0.0"]
 baseten = ["langchain-baseten>=0.2.7,<1.0.0"]
 bedrock = ["langchain-aws>=1.10.4,<2.0.0"]
 cohere = ["langchain-cohere>=0.6.0,<1.0.0"]

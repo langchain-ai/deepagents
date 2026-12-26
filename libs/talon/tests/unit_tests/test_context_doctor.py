@@ -124,7 +124,7 @@ async def test_report_reflects_reloaded_tools(runtime):
 async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     model = ToolRecorder(
         responses=[
-            call("describe_mcp_tools", names=["lookup"]),
+            call("search_tools", query="lookup"),
             *(AIMessage(content=text) for text in ("Described", "Fresh", "Eager")),
         ]
     )

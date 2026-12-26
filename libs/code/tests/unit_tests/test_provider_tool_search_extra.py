@@ -45,9 +45,13 @@ def mcp_lookup(query: str) -> str:
         ("claude-sonnet-5-5", True),
         ("claude-opus-5", True),
         ("claude-opus-5-5", True),
+        ("claude-sonnet-5-6", True),
+        ("claude-opus-5-6", True),
         ("claude-haiku-5-5", True),
         ("claude-fable-5-1", True),
         ("claude-mythos-5-1", True),
+        ("claude-fable-5-2", True),
+        ("claude-mythos-5-2", True),
     ],
 )
 @pytest.mark.parametrize(

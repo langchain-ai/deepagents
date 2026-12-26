@@ -205,6 +205,9 @@ class LaunchStatus:
     rather than terminating the server process."""
 
     model_metadata: ModelMetadata | None = None
+    # Server-only, never part of snapshot(). The environment may contain secrets.
+    runtime_key: str | None = None
+    model_environment: Mapping[str, str] | None = field(default=None, repr=False)
     started_at: float = field(default_factory=time.monotonic)
     _model_ready: asyncio.Event | None = field(default=None, repr=False)
     _model_ready_loop: asyncio.AbstractEventLoop | None = field(

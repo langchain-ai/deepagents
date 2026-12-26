@@ -77,3 +77,5 @@ async def test_inbound_image_is_stored_once_as_a_blob(
         home / "artifacts" / "blobs" / hashlib.sha256(_PIXEL).hexdigest()
     ).read_bytes() == _PIXEL
     assert encoded in str(model.requests[0])
+    assert "Host local time" in model.requests[0][-1].text
+    assert state.values["messages"][0].text == "what is this?"

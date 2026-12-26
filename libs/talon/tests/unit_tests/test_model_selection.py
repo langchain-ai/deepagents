@@ -5,6 +5,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables.config import ensure_config
+from langchain_core.tools import StructuredTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from langgraph.constants import TAG_NOSTREAM
@@ -26,6 +28,7 @@ from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.clock import current_time
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
+from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
     SelectedModelSummarization,
@@ -41,6 +44,7 @@ from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from deepagents_talon.subagents import prepare_subagents
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config, _wait_for_request
+from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -512,7 +516,8 @@ async def test_selected_model_brings_its_own_context_budget(
         await runtime.stop()
 
     assert result.text == "from alt"
-    assert alt.seen == [long_text]
+    assert len(alt.seen) == 1
+    assert alt.seen[0].startswith(long_text)
 
 
 @pytest.mark.usefixtures("discovered")
@@ -531,7 +536,7 @@ async def test_selected_smaller_model_is_held_to_its_own_budget(
     finally:
         await runtime.stop()
 
-    assert long_text not in alt.seen
+    assert all(long_text not in text for text in alt.seen)
 
 
 @pytest.mark.usefixtures("discovered")
@@ -629,12 +634,77 @@ def test_summarizer_follows_the_selected_model_and_is_built_once(
     assert builds == [selected, "startup"]
 
 
-def _compaction(tmp_path: Path, summaries: list[str]) -> tuple[Any, ModelRequest[Any]]:
-    model = ReplyModel(responses=[AIMessage(content=text) for text in summaries])
+def _compaction_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: ToolRecorder
+) -> DeepAgentRuntime:
+    models = {"test:primary": ReplyModel(responses=[]), "test:alt": selected}
+    monkeypatch.setattr(
+        "deepagents_talon.runtime._resolve_model_from_env",
+        lambda model, *_args, **_kwargs: models[model],
+    )
+    deferred = StructuredTool(
+        name="lookup",
+        description="word " * 20_000,
+        args_schema={},
+        metadata={MCP_TOOL_METADATA_KEY: True},
+    )
+    return _runtime(
+        tmp_path,
+        tools=[deferred],
+        env={
+            "TEST_API_KEY": "key",
+            "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0",
+            "DEEPAGENTS_TALON_VERBOSITY": "2",
+        },
+    )
+
+
+@pytest.mark.usefixtures("discovered", "turn_clock")
+@pytest.mark.parametrize("fallback", [False, True], ids=["success", "tool-call"])
+async def test_automatic_compaction_on_selected_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fallback: bool
+) -> None:
+    replies = [AIMessage("ok") for _ in range(9)]
+    if fallback:
+        replies.append(call("send_message", text="internal"))
+    replies.extend([AIMessage("the summary"), AIMessage("answer")])
+    selected = ToolRecorder(responses=replies, profile={"max_input_tokens": 100_000})
+    runtime = _compaction_runtime(tmp_path, monkeypatch, selected)
+    progress = AsyncMock()
+    await runtime.start()
+    try:
+        for index in range(10):
+            text = f"turn {index} " + "word " * 6_600
+            result = await runtime.invoke(
+                AgentRequest("chat", text, model="test:alt", message_handler=progress)
+            )
+    finally:
+        await runtime.stop()
+
+    assert result.text == "answer"
+    progress.assert_not_awaited()
+    normal, summary, *standalone, main = selected.seen[8:]
+    assert summary[: len(normal)] == normal
+    assert normal[0] == main[0]
+    assert "lookup" not in selected.schemas[-1]
+    assert "send_message" in selected.schemas[-1]
+    assert selected.bindings[-3] == selected.bindings[-2] == selected.bindings[-1]
+    assert len(standalone) == int(fallback)
+    if fallback:
+        assert len(standalone[0]) == 1
+        assert "turn 1" in standalone[0][0].text
+        assert "turn 8" in standalone[0][0].text
+    assert "the summary" in main[1].text
+    assert main[2:] == summary[-3:-1]
+    assert main[-1].text.startswith(text)
+
+
+def _compaction(tmp_path: Path) -> tuple[Any, ModelRequest[Any]]:
+    model = ReplyModel(responses=[])
     model.profile = {"max_input_tokens": 100_000}
     middleware = _summarization_middleware(model, FilesystemBackend(root_dir=tmp_path))
     history = [
-        HumanMessage(content=f"turn {index} " + "word " * 8_000, id=f"m{index}")
+        HumanMessage(content=f"turn {index} " + "word " * 7_000, id=f"m{index}")
         for index in range(10)
     ]
     request = ModelRequest(
@@ -648,76 +718,21 @@ def _compaction(tmp_path: Path, summaries: list[str]) -> tuple[Any, ModelRequest
     return middleware, request
 
 
-async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
-    middleware, request = _compaction(tmp_path, [])
-    sent: list[ModelRequest[Any]] = []
-
-    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
-        sent.append(seen)
-        reply = "the summary" if len(sent) == 1 else "done"
-        return ModelResponse(result=[AIMessage(content=reply)])
-
-    await middleware.awrap_model_call(request, handler)
-
-    fork, main = sent
-    assert fork.system_message == request.system_message
-    assert fork.tools == request.tools
-    *history, instructions = fork.messages
-    assert history == request.messages[: len(history)]
-    assert "Do not call any tools" in instructions.text
-    assert "the summary" in main.messages[0].text
-
-
-async def test_summary_call_is_tagged_nostream_without_internal_call_metadata(
-    tmp_path: Path,
-) -> None:
-    middleware, request = _compaction(tmp_path, [])
-    configs: list[RunnableConfig] = []
-
-    async def handler(_seen: ModelRequest[Any]) -> ModelResponse[Any]:
-        configs.append(ensure_config())
-        reply = "the summary" if len(configs) == 1 else "done"
-        return ModelResponse(result=[AIMessage(content=reply)])
-
-    await middleware.awrap_model_call(request, handler)
-
-    summary, main = configs
-    assert TAG_NOSTREAM in summary["tags"]
-    assert summary["metadata"]["lc_source"] == "summarization"
-    assert "lc_internal_call" not in summary["metadata"]
-    assert TAG_NOSTREAM not in main["tags"]
-
-
-async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:
-    middleware, request = _compaction(tmp_path, ["standalone summary"])
-    sent: list[ModelRequest[Any]] = []
-
-    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
-        sent.append(seen)
-        call = {"name": "t", "args": {}, "id": "call"}
-        reply = AIMessage(content="", tool_calls=[call]) if len(sent) == 1 else AIMessage("ok")
-        return ModelResponse(result=[reply])
-
-    await middleware.awrap_model_call(request, handler)
-
-    assert "standalone summary" in sent[-1].messages[0].text
-
-
 @pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
 async def test_summary_instructions_stay_last_with_planner_goals(
     tmp_path: Path, *, home: bool
 ) -> None:
-    middleware, request = _compaction(tmp_path, [])
+    middleware, request = _compaction(tmp_path)
     goals = tmp_path / "planner" / "GOALS.md"
     goals.parent.mkdir()
     goals.write_text("- Ship planner\n", encoding="utf-8")
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
     planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
     planner = planner_type(backend=backend, goals_path=str(goals))
-    sent: list[ModelRequest[Any]] = []
+    sent: list[tuple[ModelRequest[Any], RunnableConfig]] = []
 
     async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
-        sent.append(seen)
+        sent.append((seen, ensure_config()))
         reply = "the summary" if len(sent) == 1 else "done"
         return ModelResponse(result=[AIMessage(content=reply)])
 
@@ -730,8 +745,12 @@ async def test_summary_instructions_stay_last_with_planner_goals(
     finally:
         PLANNER_HOME_CHECK.reset(token)
 
-    fork, main = sent
-    assert "Do not call any tools" in fork.messages[-1].text
+    (fork, summary_config), (main, main_config) = sent
+    assert TAG_NOSTREAM in summary_config["tags"]
+    assert summary_config["metadata"]["lc_source"] == "summarization"
+    assert "lc_source" not in main_config["metadata"]
+    assert TAG_NOSTREAM not in main_config["tags"]
+    assert fork.messages[:-1] == request.messages
     assert not any("planner_goals" in message.text for message in fork.messages)
     assert fork.system_message == main.system_message
     assert "Ship planner" in main.messages[-1].text
@@ -886,6 +905,12 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
             }
             prepared, _ = prepare_subagents([spec], model, interrupt_on={})
             await prepared[0]["runnable"].ainvoke({"messages": [("user", assignment)]})
+        for payload in requests:
+            messages = payload["contents" if provider == "gemini" else "messages"]
+            opener = next(msg for msg in messages if msg["role"] == "user")
+            assert "Check " in json.dumps(opener)
+            assert "Host local time" in json.dumps(opener)
+            assert "talon_turn_time" not in json.dumps(payload)
         if provider != "anthropic":
             assert len(requests) == 2
             assert "cache_control" not in json.dumps(requests)
@@ -904,6 +929,9 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
     assert first["messages"] == followup["messages"][:1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    for payload in (first, main, planner):
+        assert "Host local time" in json.dumps(payload["messages"])
+        assert payload["system"][-1]["cache_control"] == payload["cache_control"]
     assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
     details = usage.usage_metadata["test-model"]["input_token_details"]

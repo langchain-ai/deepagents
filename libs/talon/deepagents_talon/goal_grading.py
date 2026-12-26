@@ -21,6 +21,29 @@ if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
 
 
+_REPORT_CHUNK_CHARS = 3_800
+_MAX_REPORT_CHUNKS = 8
+
+
+def _grader_evidence(evidence: list[AIMessage | ToolMessage]) -> list[AIMessage | ToolMessage]:
+    """Keep long final reports visible within the grader's transcript limits."""
+    final = evidence[-1]
+    if not isinstance(final, AIMessage) or final.tool_calls:
+        return evidence
+    report = final.text
+    if len(report) <= _REPORT_CHUNK_CHARS:
+        return evidence
+    tail: list[AIMessage] = []
+    if len(report) > _REPORT_CHUNK_CHARS * _MAX_REPORT_CHUNKS:
+        tail = [AIMessage("[Middle of report omitted]"), AIMessage(report[-_REPORT_CHUNK_CHARS:])]
+        report = report[: _REPORT_CHUNK_CHARS * (_MAX_REPORT_CHUNKS - 2)]
+    chunks = [
+        AIMessage(report[start : start + _REPORT_CHUNK_CHARS])
+        for start in range(0, len(report), _REPORT_CHUNK_CHARS)
+    ]
+    return [*evidence[:-1], *chunks, *tail]
+
+
 async def criteria(model: BaseChatModel, objective: str, messages: Sequence[BaseMessage]) -> str:
     """Draft criteria with dcode's no-tools agent, retaining the owner's objective.
 
@@ -102,7 +125,8 @@ async def grade(
         on_evaluation=evaluations.append,
     )
     await grader.aafter_agent(
-        {"rubric": rubric, "messages": [HumanMessage(objective), *evidence]}, Runtime()
+        {"rubric": rubric, "messages": [HumanMessage(objective), *_grader_evidence(evidence)]},
+        Runtime(),
     )
     if not evaluations or evaluations[0]["result"] == "grader_error":
         return None

@@ -854,6 +854,27 @@ async def test_failed_owner_direction_pauses_old_goal(
     assert script.turns.empty()
 
 
+async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
+    script: Script,
+) -> None:
+    await script.send("/goal Verify PR 42 is ready")
+    work = await script.next_turn()
+    work.finish("PR 42 was draft at the last check")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+
+    await script.send("Is PR 42 ready now?")
+    chat = await script.next_turn()
+    listing = await chat.act("list", "")
+    assert "Talon goal ledger snapshot" in listing
+    assert "not live external status" in listing
+    assert "PR 42 was draft at the last check" in listing
+    assert "/goal clear 1" in await chat.act("clear", "", 1)
+    assert script.statuses() == {1: "waiting"}
+    chat.finish("I need to check GitHub for current status.")
+    assert "cleared" in await script.send("/goal clear 1")
+    assert not script.statuses()
+
+
 async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
     await script.send("/goal export")
     export = await script.next_turn()

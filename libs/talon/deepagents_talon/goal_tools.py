@@ -87,6 +87,9 @@ async def manage_goal(
     """Inspect or direct existing goals. Only the user can create one with /goal.
 
     In chat, list goals or follow an explicit owner instruction for one goal.
+    List shows Talon's saved goal state, not live PR, CI, or other external state.
+    Check the source for live status; never infer completion from the list.
+    Clearing requires the owner to send /goal clear [ID] directly.
     For an explicit direction to a background goal, call direct and report its result.
     Direct updates the goal's objective and criteria; the goal is the only worker.
     Do not execute, delegate, or repeat its work from chat.
@@ -95,7 +98,7 @@ async def manage_goal(
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, direct, answer, pause, resume or clear. During goal
+        action: In chat: list, direct, answer, pause or resume. During goal
             work: wait for an external change.
         goal_id: Conversation-local number. Omit for wait or a unique target.
         text: Owner direction, clarification answer or wait reason.

@@ -59,6 +59,41 @@ async def test_unsupported_claim_cannot_reach_a_passing_grader(
     assert not model.seen
 
 
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_long_final_report_keeps_late_evidence_in_grader_transcript(
+    *, oversized: bool
+) -> None:
+    model = ToolRecorder(
+        responses=[
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Receipt corroborates the report",
+                criteria=[{"name": "Report includes rollback plan", "passed": True}],
+            )
+        ]
+    )
+    padding = "Documented service status.\n" * (900 if oversized else 165)
+    report = (
+        f"Report starts here.\n{padding}Mid-report detail.\n{padding}"
+        "Rollback plan: restore the previous configuration."
+    )
+    verdict = await grade(
+        model,
+        "Report on the rollout",
+        "- Report includes rollback plan",
+        [ToolMessage("Verified configuration receipt", tool_call_id="check"), AIMessage(report)],
+    )
+    assert verdict is not None
+    assert verdict.passed
+    prompt = model.seen[0][-1].text
+    assert "Report starts here" in prompt
+    assert "Verified configuration receipt" in prompt
+    assert "Rollback plan: restore the previous configuration." in prompt
+    assert ("[Middle of report omitted]" in prompt) == oversized
+    assert ("Mid-report detail." in prompt) != oversized
+
+
 async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
     model = ToolRecorder(
         responses=[

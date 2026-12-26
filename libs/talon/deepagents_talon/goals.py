@@ -161,7 +161,9 @@ class Goals:
             return await self._amend(channel, target, text)
         if verb == "amend" or (text and verb not in {"answer", "direct"}):
             return "Use /goal pause|resume|clear [ID] or /goal amend [ID] <objective>."
-        return await self._control(channel, (root, owner), verb, number, text)
+        return await self._control(
+            channel, (root, owner), verb, number, text, operator_command=True
+        )
 
     def _files(self, root: str, owner: str, number: int | None, text: str) -> str:
         choice = text.casefold()
@@ -315,17 +317,27 @@ class Goals:
         )
         return await self._amend(channel, goal, objective)
 
-    async def _control(
+    async def _control(  # noqa: PLR0913  # Keep command authority separate from tool arguments.
         self,
         channel: ChannelAdapter,
         identity: tuple[str, str],
         action: str,
         number: int | None,
         text: str,
+        *,
+        operator_command: bool = False,
     ) -> str:
         root, owner = identity
         if action == "list":
-            return self._list(root, owner, completed=True)
+            listing = self._list(root, owner, completed=True)
+            return (
+                "Talon goal ledger snapshot, not live external status. Results and verdicts "
+                "describe past checks. Verify current PR, CI, or other external state with "
+                f"its source before reporting it.\n\n{listing}"
+            )
+        if action == "clear" and not operator_command:
+            target = number if number is not None and number > 0 else "[ID]"
+            return f"Only the owner can clear a goal with `/goal clear {target}`."
         goal = self._target(root, owner, number)
         if isinstance(goal, str):
             return goal

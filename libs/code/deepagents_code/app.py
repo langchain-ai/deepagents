@@ -7346,13 +7346,22 @@ class DeepAgentsApp(App):
         task.add_done_callback(_log_task_exception)
         self._launch_status_task = task
 
+    def _set_mcp_progress(self, settled: int, total: int) -> None:
+        """Mirror background MCP discovery progress onto the banner and footer."""
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_progress(
+                settled, total
+            )
+        if self._status_bar is not None:
+            pending = 0 <= settled < total
+            self._status_bar.set_activity("Loading tools" if pending else "")
+
     def _cancel_launch_status_watch(self) -> None:
         """Stop any running launch status poll and clear its progress."""
         task, self._launch_status_task = self._launch_status_task, None
         if task is not None and not task.done():
             task.cancel()
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
 
     def _reset_mcp_loading(self, *, loading: bool = False) -> None:
         """Stop following the launch status and start a fresh MCP loading state."""
@@ -7449,10 +7458,8 @@ class DeepAgentsApp(App):
                     else snapshot.mcp_error or "MCP discovery failed."
                 )
                 self._settle_mcp_loading(None, notice=notice)
-            elif self._status_bar is not None:
-                self._status_bar.set_mcp_progress(
-                    snapshot.mcp_settled, snapshot.mcp_total
-                )
+            else:
+                self._set_mcp_progress(snapshot.mcp_settled, snapshot.mcp_total)
         if snapshot.runtime_state == "failed":
             reason = await self._startup_error_from_server_log()
             await self._mount_message(
@@ -7502,8 +7509,7 @@ class DeepAgentsApp(App):
         if not self._mcp_loading:
             return
         self._mcp_loading = False
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
         if servers is None:
             if notice is not None:
                 self.notify(

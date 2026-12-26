@@ -73,7 +73,9 @@ def test_parse_file_mentions_with_non_ascii_name(
     assert INPUT_HIGHLIGHT_PATTERN.findall(text) == [f"@{name}"]
 
 
-@pytest.mark.parametrize("suffix", ["，然后总结", "。", "）", "”", "…", "里面的内容"])
+@pytest.mark.parametrize(
+    "suffix", ["，然后总结", "。", "）", "\u201d", "…", "里面的内容"]
+)
 def test_file_mentions_followed_by_unicode_prose(
     suffix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -87,7 +89,7 @@ def test_file_mentions_followed_by_unicode_prose(
     assert files == [target.resolve()]
 
 
-@pytest.mark.parametrize("name", ["l’été.md", "「メモ」.md", "README.md里面"])
+@pytest.mark.parametrize("name", ["l\u2019été.md", "「メモ」.md", "README.md里面"])
 @pytest.mark.parametrize("suffix", ["", "，然后总结"])
 def test_unicode_file_mentions_prefer_longest_existing_path(
     name: str, suffix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -288,6 +290,27 @@ def test_dropped_payload_paths_tolerates_unparseable_payloads(payload: str) -> N
 def test_parse_pasted_file_paths_tolerates_unparseable_payloads(payload: str) -> None:
     """The strict parser's documented "returns an empty list" contract holds."""
     assert parse_pasted_file_paths(payload) == []
+
+
+@pytest.mark.parametrize("suffix", [" 'unfinished", "\nsecond\\"])
+def test_invalid_suffix_rejects_entire_file_list(tmp_path: Path, suffix: str) -> None:
+    """A malformed token must not leave a partial list of attachments."""
+    first = tmp_path / "first.png"
+    first.touch()
+    assert parse_pasted_file_paths(f"'{first}'{suffix}") == []
+
+
+def test_plain_path_tokens_preserve_nonbreaking_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only shell whitespace separates filenames, even without quotes."""
+    monkeypatch.chdir(tmp_path)
+    names = ["shot\u202f1.png", "shot\u00a02.png"]
+    for name in names:
+        Path(name).touch()
+    assert parse_pasted_file_paths("\t".join(names)) == [
+        (tmp_path / name).resolve() for name in names
+    ]
 
 
 def test_parse_pasted_file_paths_handles_overlong_component(

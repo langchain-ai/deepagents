@@ -3431,9 +3431,9 @@ class ChatInput(Vertical):
         value = self._replace_submitted_paths_with_images(value)
 
         mode = self.mode
-        if mode == "normal" and not self._is_existing_path_payload(value):
+        if mode == "normal":
             detected = detect_mode_prefix(value)
-            if detected is not None:
+            if detected is not None and not self._is_existing_path_payload(value):
                 _, mode = detected
 
         # Prepend mode prefix so the app layer receives the original trigger

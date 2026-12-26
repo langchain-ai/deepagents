@@ -75,7 +75,7 @@ dependencies = [
     # compatibility promise, even within a patch release, so re-verify
     # both against `cost_tracking._build_price_overrides` and
     # `cost_tracking._find_override_model` when widening it.
-    "genai-prices>=0.3.0,<0.4.0",
+    "genai-prices>=0.4.0,<0.5.0",
 
     # Clipboard
     "pyperclip>=1.11.0",

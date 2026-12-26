@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from deepagents_code._session_stats import format_token_count
+from deepagents_code.command_registry import COMPACT_CONTEXT
 from deepagents_code.config import get_glyphs
 
 if TYPE_CHECKING:
@@ -91,8 +92,8 @@ class ModelSwitchWarningScreen(ModalScreen[bool]):
             f"{format_token_count(self._threshold)} warning threshold.\n\n"
             f"Switching from {self._current_model} to {self._target_model} keeps "
             "the conversation, but may discard prompt-cache savings and the new "
-            "model may have a different context limit. Run /compact first if you "
-            "want to reduce the context."
+            f"model may have a different context limit. Run {COMPACT_CONTEXT.name} "
+            "first if you want to reduce the context."
         )
         glyphs = get_glyphs()
         with Vertical():

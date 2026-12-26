@@ -11,11 +11,20 @@ from deepagents_code.command_registry import (
     QUEUE_BOUND,
     STARTUP_RECOVERY_COMMANDS,
     get_slash_commands,
+    resolve_slash_command,
 )
 
 
 class TestCommandIntegrity:
     """Validate structural invariants of the COMMANDS registry."""
+
+
+def test_resolve_slash_command_uses_the_same_definition_for_every_spelling() -> None:
+    for command in COMMANDS:
+        for name in (command.name, *command.aliases):
+            assert resolve_slash_command(name.upper()) is command
+
+    assert resolve_slash_command("/not-a-command") is None
 
 
 class TestBypassTiers:

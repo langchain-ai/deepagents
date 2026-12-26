@@ -74,7 +74,7 @@ class SlashCommand:
     """What the command does in a hosted thread, when that differs.
 
     Some commands keep their name and do the hosting service's version of the
-    job: `/resume` lists the service's threads, not the ones saved here.
+    job: the resume command lists the service's threads, not the ones saved here.
     `{service}` stands for the service's name.
     """
 
@@ -105,6 +105,28 @@ class SlashCommand:
             argument_hint=argument_hint,
             aliases=self.aliases,
         )
+
+
+COMPACT_CONTEXT = SlashCommand(
+    name="/compact",
+    description="Summarize older messages or choose the summarization model",
+    bypass_tier=BypassTier.QUEUED,
+    immediate_args=("model",),
+    hidden_keywords="summary summarize model",
+    argument_hint="[model [<spec>|clear]]",
+    aliases=("/offload",),
+)
+
+RESUME_THREAD = SlashCommand(
+    name="/resume",
+    description="Browse and resume past threads",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hidden_keywords="continue history sessions back previous",
+    argument_hint="[-r [ID]]",
+    aliases=("/threads",),
+    hosted_description="Browse your {service} threads and open one",
+    hosted_argument_hint="",
+)
 
 
 COMMANDS: tuple[SlashCommand, ...] = (
@@ -252,15 +274,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="warnings alerts suppress startup yolo",
     ),
-    SlashCommand(
-        name="/compact",
-        description="Summarize older messages or choose the summarization model",
-        bypass_tier=BypassTier.QUEUED,
-        immediate_args=("model",),
-        hidden_keywords="summary summarize model",
-        argument_hint="[model [<spec>|clear]]",
-        aliases=("/offload",),
-    ),
+    COMPACT_CONTEXT,
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/remember",
         description="Save useful context to memory or skills",
@@ -289,16 +303,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         argument_hint="[name]",
         hosted_description="Rename this thread",
     ),
-    SlashCommand(
-        name="/resume",
-        description="Browse and resume past threads",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="continue history sessions back previous",
-        argument_hint="[-r [ID]]",
-        aliases=("/threads",),
-        hosted_description="Browse your {service} threads and open one",
-        hosted_argument_hint="",
-    ),
+    RESUME_THREAD,
     SlashCommand(
         name="/open",
         description="Open this Robin thread, or its pull request, outside the terminal",
@@ -437,6 +442,22 @@ COMMANDS: tuple[SlashCommand, ...] = (
 )
 """All slash commands."""
 
+_COMMANDS_BY_NAME = {
+    name: command for command in COMMANDS for name in (command.name, *command.aliases)
+}
+
+
+def resolve_slash_command(name: str) -> SlashCommand | None:
+    """Look up a command by its primary name or one of its aliases.
+
+    Args:
+        name: The slash-prefixed command token, without arguments.
+
+    Returns:
+        The registered definition, or `None` if the token is unknown.
+    """
+    return _COMMANDS_BY_NAME.get(name.lower())
+
 
 # ---------------------------------------------------------------------------
 # Derived bypass-tier frozensets
@@ -452,12 +473,11 @@ def _build_bypass_set(tier: BypassTier) -> frozenset[str]:
     Returns:
         Frozenset of all names and aliases that belong to `tier`.
     """
-    names: set[str] = set()
-    for cmd in COMMANDS:
-        if cmd.bypass_tier == tier:
-            names.add(cmd.name)
-            names.update(cmd.aliases)
-    return frozenset(names)
+    return frozenset(
+        name
+        for name, command in _COMMANDS_BY_NAME.items()
+        if command.bypass_tier == tier
+    )
 
 
 ALWAYS_IMMEDIATE: frozenset[str] = _build_bypass_set(BypassTier.ALWAYS)

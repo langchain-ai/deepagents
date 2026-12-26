@@ -13,6 +13,7 @@ from deepagents_code._env_vars import (
     HIDE_SPLASH_TIPS,
     is_env_truthy,
 )
+from deepagents_code.command_registry import COMPACT_CONTEXT, RESUME_THREAD
 from deepagents_code.editor import editor_display_name
 
 _TIP_EXTERNAL_EDITOR = "Press ctrl+g to compose prompts in your external editor"
@@ -28,9 +29,12 @@ _TIP_RESIZE = "Drag the chat input's top border to resize it"
 
 _TIPS: dict[str, int] = {
     "Use @@ to reference a recent conversation": 2,
-    "Use /resume to resume a previous conversation": 2,
+    f"Use {RESUME_THREAD.name} to resume a previous conversation": 2,
     "Ask /btw side questions and follow-ups while the agent keeps working": 2,
-    "Use /compact to summarize older messages and free up the context window": 2,
+    (
+        f"Use {COMPACT_CONTEXT.name} to summarize older messages "
+        "and free up the context window"
+    ): 2,
     "Use /context to see context window usage and remaining space": 1,
     "Press Ctrl+R to search and reuse previously submitted prompts": 2,
     "Use /cost to see a breakdown of estimated spend": 1,

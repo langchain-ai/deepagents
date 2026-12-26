@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from deepagents_code._session_stats import format_cost
+from deepagents_code.command_registry import COMPACT_CONTEXT
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -50,7 +51,7 @@ class SessionCostWarningScreen(ModalScreen[None]):
             yield Static(
                 f"Estimated session cost is {format_cost(self._cost_usd)}, "
                 f"above the configured {format_cost(self._threshold)} threshold. "
-                "Consider /compact to reduce context usage "
+                f"Consider {COMPACT_CONTEXT.name} to reduce context usage "
                 "or /clear to start a new thread.",
                 classes="session-cost-warning-body",
                 markup=False,

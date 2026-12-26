@@ -34,6 +34,7 @@ from deepagents.backends.protocol import (
     GrepResult,
     ReadResult,
     SandboxBackendProtocol,
+    WriteResult,
 )
 from deepagents.backends.utils import (
     TOOL_RESULT_TOKEN_LIMIT,
@@ -2297,6 +2298,33 @@ class TestFilesystemMiddleware:
         offloads = [i.key for i in mem_store.search(("filesystem",)) if i.key.startswith("/large_tool_results/unknown")]
         assert len(offloads) == 2
         assert first.content != second.content
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_intercept_failed_offload_keeps_only_preview(self, *, use_async: bool):
+        """A large result whose offload write fails is replaced by a bounded preview, never kept whole."""
+
+        class FailingBackend(StateBackend):
+            def write(self, file_path, content):
+                return WriteResult(error="sandbox unavailable")
+
+            async def awrite(self, file_path, content):
+                return WriteResult(error="sandbox unavailable")
+
+        middleware = FilesystemMiddleware(backend=FailingBackend(), tool_token_limit_before_evict=1000)
+        content = "\n".join(f"row {i} " + "x" * 2000 for i in range(1000))
+        tool_message = ToolMessage(content=content, tool_call_id="call_fail")
+
+        if use_async:
+            result = await middleware._aintercept_large_tool_result(tool_message)
+        else:
+            result = middleware._intercept_large_tool_result(tool_message)
+
+        assert isinstance(result, ToolMessage)
+        assert len(result.content) < 20_000
+        assert "could not be saved" in result.content
+        assert "/large_tool_results/" not in result.content
+        assert "row 0 " in result.content
+        assert "row 999 " in result.content
 
     def test_intercept_content_block_with_large_text(self):
         """Test that content blocks with large text get evicted and converted to string."""

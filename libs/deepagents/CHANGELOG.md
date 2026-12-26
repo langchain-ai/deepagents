@@ -7,7 +7,7 @@
 ### Bug Fixes
 
 - Resolve available context before asking. ([#8889](https://github.com/langchain-ai/deepagents/pull/8889))
-- Cap wcmatch at >=13.0, pending fix for behavioral breaking change. ([#8836](https://github.com/langchain-ai/deepagents/pull/8836))
+- Cap wcmatch below 12.0, pending a fix for a behavioral breaking change. ([#8836](https://github.com/langchain-ai/deepagents/pull/8836))
 
 ### Dependencies
 

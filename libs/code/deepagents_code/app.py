@@ -19682,6 +19682,10 @@ class DeepAgentsApp(App):
             await self._show_theme_selector()
         elif cmd == "/notifications":
             self._open_notification_center()
+        elif cmd.split()[0] in {"/model", "/effort"} and (
+            session := self._hosted_session()
+        ):
+            await session.handle_model_command(command)
         elif cmd == "/effort" or cmd.startswith("/effort "):
             await self._handle_effort_command(command)
         elif cmd.split()[:2] == ["/offload", "model"]:
@@ -25427,6 +25431,12 @@ class DeepAgentsApp(App):
                 return
             if self._chat_input.exit_mode():
                 return
+
+        # A list a hosting service is still being asked for is what the person
+        # is waiting on, and so what they mean to stop: not the turn behind it.
+        session = self._hosted_session()
+        if session is not None and session.cancel_lookup():
+            return
 
         # If shell command is running, cancel the worker
         if self._shell_running and self._shell_worker:

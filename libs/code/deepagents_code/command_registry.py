@@ -22,10 +22,10 @@ class BypassTier(StrEnum):
     """Execute regardless of any busy state, including mid-thread-switch."""
 
     CONNECTING = "connecting"
-    """Bypass only during initial server connection, not during agent/shell."""
+    """Bypass during startup or startup failure, not during agent/shell work."""
 
     IMMEDIATE_UI = "immediate_ui"
-    """Open modal UI immediately; real work deferred via `_defer_action` callback."""
+    """Show local UI immediately; defer changes until their dependencies are ready."""
 
     SIDE_EFFECT_FREE = "side_effect_free"
     """Execute the side effect immediately; defer chat output until idle."""
@@ -46,6 +46,9 @@ class SlashCommand:
 
     bypass_tier: BypassTier
     """Queue-bypass classification."""
+
+    immediate_args: tuple[str, ...] = ()
+    """Exact arguments that show UI or local state, including for aliases."""
 
     hidden_keywords: str = ""
     """Space-separated terms for fuzzy matching (never displayed)."""
@@ -115,6 +118,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         # `/auto model <spec>` and `/auto model clear` mutate classifier state
         # and wait for idle like every other argument form.
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model",),
         hidden_keywords=(
             "approval mode classifier automatic auto-approve shift+tab model"
         ),
@@ -174,7 +178,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/cost",
         description="Show estimated thread cost",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
         hosted_description="Show what this thread has cost",
         hidden_keywords="price spend usage tokens dollars usd",
     ),
@@ -187,7 +191,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/goal",
         description="Set and manage a persistent objective with acceptance criteria",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model", "show", "status"),
         hidden_keywords=(
             "objective criteria acceptance amend pause resume rubric grader grading "
             "model iterations"
@@ -200,7 +205,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/editor",
         description="Open prompt in an external editor ($EDITOR)",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
     ),
     SlashCommand(
         name="/effort",
@@ -243,6 +248,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/offload",
         description="Offload older messages or choose the summarization model",
         bypass_tier=BypassTier.QUEUED,
+        immediate_args=("model",),
         hidden_keywords="compact summary summarize model",
         argument_hint="[model [<spec>|clear]]",
         aliases=("/compact",),
@@ -318,6 +324,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/rubric",
         description="Set explicit acceptance criteria for rubric grading",
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model", "show", "status"),
         hidden_keywords="criteria acceptance grader grading evaluation iterations",
         argument_hint="[set|next|file|show|clear|model|max-iterations]",
         aliases=("/criteria",),
@@ -408,7 +415,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/help",
         description="Show help and available commands",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
     ),
     SlashCommand(
         name="/quit",
@@ -447,13 +454,18 @@ ALWAYS_IMMEDIATE: frozenset[str] = _build_bypass_set(BypassTier.ALWAYS)
 """Commands that execute regardless of any busy state."""
 
 BYPASS_WHEN_CONNECTING: frozenset[str] = _build_bypass_set(BypassTier.CONNECTING)
-"""Commands that bypass only during initial server connection."""
+"""Commands that bypass during startup, including startup failure."""
 
 IMMEDIATE_UI: frozenset[str] = _build_bypass_set(BypassTier.IMMEDIATE_UI)
-"""Commands that open modal UI immediately, deferring real work."""
+"""Bare commands that immediately show UI or local information."""
 
-IMMEDIATE_UI_ARG_FORMS: frozenset[str] = frozenset({"/auto model", "/offload model"})
-"""Exact selector-opening forms that bypass the queue without mutating state."""
+IMMEDIATE_UI_ARG_FORMS: dict[str, str] = {
+    f"{name} {args}": f"{cmd.name} {args}"
+    for cmd in COMMANDS
+    for args in cmd.immediate_args
+    for name in (cmd.name, *cmd.aliases)
+}
+"""Exact read-only forms and their canonical dispatch spelling."""
 
 SIDE_EFFECT_FREE: frozenset[str] = _build_bypass_set(BypassTier.SIDE_EFFECT_FREE)
 """Commands whose side effect fires immediately; chat output deferred until idle."""

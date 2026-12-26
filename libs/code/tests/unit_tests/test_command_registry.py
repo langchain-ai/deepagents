@@ -34,7 +34,7 @@ class TestBypassTiers:
 
     def test_immediate_ui_arg_forms_extend_known_commands(self) -> None:
         """Selector-opening forms must belong to registered commands."""
-        names = {cmd.name for cmd in COMMANDS}
+        names = {name for cmd in COMMANDS for name in (cmd.name, *cmd.aliases)}
         for form in IMMEDIATE_UI_ARG_FORMS:
             base = form.split(maxsplit=1)[0]
             assert base in names

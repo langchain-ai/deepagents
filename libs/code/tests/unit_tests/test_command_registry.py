@@ -66,8 +66,16 @@ class TestSlashCommands:
         assert hosted["/resume"].description == (
             "Browse your Elsewhere threads and open one"
         )
+        assert hosted["/model"].description == (
+            "Choose the model Elsewhere runs this thread with"
+        )
         # Nothing saved on this machine to resume by ID.
         assert hosted["/resume"].argument_hint == ""
+        # A hosted thread always runs with some effort: there is none to clear.
+        assert (local["/effort"].argument_hint, hosted["/effort"].argument_hint) == (
+            "[<level>|clear]",
+            "[<level>]",
+        )
         assert "generated" not in hosted["/rename"].description
         # A command that does the same job either way keeps its wording.
         assert hosted["/theme"] == local["/theme"]

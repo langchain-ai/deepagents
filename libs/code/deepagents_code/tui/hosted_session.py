@@ -19,12 +19,18 @@ from deepagents_code._session_stats import format_cost
 from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine, Sequence
+
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.client.hosted_agent import (
         HostedAgent,
+        HostedModel,
+        HostedModelChoice,
         HostedThread,
         HostedThreadEntry,
     )
+    from deepagents_code.model_catalog import CatalogProfile, ModelCatalog
+    from deepagents_code.model_config import ModelProfileEntry
     from deepagents_code.tui.widgets.debug_console import SnapshotField
 
 logger = logging.getLogger(__name__)
@@ -57,6 +63,8 @@ class HostedSession:
         """The threads the service last listed, shown while it is asked again."""
         self._listed_ahead = False
         """Whether the service was asked for its threads before anyone asked."""
+        self._lookups: set[str] = set()
+        """The lists the service is being asked for before anything is shown."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -138,6 +146,200 @@ class HostedSession:
             self._app.notify("That thread is already open.", timeout=3)
             return
         await self.switch_thread(chosen)
+
+    async def handle_model_command(self, command: str) -> None:
+        """Choose the model or effort a hosting service runs the thread with.
+
+        Args:
+            command: The raw `/model` or `/effort` command.
+        """
+        # The service is asked for its models, and the choice is a modal,
+        # which cannot be awaited on the message pump.
+        self._app._schedule_off_message_pump(
+            self._choose_model(command), context="hosted-model"
+        )
+
+    async def _choose_model(self, command: str) -> None:
+        """Ask a hosting service for its models, and run the thread with the choice.
+
+        The service takes the choice with the next message, so nothing is sent
+        here: the agent keeps it until then.
+
+        Args:
+            command: The raw `/model` or `/effort` command.
+        """
+        from deepagents_code.client.hosted_agent import HostedError
+
+        name, _, wanted = command.strip().partition(" ")
+        self._app._update_status(f"Asking {self.agent.label} for its models")
+        self._lookups.add("hosted-model")
+        try:
+            choice = await self.agent.model_choice(self._app._lc_thread_id or "")
+        except HostedError as exc:
+            await self._app._show_command_output(command, f"{self.agent.label}: {exc}")
+            return
+        except Exception:
+            logger.warning("Could not list a hosting service's models", exc_info=True)
+            output = (
+                f"Could not list {self.agent.label}'s models. See the debug console "
+                "(ctrl+\\)."
+            )
+            await self._app._show_command_output(command, output)
+            return
+        finally:
+            self._lookups.discard("hosted-model")
+            self._app._update_status("")
+        if choice is None:
+            output = f"{self.agent.label} picks the model for its threads itself."
+            await self._app._show_command_output(command, output)
+            return
+        if name.casefold() == "/effort":
+            picked = await self._pick_effort(command, choice, wanted)
+        else:
+            picked = await self._pick_model(command, choice, wanted)
+        if picked is None:
+            return
+        model, effort = picked
+        if (model.model, effort) == (choice.model, choice.effort):
+            output = f"This thread already runs with {model.label} ({effort})."
+            await self._app._show_command_output(command, output)
+            return
+        self.agent.choose_model(model.model, effort)
+        try:
+            await self.show_thread()
+        except Exception:
+            # The choice is made either way: only the status bar is behind.
+            logger.warning("Could not show a hosted thread's model", exc_info=True)
+        output = (
+            f"{self.agent.label} runs this thread with {model.label} ({effort}) "
+            "from your next message."
+        )
+        await self._app._show_command_output(command, output)
+
+    async def _pick_model(
+        self,
+        command: str,
+        choice: HostedModelChoice,
+        wanted: str,
+    ) -> tuple[HostedModel, str] | None:
+        """Settle which of a hosting service's models the person means.
+
+        Args:
+            command: The raw `/model` command.
+            choice: The models the service offers and the one in effect.
+            wanted: The model named with the command. Empty opens the list.
+
+        Returns:
+            The model and the effort to run it with, or `None` when nothing
+                was chosen. The effort in effect is kept for the same model;
+                another model starts from the effort its service suggests.
+        """
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        label = self.agent.label
+        wanted = wanted.strip()
+        if not wanted:
+
+            async def offered(
+                recommended: Sequence[str], current: str | None
+            ) -> ModelCatalog:
+                del recommended, current
+                return await asyncio.to_thread(_model_catalog, choice)
+
+            # The app's own model selector, listing what the service offers.
+            # The service holds the credentials and keeps no default here, so
+            # the selector checks no provider and offers no Ctrl+S.
+            picked = await self._app._push_screen_wait(
+                ModelSelectorScreen(
+                    title=(
+                        f"Select {label} Model (current: {choice.model})"
+                        if choice.running()
+                        else f"Select {label} Model"
+                    ),
+                    description=(
+                        None
+                        if choice.running()
+                        else f"{label} picks the model for this thread until "
+                        "you choose one."
+                    ),
+                    recommended_models={},
+                    include_recent_models=False,
+                    default_scope=None,
+                    check_provider_requirements=False,
+                    catalog_loader=offered,
+                )
+            )
+            if picked is None:
+                return None
+            wanted = picked[0]
+        asked = wanted.casefold()
+        named = [
+            model
+            for model in choice.models
+            if asked
+            in {
+                model.model.casefold(),
+                model.label.casefold(),
+                model.model.partition(":")[2].casefold(),
+            }
+        ]
+        if len(named) != 1:
+            offered_models = ", ".join(model.model for model in choice.models)
+            output = (
+                f"{label} offers no model named {wanted}. It offers: {offered_models}."
+            )
+            await self._app._show_command_output(command, output)
+            return None
+        model = named[0]
+        kept = model.model == choice.model and choice.effort in model.efforts
+        return model, choice.effort if kept else model.default_effort
+
+    async def _pick_effort(
+        self,
+        command: str,
+        choice: HostedModelChoice,
+        wanted: str,
+    ) -> tuple[HostedModel, str] | None:
+        """Settle which reasoning effort the person means for a hosted thread.
+
+        Args:
+            command: The raw `/effort` command.
+            choice: The models the service offers and the one in effect.
+            wanted: The effort named with the command. Empty opens the list.
+
+        Returns:
+            The thread's model and the effort to run it with, or `None` when
+                nothing was chosen.
+        """
+        from deepagents_code.tui.widgets.effort_selector import EffortSelectorScreen
+
+        model = choice.running()
+        if model is None:
+            output = (
+                f"{self.agent.label} picks the model for this thread, and its "
+                "effort with it. Choose a model with /model first."
+            )
+            await self._app._show_command_output(command, output)
+            return None
+        wanted = wanted.strip().casefold()
+        if not wanted:
+            effort = await self._app._push_screen_wait(
+                EffortSelectorScreen(
+                    model_spec=model.model,
+                    efforts=model.efforts,
+                    current_effort=choice.effort or None,
+                    default_effort=model.default_effort or None,
+                )
+            )
+            return None if effort is None else (model, effort)
+        if wanted not in model.efforts:
+            output = (
+                f"{model.label} does not run with effort {wanted}. "
+                f"It runs with: {', '.join(model.efforts)}."
+            )
+            await self._app._show_command_output(command, output)
+            return None
+        return model, wanted
 
     async def switch_thread(self, thread: str) -> None:
         """Show another thread of the hosting service in place of the open one.
@@ -357,15 +559,18 @@ class HostedSession:
             return
         from deepagents_code.app import _log_task_exception
 
-        lookups = [self.show_thread(turn_ended=turn_ended)]
-        if not self._listed_ahead:
-            self._listed_ahead = True
-            lookups.append(self._list_threads_ahead())
-        for lookup in lookups:
+        def start(lookup: Coroutine[None, None, None]) -> asyncio.Task[None]:
             task = asyncio.create_task(lookup)
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
             task.add_done_callback(_log_task_exception)
+            return task
+
+        shown = start(self.show_thread(turn_ended=turn_ended))
+        if not self._listed_ahead:
+            self._listed_ahead = True
+            start(self._list_threads_ahead())
+            start(self._list_models_ahead(shown))
 
     async def _list_threads_ahead(self) -> None:
         """Ask the service for its threads before the person asks for the list.
@@ -381,6 +586,26 @@ class HostedSession:
             return
         if self._threads_listed is None:
             self._threads_listed = listed
+
+    async def _list_models_ahead(self, shown: asyncio.Task[None]) -> None:
+        """Ask the service for its models before the person asks for the list.
+
+        An agent keeps what its service said for a while, and the profiles of
+        this machine's model providers are read once, so the first `/model` or
+        `/effort` opens the way a later one does. Nothing depends on the
+        answer: the command asks again, and shows a failure there.
+
+        Args:
+            shown: The first description of the thread. It is waited for, since
+                an agent may read the thread's model from it and not ask twice.
+        """
+        await asyncio.wait({shown})
+        try:
+            choice = await self.agent.model_choice(self._app._lc_thread_id or "")
+            if choice is not None:
+                await asyncio.to_thread(_model_catalog, choice)
+        except Exception:
+            logger.debug("Could not list a service's models ahead", exc_info=True)
 
     async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.
@@ -510,6 +735,27 @@ class HostedSession:
             AppMessage(_with_link(note, thread.pull_request_url))
         )
 
+    def cancel_lookup(self) -> bool:
+        """Give up on a list a hosting service is still being asked for.
+
+        `/model` and `/effort` ask the service before they show anything.
+        Only that wait is given up on. Once the list is on screen, Esc closes
+        it as it does any modal, and taking the choice is no longer a
+        question to withdraw.
+
+        Returns:
+            Whether there was one to give up on.
+        """
+        waiting = [
+            task
+            for context in sorted(self._lookups)
+            if (task := self._app._modal_command_tasks.get(context)) is not None
+            and not task.done()
+        ]
+        for task in waiting:
+            task.cancel()
+        return bool(waiting)
+
     def tell_to_stop(self) -> None:
         """Tell a hosting service the person asked for its turn to stop.
 
@@ -588,3 +834,74 @@ def _with_link(outcome: str, url: str) -> Content:
     return Content.assemble(
         (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
     )
+
+
+def _model_catalog(choice: HostedModelChoice) -> ModelCatalog:
+    """Describe a hosting service's models the way the model selector lists models.
+
+    Reads the profiles of the installed model providers, from disk the first
+    time, so it is called off the event loop.
+
+    Args:
+        choice: The models the service offers and the one in effect.
+
+    Returns:
+        The catalog. Each model goes by the name its service gives it. The
+            service runs the models with its own credentials, so no provider
+            asks for a key on this machine or says where one came from.
+    """
+    from deepagents_code.model_catalog import CatalogProvider, ModelCatalog
+    from deepagents_code.model_config import ProviderAuthState, get_model_profiles
+
+    published = get_model_profiles()
+    # An empty detail: nothing is said after a provider's name.
+    held_by_service = CatalogProvider(state=ProviderAuthState.NOT_REQUIRED, detail="")
+    return ModelCatalog(
+        models=[model.model for model in choice.models],
+        profiles={
+            model.model: _model_profile(model, published.get(model.model))
+            for model in choice.models
+        },
+        providers={
+            model.model.partition(":")[0]: held_by_service for model in choice.models
+        },
+        current_spec=choice.model if choice.running() else None,
+    )
+
+
+def _model_profile(
+    model: HostedModel, published: ModelProfileEntry | None
+) -> CatalogProfile:
+    """Describe one of a hosting service's models for the selector's details.
+
+    Args:
+        model: The model as its service offers it.
+        published: The profile the model's provider publishes for a model of
+            that name, as this machine has it, when it has one.
+
+    Returns:
+        What the provider publishes, with what the service says in its place
+            wherever the service says anything: the service is the one running
+            the model. A field changed in this machine's configuration is left
+            out, since that says how the model runs here.
+    """
+    from deepagents_code.model_catalog import CatalogProfile, _profile_entry
+
+    profile: dict[str, str | int | bool | None] = {}
+    if published is not None:
+        shown = _profile_entry(published)
+        profile = {
+            field: value
+            for field, value in shown.profile.items()
+            if field not in shown.overridden_keys
+        }
+    # Read the way a published profile is: a service may say more than the
+    # selector shows, or say it in a way the selector cannot show.
+    stated = _profile_entry(
+        {"profile": dict(model.profile), "overridden_keys": frozenset()}
+    )
+    profile.update(stated.profile)
+    profile["name"] = model.label
+    if model.context_window is not None or "max_input_tokens" not in profile:
+        profile["max_input_tokens"] = model.context_window
+    return CatalogProfile(profile=profile, overridden_keys=[])

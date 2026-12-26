@@ -13,12 +13,13 @@ if TYPE_CHECKING:
 
     from textual.pilot import Pilot
 
+    from deepagents_code.model_config import ModelProfileEntry
     from deepagents_code.tui.hosted_session import HostedSession
 
 import pytest
 from textual.content import Content
 from textual.screen import ModalScreen
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from deepagents_code.app import (
     DeepAgentsApp,
@@ -29,6 +30,8 @@ from deepagents_code.app import (
 from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedError,
+    HostedModel,
+    HostedModelChoice,
     HostedThread,
     HostedThreadEntry,
 )
@@ -1111,6 +1114,40 @@ class _HostedWithThreads(_Hosted):
         ]
 
 
+_OFFERED = (
+    HostedModel("a:careful", "Careful", ("low", "high"), "high"),
+    HostedModel("b:fast", "Fast", ("low", "medium"), "low"),
+)
+"""Models a hosting service offers."""
+
+
+class _HostedWithModels(_Hosted):
+    """A hosted thread whose service lets the person choose its model."""
+
+    def __init__(self, *, running: tuple[str, str] = ("a:careful", "high")) -> None:
+        super().__init__()
+        self.choice: HostedModelChoice | Exception | None = HostedModelChoice(
+            _OFFERED, *running
+        )
+        """What the service offers, the error it answers with, or nothing."""
+        self.chosen: list[tuple[str, str]] = []
+        self.asked_for_models = 0
+
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        del value, mode
+        return None
+
+    async def model_choice(self, thread_id: str) -> HostedModelChoice | None:
+        del thread_id
+        self.asked_for_models += 1
+        if isinstance(self.choice, Exception):
+            raise self.choice
+        return self.choice
+
+    def choose_model(self, model: str, effort: str) -> None:
+        self.chosen.append((model, effort))
+
+
 def _said_in(app: DeepAgentsApp) -> list[str]:
     """What the transcript holds of what an agent said, oldest first."""
     return [
@@ -1532,6 +1569,474 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert agent.asked_to_stop == 0
             app._agent_running = False
             app._agent_worker = None
+
+    @pytest.mark.parametrize("command", ["/model", "/effort"])
+    async def test_esc_gives_up_on_models_the_service_has_not_answered_with(
+        self, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+        asked = asyncio.Event()
+
+        async def never_answers(thread_id: str) -> None:
+            del thread_id
+            asked.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(agent, "model_choice", never_answers)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # The service is asked once as the thread opens, ahead of anyone.
+            await asyncio.wait_for(asked.wait(), timeout=5)
+            asked.clear()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command(command)
+            await asyncio.wait_for(asked.wait(), timeout=5)
+
+            app.action_interrupt()
+            await pilot.pause()
+
+            # The wait is what was stopped, and the turn behind it carries on.
+            assert not app._modal_command_running()
+            worker.cancel.assert_not_called()
+            assert agent.asked_to_stop == 0
+            app._agent_running = False
+            app._agent_worker = None
+
+
+class TestChooseTheModelOfAHostedThread:
+    """`/model` and `/effort` choose among what the hosting service offers."""
+
+    @staticmethod
+    async def _run(
+        app: DeepAgentsApp,
+        monkeypatch: pytest.MonkeyPatch,
+        command: str,
+        answer: object = None,
+    ) -> tuple[list[object], str]:
+        """Run `command` to its end, answering any list with `answer`.
+
+        Returns:
+            The lists that were shown, and the last thing the app said.
+        """
+        asked: list[object] = []
+        said = AsyncMock()
+
+        async def ask(screen: object) -> object:  # noqa: RUF029 - replaces an async method
+            asked.append(screen)
+            return answer
+
+        monkeypatch.setattr(app, "_push_screen_wait", ask)
+        monkeypatch.setattr(app, "_mount_message", said)
+        session = _session(app)
+        monkeypatch.setattr(session, "show_thread", AsyncMock())
+        await session._choose_model(command)
+        last = (
+            str(said.await_args_list[-1].args[0]._content) if said.await_count else ""
+        )
+        return asked, last
+
+    async def test_the_model_chosen_from_the_services_list_runs_the_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+
+        asked, said = await self._run(app, monkeypatch, "/model", ("b:fast", "b"))
+
+        # The app's own selector, as `/model` opens on this machine.
+        assert [type(screen) for screen in asked] == [ModelSelectorScreen]
+        # Another model starts from the effort its service suggests for it.
+        assert agent.chosen == [("b:fast", "low")]
+        assert (
+            said == "Elsewhere runs this thread with Fast (low) from your next message."
+        )
+        cast("AsyncMock", _session(app).show_thread).assert_awaited_once()
+
+    @pytest.mark.parametrize("named", ["b:fast", "Fast", "fast", "FAST"])
+    async def test_a_model_can_be_named_with_the_command(
+        self, monkeypatch: pytest.MonkeyPatch, named: str
+    ) -> None:
+        agent = _HostedWithModels()
+
+        asked, _said = await self._run(
+            _hosted_app(agent), monkeypatch, f"/model {named}"
+        )
+
+        assert asked == []
+        assert agent.chosen == [("b:fast", "low")]
+
+    async def test_a_model_is_chosen_even_when_the_thread_cannot_be_shown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+        said = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", said)
+        unreachable = AsyncMock(side_effect=OSError("no route to host"))
+        session = _session(app)
+        monkeypatch.setattr(session, "show_thread", unreachable)
+
+        await session._choose_model("/model b:fast")
+
+        assert agent.chosen == [("b:fast", "low")]
+        # The person is told what happens to their next message all the same.
+        assert str(said.await_args_list[-1].args[0]._content) == (
+            "Elsewhere runs this thread with Fast (low) from your next message."
+        )
+
+    async def test_esc_after_a_model_is_chosen_stops_the_turn_not_the_choice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+        showing = asyncio.Event()
+        shown = asyncio.Event()
+
+        async def show_slowly(*, turn_ended: bool = False) -> None:
+            del turn_ended
+            showing.set()
+            await shown.wait()
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(_session(app), "show_thread", show_slowly)
+            said = AsyncMock()
+            monkeypatch.setattr(app, "_mount_message", said)
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+            await app._handle_command("/model b:fast")
+            await asyncio.wait_for(showing.wait(), timeout=5)
+
+            # The service answered and the model is chosen: what is left is
+            # showing it, which Esc does not withdraw.
+            app.action_interrupt()
+            await pilot.pause()
+
+            worker.cancel.assert_called_once()
+            assert agent.asked_to_stop == 1
+            shown.set()
+            for _ in range(10):
+                await pilot.pause()
+            assert agent.chosen == [("b:fast", "low")]
+            assert str(said.await_args_list[-1].args[0]._content) == (
+                "Elsewhere runs this thread with Fast (low) from your next message."
+            )
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_the_services_models_fill_the_apps_own_selector(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(
+            (
+                *_OFFERED,
+                HostedModel(
+                    "b:plain",
+                    "Plain [bold]one[/bold]",
+                    ("low",),
+                    "low",
+                    context_window=400_000,
+                ),
+            ),
+            "a:careful",
+            "high",
+        )
+        # What the provider of one of them publishes about it, on this machine.
+        published: ModelProfileEntry = {
+            "profile": {"max_input_tokens": 200_000, "max_output_tokens": 64_000},
+            "overridden_keys": frozenset(),
+        }
+        monkeypatch.setattr(
+            "deepagents_code.model_config.get_model_profiles",
+            lambda: {"b:plain": published},
+        )
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model (current: a:careful)" in shown
+            # Each model goes by the name its service gives it, read as text.
+            assert [spec for spec, _ in screen._filtered_models] == [
+                "a:careful",
+                "b:fast",
+                "b:plain",
+            ]
+            names = [
+                screen._get_model_display_name(s) for s, _ in screen._filtered_models
+            ]
+            assert names == ["Careful", "Fast", "Plain [bold]one[/bold]"]
+            assert any("Plain [bold]one[/bold]" in row for row in shown)
+            # The service runs them: a provider is named and nothing more, as
+            # no key is asked for on this machine.
+            headers = screen.query(".model-provider-header").results(Static)
+            assert [str(header.render()) for header in headers] == ["A", "B"]
+            # One list, kept by the service: no shortlist, no default to save.
+            assert not screen.query("#model-selector-info")
+            help_text = str(screen.query_one(".model-selector-help", Static).render())
+            assert "Ctrl+R" not in help_text
+            assert "Ctrl+S" not in help_text
+            await pilot.press("ctrl+r")
+            await pilot.pause()
+            assert len(screen._filtered_models) == 3
+            # A model's context is as large as its service says it is, and
+            # what the service does not say is as the model's provider has it.
+            await pilot.press("down", "down")
+            await pilot.pause()
+            footer = screen.query_one("#model-detail-footer", Static)
+            details = str(footer.render()).splitlines()[0]
+            assert details.startswith("Context: 400.0K in")
+            assert details.endswith("64.0K out")
+            await pilot.press("up", "up")
+
+            await pilot.press("down", "enter")
+            for _ in range(5):
+                await pilot.pause()
+
+            assert not isinstance(app.screen, ModelSelectorScreen)
+            assert agent.chosen == [("b:fast", "low")]
+
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_the_service_is_asked_for_its_models_as_the_thread_opens(
+        self, monkeypatch: pytest.MonkeyPatch, *, answers: bool
+    ) -> None:
+        read: list[HostedModelChoice] = []
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._model_catalog", read.append
+        )
+        agent = _HostedWithModels()
+        if not answers:
+            agent.choice = HostedError("could not list its models (HTTP 503).")
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            for _ in range(20):
+                await pilot.pause()
+                if agent.asked_for_models:
+                    break
+            await pilot.pause()
+
+            # Once, ahead of anyone asking, so that an agent which keeps the
+            # answer has it by the first `/model`. So are the profiles of this
+            # machine's providers. A service that cannot say is asked again
+            # when the person asks, and says why not there.
+            assert agent.asked_for_models == 1
+            assert read == ([agent.choice] if answers else [])
+
+    def test_what_a_provider_publishes_fills_in_what_the_service_leaves_out(
+        self,
+    ) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        published: ModelProfileEntry = {
+            "profile": {
+                "name": "The provider's name for it",
+                "max_input_tokens": 200_000,
+                "max_output_tokens": 64_000,
+                "image_inputs": False,
+                "tool_calling": True,
+                "reasoning_output": True,
+                # Not something the selector shows of a model.
+                "reasoning_effort_levels": ["low", "high"],
+            },
+            # Changed in this machine's configuration, which says how the
+            # model runs here and nothing of how the service runs it.
+            "overridden_keys": frozenset({"reasoning_output"}),
+        }
+        model = HostedModel(
+            "a:careful",
+            "Careful",
+            ("low", "high"),
+            "high",
+            context_window=1_000_000,
+            # A service may say more than the selector shows of a model, or
+            # say it in a way the selector cannot show.
+            profile=cast(
+                "Any", {"image_inputs": True, "family": "careful", "tool_calling": []}
+            ),
+        )
+
+        described = _model_profile(model, published)
+
+        assert described.profile == {
+            "name": "Careful",
+            "max_input_tokens": 1_000_000,
+            "max_output_tokens": 64_000,
+            "image_inputs": True,
+            "tool_calling": True,
+        }
+        assert described.overridden_keys == []
+
+    def test_a_model_no_provider_describes_shows_what_its_service_says(self) -> None:
+        from deepagents_code.tui.hosted_session import _model_profile
+
+        model = HostedModel("a:careful", "Careful", ("low",), "low")
+
+        described = _model_profile(model, None)
+
+        assert described.profile == {"name": "Careful", "max_input_tokens": None}
+
+    async def test_a_thread_left_to_the_service_says_so(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels(running=("", ""))
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model" in shown
+            assert (
+                "Elsewhere picks the model for this thread until you choose one."
+                in shown
+            )
+
+    async def test_a_name_typed_into_the_selector_is_matched_like_a_named_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+
+        # The selector hands back what was typed when no row matches it.
+        _asked, said = await self._run(app, monkeypatch, "/model", ("c:other", ""))
+
+        assert agent.chosen == []
+        assert said == (
+            "Elsewhere offers no model named c:other. It offers: a:careful, b:fast."
+        )
+
+    async def test_a_model_the_service_does_not_offer_is_not_chosen(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model best")
+
+        assert asked == []
+        assert agent.chosen == []
+        assert said == (
+            "Elsewhere offers no model named best. It offers: a:careful, b:fast."
+        )
+
+    @pytest.mark.parametrize("answer", [None, ("a:careful", "a")])
+    async def test_closing_the_list_or_choosing_what_runs_already_changes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, answer: tuple[str, str] | None
+    ) -> None:
+        agent = _HostedWithModels()
+
+        _asked, said = await self._run(
+            _hosted_app(agent), monkeypatch, "/model", answer
+        )
+
+        assert agent.chosen == []
+        expected = "This thread already runs with Careful (high)." if answer else ""
+        assert said == expected
+
+    async def test_the_effort_is_chosen_among_those_the_model_runs_with(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.effort_selector import EffortSelectorScreen
+
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+
+        asked, said = await self._run(app, monkeypatch, "/effort", "low")
+
+        assert [type(screen) for screen in asked] == [EffortSelectorScreen]
+        screen = cast("EffortSelectorScreen", asked[0])
+        assert screen._efforts == ("low", "high")
+        assert (screen._current_effort, screen._default_effort) == ("high", "high")
+        assert agent.chosen == [("a:careful", "low")]
+        assert said == (
+            "Elsewhere runs this thread with Careful (low) from your next message."
+        )
+
+    async def test_an_effort_can_be_named_with_the_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        app = _hosted_app(agent)
+
+        asked, _said = await self._run(app, monkeypatch, "/EFFORT LOW")
+        assert asked == []
+        assert agent.chosen == [("a:careful", "low")]
+
+        _asked, said = await self._run(app, monkeypatch, "/effort medium")
+        assert agent.chosen == [("a:careful", "low")]
+        assert said == (
+            "Careful does not run with effort medium. It runs with: low, high."
+        )
+
+    async def test_a_thread_left_to_the_service_has_no_effort_to_set(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels(running=("", ""))
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/effort")
+
+        assert asked == []
+        assert agent.chosen == []
+        assert said.endswith("Choose a model with /model first.")
+
+    @pytest.mark.parametrize(
+        ("choice", "said"),
+        [
+            (None, "Elsewhere picks the model for its threads itself."),
+            (HostedError("could not list its models (HTTP 500)."), "Elsewhere: could"),
+            (KeyError("models"), "Could not list Elsewhere's models."),
+        ],
+    )
+    async def test_a_service_with_no_models_to_offer_says_so(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        choice: Exception | None,
+        said: str,
+    ) -> None:
+        agent = _HostedWithModels()
+        agent.choice = choice
+
+        asked, last = await self._run(_hosted_app(agent), monkeypatch, "/model")
+
+        assert asked == []
+        assert agent.chosen == []
+        assert last.startswith(said)
+
+    @pytest.mark.parametrize("command", ["/model", "/effort", "/model b:fast"])
+    async def test_the_services_models_are_offered_not_this_machines(
+        self, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        app = _hosted_app(_HostedWithModels())
+        local_model = AsyncMock()
+        local_effort = AsyncMock()
+        scheduled = MagicMock()
+        monkeypatch.setattr(app, "_show_model_selector", local_model)
+        monkeypatch.setattr(app, "_handle_effort_command", local_effort)
+        monkeypatch.setattr(app, "_schedule_off_message_pump", scheduled)
+
+        await app._handle_command(command)
+
+        local_model.assert_not_awaited()
+        local_effort.assert_not_awaited()
+        scheduled.assert_called_once()
+        scheduled.call_args.args[0].close()
 
 
 class TestCommandsOfferedInAHostedThread:

@@ -218,6 +218,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="reasoning thinking level",
         argument_hint="[<level>|clear]",
+        hosted_argument_hint="[<level>]",
     ),
     SlashCommand(
         name="/mcp",
@@ -242,6 +243,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/model",
         description="Switch models or edit model settings",
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        hosted_description="Choose the model {service} runs this thread with",
+        hosted_argument_hint="[<model>]",
     ),
     SlashCommand(
         name="/notifications",

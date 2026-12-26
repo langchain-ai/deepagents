@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
+import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from deepagents_talon.goals import GoalSuspendedError
 from deepagents_talon.host import TalonHost
+from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.test_host import _config
 from tests.unit_tests.test_goal_attention import Chat, until
@@ -19,7 +23,64 @@ from tests.unit_tests.test_tool_approval_runtime import ToolModel, call
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
+
+async def test_resume_preserves_parallel_tool_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    effects: list[str] = []
+
+    @tool
+    async def deploy() -> str:
+        """Start the rollout."""
+        effects.append("deploy")
+        return "Receipt 987"
+
+    batch = AIMessage(
+        content="",
+        tool_calls=[
+            *call("deploy").tool_calls,
+            *call("manage_goal", action="wait", seconds=60, text="Rollout").tool_calls,
+        ],
+    )
+    model = ToolRecorder(responses=[batch, AIMessage("Rollout healthy")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=tmp_path,
+        env={},
+        tools=[deploy],
+        include_web_tools=False,
+        max_retries=1,
+    )
+
+    async def wait_for_receipt(action: str, number: int | None, text: str) -> str:
+        assert (action, number, text) == ("wait", None, "60 Rollout")
+        # Suspend only once the sibling has finished and its pending write is visible.
+        async with asyncio.timeout(3):
+            while True:
+                history = await runtime.goal_snapshot("goal:parallel")
+                if any(isinstance(m, ToolMessage) and m.text == "Receipt 987" for m in history):
+                    raise GoalSuspendedError
+                await asyncio.sleep(0)
+
+    request = AgentRequest(
+        "goal:parallel", "Deploy", metadata={"trigger": "goal"}, goal_handler=wait_for_receipt
+    )
+    await runtime.start()
+    try:
+        with pytest.raises(GoalSuspendedError):
+            await runtime.invoke(request)
+        await runtime.invoke(
+            AgentRequest("goal:parallel", "Check rollout", metadata={"trigger": "goal"})
+        )
+        for messages in (model.seen[-1], await runtime.goal_snapshot("goal:parallel")):
+            results = [m for m in messages if isinstance(m, ToolMessage)]
+            assert [m.tool_call_id for m in results] == ["deploy", "manage_goal"]
+            assert results[0].text == "Receipt 987"
+            assert all(m.status == "success" for m in results)
+        assert effects == ["deploy"]
+    finally:
+        await runtime.stop()
 
 
 async def test_goal_question_stops_graph_until_owner_answers(

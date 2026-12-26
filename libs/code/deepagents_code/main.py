@@ -3938,6 +3938,36 @@ def _may_open_tui(args: argparse.Namespace) -> bool:
     )
 
 
+def _read_piped_text(max_bytes: int) -> str | None:
+    """Read piped stdin as text, preferring UTF-8 over the stdin encoding.
+
+    On Windows `sys.stdin` decodes with the ANSI code page (e.g. cp1252), which
+    garbles or rejects the UTF-8 that files and most tools produce. Input that
+    is not valid UTF-8 still uses that encoding, for legacy programs.
+
+    Args:
+        max_bytes: Largest input to accept.
+
+    Returns:
+        The piped text with LF line endings, or `None` when it is too large.
+    """
+    import io
+
+    if not isinstance(sys.stdin, io.TextIOWrapper):
+        # A replaced stdin (e.g. `StringIO`) already holds text.
+        text = sys.stdin.read(max_bytes + 1)
+        return text if len(text) <= max_bytes else None
+
+    data = bytes(sys.stdin.buffer.read(max_bytes + 1))
+    if len(data) > max_bytes:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode(sys.stdin.encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def apply_stdin_pipe(args: argparse.Namespace) -> None:
     r"""Read piped stdin and merge it into the parsed CLI arguments.
 
@@ -4029,7 +4059,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
     max_stdin_bytes = 10 * 1024 * 1024  # 10 MiB
 
     try:
-        stdin_text = sys.stdin.read(max_stdin_bytes + 1)
+        stdin_text = _read_piped_text(max_stdin_bytes)
     except UnicodeDecodeError:
         msg = "Could not read piped input — ensure the input is valid text"
         console.print(f"[bold red]Error:[/bold red] {msg}")
@@ -4043,7 +4073,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    if len(stdin_text) > max_stdin_bytes:
+    if stdin_text is None:
         msg = (
             f"Piped input exceeds {max_stdin_bytes // (1024 * 1024)} MiB limit. "
             "Consider writing the content to a file and referencing it instead."

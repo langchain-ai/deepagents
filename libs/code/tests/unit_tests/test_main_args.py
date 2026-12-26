@@ -1117,6 +1117,59 @@ class TestApplyStdinPipe:
             apply_stdin_pipe(args)
         assert exc_info.value.code == 1
 
+    @staticmethod
+    def _pipe_bytes(data: bytes, encoding: str = "cp1252") -> argparse.Namespace:
+        """Apply `data` piped into a stdin that uses a Windows code page."""
+        args = _make_args(stdin=True)
+        fake_stdin = io.TextIOWrapper(io.BytesIO(data), encoding=encoding)
+        with (
+            patch.object(sys, "stdin", fake_stdin),
+            patch("os.open", side_effect=OSError),
+        ):
+            apply_stdin_pipe(args)
+        return args
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "Reply with \u201cok\u201d",
+            "R\u00e9sum\u00e9 f\u00fcr Jos\u00e9",
+            "\u65e5\u672c\u8a9e",
+        ],
+        ids=["curly-quotes", "accents", "japanese"],
+    )
+    @pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"], ids=["no-bom", "bom"])
+    def test_utf8_pipe_survives_windows_code_page(
+        self, prompt: str, bom: bytes
+    ) -> None:
+        """UTF-8 input reaches the agent intact whatever the locale encoding."""
+        args = self._pipe_bytes(bom + prompt.encode("utf-8"))
+
+        assert args.non_interactive_message == prompt
+
+    @pytest.mark.parametrize(
+        ("text", "encoding"),
+        [("R\u00e9sum\u00e9", "cp1252"), ("\u65e5\u672c\u8a9e", "cp932")],
+    )
+    def test_legacy_code_page_pipe_still_reads(self, text: str, encoding: str) -> None:
+        """Input that is not UTF-8 is read with the encoding stdin was given."""
+        args = self._pipe_bytes(text.encode(encoding), encoding=encoding)
+
+        assert args.non_interactive_message == text
+
+    def test_piped_line_endings_are_normalized(self) -> None:
+        """Windows line endings do not leak carriage returns into the prompt."""
+        args = self._pipe_bytes(b"first\r\nsecond\rthird")
+
+        assert args.non_interactive_message == "first\nsecond\nthird"
+
+    def test_undecodable_pipe_exits_with_error(self) -> None:
+        """Binary input is rejected instead of reaching the agent."""
+        with pytest.raises(SystemExit) as exc_info:
+            self._pipe_bytes(b"\xff\xfe\x81", encoding="utf-8")
+
+        assert exc_info.value.code == 1
+
 
 class TestPipedStdinOutsideSessions:
     """Commands that start no agent session leave piped stdin to themselves."""

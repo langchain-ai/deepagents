@@ -141,7 +141,9 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     ordinary = await script.next_turn()
     ordinary.finish("Use cron")
     await _until(lambda: bool(script.channel.sent))
-    await script.send("/goal unauthorized", owner="guest")
+    denied = await script.send("/goal unauthorized", owner="guest")
+    assert "Only an operator" in denied
+    assert script.turns.empty()
     assert script.drafts == []
     assert not script.statuses()
 
@@ -154,15 +156,19 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     assert script.drafts == [objective, "update docs", "inspect logs"]
     assert set(script.statuses()) == {1, 2}
     assert set(script.statuses("elsewhere")) == {1}
-    await script.send("/goal pause")
+    for command in ("pause", "clear", "amend different objective"):
+        assert "Which goal?" in await script.send(f"/goal {command}")
     assert script.statuses() == {1: "active", 2: "active"}
     await script.send("/goal pause", chat="elsewhere")
     await script.send("/goal pause all")
     await script.host.stop()
     await script.open_host()
     listing = await script.send("/goal")
-    assert "Repair export" in listing
-    assert "update docs" in listing
+    assert f"Goal 1 (paused): {objective}\n- Verify: {objective}" in listing
+    assert "Goal 2 (paused): update docs" in listing
+    assert objective not in await script.send("/goal", owner="bob")
+    assert "Only an operator" in await script.send("/goal list all", owner="guest")
+    assert "No matching goal" in await script.send("/goal resume 1", owner="bob")
     assert "inspect logs" not in listing
     assert "inspect logs" in await script.send("/goal", chat="elsewhere")
     assert script.statuses("elsewhere") == {1: "paused"}

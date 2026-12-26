@@ -2,6 +2,21 @@
 
 # Deep Agents Changelog
 
+## [0.7.57](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.56...deepagents==0.7.57) (2026-12-26)
+
+### Bug Fixes
+
+- Resolve available context before asking. ([#8889](https://github.com/langchain-ai/deepagents/pull/8889))
+- Cap wcmatch below 12.0, pending a fix for a behavioral breaking change. ([#8836](https://github.com/langchain-ai/deepagents/pull/8836))
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langchain-core`: `>=1.9.6,<2.0.0` → `>=1.9.7,<2.0.0`
+- `langgraph`: `>=1.3.5,<2.0.0` → `>=1.3.6,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.3`
+- `wcmatch`: `>=11.0` → `>=11.0,<12.0`
+
 ## [0.7.56](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.55...deepagents==0.7.56) (2026-12-23)
 
 ### Bug Fixes

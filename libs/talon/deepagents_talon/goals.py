@@ -10,7 +10,7 @@ from time import time
 from typing import TYPE_CHECKING, Never, cast
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon import attention
@@ -382,7 +382,9 @@ class Goals:
             ),
             len(history),
         )
-        evidence = history[start:] or [AIMessage(text)]
+        evidence = history[start:]
+        if not evidence:
+            return False, "No evidence recorded for this revision. Verify the outcome with a tool."
         model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
         return await grade(model, goal.objective, goal.rubric, evidence)
 
@@ -422,7 +424,7 @@ class _Turn:
             g.thread,
             f"""Work independently on this finite goal. Never change the rubric or create goals
 or cron jobs. Investigate failures and attempt reasonable authorized fixes before asking.
-Verify results and return concrete evidence, not a declaration. Never repeat a side effect
+Verify the outcome with a tool and return concrete evidence. Never repeat a side effect
 without checking its outcome. Do not send progress messages.
 If awaiting an external change, call manage_goal(wait) with seconds and reason.
 If only the owner can unblock work, prefer ask_user with a recommendation and brief attempts,

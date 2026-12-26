@@ -65,8 +65,15 @@ async def grade(
         Whether the rubric passed and feedback for the next turn.
     """
     evidence = [m for m in messages if isinstance(m, (AIMessage, ToolMessage)) and m.text.strip()]
-    if not evidence or not rubric.strip() or not objective.strip():
-        return False, "Missing objective, criteria or execution evidence."
+    if not rubric.strip() or not objective.strip():
+        return False, "Missing objective or criteria."
+    if not any(
+        isinstance(m, ToolMessage)
+        and m.status == "success"
+        and m.name not in {"manage_goal", "ask_user", "write_todos"}
+        for m in evidence
+    ):
+        return False, "Verify the outcome with a tool. A completion claim alone is not evidence."
 
     evaluations: list[RubricEvaluation] = []
     grader = RubricMiddleware(

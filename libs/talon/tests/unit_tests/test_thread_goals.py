@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from deepagents_talon import goals
 from deepagents_talon.channels.base import ChannelExposure
@@ -78,7 +78,16 @@ class Script(BlockingAgent):
         self.requests.append(request)
         turn = Turn(request, asyncio.get_running_loop().create_future())
         self.turns.put_nowait(turn)
-        return await turn.result
+        result = await turn.result
+        if request.metadata.get("trigger") == "goal":
+            self.history.setdefault(request.conversation_id, []).extend(
+                [
+                    HumanMessage(request.text, additional_kwargs=dict(request.metadata)),
+                    ToolMessage("Checked the export fixture", tool_call_id="check"),
+                    AIMessage(result.text),
+                ]
+            )
+        return result
 
     async def next_turn(self) -> Turn:
         return await asyncio.wait_for(self.turns.get(), 3)
@@ -159,6 +168,23 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     assert script.statuses("elsewhere") == {1: "paused"}
     assert script.statuses() == {1: "paused", 2: "paused"}
     assert len(script.drafts) == 3
+
+
+async def test_no_checkpoint_cannot_complete_even_with_a_passing_grader(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def empty_checkpoint(conversation_id: str) -> list[BaseMessage]:
+        assert conversation_id
+        return []
+
+    monkeypatch.setattr(script, "goal_snapshot", empty_checkpoint)
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    turn.finish("verified: export")
+    await _until(lambda: script.statuses()[1] != "active")
+    assert script.statuses() == {1: "waiting"}
+    assert not script.grades
+    assert len(script.channel.sent) == 1
 
 
 async def test_parallel_work_is_seeded_once_and_graded_separately(script: Script) -> None:

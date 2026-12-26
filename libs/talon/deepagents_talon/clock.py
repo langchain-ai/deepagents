@@ -136,6 +136,8 @@ class TalonContentMiddleware(UnsupportedContentMiddleware):
         messages = [
             _with_turn_time(msg, summary_time if index == 0 else None)
             for index, msg in enumerate(request.messages)
+            # Older Home checkpoints stored planner snapshots as human messages.
+            if msg.additional_kwargs.get("talon_history_source") != "planner_goals"
         ]
         return await super().awrap_model_call(request.override(messages=messages), handler)
 

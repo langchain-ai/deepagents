@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 HOME = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
 OTHER = ArchiveScope(talon_history_channel="slack", talon_history_chat="COTHER")
-SCOPES = {"home": HOME, "other": OTHER}
+PLANNER = ArchiveScope(talon_history_channel="planner", talon_history_chat="planner")
+SCOPES = {"home": HOME, "other": OTHER, "planner": PLANNER}
 
 
 async def _seed(config: TalonConfig) -> None:
@@ -32,6 +33,7 @@ async def _seed(config: TalonConfig) -> None:
         "slack:DHOME": HOME,
         "slack:DHOME:talon-reset:2": HOME,
         "slack:COTHER": OTHER,
+        "planner:1": PLANNER,
     }
     async with make_saver(config.checkpoint_path) as saver:
         for session, scope in sessions.items():
@@ -59,15 +61,26 @@ def _reset(config: TalonConfig, chat: str, confirm: str | None = None) -> int:
     return cli._run_history_command(args, config)
 
 
-def test_reset_clears_only_the_target_chats_sessions(config: TalonConfig) -> None:
+@pytest.mark.parametrize(
+    "home",
+    [
+        {"channel": "slack", "conversation_id": "DHOME"},
+        {"channel": "slack", "conversation_id": "DHOME:thread", "history_chat": "DHOME"},
+    ],
+)
+def test_reset_clears_only_the_target_chats_sessions(
+    config: TalonConfig, home: dict[str, str]
+) -> None:
+    (config.home / "planner.json").write_text(json.dumps({"home": home}))
     assert _reset(config, "COTHER") == 0
     assert asyncio.run(_sessions(config)) == {
         "home": ["slack:DHOME", "slack:DHOME:talon-reset:2"],
         "other": [],
+        "planner": ["planner:1"],
     }
 
     assert _reset(config, "DHOME") == 0
-    assert asyncio.run(_sessions(config)) == {"home": [], "other": []}
+    assert asyncio.run(_sessions(config)) == {"home": [], "other": [], "planner": []}
     assert json.loads(config.conversation_state_path.read_text()) == {
         "slack:DHOME": 3,
         "slack:COTHER": 1,
@@ -129,4 +142,8 @@ def test_failed_reset_finishes_when_rerun(
     assert _reset(config, "DHOME") == 1
     assert "slack:DHOME:talon-reset:2" in asyncio.run(_sessions(config))["home"]
     assert _reset(config, "DHOME") == 0
-    assert asyncio.run(_sessions(config)) == {"home": [], "other": ["slack:COTHER"]}
+    assert asyncio.run(_sessions(config)) == {
+        "home": [],
+        "other": ["slack:COTHER"],
+        "planner": ["planner:1"],
+    }

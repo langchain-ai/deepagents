@@ -2,6 +2,35 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.31](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.30...deepagents-code==0.2.31) (2026-12-26)
+
+
+### Features
+
+* **code:** add opt-in Vim keybindings for input prompts ([#8858](https://github.com/langchain-ai/deepagents/issues/8858)) ([fa399b1](https://github.com/langchain-ai/deepagents/commit/fa399b1056c8f58bfc9464caa191a1dbe53ed2a6))
+* **code:** sign in to LangSmith from `/auth` ([#8698](https://github.com/langchain-ai/deepagents/issues/8698)) ([325e295](https://github.com/langchain-ai/deepagents/commit/325e2956c174ce51fcb4a013efc1ce3079df48a8))
+* **code:** sign in to LangSmith through the browser ([#8697](https://github.com/langchain-ai/deepagents/issues/8697)) ([c662657](https://github.com/langchain-ai/deepagents/commit/c66265787a8204f7b1038c22b1627c6456c2cc1b))
+* **code:** support Claude Opus 5.6 and Sonnet 5.6 ([#8852](https://github.com/langchain-ai/deepagents/issues/8852)) ([8fb5093](https://github.com/langchain-ai/deepagents/commit/8fb50932fba868d194768d476b83183403201794))
+
+
+### Bug Fixes
+
+* **code:** correct bundled skill guidance ([#8890](https://github.com/langchain-ai/deepagents/issues/8890)) ([ec4aa4d](https://github.com/langchain-ai/deepagents/commit/ec4aa4d457c6e492106dd990dae0fcf3366fbfe8))
+* **code:** keep local TUI commands available during startup ([#8892](https://github.com/langchain-ai/deepagents/issues/8892)) ([fa327c2](https://github.com/langchain-ai/deepagents/commit/fa327c29cf02080e5514ff4c2cc8a76d290bccd0))
+* **code:** load model choices without waiting for MCP discovery ([#8891](https://github.com/langchain-ai/deepagents/issues/8891)) ([38e07af](https://github.com/langchain-ai/deepagents/commit/38e07afaa9c7534bf05c3031f6c342f40085efb9))
+* **code:** show working while tools are running ([#8893](https://github.com/langchain-ai/deepagents/issues/8893)) ([3da4748](https://github.com/langchain-ai/deepagents/commit/3da47487a1d100bd24f2cabcf45c3ba437b33002))
+* **code:** use native tool search on Claude Fable 5.2 and Mythos 5.2 ([#8876](https://github.com/langchain-ai/deepagents/issues/8876)) ([8c4e2d3](https://github.com/langchain-ai/deepagents/commit/8c4e2d34a0893fd8f412b7eaa403f362494089e1))
+
+
+### Performance Improvements
+
+* **code:** reduce chat input submission latency ([#8888](https://github.com/langchain-ai/deepagents/issues/8888)) ([ef6440d](https://github.com/langchain-ai/deepagents/commit/ef6440d5dd4b9b2637d1f0e29442b70c80d2c1b7))
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.3`
+
 ## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
 
 ### Features

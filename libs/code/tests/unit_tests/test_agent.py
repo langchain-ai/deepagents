@@ -2471,12 +2471,21 @@ class TestCreateCliAgentProjectContext:
     def test_project_context_drives_project_agents_md_paths(
         self, tmp_path: Path
     ) -> None:
-        """Memory sources should use project AGENTS from explicit context."""
+        """Load project instructions ancestor-first, only along the launch path."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         (project_root / ".git").mkdir()
-        user_cwd = project_root / "src"
-        user_cwd.mkdir()
+        src = project_root / "src"
+        user_cwd = src / "pkg"
+        user_cwd.mkdir(parents=True)
+        src_md = src / "AGENTS.md"
+        src_md.write_text("ancestor instructions")
+        (src / "CLAUDE.md").write_text("shadowed instructions")
+        cwd_md = user_cwd / "CLAUDE.md"
+        cwd_md.write_text("launch directory instructions")
+        sibling = src / "other"
+        sibling.mkdir()
+        (sibling / "AGENTS.md").write_text("unrelated instructions")
 
         deepagents_md = project_root / ".deepagents" / "AGENTS.md"
         deepagents_md.parent.mkdir(parents=True)
@@ -2542,7 +2551,7 @@ class TestCreateCliAgentProjectContext:
         assert len(captured_sources) == 1
         sources = captured_sources[0]
         assert sources[0] == str(agent_dir / "AGENTS.md")
-        assert sources[1:] == [str(deepagents_md), str(root_md)]
+        assert sources[1:] == [str(p) for p in (deepagents_md, root_md, src_md, cwd_md)]
 
     @staticmethod
     def _build_shell_agent(

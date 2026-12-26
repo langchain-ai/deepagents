@@ -34,7 +34,19 @@ def _write_session(root: Path, cwd: Path) -> Path:
     directory.mkdir(parents=True)
     transcript = directory / f"{_SESSION}.jsonl"
     rows = [
-        ("u", None, "user", "Find the failing test"),
+        ("cmd", None, "user", "<command-name>/model</command-name>"),
+        (
+            "output",
+            "cmd",
+            "user",
+            [
+                {
+                    "type": "text",
+                    "text": "<local-command-stdout>Model set</local-command-stdout>",
+                }
+            ],
+        ),
+        ("u", "output", "user", "Find the failing test"),
         ("old", "u", "assistant", "Abandoned answer after rewind"),
         (
             "a",
@@ -165,8 +177,19 @@ def test_select_from_recent_sessions(
     assert session is not None
     assert session.path == transcript
     assert "Find the failing test" in output.getvalue()
+    assert "<command-name>" not in output.getvalue()
     with pytest.raises(ClaudeSessionError, match="Expected a Claude Code session UUID"):
         select_session("*", Console(file=output))
+
+
+@pytest.mark.parametrize("stdin", ["", "\n"], ids=["ctrl-d", "enter"])
+def test_cancel_session_picker(
+    stdin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _write_session(tmp_path, tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    assert select_session("", Console(file=io.StringIO())) is None
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import json
 import re
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -35,6 +36,8 @@ def _patch_skill_paths(
     built_in: Path | None = None,
     user_agent: Path | None = None,
     project_agent: Path | None = None,
+    user_claude: Path | None = None,
+    project_claude: Path | None = None,
 ) -> Iterator[None]:
     """Patch the free path helpers used by the skills command under test."""
     with (
@@ -57,6 +60,14 @@ def _patch_skill_paths(
         patch(
             "deepagents_code.skills.commands.get_project_agent_skills_dir",
             return_value=project_agent,
+        ),
+        patch(
+            "deepagents_code.skills.commands.get_user_claude_skills_dir",
+            return_value=user_claude,
+        ),
+        patch(
+            "deepagents_code.skills.commands.get_project_claude_skills_dir",
+            return_value=project_claude,
         ),
     ):
         yield
@@ -405,6 +416,76 @@ class TestThreadsListAlias:
 
 class TestSkillsListAlias:
     """Test that `deepagents skills ls` is parsed as a `list` alias."""
+
+
+@pytest.fixture
+def claude_skill_paths(tmp_path: Path) -> Iterator[dict[str, str]]:
+    """Provide user and project Claude skills without any native skills."""
+    user = tmp_path / "home" / ".claude" / "skills"
+    project = tmp_path / "repo" / ".claude" / "skills"
+    paths = {}
+    for name, directory in (("user-example", user), ("project-example", project)):
+        path = directory / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            f"---\nname: {name}\ndescription: A Claude skill\n---\nInstructions\n"
+        )
+        paths[name] = str(path.resolve())
+
+    with _patch_skill_paths(
+        user=tmp_path / "home" / ".deepagents" / "agent" / "skills",
+        project=tmp_path / "repo" / ".deepagents" / "skills",
+        user_claude=user,
+        project_claude=project,
+    ):
+        yield paths
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_list_claude_skills(
+    claude_skill_paths: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    project: bool,
+) -> None:
+    """Report Claude skills in text and JSON, respecting project scope."""
+    expected = {"project-example"} if project else claude_skill_paths.keys()
+
+    _list("agent", project=project, output_format="json")
+
+    skills = json.loads(capsys.readouterr().out)["data"]
+    assert {skill["name"] for skill in skills} == expected
+    assert all(skill["source"] == "claude (experimental)" for skill in skills)
+
+    buf = io.StringIO()
+    with patch("deepagents_code.config.console", Console(file=buf)):
+        _list("agent", project=project)
+    text = buf.getvalue()
+    assert "Claude Skills (experimental)" in text
+    assert "project-example" in text
+    assert ("user-example" in text) is not project
+
+
+@pytest.mark.parametrize(
+    ("name", "project"), [("user-example", False), ("project-example", True)]
+)
+def test_info_claude_skill(
+    claude_skill_paths: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    project: bool,
+) -> None:
+    """Show the Claude skill's file and identify its source."""
+    _info(name, project=project, output_format="json")
+
+    skill = json.loads(capsys.readouterr().out)["data"]
+    assert skill["path"] == claude_skill_paths[name]
+    assert skill["source"] == "claude (experimental)"
+
+    buf = io.StringIO()
+    with patch("deepagents_code.config.console", Console(file=buf)):
+        _info(name, project=project)
+    assert "Claude Skill (experimental)" in buf.getvalue()
+    assert "Instructions" in buf.getvalue()
 
 
 class TestInfoShadowWarning:

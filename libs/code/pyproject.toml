@@ -154,6 +154,8 @@ all-sandboxes = [
 media = ["av>=18.0.0", "pillow>=13.0.0"]
 # (quickjs kept for backwards-compatible install commands)
 quickjs = []
+# Runs a `!` command in the sandbox of a Robin thread, over Robin's terminal.
+robin = ["websockets>=15.0.1"]
 
 
 [project.scripts]

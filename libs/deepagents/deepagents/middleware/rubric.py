@@ -526,6 +526,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         grader_context_schema: Runtime context schema for the nested grader.
         grader_state_schema: State schema for the nested grader. Use this when
             `build_grader_state` adds custom state fields.
+        final_assistant_chars: Character limit for the final assistant report.
         prepare_messages_for_grader: Optional transform applied to the transcript
             messages before the SDK builds the sanitized grader payload.
         build_grader_state: Optional callback that adds custom fields to the
@@ -566,6 +567,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         grader_state_schema: type[AgentState[Any]] | None = None,
         prepare_messages_for_grader: Callable[[list[AnyMessage]], list[AnyMessage]] | None = None,
         build_grader_state: Callable[[RubricState, int], Mapping[str, Any]] | None = None,
+        final_assistant_chars: int = _MAX_TRANSCRIPT_CHARS_PER_MESSAGE,
         max_iterations: int = 3,
         on_evaluation: Callable[[RubricEvaluation], None] | None = None,
     ) -> None:
@@ -597,6 +599,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         self._grader_middleware = grader_middleware or ()
         self._grader_context_schema = grader_context_schema
         self._grader_state_schema = grader_state_schema
+        self._final_assistant_chars = final_assistant_chars
         self._prepare_messages_for_grader = prepare_messages_for_grader
         self._build_grader_state = build_grader_state
         self._on_evaluation = on_evaluation
@@ -1118,7 +1121,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         """
         rubric = state.get(_RUBRIC_KEY, "")
         frozen = state.get("_rubric_criteria") or []
-        transcript = _build_grader_transcript(state.get("messages", []))
+        transcript = _build_grader_transcript(state.get("messages", []), final_assistant_chars=self._final_assistant_chars)
         nonce = secrets.token_hex(8)
         safe_rubric = _sanitize_for_payload(rubric.strip())
         safe_transcript = _sanitize_for_payload(transcript)
@@ -1360,19 +1363,8 @@ def _sanitize_for_payload(content: str) -> str:
     return _PAYLOAD_CLOSER_RE.sub(r"<\\/\1", content)
 
 
-def _build_grader_transcript(messages: list[AnyMessage]) -> str:
-    """Build a bounded, role-labeled transcript for the grader.
-
-    The first `HumanMessage` (the original user prompt) is always retained
-    so the grader can see the request. The rest of the transcript is taken
-    from the tail up to `_MAX_TRANSCRIPT_MESSAGES`. Each message is
-    truncated to `_MAX_TRANSCRIPT_CHARS_PER_MESSAGE`.
-
-    `HumanMessage`s the middleware injected itself (`lc_source ==
-    RUBRIC_GRADER_MESSAGE_SOURCE`) are skipped when identifying the
-    original prompt -- otherwise, after the first revision loop the
-    grader would see its own prior feedback as the user's request.
-    """
+def _build_grader_transcript(messages: list[AnyMessage], *, final_assistant_chars: int = _MAX_TRANSCRIPT_CHARS_PER_MESSAGE) -> str:
+    """Keep the original user prompt and a bounded, role-labeled transcript tail."""
     if not messages:
         return "(empty transcript)"
 
@@ -1391,12 +1383,18 @@ def _build_grader_transcript(messages: list[AnyMessage]) -> str:
         selected.append(first_human)
     selected.extend(tail)
 
+    final_report = len(selected) - 1
     chunks: list[str] = []
-    for msg in selected:
+    for index, msg in enumerate(selected):
         role = _role_label(msg)
         text = _coerce_text(msg)
-        if len(text) > _MAX_TRANSCRIPT_CHARS_PER_MESSAGE:
-            text = text[:_MAX_TRANSCRIPT_CHARS_PER_MESSAGE] + "...(truncated)"
+        limit = (
+            final_assistant_chars
+            if index == final_report and isinstance(msg, AIMessage) and not msg.tool_calls
+            else _MAX_TRANSCRIPT_CHARS_PER_MESSAGE
+        )
+        if len(text) > limit:
+            text = text[:limit] + "...(truncated)"
         chunks.append(f"[{role}] {text}")
     return "\n\n".join(chunks)
 

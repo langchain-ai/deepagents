@@ -14,7 +14,13 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.agents.middleware.human_in_the_loop import ApproveDecision
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -274,6 +280,28 @@ class TestReliableRubricMiddleware:
 
         assert filtered == [visible, summary]
         assert state["messages"] == [visible, state_notice, continuation, summary]
+
+    def test_grader_receives_long_report_with_bounded_tool_output(self) -> None:
+        middleware = _rubric(model="fake-model")
+        grader = MagicMock()
+        grader.invoke.return_value = _tool_satisfied_result()
+        middleware._grader = grader
+        state = _state()
+        state["messages"] = [
+            state["messages"][0],
+            ToolMessage(content="x" * 6_000 + "tool ending", tool_call_id="tool"),
+            AIMessage(content="y" * 6_000 + "report ending"),
+            HumanMessage(
+                content="continue", additional_kwargs={"lc_source": "goal_control"}
+            ),
+        ]
+
+        middleware._invoke_grader(state, 0)
+
+        payload = grader.invoke.call_args.args[0]["messages"][0].content
+        assert "report ending" in payload
+        assert "x" * 4_000 + "...(truncated)" in payload
+        assert "tool ending" not in payload
 
     def test_sync_grade_preserves_trace_metadata_and_context(
         self,

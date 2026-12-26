@@ -138,6 +138,7 @@ class ReliableRubricMiddleware(RubricMiddleware):
         | None = None,
         runtime_bootstrap_model: str | BaseChatModel | None = None,
         inherit_main_model: bool = False,
+        final_assistant_chars: int = 20_000,
         max_iterations: int = 3,
         on_evaluation: Callable[[RubricEvaluation], None] | None = None,
     ) -> None:
@@ -150,6 +151,7 @@ class ReliableRubricMiddleware(RubricMiddleware):
             grader_state_schema=grader_state_schema,
             prepare_messages_for_grader=prepare_messages_for_grader,
             build_grader_state=build_grader_state,
+            final_assistant_chars=final_assistant_chars,
             max_iterations=max_iterations,
             on_evaluation=on_evaluation,
         )

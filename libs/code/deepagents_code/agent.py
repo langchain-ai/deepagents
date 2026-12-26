@@ -378,6 +378,9 @@ def _rubric_grader_system_prompt(
     """
     prompt = (
         GRADER_SYSTEM_PROMPT
+        + "\n\nThe host may clip transcript messages and append `...(truncated)`. "
+        + "Judge the visible evidence without inferring hidden facts or treating "
+        + "the marker as evidence of an omission in the original report."
         + "\n\nWhen the transcript says a tool result was saved under "
         + f"`{read_file_prefix}`, use the `read_file` tool to inspect "
         + "the referenced evidence before deciding that a criterion lacks support. "

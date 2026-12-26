@@ -662,6 +662,34 @@ def _coerce_session_cost_usd(value: object) -> float:
     return cost_usd
 
 
+def _restored_cache_tokens(
+    breakdown: Mapping[str, object] | None,
+) -> tuple[int, int, int]:
+    """Read validated `(input, cache_read, cache_write)` totals from a breakdown.
+
+    Returns:
+        Restored token counts, or `(0, 0, 0)` when the breakdown is missing,
+        malformed, unsupported, or records no cache reads or writes.
+    """
+    from deepagents_code.cost_tracking import COST_BREAKDOWN_VERSION
+
+    if (
+        not isinstance(breakdown, Mapping)
+        or breakdown.get("version") != COST_BREAKDOWN_VERSION
+    ):
+        return (0, 0, 0)
+    counts: list[int] = []
+    for key in ("input_tokens", "cache_read_tokens", "cache_creation_tokens"):
+        value = breakdown.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return (0, 0, 0)
+        counts.append(value)
+    inputs, reads, writes = counts
+    if reads == 0 and writes == 0:
+        return (0, 0, 0)
+    return (inputs, reads, writes)
+
+
 _PRICING_UNAVAILABLE_MESSAGE = (
     "We couldn't calculate costs because the pricing data failed to load. "
     "Reinstalling Deep Agents Code should restore cost estimates; see the debug "
@@ -5179,6 +5207,15 @@ class DeepAgentsApp(App):
 
         self._thread_restored_request_count: int = 0
         """Requests the checkpointed breakdown held when this thread was loaded."""
+
+        self._thread_restored_input_tokens: int = 0
+        """Input tokens the checkpointed breakdown held when this thread was loaded."""
+
+        self._thread_restored_cache_read_tokens: int = 0
+        """Cache-read tokens the checkpointed breakdown held when loaded."""
+
+        self._thread_restored_cache_write_tokens: int = 0
+        """Cache-write tokens the checkpointed breakdown held when loaded."""
 
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
@@ -10186,15 +10223,25 @@ class DeepAgentsApp(App):
         """Show active-thread cache totals and hit rate, including in-flight use."""
         if self._status_bar is None:
             return
-        inputs = self._thread_stats.input_tokens
-        reads = self._thread_stats.cache_read_tokens
-        writes = self._thread_stats.cache_write_tokens
+        inputs = self._thread_restored_input_tokens + self._thread_stats.input_tokens
+        reads = (
+            self._thread_restored_cache_read_tokens
+            + self._thread_stats.cache_read_tokens
+        )
+        writes = (
+            self._thread_restored_cache_write_tokens
+            + self._thread_stats.cache_write_tokens
+        )
         if self._inflight_turn_stats is not None and (
             self._inflight_thread_id == self._lc_thread_id
         ):
             inputs += self._inflight_turn_stats.input_tokens
             reads += self._inflight_turn_stats.cache_read_tokens
             writes += self._inflight_turn_stats.cache_write_tokens
+        has_restored_cache = (
+            self._thread_restored_cache_read_tokens > 0
+            or self._thread_restored_cache_write_tokens > 0
+        )
         # The usage worker can fire while `/reload` has the status bar
         # mid-compose or mid-teardown, before `#cache-display` is queryable.
         # `set_cache_tokens` also touches the DOM, so skip both on that race;
@@ -10203,7 +10250,8 @@ class DeepAgentsApp(App):
         with suppress(NoMatches):
             cache_display = self._status_bar.query_one("#cache-display")
             cache_display.visible = self._last_cache_use is not None or (
-                self._thread_has_completed_turn and (reads > 0 or writes > 0)
+                (self._thread_has_completed_turn or has_restored_cache)
+                and (reads > 0 or writes > 0)
             )
             self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
         # Without this the bar waits for the once-a-second poll, so it shows
@@ -10400,6 +10448,11 @@ class DeepAgentsApp(App):
         self._thread_restored_request_count = (
             restored_requests if isinstance(restored_requests, int) else 0
         )
+        (
+            self._thread_restored_input_tokens,
+            self._thread_restored_cache_read_tokens,
+            self._thread_restored_cache_write_tokens,
+        ) = _restored_cache_tokens(breakdown)
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )

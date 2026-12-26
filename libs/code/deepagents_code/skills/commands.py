@@ -694,7 +694,8 @@ def _delete(
 
     Validates the skill name, locates the skill in user or project directories,
     confirms the deletion with the user (unless `force` is `True`), and
-    recursively removes the skill directory.
+    recursively removes the skill directory. If the name resolves to a Claude
+    skill, neither that skill nor a shadowed copy is deleted.
 
     Args:
         skill_name: Name of the skill to delete.
@@ -725,6 +726,7 @@ def _delete(
     project_skills_dir = get_project_skills_dir(credentials.project_root)
     user_agent_skills_dir = get_user_agent_skills_dir()
     project_agent_skills_dir = get_project_agent_skills_dir(credentials.project_root)
+    project_claude_skills_dir = get_project_claude_skills_dir(credentials.project_root)
 
     # Load skills based on --project flag
     if project:
@@ -736,6 +738,7 @@ def _delete(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=None,
             project_agent_skills_dir=project_agent_skills_dir,
+            project_claude_skills_dir=project_claude_skills_dir,
         )
     else:
         skills = list_skills(
@@ -743,6 +746,8 @@ def _delete(
             project_skills_dir=project_skills_dir,
             user_agent_skills_dir=user_agent_skills_dir,
             project_agent_skills_dir=project_agent_skills_dir,
+            user_claude_skills_dir=get_user_claude_skills_dir(),
+            project_claude_skills_dir=project_claude_skills_dir,
         )
 
     # Find the skill
@@ -758,6 +763,13 @@ def _delete(
 
     skill_path = Path(skill["path"])
     skill_dir = skill_path.parent
+
+    if skill["source"] == "claude (experimental)":
+        console.print(
+            "[bold red]Error:[/bold red] Cannot delete Claude skill "
+            f"'{escape_markup(skill_name)}' at {escape_markup(str(skill_dir))}."
+        )
+        raise SystemExit(1)
 
     # Validate the path is safe to delete
     base_dir = project_skills_dir if skill["source"] == "project" else user_skills_dir

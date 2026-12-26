@@ -804,6 +804,45 @@ class TestDeleteSkill:
         (skill_dir / "SKILL.md").write_text(content)
         return skill_dir
 
+    @pytest.mark.parametrize("project", [False, True])
+    @pytest.mark.parametrize("json_output", [False, True], ids=["force", "json"])
+    def test_delete_refuses_skill_shadowed_by_claude(
+        self, tmp_path: Path, project: bool, json_output: bool
+    ) -> None:
+        """Refuse to delete either copy when Claude wins name resolution."""
+        root = tmp_path / ("repo" if project else "home")
+        native_root = root / ".deepagents"
+        if not project:
+            native_root /= "agent"
+        native_root /= "skills"
+        claude_root = root / ".claude" / "skills"
+        native_skill = self._create_test_skill(native_root, "shared-skill")
+        claude_skill = self._create_test_skill(claude_root, "shared-skill")
+
+        buf = io.StringIO()
+        with (
+            _patch_skill_paths(
+                user=None if project else native_root,
+                project=native_root if project else None,
+                user_claude=None if project else claude_root,
+                project_claude=claude_root if project else None,
+            ),
+            patch("deepagents_code.config.console", Console(file=buf, width=500)),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            _delete(
+                "shared-skill",
+                project=project,
+                force=not json_output,
+                output_format="json" if json_output else "text",
+            )
+
+        assert exc_info.value.code == 1
+        assert "Cannot delete Claude skill" in buf.getvalue()
+        assert str(claude_skill.resolve()) in buf.getvalue()
+        assert native_skill.is_dir()
+        assert claude_skill.is_dir()
+
     def test_delete_existing_skill_with_force(self, tmp_path: Path) -> None:
         """Test deleting an existing skill with --force flag."""
         user_skills_dir = tmp_path / ".deepagents" / "agent" / "skills"

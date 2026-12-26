@@ -7264,6 +7264,63 @@ class TestCacheTiming:
             assert "CH 80%" in rendered
             assert "8K read / 0 write" in rendered
 
+    async def test_resume_preserves_uncached_input_for_later_hit_rate(self) -> None:
+        """Uncached restored input stays hidden until cached turns, then counts."""
+        state = {
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": {
+                "version": 1,
+                "request_count": 1,
+                "priced_request_count": 1,
+                "input_tokens": 100_000,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+            },
+        }
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(180, 24)) as pilot:
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
+            app._lc_thread_id = "resumed-uncached-first"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            bar = app._status_bar
+            assert bar is not None
+            display = app.query_one("#cache-display")
+            assert not display.visible
+            assert bar.cache_input_tokens == 0
+
+            def execute(
+                *_args: object, turn_stats: SessionStats, **_kwargs: object
+            ) -> None:
+                turn_stats.input_tokens = 10_000
+                turn_stats.cache_read_tokens = 9_500
+                app._mark_thread_turn_completed()
+
+            with (
+                patch.object(app, "_ensure_goal_state_notice", return_value=True),
+                patch.object(app, "_cleanup_agent_task", new_callable=AsyncMock),
+                patch(
+                    "deepagents_code.tui.textual_adapter.execute_task_textual",
+                    side_effect=execute,
+                ),
+                patch.object(
+                    app, "_sync_session_cost_from_checkpoint", new_callable=AsyncMock
+                ),
+            ):
+                await app._run_agent_task("continue")
+            await pilot.pause()
+
+            assert display.visible
+            assert bar.cache_input_tokens == 110_000
+            assert bar.cache_read_tokens == 9_500
+            assert "CH 9%" in str(display.render())
+
     @pytest.mark.parametrize(
         "breakdown",
         [

@@ -669,7 +669,7 @@ def _restored_cache_tokens(
 
     Returns:
         Restored token counts, or `(0, 0, 0)` when the breakdown is missing,
-        malformed, unsupported, or records no cache reads or writes.
+        malformed, or unsupported.
     """
     from deepagents_code.cost_tracking import COST_BREAKDOWN_VERSION
 
@@ -684,10 +684,7 @@ def _restored_cache_tokens(
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             return (0, 0, 0)
         counts.append(value)
-    inputs, reads, writes = counts
-    if reads == 0 and writes == 0:
-        return (0, 0, 0)
-    return (inputs, reads, writes)
+    return (counts[0], counts[1], counts[2])
 
 
 _PRICING_UNAVAILABLE_MESSAGE = (
@@ -10249,11 +10246,14 @@ class DeepAgentsApp(App):
         # repaints.
         with suppress(NoMatches):
             cache_display = self._status_bar.query_one("#cache-display")
+            has_cache_tokens = reads > 0 or writes > 0
             cache_display.visible = self._last_cache_use is not None or (
                 (self._thread_has_completed_turn or has_restored_cache)
-                and (reads > 0 or writes > 0)
+                and has_cache_tokens
             )
-            self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+            self._status_bar.set_cache_tokens(
+                reads, writes, input_tokens=inputs if has_cache_tokens else 0
+            )
         # Without this the bar waits for the once-a-second poll, so it shows
         # up (or keeps the last thread's time) after the transcript paints.
         self._refresh_cache_expiry_banner()

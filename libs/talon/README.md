@@ -602,6 +602,7 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal clear [ID]` | Cancel work and remove the goal from the list. |
 | `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
 | `/goal answer ID <answer>` | Answer a clarification for that goal. |
+| `/goal files [ID] on` or `/goal files [ID] off` | Allow or stop file delivery for that goal. Delivery is off by default. |
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
@@ -633,10 +634,13 @@ message from you is needed, and the wake grants no extra permissions. Use
 Talon tries authorized fixes and backs off after transient failures. After three
 checks without progress, Talon asks for a decision. Satisfying more criteria
 resets that count. Errors and external waits don't count as stalled checks.
-Routine checks, failed grades, and fixes stay quiet. Talon delivers requested
-files, reports completion, and asks for decisions in the original conversation.
-If delivery fails, `/goal list all` shows the pending result while Talon retries
-delivery, not the work.
+Routine checks, failed grades, and fixes stay quiet. The goal list shows the
+latest reviewed result and verdict separately from the wait reason and owner
+direction. Talon reports completion and asks for decisions in the original
+conversation. To request file delivery for a goal, explicitly turn it on with
+`/goal files [ID] on`. Turn it off at any time with `/goal files [ID] off`;
+redirecting or amending a goal also turns it off. If the completion message
+fails to send, Talon retries delivery, not the work.
 
 After a restart, Talon resumes active work with its saved history and rubric,
 runs overdue checks, and honors future wake times. Paused, blocked, and completed

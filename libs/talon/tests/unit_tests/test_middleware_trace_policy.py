@@ -9,7 +9,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tracers.langchain import wait_for_all_tracers
-from langsmith import tracing_context, utils as langsmith_utils
+from langsmith import get_tracing_context, tracing_context, utils as langsmith_utils
 
 from deepagents_talon.background import BackgroundSubagents
 from deepagents_talon.mcp_middleware import TalonMCPMiddleware
@@ -34,12 +34,13 @@ def test_ambient_tracing_requires_explicit_mock_opt_in(
     monkeypatch.setenv(f"{namespace}_TRACING_V2", "true")
     monkeypatch.setenv(f"{namespace}_API_KEY", "synthetic-placeholder")
     langsmith_utils.get_env_var.cache_clear()
-    assert langsmith_utils.tracing_is_enabled() is True
+    ambient = {**get_tracing_context(), "enabled": None}
+    assert langsmith_utils.tracing_is_enabled(ambient) is True
     assert langsmith_utils.get_api_key(None) == "synthetic-placeholder"
 
     isolate_langsmith(monkeypatch)
 
-    assert langsmith_utils.tracing_is_enabled() is False
+    assert langsmith_utils.tracing_is_enabled(ambient) is False
     assert langsmith_utils.get_api_key(None) is None
     client = Mock()
     runnable = RunnableLambda(str.upper)

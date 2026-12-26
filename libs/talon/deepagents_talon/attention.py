@@ -288,7 +288,7 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
     retire(goal, channel)
     goal.failures = 0
     goal.stalls = 0
-    goal.feedback = text
+    goal.owner_answer = text
     goal.status = "active"
     goals.save()
     return f"Goal {goal.number} continuing."

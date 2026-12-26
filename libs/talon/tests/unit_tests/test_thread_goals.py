@@ -176,6 +176,55 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     assert len(script.drafts) == 3
 
 
+async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wait(
+    script: Script,
+) -> None:
+    await script.send("/goal export")
+    first = await script.next_turn()
+    await script.send("/goal files 1 on")
+    direct = script.host.goals.control(
+        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+    )
+    assert direct is not None
+    assert await direct("direct", 1, "Stop sending files; summarize in chat") == "Goal 1: active."
+    await _until(first.result.cancelled)
+    attempt = await script.next_turn()
+    attempt.finish("Export ran but the checksum was missing")
+    await _until(lambda: script.statuses()[1] == "waiting")
+    await script.tick(30)
+    retry = await script.next_turn()
+    await retry.act("wait", "60 Waiting for the checksum")
+    await script.host.stop()
+    await script.open_host()
+    listing = await script.send("/goal list")
+    assert "Export ran but the checksum was missing" in listing
+    assert "Check the export fixture" in listing
+    assert "Waiting for the checksum" in listing
+    assert "Stop sending files; summarize in chat" in listing
+    await script.tick(60)
+    resumed = await script.next_turn()
+    assert "Stop sending files; summarize in chat" in resumed.request.text
+    assert resumed.request.file_handler is not None
+    assert not (await resumed.request.file_handler(b"fixture", "report.csv", None)).success
+    assert not script.channel.media
+    assert script.drafts == ["export"]
+
+
+async def test_goal_files_require_owner_opt_in_and_can_be_revoked(script: Script) -> None:
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    handler = turn.request.file_handler
+    assert handler is not None
+    assert not (await handler(b"fixture", "report.csv", None)).success
+    assert not script.channel.media
+    assert "No matching goal" in await script.send("/goal files 1 on", owner="bob")
+    await script.send("/goal files 1 on")
+    assert (await handler(b"fixture", "report.csv", None)).success
+    await script.send("/goal files 1 off")
+    assert not (await handler(b"fixture", "report.csv", None)).success
+    assert len(script.channel.media) == 1
+
+
 async def test_no_checkpoint_cannot_complete_even_with_a_passing_grader(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:

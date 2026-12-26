@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
+from langsmith import configure
 
 from deepagents_talon.authorization import (
     AuthorizationBinding,
@@ -19,7 +20,7 @@ from deepagents_talon.authorization import (
     CallbackURLRequested,
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
-from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goals import GoalSuspendedError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMedia, ChannelMessage, SendResult
@@ -34,6 +35,36 @@ from tests.unit_tests.test_tool_approval_runtime import ToolModel, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+async def test_goal_draft_and_grade_do_not_inherit_global_tracing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    model = ToolModel(
+        responses=[
+            call("GoalProposal", objective="Check export", criteria="- Export verified"),
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Export verified",
+                criteria=[{"name": "Export verified", "passed": True}],
+            ),
+        ]
+    )
+    await asyncio.to_thread(configure, enabled=True, project_name="synthetic-global-project")
+    try:
+        rubric = await criteria(model, "Check export", [])
+        verdict = await grade(
+            model, "Check export", rubric, [ToolMessage("Export verified", tool_call_id="check")]
+        )
+        assert verdict is not None
+        assert verdict.passed
+        await asyncio.to_thread(wait_for_all_tracers)
+        assert client.create_run.call_count == 0
+    finally:
+        configure(enabled=None, project_name=None)
 
 
 @pytest.mark.parametrize("outcome", ["wait", "question", "approval", "failure"])
@@ -172,6 +203,7 @@ async def test_goal_requires_successful_file_delivery(
     await host.start()
     try:
         await chat.say("room", "/goal Send report")
+        await chat.say("room", "/goal files 1 on")
         (goal,) = host.goals.items.values()
         await until(lambda: goal.status in {"waiting", "completed"})
         assert uploads == [("room", "report.pdf", b"%PDF-report", "Quarterly report")]
@@ -488,7 +520,7 @@ async def test_grade_includes_pre_wait_evidence_but_not_seed_or_previous_revisio
         await chat.say("room", "/goal Deploy")
         await until(lambda: any(g.status == "waiting" for g in host.goals.items.values()))
         (goal,) = host.goals.items.values()
-        assert goal.feedback == "Waiting for the rollout"
+        assert goal.wait_reason == "Waiting for the rollout"
         await chat.say("room", "/goal list")
         assert any("Deploy" in text for text in chat.prompts("room", "Goal 1 (waiting"))
         assert any(

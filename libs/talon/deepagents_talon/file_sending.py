@@ -29,7 +29,7 @@ from deepagents_talon.channels.base import (
 from deepagents_talon.interfaces import ChannelMedia, SendResult
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from deepagents.backends.protocol import BackendProtocol
 
@@ -155,6 +155,7 @@ async def send_file_to_channel(
     file: tuple[bytes, str, str | None],
     *,
     staging_root: Path,
+    can_deliver: Callable[[], bool] | None = None,
 ) -> SendResult:
     """Stage file bytes privately, upload them to a chat, and remove the copy.
 
@@ -163,6 +164,7 @@ async def send_file_to_channel(
         conversation_id: Chat to send to.
         file: File bytes, display name, and optional caption.
         staging_root: Directory the adapter accepts outbound files from.
+        can_deliver: Whether delivery is still authorized at each upload attempt.
 
     Returns:
         The channel's send result, or a failed result when staging fails.
@@ -173,7 +175,9 @@ async def send_file_to_channel(
     except OSError as error:
         return SendResult(success=False, error=f"could not stage the file: {error}")
     try:
-        return await _stage_and_send(channel, conversation_id, directory, data, filename, caption)
+        return await _stage_and_send(
+            channel, conversation_id, directory, data, filename, caption, can_deliver
+        )
     finally:
         await asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True)
 
@@ -185,13 +189,20 @@ async def _stage_and_send(  # noqa: PLR0913  # one upload's full description
     data: bytes,
     filename: str,
     caption: str | None,
+    can_deliver: Callable[[], bool] | None,
 ) -> SendResult:
     try:
         path = await asyncio.to_thread(_write_private, directory / display_filename(filename), data)
     except OSError as error:
         return SendResult(success=False, error=f"could not stage the file: {error}")
     media = ChannelMedia(path=path, media_type=media_type_for_path(path), caption=caption)
-    return await send_with_retry(lambda: channel.send_media(conversation_id, media))
+
+    async def send() -> SendResult:
+        if can_deliver is not None and not can_deliver():
+            return SendResult(success=False, error="this turn can no longer reach the chat")
+        return await channel.send_media(conversation_id, media)
+
+    return await send_with_retry(send)
 
 
 def _staging_directory(root: Path) -> Path:

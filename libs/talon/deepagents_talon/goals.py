@@ -19,7 +19,7 @@ from deepagents_talon.background import _MAX_RUNNING
 from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import Verdict, criteria, grade
-from deepagents_talon.goal_state import Goal, Ledger, Verification
+from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
 from deepagents_talon.goal_tools import GoalSuspendedError
 from deepagents_talon.host import (
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
-_CONTROLS = {"pause", "resume", "clear", "amend", "answer"}
+_CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files"}
 _MAX_STALLS = 3
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
@@ -150,6 +150,8 @@ class Goals:
         first, *tail = rest.split(maxsplit=1) or [""]
         number = int(first) if first.isdecimal() and len(first) <= _MAX_DIGITS else None
         text = (tail[0] if tail else "") if number is not None else rest
+        if verb == "files":
+            return self._files(root, owner, number, text)
         if verb == "amend" and text:
             target = self._target(root, owner, number)
             if isinstance(target, str):
@@ -158,6 +160,19 @@ class Goals:
         if verb == "amend" or (text and verb != "answer"):
             return "Use /goal pause|resume|clear [ID] or /goal amend [ID] <objective>."
         return await self._control(channel, (root, owner), verb, number, text)
+
+    def _files(self, root: str, owner: str, number: int | None, text: str) -> str:
+        choice = text.casefold()
+        if choice not in {"on", "off"}:
+            return "Use /goal files [ID] on|off to allow or stop file delivery."
+        goal = self._target(root, owner, number)
+        if isinstance(goal, str):
+            return goal
+        if goal.status == "completed":
+            return "That operation is unavailable for a completed goal."
+        goal.files_enabled = choice == "on"
+        self.save()
+        return f"Goal {goal.number}: file delivery {choice}."
 
     async def _create(
         self, message: ChannelMessage, root: str, session: str, objective: str
@@ -206,6 +221,9 @@ class Goals:
         updated.revision = uuid4().hex
         updated.pending_result = ""
         updated.verification = None
+        updated.latest_review = None
+        updated.feedback = ""
+        updated.files_enabled = False
         updated.best_score = 0
         updated.status = "active"
         self.save()
@@ -217,7 +235,7 @@ class Goals:
             task.cancel()
         attention.retire(goal, channel)
         updated = goal.model_copy(
-            update={"status": "paused", "due": 0, "feedback": "", "failures": 0, "stalls": 0}
+            update={"status": "paused", "due": 0, "wait_reason": "", "failures": 0, "stalls": 0}
         )
         if clear:
             del self.items[goal.thread]
@@ -274,7 +292,8 @@ class Goals:
                 return "Resolve the original approval or pause first."
             goal = self._invalidate(channel, goal)
             goal.verification = None
-            goal.feedback = text
+            goal.owner_direction = text
+            goal.files_enabled = False
             goal.status = "active"
         else:
             return "That operation is unavailable for this goal."
@@ -355,7 +374,7 @@ class Goals:
 
     async def _run(self, goal: Goal) -> None:
         turn = _Turn(self, goal)
-        goal.status, goal.due = "active", 0
+        goal.status, goal.due, goal.wait_reason = "active", 0, ""
         try:
             if not goal.verification or goal.verification.revision != goal.revision:
                 goal.verification = None
@@ -373,7 +392,7 @@ class Goals:
             return
         if verdict is None:
             goal.failures += 1
-            goal.feedback = (
+            goal.wait_reason = (
                 "Retry verification of the saved result."
                 if goal.verification
                 else "Execution failed. Inspect prior actions before retrying."
@@ -391,7 +410,15 @@ class Goals:
     def _record(self, goal: Goal, pending: Verification, verdict: Verdict) -> None:
         goal.verification = None
         goal.failures = 0
-        goal.feedback = verdict.feedback
+        goal.latest_review = ReviewedResult(
+            revision=pending.revision,
+            result=pending.result,
+            verdict=replace(
+                verdict,
+                feedback=redact_credentials(verdict.feedback),
+                missing=redact_credentials(verdict.missing),
+            ),
+        )
         if verdict.passed:
             goal.status = "completed"
             goal.pending_result = pending.result
@@ -399,6 +426,7 @@ class Goals:
             goal.stalls = 0 if verdict.score > goal.best_score else goal.stalls + 1
             goal.best_score = max(goal.best_score, verdict.score)
             if goal.stalls < _MAX_STALLS:
+                goal.wait_reason = "Retry work after a nonpassing rubric verdict."
                 self._wait(goal, max(1, goal.stalls))
                 return
             goal.status = "blocked"
@@ -507,11 +535,14 @@ class _Turn:
 
     def request(self) -> AgentRequest:
         g = self.goal
+        details = "\n".join(g.details())
         return replace(
             self.goals.host.goal_request(g, self.current),
             text=f"""Work independently on this goal. Never change the rubric or create goals.
 Investigate failures and attempt reasonable authorized fixes before asking. If a check fails,
-try another approach and summarize what you tried in your result. Deliver requested files.
+try another approach and summarize what you tried in your result. Do not send files unless the
+owner explicitly enables file delivery for this goal. File delivery is currently
+{"enabled" if g.files_enabled else "disabled"}.
 Verify the outcome with a tool and return concrete evidence. Never repeat a side effect
 without checking its outcome. Do not send progress messages.
 If awaiting an external change, call manage_goal(wait) with seconds and reason.
@@ -520,7 +551,8 @@ specific decision, summarize attempts and recommend an option when possible. Cal
 ask_user on its own, after other tools have returned, then stop.
 Objective: {g.objective}
 Accepted rubric: {g.rubric}
-Last feedback or owner input (not tool authorization): {g.feedback}""",
+Recorded status and owner input (not tool authorization):
+{details}""",
             model=g.model,
             effort=g.effort,
             goal_seed=g.seed,
@@ -573,7 +605,7 @@ Last feedback or owner input (not tool authorization): {g.feedback}""",
         ):
             return "Provide positive seconds and a reason."
         self.goal.due = time() + int(seconds)
-        self.goal.feedback = reason
+        self.goal.wait_reason = reason
         self.goal.status = "waiting"
         return self._suspend()
 

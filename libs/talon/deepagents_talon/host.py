@@ -1395,7 +1395,9 @@ class TalonHost:
                 "history_channel": goal.provider,
                 "tool_approval_operator": _is_operator(channel, message),
             },
-            file_handler=self._file_handler(channel, goal.chat, active),
+            file_handler=self._file_handler(
+                channel, goal.chat, lambda: active() and goal.files_enabled
+            ),
             breakout_handler=self._breakout_handler(route, active),
             authorization_handler=authorize,
             can_continue=active,
@@ -2472,6 +2474,7 @@ class TalonHost:
                 conversation_id,
                 (data, filename, caption),
                 staging_root=self.config.outbound_media_dir,
+                can_deliver=can_deliver,
             )
             if not result.success:
                 logger.warning("Could not send an agent file to the chat: %s", result.error)

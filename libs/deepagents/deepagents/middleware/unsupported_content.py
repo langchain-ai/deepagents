@@ -101,17 +101,25 @@ def _openai_responses_accepts(block: ContentBlock, model: BaseChatModel) -> bool
     return block.get("mime_type") in _OPENAI_FILE_MIME_TYPES and isinstance(model, _openai_file_model_types()) and bool(model.use_responses_api)
 
 
-def _read_file_placeholder(block: ContentBlock, message: AnyMessage) -> ContentBlock:
-    """Build a placeholder naming the `read_file` path, so the model knows what's missing."""
-    mime_type = block.get("mime_type", "unknown")
-    path = message.additional_kwargs.get("read_file_path", "the requested file")
-    return cast(
-        "ContentBlock",
-        {
-            "type": "text",
-            "text": f"[read_file: {path} was not attached because this model does not support {block['type']} content ({mime_type}).]",
-        },
-    )
+def _unsupported_block_notice(block: ContentBlock, message: AnyMessage) -> ContentBlock:
+    """Build the text notice that stands in for `block`, naming where it came from.
+
+    The notice is all the model sees of `block`, so it must name the right
+    source: a `read_file` result gives its path, a result from any other tool
+    gives the tool's name, and any other message says only that part of it is
+    missing. A notice naming `read_file` for an image a tool returned or a user
+    pasted would send the model after a file it never requested.
+    """
+    reason = f"was not attached because this model does not support {block['type']} content ({block.get('mime_type', 'unknown')})."
+    path = message.additional_kwargs.get("read_file_path")
+    if isinstance(path, str):
+        text = f"[read_file: {path} {reason}]"
+    elif isinstance(message, ToolMessage):
+        subject = f"{message.name}: part of this tool result" if message.name else "Part of this tool result"
+        text = f"[{subject} {reason}]"
+    else:
+        text = f"[Part of this message {reason}]"
+    return cast("ContentBlock", {"type": "text", "text": text})
 
 
 class UnsupportedContentMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, ResponseT]):
@@ -155,7 +163,7 @@ class UnsupportedContentMiddleware(AgentMiddleware[AgentState[ResponseT], Contex
 
     def _replace(self, block: ContentBlock, message: AnyMessage) -> ContentBlock:
         """Build the text block replacing a `block` the active model can't accept."""
-        return _read_file_placeholder(block, message)
+        return _unsupported_block_notice(block, message)
 
     def _filter_message(self, message: AnyMessage, *, model: BaseChatModel) -> AnyMessage:
         """Return `message`, or a copy with unsupported blocks replaced."""

@@ -5654,6 +5654,41 @@ class TestMultimodalProfileScrubProfileGatedBlocks:
         assert _is_placeholder_block(tool_message.content_blocks[0], path="/photo.png")
 
 
+class TestMultimodalProfileScrubNotice:
+    """The notice replacing an unsupported block names the message it came from."""
+
+    _REASON = "was not attached because this model does not support image content (image/png)."
+
+    @staticmethod
+    def _text_only_model(*responses: AIMessage) -> FixedGenericFakeChatModel:
+        return FixedGenericFakeChatModel(messages=iter(responses), profile={"image_inputs": False})
+
+    def test_read_file_result_names_its_path(self) -> None:
+        model = self._text_only_model()
+        _read_file_agent(model=model, file_path="/photo.png", file_content=_image_base64())
+
+        tool_message = _second_call_tool_message(model)
+        assert tool_message.content_blocks[0]["text"] == f"[read_file: /photo.png {self._REASON}]"
+
+    def test_other_tool_result_names_the_tool(self) -> None:
+        model = self._text_only_model(
+            AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "shot"}]),
+            AIMessage(content="done"),
+        )
+        create_deep_agent(model=model, tools=[screenshot]).invoke({"messages": [HumanMessage(content="Look at the screen")]})
+
+        tool_message = _second_call_tool_message(model)
+        assert tool_message.content_blocks[0]["text"] == f"[screenshot: part of this tool result {self._REASON}]"
+
+    def test_user_image_names_no_tool(self) -> None:
+        model = self._text_only_model(AIMessage(content="done"))
+        image = {"type": "image", "base64": _image_base64(), "mime_type": "image/png"}
+        create_deep_agent(model=model).invoke({"messages": [HumanMessage(content=[{"type": "text", "text": "What is this?"}, image])]})
+
+        human_message = next(m for m in model.captured_messages[0] if isinstance(m, HumanMessage))
+        assert [block["text"] for block in human_message.content_blocks] == ["What is this?", f"[Part of this message {self._REASON}]"]
+
+
 class TestMultimodalProfileScrubFileProviderGate:
     """Binary document `file` blocks have no `ModelProfile` field yet."""
 

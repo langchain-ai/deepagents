@@ -8164,7 +8164,10 @@ class DeepAgentsApp(App):
         """
         # Phase 1: version check (benign failure)
         try:
-            from deepagents_code.config import _is_editable_install
+            from deepagents_code.config import (
+                _get_vcs_install_source,
+                _is_editable_install,
+            )
             from deepagents_code.update_check import (
                 installed_days_old,
                 is_auto_update_enabled,
@@ -8174,6 +8177,10 @@ class DeepAgentsApp(App):
             )
 
             if await asyncio.to_thread(_is_editable_install):
+                return
+            # A release cannot be installed over a version-control install, so
+            # announcing one would only offer an update that is then refused.
+            if await asyncio.to_thread(_get_vcs_install_source) is not None:
                 return
 
             available, latest = await asyncio.to_thread(
@@ -8447,7 +8454,10 @@ class DeepAgentsApp(App):
         include_prereleases = True if prerelease_requested else None
         try:
             from deepagents_code._version import __version__ as cli_version
-            from deepagents_code.config import _is_editable_install
+            from deepagents_code.config import (
+                _get_vcs_install_source,
+                _is_editable_install,
+            )
             from deepagents_code.update_check import (
                 _PRERELEASE_UNSUPPORTED_MESSAGE,
                 dependency_refresh_supported,
@@ -8458,6 +8468,7 @@ class DeepAgentsApp(App):
                 perform_dependency_refresh_dry_run,
                 prerelease_upgrade_supported,
                 release_requires_prereleases,
+                vcs_install_update_message,
             )
 
             if await asyncio.to_thread(_is_editable_install):
@@ -8465,6 +8476,17 @@ class DeepAgentsApp(App):
                 await self._mount_message(
                     AppMessage(
                         "Updates are not available for editable installs. "
+                        f"Currently on v{cli_version}{age_suffix}.",
+                    ),
+                )
+                return
+
+            vcs_source = await asyncio.to_thread(_get_vcs_install_source)
+            if vcs_source is not None:
+                age_suffix = await asyncio.to_thread(format_age_suffix, cli_version)
+                await self._mount_message(
+                    AppMessage(
+                        f"{vcs_install_update_message(vcs_source)}\n"
                         f"Currently on v{cli_version}{age_suffix}.",
                     ),
                 )
@@ -9937,10 +9959,14 @@ class DeepAgentsApp(App):
     async def _handle_auto_update_toggle(self) -> None:
         """Handle the `/auto-update` slash command — persist toggle immediately."""
         try:
-            from deepagents_code.config import _is_editable_install
+            from deepagents_code.config import (
+                _get_vcs_install_source,
+                _is_editable_install,
+            )
             from deepagents_code.update_check import (
                 is_auto_update_enabled,
                 set_auto_update,
+                vcs_install_auto_update_message,
             )
 
             if await asyncio.to_thread(_is_editable_install):
@@ -9948,6 +9974,16 @@ class DeepAgentsApp(App):
                     "Auto-updates are not available for editable installs.",
                     severity="warning",
                     timeout=5,
+                )
+                return
+
+            vcs_source = await asyncio.to_thread(_get_vcs_install_source)
+            if vcs_source is not None:
+                self.notify(
+                    vcs_install_auto_update_message(vcs_source),
+                    severity="warning",
+                    timeout=8,
+                    markup=False,
                 )
                 return
 

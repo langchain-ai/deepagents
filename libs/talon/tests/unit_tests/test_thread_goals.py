@@ -436,6 +436,48 @@ async def test_timeout_regrades_saved_result_without_replaying_work(
     assert "verified: export" in script.channel.sent[-1][1]
 
 
+@pytest.mark.parametrize("phase", ["execution", "verification"])
+async def test_persistent_errors_require_owner_retry_or_pause(
+    script: Script, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    attempts = 0
+
+    async def unavailable(*_args: object) -> None:
+        nonlocal attempts
+        attempts += 1
+
+    await script.send("/goal export")
+    with monkeypatch.context() as patch:
+        patch.setattr(goals, "grade", unavailable)
+        (goal,) = script.host.goals.items.values()
+        for index in range(3):
+            if phase == "execution":
+                (await script.next_turn()).result.set_exception(TimeoutError())
+            elif index == 0:
+                (await script.next_turn()).finish("verified: export")
+            if index < 2:
+                await _until(lambda expected=index + 1: goal.failures == expected)
+                assert script.statuses() == {1: "waiting"}
+                assert len(script.channel.sent) == 1
+                await script.tick(600)
+        await _until(lambda: len(script.channel.sent) == 2)
+        assert phase in script.channel.sent[-1][1]
+        await script.host.stop()
+        await script.open_host()
+        await script.tick(3600)
+        assert script.statuses() == {1: "blocked"}
+        assert len(script.channel.sent) == 2
+    if phase == "verification":
+        assert attempts == 3
+        await script.send("/goal answer 1 1")
+        await _until(lambda: script.statuses() == {1: "completed"})
+        assert len(script.requests) == 1
+    else:
+        await script.send("/goal answer 1 2")
+        assert script.statuses() == {1: "paused"}
+        assert len(script.requests) == 3
+
+
 async def test_progress_resets_stalls_and_only_repeated_gaps_escalate(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:

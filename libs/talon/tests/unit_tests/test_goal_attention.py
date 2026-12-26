@@ -15,6 +15,7 @@ from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     ChannelMessage,
+    SendResult,
     ToolApprovalRequest,
 )
 from deepagents_talon.questions import Answer, Question, QuestionOption
@@ -330,6 +331,35 @@ async def test_approval_binds_to_original_prompt_even_after_clear(
         assert agent.decisions == [(thread, "approve")]
         assert agent.executed == [thread]
         assert agent.requests[-1].goal_resume
+
+
+async def test_unreachable_goal_yields_to_live_approval_and_retries(
+    tmp_path: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_800_000_000_000_000_000
+    monkeypatch.setattr("deepagents_talon.attention.time_ns", lambda: now)
+    send = chat.send_message
+    failed = asyncio.Event()
+
+    async def offline(target: str, text: str) -> SendResult:
+        if target == "db" and "Which database?" in text and not failed.is_set():
+            failed.set()
+            return SendResult(success=False)
+        return await send(target, text)
+
+    monkeypatch.setattr(chat, "send_message", offline)
+    async with running(tmp_path, chat) as (host, agent):
+        await chat.say("db", "/goal choose storage")
+        await until(failed.is_set)
+        await chat.say("release", "request approval")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        assert not chat.prompts("db", "Which database?")
+        now += 61_000_000_000
+        host.goals.wake.set()
+        await chat.say("release", "deny")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        assert agent.decisions == [("test:release", "reject")]
+        assert len(chat.prompts("db", "Which database?")) == 1
 
 
 async def test_live_question_goal_question_and_approval_share_one_queue(

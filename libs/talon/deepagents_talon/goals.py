@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _CONTROLS = {"pause", "resume", "clear", "amend", "answer"}
 _MAX_STALLS = 3
+_MAX_FAILURES = 3
 _MAX_DIGITS = 9
 
 
@@ -372,7 +373,12 @@ class Goals:
                 if goal.verification
                 else "Execution failed. Inspect prior actions before retrying."
             )
-            self._wait(goal, goal.failures)
+            if goal.failures < _MAX_FAILURES:
+                self._wait(goal, goal.failures)
+            else:
+                goal.status = "blocked"
+                goal.attention = attention.Attention(recovery=True, questions=[_recovery(goal)])
+                self.save()
             return
         if goal.verification is not None:
             self._record(goal, goal.verification, verdict)
@@ -438,13 +444,33 @@ class Goals:
         return await grade(model, goal.objective, goal.rubric, evidence)
 
 
+def _recovery(goal: Goal) -> Question:
+    phase = "verification" if goal.verification else "execution"
+    detail = (
+        "I saved the result and will retry only the grade."
+        if goal.verification
+        else "The work may have partially succeeded. I'll check prior actions before retrying."
+    )
+    return Question(
+        header="Retry or pause",
+        question=(
+            f"Retry {phase} for {goal.objective[:300]} or pause this goal? "
+            f"All {goal.failures} attempts failed despite backing off. {detail}"
+        ),
+        options=[
+            QuestionOption(label=f"Retry {phase}", recommended=True),
+            QuestionOption(label="Pause this goal", description="Resume later with /goal resume."),
+        ],
+    )
+
+
 def _decision(goal: Goal, pending: Verification, verdict: Verdict) -> Question:
     target = verdict.missing or goal.objective
     attempt = pending.result or "No result was returned."
     return Question(
         header="Verification stalled",
         question=(
-            f"Should I verify “{target[:300]}” another way or wait for an external change? "
+            f"Should I verify `{target[:300]}` another way or wait for an external change? "
             f"After {goal.stalls} checks without progress, my last attempt was: {attempt[:500]}"
         ),
         options=[

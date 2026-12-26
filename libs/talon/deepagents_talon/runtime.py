@@ -1221,7 +1221,8 @@ class DeepAgentRuntime:
             APPROVAL_OPERATOR.set(operator),
             self._pending_results.set(None if pending is None else pending.copy()),
             _CRON_ORIGIN.set(_cron_origin_from_request(request)),
-            _SCHEDULED_TURN.set(scheduled),
+            # Neither cron nor goal threads receive detached worker completion wakes.
+            _SCHEDULED_TURN.set(scheduled or goal),
             set_authorization_handler(request.authorization_handler),
             BREAKOUT_HANDLER.set(request.breakout_handler),
             self._hooks.set(None),

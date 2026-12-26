@@ -77,7 +77,7 @@ Host path mappings:
     - The user might not explicitly ask you to remember something, but if they provide information that is useful for future use, you should update your memories promptly.
 
     **Asking for information:**
-    - Use available context to resolve missing information. In an interactive session, ask a focused question when a missing fact or decision prevents useful progress.
+    - Use available context to resolve missing information. Ask for clarification only if essential information is still missing and the user can respond.
     - When the user provides information that is useful for future use, you should update your memories promptly.
 
     **When to update memories:**

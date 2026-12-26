@@ -282,6 +282,19 @@ async def test_runtime_ignores_a_selection_that_is_no_longer_available(
 
 
 @pytest.mark.usefixtures("discovered")
+async def test_goal_grading_falls_back_when_selected_credentials_disappear(
+    tmp_path: Path, built: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _runtime(tmp_path)
+    assert await runtime.select_model("test:alt")
+    monkeypatch.delenv("TEST_API_KEY")
+    restarted = _runtime(tmp_path)
+    model = restarted.goal_model("test:alt", None)
+    assert (await model.ainvoke("check the rubric")).text == "from primary"
+    assert built.count("test:alt") == 1
+
+
+@pytest.mark.usefixtures("discovered")
 @pytest.mark.parametrize("spec", ["nokey:x", "test:alt2", "test", "openai:gpt-4o", ":alt"])
 async def test_only_discovered_credentialed_models_are_selectable(
     tmp_path: Path, built: list[str], spec: str

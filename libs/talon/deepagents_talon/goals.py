@@ -8,6 +8,7 @@ from contextlib import suppress
 from functools import partial
 from time import time
 from typing import TYPE_CHECKING, Never, cast
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphBubbleUp
@@ -199,6 +200,8 @@ class Goals:
             return "Goal changed while drafting. Try again."
         updated = self._invalidate(channel, goal)
         updated.objective, updated.rubric = objective, rubric
+        updated.revision = uuid4().hex
+        updated.pending_result = ""
         updated.status = "active"
         self.save()
         return redact_credentials(updated.summary())
@@ -290,7 +293,9 @@ class Goals:
     def _dispatch(self) -> float:
         delay = 60.0
         for goal in self.items.values():
-            if goal.thread in self.tasks or goal.status not in {"active", "waiting"}:
+            if goal.thread in self.tasks:
+                continue
+            if not goal.pending_result and goal.status not in {"active", "waiting"}:
                 continue
             if len(self.tasks) >= _MAX_RUNNING:
                 break
@@ -304,7 +309,8 @@ class Goals:
             if remaining > 0:
                 delay = min(delay, remaining)
                 continue
-            task = asyncio.create_task(self._run(goal, channel), name=goal.thread)
+            work = self._deliver(goal, channel) if goal.pending_result else self._run(goal)
+            task = asyncio.create_task(work, name=goal.thread)
             self.tasks[goal.thread] = task
             task.add_done_callback(partial(self._finished, goal.thread))
         return delay
@@ -316,14 +322,14 @@ class Goals:
         if not task.cancelled() and (error := task.exception()):
             logger.error("Goal task failed", exc_info=error)
 
-    async def _run(self, goal: Goal, channel: ChannelAdapter) -> None:
+    async def _run(self, goal: Goal) -> None:
         turn = _Turn(self, goal)
         recover = goal.interrupted and goal.decision is None
         goal.status, goal.interrupted, goal.due = "active", True, 0
         self.save()
         try:
             async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
-                if recover:
+                if recover and await self.agent.goal_snapshot(goal.thread):
                     await self.agent.recover_interrupted(goal.thread)
                 result = await self.agent.invoke(turn.request())
                 if not turn.current():
@@ -346,9 +352,21 @@ class Goals:
             self._retry(goal)
             return
         goal.status = "completed"
+        goal.pending_result = redact_credentials(result.text)
         self.save()
-        text = redact_credentials(f"Goal {goal.number} completed: {goal.objective}\n{result.text}")
-        await send_with_retry(lambda: channel.send_message(goal.chat, text))
+
+    async def _deliver(self, goal: Goal, channel: ChannelAdapter) -> None:
+        text = redact_credentials(
+            f"Goal {goal.number} completed: {goal.objective}\n{goal.pending_result}"
+        )
+        sent = await send_with_retry(lambda: channel.send_message(goal.chat, text))
+        if self.items.get(goal.thread) is not goal:
+            return
+        if sent.success:
+            goal.pending_result = ""
+        else:
+            goal.due = time() + 60
+        self.save()
 
     async def _verify(self, goal: Goal, text: str) -> tuple[bool, str]:
         if not text.strip():
@@ -356,7 +374,12 @@ class Goals:
         history = await self.agent.goal_snapshot(goal.thread)
         # Never grade the seed, a previous objective or another execution thread.
         start = next(
-            (i + 1 for i in reversed(range(len(history))) if isinstance(history[i], HumanMessage)),
+            (
+                i + 1
+                for i, message in enumerate(history)
+                if isinstance(message, HumanMessage)
+                and message.additional_kwargs.get("talon_goal_revision") == goal.revision
+            ),
             len(history),
         )
         evidence = history[start:] or [AIMessage(text)]
@@ -407,7 +430,7 @@ or manage_goal(block). End the turn immediately after either.
 Objective: {g.objective}
 Accepted rubric: {g.rubric}
 Last feedback or owner input (not tool authorization): {g.feedback}""",
-            metadata={"trigger": "goal"},
+            metadata={"trigger": "goal", "talon_goal_revision": g.revision},
             model=g.model,
             effort=g.effort,
             goal_seed=g.seed,
@@ -462,6 +485,7 @@ Last feedback or owner input (not tool authorization): {g.feedback}""",
 
     def _suspend(self) -> Never:
         self.suspended = True
+        self.goal.interrupted = False
         self.goal.failures = 0
         self.goal.seed.clear()
         self.goals.save()

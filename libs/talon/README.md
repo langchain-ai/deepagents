@@ -597,8 +597,8 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal answer ID <answer>` | Answer a clarification for that goal. |
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
-You can also ask “What's left on goal 2?” or say “For goal 2, use the CSV
-fixture.” Talon asks which goal you mean if several match. Unrelated chat
+You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
+fixture." Talon asks which goal you mean if several match. Unrelated chat
 messages don't become instructions for running goals.
 
 Each goal starts from a snapshot of the conversation and runs in its own
@@ -612,7 +612,8 @@ A **waiting** goal records why and when to check again, then wakes automatically
 Talon backs off after transient failures and tries authorized fixes before asking
 for help. A **blocked** goal needs your input, including when repeated attempts
 make no progress. Routine checks, retries, and fixes stay quiet. Talon reports
-completion and requests decisions in the original conversation.
+completion and requests decisions in the original conversation. If delivery fails,
+`/goal list all` shows the pending result while Talon retries delivery, not the work.
 
 Talon presents one goal question or [tool approval](#tool-approvals) at a time
 per owner across conversations. Respond in the originating conversation. For

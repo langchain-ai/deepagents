@@ -236,6 +236,12 @@ async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, 
             decision = _parse_tool_approval_reply(word if code == item.code else text, batch=True)
             if decision:
                 _decide(goals, channel, goal, decision)
+            else:
+                hint = (
+                    f"Goal {goal.number} still needs approval. Reply `approve` or `deny` to the "
+                    f"original prompt, or send `{item.code} approve` or `{item.code} deny`."
+                )
+                await send_with_retry(partial(channel.send_message, goal.chat, hint))
             return True
         if targeted or _structured_reply(item, text):
             response = answer(goals, channel, goal, text)

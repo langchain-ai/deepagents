@@ -62,7 +62,67 @@ async def test_goal_question_stops_graph_until_owner_answers(
         await chat.say("room", "2")
         await until(lambda: bool(chat.prompts("room", "completed")))
         assert "East" in model.seen[2][-1].text
+        assert not any("cancelled" in m.text for m in model.seen[2][1:])
+        assert any(isinstance(m, ToolMessage) and m.status == "success" for m in model.seen[2])
         assert "Selected East" in model.seen[3][-1].text
+    finally:
+        await host.stop()
+
+
+async def test_grade_includes_pre_wait_evidence_but_not_seed_or_previous_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    chat = Chat()
+    now = 1_800_000_000.0
+    monkeypatch.setattr("deepagents_talon.goals.time", lambda: now)
+
+    @tool
+    def deploy() -> str:
+        """Start a deployment."""
+        return "Deployment receipt: 987"
+
+    model = ToolRecorder(
+        responses=[
+            AIMessage("Earlier chat result"),
+            call("deploy"),
+            call("manage_goal", action="wait", seconds=60, text="Waiting for the rollout"),
+            AIMessage("Rollout healthy"),
+            AIMessage("New task verified"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    monkeypatch.setattr(
+        "deepagents_talon.goals.criteria", AsyncMock(side_effect=["- Deploy", "- Check docs"])
+    )
+    grade = AsyncMock(return_value=(True, "Verified"))
+    monkeypatch.setattr("deepagents_talon.goals.grade", grade)
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=config.home,
+        env={},
+        tools=[deploy],
+        include_web_tools=False,
+        max_retries=1,
+    )
+    host = TalonHost(config=config, agent=runtime, channels=[chat])
+    await host.start()
+    try:
+        await chat.say("room", "Hello")
+        await until(lambda: bool(chat.prompts("room", "Earlier chat result")))
+        await chat.say("room", "/goal Deploy")
+        await until(lambda: any(g.status == "waiting" for g in host.goals.items.values()))
+        now += 60
+        host.goals.wake.set()
+        await until(lambda: bool(chat.prompts("room", "Rollout healthy")))
+        assert not any("Task interrupted by user" in m.text for m in model.seen[3])
+        evidence = [m.text for m in grade.await_args_list[0].args[-1]]
+        assert "Deployment receipt: 987" in evidence
+        assert "Rollout healthy" in evidence
+        assert "Earlier chat result" not in evidence
+        await chat.say("room", "/goal amend 1 Check docs")
+        await until(lambda: bool(chat.prompts("room", "New task verified")))
+        assert [m.text for m in grade.await_args_list[1].args[-1]] == ["New task verified"]
     finally:
         await host.stop()
 

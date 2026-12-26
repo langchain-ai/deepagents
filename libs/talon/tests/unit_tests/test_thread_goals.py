@@ -14,7 +14,7 @@ from langchain_core.messages import HumanMessage
 from deepagents_talon import goals
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
+from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config
 
@@ -306,6 +306,51 @@ async def test_external_waits_do_not_exhaust_retries_or_survive_clear(script: Sc
     await script.tick(3600)
     assert script.turns.empty()
     assert not script.statuses()
+
+
+async def test_first_failure_before_checkpoint_preserves_seed_on_restart(script: Script) -> None:
+    script.history["test:room"] = [HumanMessage("The selected file is data.csv")]
+    await script.send("/goal validate it")
+    first = await script.next_turn()
+    first.result.set_exception(TimeoutError())
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.host.stop()
+    script.history.clear()
+    script.now += 30
+    await script.open_host()
+    retry = await script.next_turn()
+    assert not script.recoveries
+    assert [m.text for m in retry.request.goal_seed] == ["The selected file is data.csv"]
+
+
+async def test_failed_completion_retries_only_delivery_after_restart(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    failed = asyncio.Event()
+
+    async def offline(chat: str, text: str) -> SendResult:
+        assert chat == "room"
+        assert "verified: export" in text
+        failed.set()
+        return SendResult(success=False)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script.channel, "send_message", offline)
+        turn.finish("verified: export")
+        await asyncio.wait_for(failed.wait(), 3)
+    await script.host.stop()
+    await script.open_host()
+    assert "verified: export" in await script.send("/goal list all")
+    script.channel.sent.clear()
+    await script.tick(60)
+    await _until(lambda: bool(script.channel.sent))
+    await script.tick(120)
+    assert len(script.channel.sent) == 1
+    assert "verified: export" in script.channel.sent[0][1]
+    assert len(script.grades) == 1
+    assert script.turns.empty()
 
 
 async def test_failed_check_then_fix_is_quiet_until_verified(script: Script) -> None:

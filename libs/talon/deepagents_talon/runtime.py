@@ -30,7 +30,7 @@ from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddlewar
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackManager
-from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
@@ -881,7 +881,11 @@ class DeepAgentRuntime:
             The selected model without changing shared chat settings.
         """
         spec = model or self.default_model
-        selected = self.models.resolve(spec) or self._build_model(self.default_model)
+        selected = self._resolve_selection(spec)
+        if selected is None:
+            selected = self._build_model(self.default_model)
+            if spec != self.default_model:
+                return selected  # The stale model's effort does not apply to the fallback.
         if effort is not None and effort in effort_levels(spec):
             return selected.model_copy(update=effort_settings(spec, effort))
         return selected
@@ -889,8 +893,11 @@ class DeepAgentRuntime:
     async def _turn_model(self, spec: str | None) -> BaseChatModel | None:
         if spec is None:
             return None
+        return await asyncio.to_thread(self._resolve_selection, spec)
+
+    def _resolve_selection(self, spec: str) -> BaseChatModel | None:
         try:
-            return await asyncio.to_thread(self.models.resolve, spec)
+            return self.models.resolve(spec)
         except Exception:  # noqa: BLE001  # a stale selection must not fail the turn
             # Warn once per model: every later turn of that chat would repeat it.
             warn = spec not in self._unavailable_models
@@ -954,7 +961,11 @@ class DeepAgentRuntime:
             Messages committed to this thread only.
         """
         snapshot = await self._checkpoint(conversation_id)
-        return list(snapshot.values.get("messages", ()))
+        return [
+            message
+            for message in snapshot.values.get("messages", ())
+            if message.additional_kwargs.get("talon_history_source") != "planner_goals"
+        ]
 
     async def has_tool_activity(self, conversation_id: str) -> bool:
         """Report checkpointed tool results since the latest user message."""
@@ -1530,12 +1541,12 @@ class DeepAgentRuntime:
                 raise RuntimeError(msg)
             state: object = {"__interrupt__": snapshot.interrupts}
         else:
-            seed = request.goal_seed
-            if seed and (await self._checkpoint(conversation_id)).values:
-                seed = ()
-            payload = self._turn_payload(
-                conversation_id, content, opener_source, pinned_skills, seed
+            prefix = (
+                await self._goal_prefix(request)
+                if request.metadata.get("trigger") == "goal"
+                else ()
             )
+            payload = self._turn_payload(request, content, opener_source, pinned_skills, prefix)
             try:
                 state = await invoke(payload)
             except BaseException:
@@ -1549,17 +1560,37 @@ class DeepAgentRuntime:
             recursion_limit=self.recursion_limit,
         )
 
+    async def _goal_prefix(self, request: AgentRequest) -> Sequence[BaseMessage]:
+        history = await self.goal_snapshot(request.conversation_id)
+        if not history:
+            return request.goal_seed
+        # A deliberate suspension exits the graph before its tool can return a result.
+        last = history[-1]
+        if not isinstance(last, AIMessage):
+            return ()
+        return [
+            ToolMessage(
+                "Goal resumed. See the following goal update.",
+                name=call["name"],
+                tool_call_id=call["id"],
+            )
+            for call in last.tool_calls
+            if call["name"] in {"ask_user", "manage_goal"} and call.get("id")
+        ]
+
     def _turn_payload(
         self,
-        conversation_id: str,
+        request: AgentRequest,
         content: ModelContent,
         opener_source: str | None,
         pinned_skills: Sequence[str],
-        seed: Sequence[BaseMessage],
+        prefix: Sequence[BaseMessage],
     ) -> dict[str, object]:
+        conversation_id = request.conversation_id
+        revision = request.metadata.get("talon_goal_revision")
         payload: dict[str, object] = {
             "messages": [
-                *seed,
+                *prefix,
                 *[
                     {
                         "role": "user",
@@ -1575,6 +1606,7 @@ class DeepAgentRuntime:
                     "id": str(uuid4()),
                     "additional_kwargs": {
                         "talon_history_source": opener_source or "internal",
+                        **({"talon_goal_revision": revision} if revision else {}),
                         **(turn_time_metadata() if opener_source else {}),
                     },
                 },

@@ -19649,12 +19649,20 @@ class DeepAgentsApp(App):
             await self._handle_context_doctor_command(command)
         elif cmd == "/tokens":
             await self._mount_message(UserMessage(command))
+            hosted = self._hosted_session()
+            # The cost summary lists what this machine's models were sent,
+            # which is nothing in a thread a hosting service runs: `/cost`
+            # says what the service counted.
+            costed = hosted is None and self._displayed_cost_usd > 0
             if self._context_tokens > 0:
                 count = self._context_tokens
                 formatted = format_token_count(count)
 
                 model_name = runtime_state.model_name
                 context_limit = runtime_state.model_context_limit
+                if hosted is not None:
+                    # The model and its limit are the hosting service's.
+                    model_name, context_limit = hosted.model_and_context_limit()
 
                 if context_limit is not None:
                     limit_str = format_token_count(context_limit)
@@ -19669,7 +19677,13 @@ class DeepAgentsApp(App):
                     else usage
                 )
 
-                conv_tokens = await self._get_conversation_token_count()
+                # The split below estimates what this machine's own agent
+                # sends. A hosted thread's prompt and tools are its service's.
+                conv_tokens = (
+                    await self._get_conversation_token_count()
+                    if hosted is None
+                    else None
+                )
                 if conv_tokens is not None:
                     overhead = max(0, count - conv_tokens)
                     overhead_str = format_token_count(overhead)
@@ -19685,15 +19699,17 @@ class DeepAgentsApp(App):
                         f"~{conv_str}{conv_unit}"
                     )
 
-                if tools_line := await self._get_tool_search_line():
+                if hosted is None and (
+                    tools_line := await self._get_tool_search_line()
+                ):
                     msg += f"\nTools: {tools_line}"
 
-                if self._displayed_cost_usd > 0:
+                if costed:
                     msg += f"\n\n{self._format_cost_summary()}"
                 await self._mount_message(AppMessage(msg))
             else:
                 msg = "No token usage yet - send a message to get started"
-                if self._displayed_cost_usd > 0:
+                if costed:
                     msg += f"\n\n{self._format_cost_summary()}"
                 await self._mount_message(AppMessage(msg))
         elif cmd == "/cost":
@@ -34525,6 +34541,7 @@ class DeepAgentsApp(App):
                 self._chat_input.set_cursor_active(active=False)
 
             prefetched_payload: _ThreadHistoryPayload | None = None
+            previous_hosted_limit: int | None = None
             outgoing_ended = False
             try:
                 from deepagents_code.client.remote_client import RemoteAgent
@@ -34587,6 +34604,11 @@ class DeepAgentsApp(App):
                     # below loads its name.
                     self._session_state.thread_id = thread_id
                     self._lc_thread_id = thread_id
+                    if hosted and self._status_bar is not None:
+                        # History restores token usage before the service
+                        # describes this thread's model.
+                        previous_hosted_limit = self._status_bar.context_limit
+                        self._status_bar.set_context_limit(None)
                     self._update_welcome_banner(
                         thread_id,
                         missing_message=(
@@ -34668,7 +34690,13 @@ class DeepAgentsApp(App):
                     )
                     return
                 logger.exception("Failed to switch to thread %s", thread_id)
-                # Restore previous thread IDs so the user can retry
+                # Restore the previous thread and its meter on rollback.
+                if (
+                    hosted
+                    and self._lc_thread_id == thread_id
+                    and self._status_bar is not None
+                ):
+                    self._status_bar.set_context_limit(previous_hosted_limit)
                 self._session_state.thread_id = prev_session_thread
                 self._lc_thread_id = prev_thread_id
                 from deepagents_code.client.remote_client import RemoteAgent

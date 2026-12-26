@@ -2134,6 +2134,118 @@ async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
     ]
 
 
+async def test_a_thread_is_described_with_how_much_its_model_holds() -> None:
+    """Robin's own app sizes its context meter with the same figure."""
+    robin = _Robin()
+    robin.options["models"][0]["context_window"] = 400_000
+    robin.options["models"][1]["context_window"] = True
+    asked = 0
+
+    def counted(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += request.url.path.endswith("/options")
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(counted)
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD)
+        robin.summary = {"model": "a:careful"}
+        described = await agent.describe(_THREAD)
+        assert described is not None
+        assert described.context_window == 400_000
+
+        # A thread may name its model without the provider.
+        robin.summary = {"model": "careful"}
+        described = await agent.describe(_THREAD)
+        assert described is not None
+        assert described.context_window == 400_000
+
+        # A size that is not a count of tokens is no size, and neither is one
+        # Robin does not list.
+        for unsized in ("b:fast", "z:unknown", ""):
+            robin.summary = {"model": unsized, "title": "Still described"}
+            described = await agent.describe(_THREAD)
+            assert described is not None
+            assert described.context_window is None
+
+    # A thread is described after every turn, and the list is asked for once.
+    assert asked == 1
+
+
+async def test_a_thread_is_described_when_robin_cannot_list_its_models() -> None:
+    robin = _Robin()
+
+    def no_options(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/options"):
+            return httpx.Response(503)
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(no_options)
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD)
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.context_window) == ("openai:gpt-5", None)
+
+
+@pytest.mark.parametrize(
+    ("saved", "used"),
+    [
+        pytest.param(
+            [
+                {"type": "human", "content": _envelope("Hello")},
+                {
+                    "type": "ai",
+                    "content": "Hi",
+                    "usage_metadata": {"input_tokens": 900, "output_tokens": 100},
+                },
+                {"type": "human", "content": _envelope("More")},
+                {
+                    "type": "ai",
+                    "content": "Sure",
+                    "usage_metadata": {"input_tokens": 4_000, "output_tokens": 200},
+                },
+                # Still being written, so it has reported nothing yet.
+                {"type": "ai", "content": "And", "usage_metadata": None},
+            ],
+            4_200,
+            id="the newest answer that reported any",
+        ),
+        pytest.param(
+            [{"type": "ai", "content": "Hi", "usage_metadata": {"total_tokens": 750}}],
+            750,
+            id="a total when that is all there is",
+        ),
+        pytest.param(
+            [
+                {"type": "ai", "content": "Hi"},
+                {"type": "ai", "content": "A", "usage_metadata": {"input_tokens": -4}},
+                {
+                    "type": "ai",
+                    "content": "B",
+                    "usage_metadata": {"input_tokens": True},
+                },
+            ],
+            0,
+            id="nothing that counts",
+        ),
+    ],
+)
+async def test_a_saved_thread_says_how_full_its_context_is(
+    saved: list[dict[str, Any]], used: int
+) -> None:
+    """The app reads the count from a thread's state, as with its own server."""
+    robin = _Robin()
+    robin.saved = saved
+    async with _agent(robin) as agent:
+        state = await agent.aget_state(_config())
+
+    assert state.values["_context_tokens"] == used
+
+
 @pytest.mark.parametrize(
     "summary",
     [

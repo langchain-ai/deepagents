@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from textual.app import App, ComposeResult
 
+from deepagents_code.config import get_glyphs
 from deepagents_code.tui.widgets.loading import LoadingWidget
 
 
@@ -108,20 +109,24 @@ class TestLoadingWidget:
 
             update.assert_not_called()
             assert screen_layouts == []
-            assert str(status.render()) == " Thinking... "
+            assert str(status.render()) == f" Thinking{get_glyphs().ellipsis} "
 
-    async def test_new_status_resizes_to_its_text(self) -> None:
+    @pytest.mark.parametrize(("charset", "dots"), [("unicode", "…"), ("ascii", "...")])
+    async def test_new_status_resizes_to_its_text(
+        self, monkeypatch: pytest.MonkeyPatch, charset: str, dots: str
+    ) -> None:
         """A status of another length must relayout, not paint into the old width."""
+        monkeypatch.setenv("UI_CHARSET_MODE", charset)
         async with LoadingWidgetApp().run_test() as pilot:
             widget = pilot.app.query_one("#loading", LoadingWidget)
             status = widget._status_widget
             assert status is not None
             await pilot.pause()
 
-            widget.set_status("Offloading")
+            widget.set_status("Working")
             await pilot.pause()
 
-            text = " Offloading... "
+            text = f" Working{dots} "
             assert str(status.render()) == text
             assert status.size.width == len(text)
 
@@ -138,6 +143,6 @@ class TestLoadingWidget:
             widget.set_status("Thinking")
             await pilot.pause()
 
-            text = " Thinking... "
+            text = f" Thinking{get_glyphs().ellipsis} "
             assert str(status.render()) == text
             assert status.size.width == len(text)

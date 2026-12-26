@@ -1151,8 +1151,7 @@ class TextualUIAdapter:
     async def _complete_auto_mode_review(self, event: _AutoModeReviewEvent) -> None:
         """Resume the rows this batch may still run, then release the spinner.
 
-        Releasing means back to `Thinking`, or staying on the review status
-        while another batch is still active. There is no saved prior value.
+        After the last review, the spinner reflects pending tool calls.
 
         Anything other than an exact match between the start's tool IDs and the
         completion's means the two sides disagree, so the approval list cannot be
@@ -1189,12 +1188,10 @@ class TextualUIAdapter:
             for tool_call_id in resumed_ids:
                 self._move_reviewed_row(tool_call_id, running=True)
         finally:
-            status: _session_stats.SpinnerStatus = (
-                "Reviewing approval request"
-                if self._active_auto_reviews
-                else "Thinking"
-            )
             if self._set_spinner is not None:
+                status = "Working" if self._current_tool_messages else "Thinking"
+                if self._active_auto_reviews:
+                    status = "Reviewing approval request"
                 await self._set_spinner(status)
 
     def _sync_tool_widget(self, tool_msg: ToolCallMessage) -> None:
@@ -2257,13 +2254,10 @@ async def execute_task_textual(
 
             hooks.apply_graph_context(context)
 
-            # Show the Thinking spinner before each astream iteration so
-            # both the first turn and HITL/ask_user resumes surface feedback
-            # while the model processes input. Skip when
-            # `_current_tool_messages` is non-empty so running-tool
-            # indicators remain the dominant signal.
-            if adapter._set_spinner and not adapter._current_tool_messages:
-                await adapter._set_spinner("Thinking")
+            if adapter._set_spinner:
+                await adapter._set_spinner(
+                    "Working" if adapter._current_tool_messages else "Thinking"
+                )
 
             stream = agent.astream(
                 stream_input,
@@ -2939,8 +2933,12 @@ async def execute_task_textual(
                                 "Failed to mount summarization notification",
                                 exc_info=True,
                             )
-                        if adapter._set_spinner and not adapter._current_tool_messages:
-                            await adapter._set_spinner("Thinking")
+                        if adapter._set_spinner:
+                            await adapter._set_spinner(
+                                "Working"
+                                if adapter._current_tool_messages
+                                else "Thinking"
+                            )
 
                     if isinstance(message, HumanMessage):
                         if (
@@ -3450,15 +3448,8 @@ async def execute_task_textual(
                                     buffer_name, parsed_args, buffer_id
                                 )
 
-                                # Keep the global "Thinking" spinner visible
-                                # across tool calls rather than hiding it per
-                                # tool: it's a stable turn-level indicator, and
-                                # the tool's own progress now shows in its
-                                # collapsed group row. Re-assert it so it stays
-                                # pinned at the bottom as the new row mounts
-                                # above it.
                                 if adapter._set_spinner:
-                                    await adapter._set_spinner("Thinking")
+                                    await adapter._set_spinner("Working")
 
                                 # Mount tool call message
                                 logger.debug(
@@ -3540,8 +3531,10 @@ async def execute_task_textual(
                         "Failed to mount summarization notification",
                         exc_info=True,
                     )
-                if adapter._set_spinner and not adapter._current_tool_messages:
-                    await adapter._set_spinner("Thinking")
+                if adapter._set_spinner:
+                    await adapter._set_spinner(
+                        "Working" if adapter._current_tool_messages else "Thinking"
+                    )
             # Flush any remaining text from all namespaces
             for ns_key, pending_text in list(pending_text_by_namespace.items()):
                 if pending_text:

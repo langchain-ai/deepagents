@@ -76,6 +76,10 @@ on:
         required: true
         default: "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
         type: string
+      use_neon_vertex_gateway:
+        description: "Route Gemini 4 Neon through the LangSmith Vertex gateway. Requires bare or antigravity, no benchmark preset (use dataset_override), and LANGSMITH_API_KEY."
+        type: boolean
+        default: false
       sandbox_env:
         description: "Harbor sandbox environment."
         required: true
@@ -366,6 +370,7 @@ jobs:
       dataset: ${{ inputs.dataset_override || inputs.dataset }}
       dataset_path: ${{ inputs.dataset_path }}
       agent_impl: ${{ inputs.agent_impl }}
+      use_neon_vertex_gateway: ${{ inputs.use_neon_vertex_gateway }}
       # Empty: the leaf derives the dataset name itself.
       langsmith_dataset: ${{ needs.prep.outputs.langsmith_dataset }}
       rollouts: ${{ needs.prep.outputs.rollouts || inputs.rollouts_per_task }}

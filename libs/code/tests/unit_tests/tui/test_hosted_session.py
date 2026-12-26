@@ -686,6 +686,7 @@ class TestHostedAgent:
             await _session(app).show_thread()
 
             fields = {field.label: field for field in app._build_debug_snapshot()}
+            labels = [field.label for field in app._build_debug_snapshot()]
             said = {label: field.value for label, field in fields.items()}
             assert said["Agent"] == "Elsewhere"
             assert said["Model"] == "openai:gpt-5 medium"
@@ -693,6 +694,20 @@ class TestHostedAgent:
             assert said["Branch"] == "fix-flaky-test"
             assert said["Trace"] == "https://elsewhere.test/trace/t1"
             assert said["Cost"] == "$0.42"
+            # Shared rows follow the same order as a local session.
+            assert (
+                labels.index("Agent") < labels.index("Model") < labels.index("Thread")
+            )
+            assert (
+                labels.index("Thread")
+                < labels.index("Messages")
+                < labels.index("Session length")
+                < labels.index("Repository")
+                < labels.index("Experimental")
+                < labels.index("Trace")
+                < labels.index("Cost")
+                < labels.index("Debug log")
+            )
             # No link into this machine's LangSmith project, which has no
             # thread by the service's ID.
             assert fields["Thread"].thread_id is None
@@ -727,10 +742,33 @@ class TestHostedAgent:
         assert (said["Thread"], fields["Thread"].copyable) == ("(not started)", False)
         # The service picks a model when none was chosen, and has said nothing
         # yet about a repository, a pull request or a cost.
-        assert said["Model"] == "(chosen by Elsewhere)"
+        assert (said["Model"], fields["Model"].copyable) == (
+            "(chosen by Elsewhere)",
+            False,
+        )
         assert not {"Repository", "Branch", "Pull request", "Trace", "Cost"} & (
             said.keys()
         )
+
+    async def test_the_welcome_banner_tracks_the_hosted_thread_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code._env_vars import DEBUG
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        monkeypatch.setenv(DEBUG, "1")
+        agent = _Hosted(sent=False)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            assert "thread:    (not started)" in banner._build_banner().plain
+
+            agent.sent = True
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+            await pilot.pause()
+            assert "thread:    elsewhere-t1" in banner._build_banner().plain
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()

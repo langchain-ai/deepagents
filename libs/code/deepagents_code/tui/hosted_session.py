@@ -456,6 +456,11 @@ class HostedSession:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
             # Nor is the last thread's model the measure of this one's context.
             self._app._status_bar.set_context_limit(None)
+        self._app._update_welcome_banner(
+            shown,
+            missing_message="Welcome banner not found during hosted thread switch (%s)",
+            warn_if_missing=False,
+        )
         self.refresh_thread()
 
     async def learn_where_thread_works(self) -> None:
@@ -730,6 +735,11 @@ class HostedSession:
         self._app._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
+        self._app._update_welcome_banner(
+            asked,
+            missing_message="Welcome banner not found during hosted thread sync (%s)",
+            warn_if_missing=False,
+        )
         # Publish the description before awaiting a notification: the active
         # thread can change while the notification is being mounted.
         await self._note_pull_request(asked, thread, turn_ended=turn_ended)
@@ -859,16 +869,20 @@ class HostedSession:
             return "", None
         return thread.model.partition(":")[2] or thread.model, thread.context_window
 
-    def debug_fields(self) -> list[SnapshotField]:
-        """Describe a hosted thread for the debug console header.
+    def debug_snapshot_sections(
+        self,
+    ) -> tuple[list[SnapshotField], list[SnapshotField], list[SnapshotField]]:
+        """Describe a hosted thread for the debug console header in sections.
 
         Reads only what the hosting service already said, so the header can be
-        rebuilt on every refresh tick without asking it again.
+        rebuilt on every refresh tick without asking it again. Splitting into
+        identity, workspace, and telemetry sections lets the console keep
+        shared rows (`Model`, `Thread`, `Messages`, `Session length`,
+        `Experimental`, `Debug log`) in the same order as a local session.
 
         Returns:
-            Rows naming the service, the thread, and what the service said the
-                thread runs with. A row the service said nothing for is left
-                out.
+            `(identity, workspace, telemetry)` lists of `SnapshotField` rows.
+                A row the service said nothing for is left out.
         """
         from deepagents_code.tui.widgets.debug_console import SnapshotField
 
@@ -881,38 +895,66 @@ class HostedSession:
             thread_id = self.agent.service_thread(self._app._lc_thread_id)
         except Exception as exc:  # a diagnostic must still open on a bad field
             logger.warning("Debug snapshot field 'Agent' failed", exc_info=True)
-            return [
+            return (
+                [
+                    SnapshotField(
+                        label="Agent", value=f"(unavailable: {type(exc).__name__})"
+                    )
+                ],
+                [],
+                [],
+            )
+        identity = [SnapshotField(label="Agent", value=agent, copyable=True)]
+        if thread is not None:
+            model = " ".join(part for part in (thread.model, thread.effort) if part)
+            identity.append(
                 SnapshotField(
-                    label="Agent", value=f"(unavailable: {type(exc).__name__})"
+                    label="Model",
+                    value=model or f"(chosen by {self.agent.label})",
+                    copyable=bool(model),
                 )
-            ]
+            )
         # No `thread_id` on the row: that links into this machine's LangSmith
         # project, which has no thread by the service's ID.
-        fields = [
-            SnapshotField(label="Agent", value=agent, copyable=True),
+        identity.append(
             SnapshotField(
                 label="Thread",
                 value=thread_id or "(not started)",
                 copyable=bool(thread_id),
-            ),
-        ]
-        if thread is None:
-            return fields
-        model = " ".join(part for part in (thread.model, thread.effort) if part)
-        said = {
-            "Model": model or f"(chosen by {self.agent.label})",
-            "Repository": thread.repository,
-            "Branch": thread.branch,
-            "Pull request": thread.pull_request_url,
-            "Trace": thread.trace_url,
-            "Cost": "" if thread.cost_usd is None else format_cost(thread.cost_usd),
-        }
-        fields.extend(
-            SnapshotField(label=label, value=value, copyable=label != "Cost")
-            for label, value in said.items()
-            if value
+            )
         )
-        return fields
+        if thread is None:
+            return identity, [], []
+        workspace = [
+            SnapshotField(label=label, value=value, copyable=True)
+            for label, value in (
+                ("Repository", thread.repository),
+                ("Branch", thread.branch),
+                ("Pull request", thread.pull_request_url),
+            )
+            if value
+        ]
+        telemetry = [
+            SnapshotField(label=label, value=value, copyable=label != "Cost")
+            for label, value in (
+                ("Trace", thread.trace_url),
+                (
+                    "Cost",
+                    "" if thread.cost_usd is None else format_cost(thread.cost_usd),
+                ),
+            )
+            if value
+        ]
+        return identity, workspace, telemetry
+
+    def debug_fields(self) -> list[SnapshotField]:
+        """Describe a hosted thread as a flat list of debug snapshot fields.
+
+        Returns:
+            All rows returned by `debug_snapshot_sections` in section order.
+        """
+        identity, workspace, telemetry = self.debug_snapshot_sections()
+        return [*identity, *workspace, *telemetry]
 
 
 def _with_link(outcome: str, url: str) -> Content:

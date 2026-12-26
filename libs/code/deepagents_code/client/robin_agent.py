@@ -615,11 +615,14 @@ class RobinAgent(HostedAgent):
         chosen = self._chosen if shown else None
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
-            # the thread will work, and should see that before sending. With
-            # nothing chosen this is still an answer, and not Robin being out
-            # of reach: the thread has no pull request, which is what a first
-            # turn that opens one is told apart by.
-            model, effort = _chosen_display(chosen) if chosen is not None else ("", "")
+            # the thread will work, and should see that before sending. New
+            # Robin threads start on Auto until an explicit model is chosen.
+            # With nothing chosen this is still an answer, and not Robin being
+            # out of reach: the thread has no pull request, which is what a
+            # first turn that opens one is told apart by.
+            model, effort = (
+                _chosen_display(chosen) if chosen is not None else ("Auto", "")
+            )
             return HostedThread(
                 repository=self._repo or "", model=model, effort=effort, started=False
             )

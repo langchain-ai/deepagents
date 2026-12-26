@@ -170,6 +170,12 @@ Robin records that as the run's `origin`. Other origins, and the one it falls
 back to when it cannot tell, keep the general wording.
 """
 
+_DASHBOARD_STARTED_FROM = {
+    "desktop": "(Robin was started from its desktop app)",
+    "web": "(Robin was started from its web app)",
+}
+"""More specific wording for `origin == "dashboard"`, keyed by `dashboard_client`."""
+
 _SENT_FROM = {
     "slack": "Sent from Slack",
     "github": "Sent from GitHub",
@@ -177,6 +183,12 @@ _SENT_FROM = {
     "dashboard": "Sent from Robin's web app",
 }
 """What to say above a person's message that arrived from another client."""
+
+_DASHBOARD_SENT_FROM = {
+    "desktop": "Sent from Robin's desktop app",
+    "web": "Sent from Robin's web app",
+}
+"""More specific wording for `origin == "dashboard"`, keyed by `dashboard_client`."""
 
 _SENT_FROM_A_TERMINAL = "Sent from another terminal"
 """The same, for a message typed into another dcode session."""
@@ -1128,10 +1140,9 @@ class RobinAgent(HostedAgent):
         mark = metadata.get(_STARTED_BY) if isinstance(metadata, dict) else None
         if mark == self._session or not replay:
             return
-        origin = metadata.get("origin") if isinstance(metadata, dict) else None
-        origin = origin if isinstance(origin, str) else ""
+        started_from, default_sent_from = _where_from(metadata)
         said = _asked(run)
-        asked = said or _STARTED_FROM.get(origin) or _ASKED_ELSEWHERE
+        asked = said or started_from
         sent_from = ""
         if said:
             # Another dcode session reaches Robin the way its web app does, so
@@ -1141,7 +1152,7 @@ class RobinAgent(HostedAgent):
             if isinstance(mark, str):
                 sent_from = "" if mark in self._visits else _SENT_FROM_A_TERMINAL
             else:
-                sent_from = _SENT_FROM.get(origin, "")
+                sent_from = default_sent_from
         elsewhere = _Elsewhere(
             thread, run_id, asked, under_way=under_way, sent_from=sent_from
         )
@@ -1927,6 +1938,38 @@ def _typed(input: object) -> str:  # noqa: A002 - mirrors `astream`
         if isinstance(literal, str):
             return literal
     return "".join(message_text(content) for content in _said_by_person(input))
+
+
+def _where_from(metadata: object) -> tuple[str, str]:
+    """Read where Robin says a run came from.
+
+    Robin sets `origin` to `dashboard` for both its web and desktop apps and
+    distinguishes them with `dashboard_client` (`web`, `desktop`, `acp`, or
+    `other`). When `dashboard_client` is absent, keep the web-app wording for
+    older deployments and resume runs; when it is present and neither `web` nor
+    `desktop`, avoid claiming the web app.
+
+    Args:
+        metadata: Run metadata as Robin returned it, or `None`.
+
+    Returns:
+        A pair of `(started_from, sent_from)` strings for the run.
+    """
+    if not isinstance(metadata, dict):
+        return _ASKED_ELSEWHERE, ""
+    origin = metadata.get("origin")
+    if not isinstance(origin, str):
+        return _ASKED_ELSEWHERE, ""
+    if origin == "dashboard" and "dashboard_client" in metadata:
+        client = metadata.get("dashboard_client")
+        if isinstance(client, str):
+            return (
+                _DASHBOARD_STARTED_FROM.get(client, _ASKED_ELSEWHERE),
+                _DASHBOARD_SENT_FROM.get(client, ""),
+            )
+        if client is not None:
+            return _ASKED_ELSEWHERE, ""
+    return _STARTED_FROM.get(origin, _ASKED_ELSEWHERE), _SENT_FROM.get(origin, "")
 
 
 def _asked(run: Mapping[str, Any]) -> str | None:

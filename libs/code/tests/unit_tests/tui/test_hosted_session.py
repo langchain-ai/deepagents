@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from textual.pilot import Pilot
 
@@ -786,6 +786,58 @@ class TestHostedAgent:
 
         # Not blamed on an agent of this machine's: the sentence stands alone.
         assert shown == [said]
+
+
+class _HostedAsks(_Hosted):
+    """A hosted agent whose turn stops for a tool call and carries on once answered."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answers: list[object] = []
+        """What the app answered each stop with, oldest first."""
+
+    async def aput_store_item(self, *_item: object) -> None:
+        """Take the approval mode the app saves before it starts a turn."""
+
+    async def astream(
+        self, turn: object, **_options: object
+    ) -> AsyncIterator[tuple[tuple[str, ...], str, object]]:
+        from langchain_core.messages import AIMessageChunk
+        from langgraph.types import Command, Interrupt
+
+        if isinstance(turn, Command):
+            self.answers.append(turn.resume)
+            yield ((), "messages", (AIMessageChunk(content="Deployed."), {}))
+            return
+        asked = {
+            "action_requests": [{"name": "deploy", "args": {"to": "staging"}}],
+            "review_configs": [
+                {"action_name": "deploy", "allowed_decisions": ["approve", "reject"]}
+            ],
+        }
+        yield ((), "updates", {"__interrupt__": [Interrupt(value=asked, id="ask-1")]})
+
+
+class TestAHostedTurnStopsToAsk:
+    """A tool call the service wants a yes or no for is asked about in the app."""
+
+    async def test_the_persons_answer_carries_the_turn_on(self) -> None:
+        from deepagents_code.tui.widgets.approval import ApprovalMenu
+
+        agent = _HostedAsks()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            turn = asyncio.create_task(app._run_agent_task("deploy it"))
+            async with asyncio.timeout(5):
+                while not app.query(ApprovalMenu):
+                    await pilot.pause()
+            assert agent.answers == []
+
+            app.query_one(ApprovalMenu).action_select_approve()
+            await asyncio.wait_for(turn, timeout=5)
+
+        assert agent.answers == [{"ask-1": {"decisions": [{"type": "approve"}]}}]
 
 
 class TestOpenHostedThread:

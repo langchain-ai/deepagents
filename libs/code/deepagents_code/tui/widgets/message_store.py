@@ -21,8 +21,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from textual.content import Content
     from textual.widget import Widget
 
+    from deepagents_code.client.robin_workers import WorkerResult
     from deepagents_code.diff_utils import DiffStats
     from deepagents_code.file_ops import DiffOutcome
 
@@ -99,6 +101,9 @@ class MessageType(StrEnum):
     APP = "app"
     """App-status note from the app itself (version info, command feedback)."""
 
+    WORKER_RESULT = "worker_result"
+    """A task completion delivered from a Robin worker."""
+
     RUBRIC = "rubric"
     """Rubric grader result with a compact summary and expandable details."""
 
@@ -165,6 +170,9 @@ class MessageData:
     # TOOL message fields - only populated for TOOL messages
     tool_name: str | None = None
     """Name of the tool that was called."""
+
+    tool_worker_launch: bool = False
+    """Whether to render a Robin launch instead of an ordinary tool call."""
 
     tool_args: dict[str, Any] | None = None
     """Arguments passed to the tool call."""
@@ -316,6 +324,12 @@ class MessageData:
     the plain dim-italic `AppMessage` styling.
     """
 
+    styled_content: Content | None = None
+    """The original spans of a pre-styled `AppMessage`, including links."""
+
+    worker_result: WorkerResult | None = None
+    """The validated event carried by a worker result row."""
+
     height_hint: int | None = None
     """Cached rendered widget height in terminal rows, or None if unmeasured.
 
@@ -420,6 +434,7 @@ class MessageData:
                     self.tool_name or "unknown",
                     self.tool_args,
                     id=self.id,
+                    worker_launch=self.tool_worker_launch,
                 )
                 # Deferred state is restored automatically during on_mount
                 # via _restore_deferred_state
@@ -462,7 +477,20 @@ class MessageData:
                 return ErrorMessage(self.content, id=self.id)
 
             case MessageType.APP:
-                return AppMessage(self.content, markdown=self.is_markdown, id=self.id)
+                return AppMessage(
+                    self.styled_content
+                    if self.styled_content is not None
+                    else self.content,
+                    markdown=self.is_markdown,
+                    id=self.id,
+                )
+
+            case MessageType.WORKER_RESULT if self.worker_result is not None:
+                from deepagents_code.tui.widgets.worker_result import (
+                    WorkerResultMessage,
+                )
+
+                return WorkerResultMessage(self.worker_result, widget_id=self.id)
 
             case MessageType.RUBRIC:
                 widget = RubricResultMessage(
@@ -508,6 +536,8 @@ class MessageData:
         Returns:
             MessageData containing all the widget's state.
         """
+        from textual.content import Content
+
         # Deferred: prevents import-order issue — both modules live in the
         # widgets package, and messages is re-exported from widgets/__init__.
         from deepagents_code.tui.widgets.messages import (
@@ -522,6 +552,7 @@ class MessageData:
             ToolCallMessage,
             UserMessage,
         )
+        from deepagents_code.tui.widgets.worker_result import WorkerResultMessage
 
         widget_id = widget.id or f"msg-{uuid.uuid4().hex}"
 
@@ -582,6 +613,7 @@ class MessageData:
                 content="",  # Tool messages don't have simple content
                 id=widget_id,
                 tool_name=widget._tool_name,
+                tool_worker_launch=widget.worker_launch,
                 tool_args=widget._args,
                 tool_status=tool_status,
                 tool_output=widget._output,
@@ -638,12 +670,23 @@ class MessageData:
                 rubric_expanded=widget._expanded,
             )
 
+        if isinstance(widget, WorkerResultMessage):
+            return cls(
+                type=MessageType.WORKER_RESULT,
+                content=widget.result.content,
+                id=widget_id,
+                worker_result=widget.result,
+            )
+
         if isinstance(widget, AppMessage):
             return cls(
                 type=MessageType.APP,
                 content=str(widget._content),
                 id=widget_id,
                 is_markdown=widget._is_markdown,
+                styled_content=widget._content
+                if isinstance(widget._content, Content)
+                else None,
             )
 
         logger.warning(

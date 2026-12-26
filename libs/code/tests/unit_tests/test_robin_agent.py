@@ -20,7 +20,7 @@ from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
 from deepagents_code.client import robin_agent, robin_terminal
 from deepagents_code.client.hosted_agent import HostedThread, HostedThreadEntry
 from deepagents_code.client.robin import RobinClient, RobinError
-from deepagents_code.client.robin_agent import RobinAgent
+from deepagents_code.client.robin_agent import RobinAgent, RobinWebAction
 from deepagents_code.client.robin_terminal import Terminal
 from deepagents_code.event_bus import ExternalEvent
 
@@ -552,20 +552,6 @@ async def test_an_answer_with_nothing_in_robin_to_answer_is_not_sent() -> None:
 @pytest.mark.parametrize(
     ("event", "message"),
     [
-        (
-            ("updates", {"__interrupt__": [{"id": "1", "value": "Which branch?"}]}),
-            "waiting for",
-        ),
-        # Nothing names the pause, so no answer could be sent for it.
-        (("updates", {"__interrupt__": [{"value": _APPROVAL}]}), "waiting for"),
-        (
-            ("updates", {"__interrupt__": [{"id": "1", "value": _CONNECT}]}),
-            (
-                r"connected before it can go on: "
-                r"Linear \[2J \(https://connect.example.com/1\), notes\. "
-                r"Connect it, then send your message again\.$"
-            ),
-        ),
         (("error", {"error": "Boom", "message": "sandbox died"}), "sandbox died"),
         # What a terminal would take as an instruction is not passed on to it.
         (
@@ -584,7 +570,89 @@ async def test_a_turn_robin_cannot_finish_here_says_why(
             await _turn(agent, "Hello")
 
 
-_UNPRINTABLE = "Fix\x1b[2J\x1b]52;c;QUJD\x07 the\ttest\nsecond line\x00"
+@pytest.mark.parametrize(
+    ("interruption", "text", "links"),
+    [
+        (
+            {"id": "1", "value": _CONNECT},
+            "Robin is waiting for you to connect: Linear [2J, notes.",
+            (("Connect Linear [2J", "https://connect.example.com/1"),),
+        ),
+        (
+            {"id": "1", "value": "Which branch?"},
+            "Robin is waiting for input on the web.",
+            (),
+        ),
+        ({"value": _APPROVAL}, "Robin is waiting for input on the web.", ()),
+    ],
+)
+async def test_web_only_interrupt_hands_off_without_resending(
+    interruption: dict[str, Any], text: str, links: tuple[tuple[str, str], ...]
+) -> None:
+    robin = _Robin()
+    robin.reply = (("updates", {"__interrupt__": [interruption]}),)
+    async with _agent(robin) as agent:
+        events = await _turn(agent, "Hello")
+
+    assert events == [
+        (
+            (),
+            "custom",
+            RobinWebAction(text, f"{_PAGES}/agents/{_THREAD}", links, paused=True),
+        )
+    ]
+    assert len(robin.started) == 1
+
+
+async def test_workflow_approval_links_to_review_without_pausing_run() -> None:
+    robin = _Robin()
+    fingerprint = "a" * 64
+
+    def tool_result(status: str, fingerprint: str) -> tuple[str, object]:
+        return (
+            "messages",
+            [
+                {
+                    "type": "tool",
+                    "tool_call_id": "push",
+                    "status": "error",
+                    "content": json.dumps(
+                        {
+                            "error_type": "WorkflowPushApprovalRequired",
+                            "workflow_approval_status": status,
+                            "fingerprint": fingerprint,
+                        }
+                    ),
+                },
+                {},
+            ],
+        )
+
+    pending = tool_result("approval_required", fingerprint)
+    robin.reply = (
+        tool_result("rejected", "b" * 64),
+        tool_result("approval_required", "https://example.com"),
+        pending,
+        pending,
+        ("messages", [{"type": "AIMessageChunk", "content": "Waiting to push."}, {}]),
+    )
+    async with _agent(robin) as agent:
+        events = await _turn(agent, "Push it")
+
+    assert [event for event in events if event[1] == "custom"] == [
+        (
+            (),
+            "custom",
+            RobinWebAction(
+                "Push paused for workflow approval.",
+                f"{_PAGES}/agents/{_THREAD}?workflowApproval={fingerprint}",
+            ),
+        )
+    ]
+    assert events[-1] == ((), "messages", "Waiting to push.")
+
+
+_UNPRINTABLE = "Fix\x1b[2J\x1b]52;c;QUJD the\ttest\nsecond line\x00"
 """A title carrying a screen clear, a clipboard write, and a line break."""
 
 _PRINTED = "Fix [2J ]52;c;QUJD the test second line"

@@ -1862,6 +1862,40 @@ class TestExecuteTaskTextualStreamCompletion:
         assert not adapter.stream_completed
 
 
+async def test_web_handoff_is_clickable_without_completing_the_turn() -> None:
+    from deepagents_code.client.robin_agent import RobinWebAction
+    from deepagents_code.tui.widgets.message_store import MessageData
+
+    mount_message = AsyncMock()
+    adapter = TextualUIAdapter(
+        mount_message=mount_message,
+        update_status=_noop_status,
+        request_approval=_mock_approval,
+    )
+    url = "https://robin.example.com/agents/thread-1"
+    await execute_task_textual(
+        user_input="hello",
+        agent=_FakeAgent(
+            [((), "custom", RobinWebAction("Connect an account.", url, paused=True))]
+        ),
+        assistant_id="assistant",
+        session_state=_session_state(),
+        adapter=adapter,
+    )
+
+    (row_call,) = mount_message.await_args_list
+    row = row_call.args[0]
+    assert isinstance(row, AppMessage)
+    body = row.render()
+    assert body.plain == "Connect an account.  Open in Robin"
+    offset = body.plain.index("Open in Robin")
+    assert body.get_style_at_offset(offset).link == url
+    restored = MessageData.from_widget(row).to_widget()
+    assert isinstance(restored, AppMessage)
+    assert restored.render().get_style_at_offset(offset).link == url
+    assert not adapter.stream_completed
+
+
 class TestExecuteTaskTextualTurnMarkers:
     """End-to-end: turn markers advance and reach the stream config metadata."""
 

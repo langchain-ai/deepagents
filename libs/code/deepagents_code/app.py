@@ -22635,7 +22635,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _convert_messages_to_data(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> list[MessageData]:
         """Convert LangChain messages into lightweight `MessageData` objects.
 
@@ -22646,16 +22646,23 @@ class DeepAgentsApp(App):
         Args:
             messages: LangChain message objects from a thread checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether this history came from a Robin thread.
 
         Returns:
             Ordered list of `MessageData` ready for `MessageStore.bulk_load`.
         """
         from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+        from deepagents_code.client.robin_workers import (
+            WORKER_LAUNCH_TOOL,
+            WorkerLaunchResult,
+            WorkerResult,
+        )
         from deepagents_code.file_ops import compute_unified_diff, format_display_path
         from deepagents_code.skills.invocation import pinned_skill_parts
 
         result: list[MessageData] = []
+        worker_events: set[str] = set()
         # Maps tool_call_id -> index into result list
         pending_tool_indices: dict[str, int] = {}
         # Latest row from an explicit invocation. An SDK pin directly after it
@@ -22666,6 +22673,19 @@ class DeepAgentsApp(App):
             if is_internal_message(msg):
                 continue
             if isinstance(msg, HumanMessage):
+                if robin and (
+                    worker := WorkerResult.parse(msg.content, msg.additional_kwargs)
+                ):
+                    if worker.event_id not in worker_events:
+                        worker_events.add(worker.event_id)
+                        result.append(
+                            MessageData(
+                                type=MessageType.WORKER_RESULT,
+                                content=worker.content,
+                                worker_result=worker,
+                            )
+                        )
+                    continue
                 content = (
                     msg.content if isinstance(msg.content, str) else str(msg.content)
                 )
@@ -22753,13 +22773,14 @@ class DeepAgentsApp(App):
                         type=MessageType.TOOL,
                         content="",
                         tool_name=name,
+                        tool_worker_launch=robin and name == WORKER_LAUNCH_TOOL,
                         tool_args=args,
                         tool_status=ToolStatus.PENDING,
                     )
                     result.append(data)
                     if tc_id:
                         pending_tool_indices[tc_id] = len(result) - 1
-                    else:
+                    elif not data.tool_worker_launch:
                         data.tool_status = ToolStatus.REJECTED
 
             elif isinstance(msg, ToolMessage):
@@ -22773,6 +22794,11 @@ class DeepAgentsApp(App):
                         if isinstance(msg.content, str)
                         else str(msg.content)
                     )
+                    if (
+                        data.tool_worker_launch
+                        and WorkerLaunchResult.parse(content).failed
+                    ):
+                        status = "error"
                     if status == "success":
                         data.tool_status = ToolStatus.SUCCESS
                         if (
@@ -22824,9 +22850,9 @@ class DeepAgentsApp(App):
                     type(msg).__name__,
                 )
 
-        # Mark unmatched tool calls as rejected
         for idx in pending_tool_indices.values():
-            result[idx].tool_status = ToolStatus.REJECTED
+            if not result[idx].tool_worker_launch:
+                result[idx].tool_status = ToolStatus.REJECTED
 
         collapsed: list[MessageData] = []
         for groupable, rows in groupby(
@@ -22834,6 +22860,7 @@ class DeepAgentsApp(App):
             key=lambda message: (
                 message.type == MessageType.TOOL
                 and message.tool_status == ToolStatus.SUCCESS
+                and not message.tool_worker_launch
                 and message.tool_name not in _TOOL_GROUP_EXCLUSIONS
                 and not is_skill_read(message.tool_name, message.tool_args)
                 and not message.tool_display_caveat
@@ -22896,7 +22923,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _prepare_thread_history_messages(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> tuple[list[MessageData], tuple[BaseMessage, ...]]:
         """Deserialize and project checkpoint messages for a resumed thread.
 
@@ -22906,6 +22933,7 @@ class DeepAgentsApp(App):
         Args:
             messages: Serialized or deserialized messages from the checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether this history came from a Robin thread.
 
         Returns:
             Render data and validated messages for hook transcript projection.
@@ -22920,7 +22948,7 @@ class DeepAgentsApp(App):
         from langchain_core.messages import BaseMessage
 
         data = DeepAgentsApp._convert_messages_to_data(
-            messages, show_reasoning=show_reasoning
+            messages, show_reasoning=show_reasoning, robin=robin
         )
         transcript_messages = tuple(
             message for message in messages if isinstance(message, BaseMessage)
@@ -22988,6 +23016,7 @@ class DeepAgentsApp(App):
             self._prepare_thread_history_messages,
             messages,
             show_reasoning=self._show_reasoning,
+            robin=self._hosted_agent() is not None,
         )
         return replace(
             payload,
@@ -24054,6 +24083,7 @@ class DeepAgentsApp(App):
         # else is a step boundary that closes the group.
         is_groupable_tool = (
             isinstance(widget, ToolCallMessage)
+            and not widget.worker_launch
             and widget.tool_name not in _TOOL_GROUP_EXCLUSIONS
             and not is_skill_read(widget.tool_name, widget.args)
         )
@@ -24396,7 +24426,8 @@ class DeepAgentsApp(App):
                     tool_rows.append(child.id)
                 if isinstance(child, ToolCallMessage):
                     groupable = (
-                        child.tool_name not in _TOOL_GROUP_EXCLUSIONS
+                        not child.worker_launch
+                        and child.tool_name not in _TOOL_GROUP_EXCLUSIONS
                         and not is_skill_read(child.tool_name, child.args)
                         and child.is_success
                         # A caveat is carried in the row's own output and the

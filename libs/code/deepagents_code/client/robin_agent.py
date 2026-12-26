@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -185,6 +187,38 @@ _DESKTOP_APP = "com.langchain.openswe"
 """Bundle identifier the Robin desktop app is installed under on macOS."""
 
 
+@dataclass(frozen=True, slots=True)
+class RobinWebAction:
+    """A transcript notice about an action that must be taken outside dcode."""
+
+    text: str
+    thread_url: str | None
+    links: tuple[tuple[str, str], ...] = ()
+    paused: bool = False
+
+
+class _WebInterruptError(RobinError):
+    """An interrupt that must be handled outside dcode."""
+
+    def __init__(self, value: object) -> None:
+        wanted = value.get("credentials") if isinstance(value, dict) else None
+        accounts = tuple(
+            (name, link)
+            for name, link in map(
+                _connection, wanted if isinstance(wanted, list) else []
+            )
+            if name
+        )
+        names = ", ".join(name for name, _ in accounts)
+        text = (
+            f"Robin is waiting for you to connect: {names}."
+            if names
+            else "Robin is waiting for input on the web."
+        )
+        super().__init__(text)
+        self.links = tuple((f"Connect {name}", link) for name, link in accounts if link)
+
+
 @dataclass(frozen=True)
 class _Elsewhere:
     """A run another client started in the thread, such as the web app or Slack."""
@@ -203,6 +237,9 @@ class _Elsewhere:
 
     sent_from: str = ""
     """Where a person sent `asked` from, when Robin says and they sent any."""
+
+    worker_messages: tuple[dict[str, Any], ...] = ()
+    """Worker results included in the run input, before any streamed output."""
 
 
 @dataclass
@@ -761,6 +798,7 @@ class RobinAgent(HostedAgent):
             self._in_turn = False
             return
         in_history: frozenset[str] = frozenset()
+        workflow_notices: set[str] = set()
         chosen = None
         # Until Robin answers, nobody can tell whether a message typed here
         # reached it.
@@ -776,6 +814,14 @@ class RobinAgent(HostedAgent):
                 )
             else:
                 in_history = self._runs.in_history.pop(elsewhere.run, in_history)
+                for message in elsewhere.worker_messages:
+                    if (
+                        isinstance(ident := message.get("id"), str)
+                        and ident in in_history
+                    ):
+                        continue
+                    if (said := _convert_message_data(message)) is not None:
+                        yield (), "messages", (said, {})
                 events = self._client.sdk.runs.join_stream(
                     elsewhere.thread,
                     elsewhere.run,
@@ -800,6 +846,28 @@ class RobinAgent(HostedAgent):
                 event = self._event(part, subgraphs=subgraphs)
                 if event is not None:
                     yield event
+                    fingerprint = _workflow_approval(event)
+                    if fingerprint and fingerprint not in workflow_notices:
+                        workflow_notices.add(fingerprint)
+                        url = await self.thread_url(local)
+                        yield (
+                            (),
+                            "custom",
+                            RobinWebAction(
+                                "Push paused for workflow approval.",
+                                f"{url}?workflowApproval={fingerprint}"
+                                if url
+                                else None,
+                            ),
+                        )
+        except _WebInterruptError as exc:
+            yield (
+                (),
+                "custom",
+                RobinWebAction(
+                    str(exc), await self.thread_url(local), exc.links, paused=True
+                ),
+            )
         except httpx.HTTPError as exc:
             raise RobinError(_trouble(exc, sent=sent)) from exc
         finally:
@@ -1143,7 +1211,12 @@ class RobinAgent(HostedAgent):
             else:
                 sent_from = _SENT_FROM.get(origin, "")
         elsewhere = _Elsewhere(
-            thread, run_id, asked, under_way=under_way, sent_from=sent_from
+            thread,
+            run_id,
+            asked,
+            under_way=under_way,
+            sent_from=sent_from,
+            worker_messages=_starting_worker_messages(run),
         )
         runs.elsewhere.append(elsewhere)
         runs.unannounced.append(elsewhere)
@@ -1947,6 +2020,28 @@ def _asked(run: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _starting_worker_messages(run: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    """Find completions in the run input, which LangGraph does not stream.
+
+    Returns:
+        Serialized completion messages in their original order.
+    """
+    from deepagents_code.client.robin_workers import WorkerResult
+
+    kwargs = run.get("kwargs")
+    started_with = kwargs.get("input") if isinstance(kwargs, dict) else None
+    messages = started_with.get("messages") if isinstance(started_with, dict) else None
+    if not isinstance(messages, list):
+        return ()
+    return tuple(
+        {**message, "type": "human"}
+        for message in messages
+        if isinstance(message, dict)
+        and (message.get("role") or message.get("type")) in {"user", "human"}
+        and WorkerResult.parse(message.get("content"), message.get("additional_kwargs"))
+    )
+
+
 def _before(elsewhere: deque[_Elsewhere], messages: list[Any]) -> list[Any]:
     """Cut a saved transcript where a run that will be replayed began.
 
@@ -1998,7 +2093,7 @@ def _asks(raw: object) -> list[Any]:
         One `Interrupt` for each thing asked.
 
     Raises:
-        RobinError: Robin asks for something this app has no way to give, such
+        _WebInterruptError: Robin asks for something this app has no way to give, such
             as connecting an account.
     """
     from langgraph.types import Interrupt
@@ -2009,7 +2104,7 @@ def _asks(raw: object) -> list[Any]:
             (ask.get("value"), ask.get("id")) if isinstance(ask, dict) else (ask, None)
         )
         if not isinstance(ident, str) or not ident or not _answered_here(value):
-            raise RobinError(_asked_elsewhere(value))
+            raise _WebInterruptError(value)
         asked.append(Interrupt(value=value, id=ident))
     return asked
 
@@ -2033,27 +2128,34 @@ def _answered_here(value: object) -> bool:
     )
 
 
-def _asked_elsewhere(value: object) -> str:
-    """Say what Robin is waiting for that this app cannot give it.
-
-    Args:
-        value: What Robin stopped the run with.
+def _workflow_approval(event: tuple[tuple[str, ...], str, Any]) -> str | None:
+    """Read the fingerprint of a push the workflow guard paused for approval.
 
     Returns:
-        A sentence to show the person.
+        A validated fingerprint, or `None` for any other result.
     """
-    wanted = value.get("credentials") if isinstance(value, dict) else None
-    links = [
-        f"{name} ({link})" if link else name
-        for name, link in map(_connection, wanted if isinstance(wanted, list) else [])
-        if name
-    ]
-    if links:
-        return (
-            f"Robin needs an account connected before it can go on: "
-            f"{', '.join(links)}. Connect it, then send your message again."
-        )
-    return "Robin is waiting for input. Open the thread in Robin."
+    _, mode, data = event
+    if mode != "messages" or getattr(data[0], "type", None) != "tool":
+        return None
+    content = data[0].content
+    if not isinstance(content, str) or "WorkflowPushApprovalRequired" not in content:
+        return None
+    try:
+        result = json.loads(content)
+    except ValueError, RecursionError:
+        return None
+    if (
+        not isinstance(result, dict)
+        or result.get("error_type") != "WorkflowPushApprovalRequired"
+        or result.get("workflow_approval_status") != "approval_required"
+    ):
+        return None
+    fingerprint = result.get("fingerprint")
+    return (
+        fingerprint
+        if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+        else None
+    )
 
 
 def _connection(wanted: object) -> tuple[str, str]:
@@ -2253,11 +2355,19 @@ def _said(message: Any) -> Any:  # noqa: ANN401 - streamed JSON in, a LangChain 
         The message object, or `None` for one the transcript should not show:
             Robin streams its own notes to the model as human messages.
     """
+    from deepagents_code.client.robin_workers import WorkerResult
+
     if isinstance(message, dict):
-        if message.get("type") == "human":
+        if message.get("type") in {"human", "HumanMessage"} and not WorkerResult.parse(
+            message.get("content"), message.get("additional_kwargs")
+        ):
             return None
         return _convert_message_data(message)
-    return None if getattr(message, "type", None) == "human" else message
+    if getattr(message, "type", None) == "human" and not WorkerResult.parse(
+        message.content, message.additional_kwargs
+    ):
+        return None
+    return message
 
 
 def _transcript(messages: list[Any]) -> list[Any]:
@@ -2270,11 +2380,15 @@ def _transcript(messages: list[Any]) -> list[Any]:
         The messages without Robin's notes to the model, and with each
             person's message unwrapped from the envelope Robin saves it in.
     """
+    from deepagents_code.client.robin_workers import WorkerResult
+
     shown: list[Any] = []
     for message in messages:
         if isinstance(message, dict) and message.get("type") == "human":
-            said = person_text(message_text(message.get("content")))
-            if said is not None:
+            content = message.get("content")
+            if WorkerResult.parse(content, message.get("additional_kwargs")):
+                shown.append(message)
+            elif (said := person_text(message_text(content))) is not None:
                 shown.append({**message, "content": said})
         else:
             shown.append(message)

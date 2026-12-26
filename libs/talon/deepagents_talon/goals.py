@@ -210,6 +210,7 @@ class Goals:
 
     async def _amend(self, channel: ChannelAdapter, goal: Goal, objective: str) -> str:
         task = self.tasks.get(goal.thread)
+        previous = goal.model_copy(update={"files_enabled": False})
         goal = self._invalidate(channel, goal)
         goal.files_enabled = False
         self._drafting[goal.thread] = goal
@@ -218,22 +219,40 @@ class Goals:
             if task is not None:
                 _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
                 if pending:
-                    return "Previous goal work is still stopping. Goal paused."
+                    return self._amend_failed(
+                        goal, previous, "Previous goal work is still stopping."
+                    )
             if self.items.get(goal.thread) is not goal:
                 return "Goal changed while drafting. Try again."
-            return await self._draft_amendment(goal, objective)
+            return await self._draft_amendment(goal, previous, objective)
+        except asyncio.CancelledError:
+            self._restore_amendment(goal, previous)
+            raise
         finally:
             if self._drafting.get(goal.thread) is goal:
                 del self._drafting[goal.thread]
 
-    async def _draft_amendment(self, goal: Goal, objective: str) -> str:
+    def _restore_amendment(self, goal: Goal, previous: Goal) -> None:
+        if self.items.get(goal.thread) is goal:
+            self.items[goal.thread] = previous
+            self.save()
+
+    def _amend_failed(self, goal: Goal, previous: Goal, reason: str) -> str:
+        if self.items.get(goal.thread) is not goal:
+            return "Goal changed while drafting. Try again."
+        if previous.status == "completed":
+            self._restore_amendment(goal, previous)
+            return f"{reason} Goal remains completed."
+        return f"{reason} Goal paused."
+
+    async def _draft_amendment(self, goal: Goal, previous: Goal, objective: str) -> str:
         try:
             history = await self.agent.goal_snapshot(goal.thread)
             model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
             rubric = await criteria(model, objective, history or goal.seed)
         except Exception:
             logger.exception("Goal amendment failed")
-            return "Could not generate criteria. Goal paused."
+            return self._amend_failed(goal, previous, "Could not generate criteria.")
         if self.items.get(goal.thread) is not goal:
             return "Goal changed while drafting. Try again."
         goal.objective, goal.rubric = objective, rubric

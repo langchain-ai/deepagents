@@ -129,6 +129,14 @@ RESUME_THREAD = SlashCommand(
 )
 
 
+CONTEXT_DOCTOR = SlashCommand(
+    name="/context-doctor",
+    description="Audit what a session injects and its estimated token cost",
+    bypass_tier=BypassTier.QUEUED,
+    hidden_keywords="tokens prompt skills memory mcp schemas bloat",
+)
+
+
 COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/agents",
@@ -196,12 +204,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="tokens window usage remaining offload compact",
     ),
-    SlashCommand(
-        name="/context-doctor",
-        description="Audit what a session injects and its estimated token cost",
-        bypass_tier=BypassTier.QUEUED,
-        hidden_keywords="tokens prompt skills memory mcp schemas bloat",
-    ),
+    CONTEXT_DOCTOR,
     SlashCommand(
         name="/cost",
         description="Show estimated thread cost",
@@ -304,6 +307,21 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hosted_description="Rename this thread",
     ),
     RESUME_THREAD,
+    SlashCommand(
+        name="/robin",
+        description="Move this session to a Robin thread in the cloud",
+        bypass_tier=BypassTier.QUEUED,
+        hidden_keywords="cloud remote hosted background agent langsmith",
+        argument_hint="[owner/repo | thread | deployment URL]",
+        session="local",
+    ),
+    SlashCommand(
+        name="/local",
+        description="Leave a Robin thread for a session on this machine",
+        bypass_tier=BypassTier.ALWAYS,
+        hidden_keywords="back return robin leave",
+        session="hosted",
+    ),
     SlashCommand(
         name="/open",
         description="Open this Robin thread, or its pull request, outside the terminal",

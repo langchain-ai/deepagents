@@ -82,7 +82,10 @@ from deepagents_code._git import (
     read_git_branch_via_subprocess,
 )
 from deepagents_code._invocation import invoked_name
-from deepagents_code._markdown import escape_markdown as _escape_markdown
+from deepagents_code._markdown import (
+    escape_markdown as _escape_markdown,
+    markdown_table as _markdown_table,
+)
 from deepagents_code._paths import PATHS, get_user_agent_md_path, user_deepagents_dir
 from deepagents_code._session_stats import (
     USAGE_KIND_LABELS,
@@ -104,6 +107,7 @@ from deepagents_code._turn_heap import TurnHeap
 from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.command_registry import (
     COMPACT_CONTEXT,
+    CONTEXT_DOCTOR,
     RESUME_THREAD,
     resolve_slash_command,
 )
@@ -2798,38 +2802,6 @@ def _cap_shell_output_for_model(output: str) -> str:
     )
 
 
-def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    """Build a markdown pipe table whose cells render as literal text.
-
-    Every header and cell is escaped via `_escape_markdown`, so external text
-    can neither forge additional cells with `|` nor be parsed as markdown.
-
-    Args:
-        headers: Column headings.
-        rows: One sequence of cells per row, each matching `headers` in length.
-
-    Returns:
-        The table as markdown source.
-
-    Raises:
-        ValueError: If a row's length does not match `headers`. Checked because
-            markdown silently drops surplus cells and pads missing ones, so a
-            ragged row would corrupt the table with no other diagnostic.
-    """
-    for row in rows:
-        if len(row) != len(headers):
-            msg = f"row has {len(row)} cells, expected {len(headers)}"
-            raise ValueError(msg)
-    lines = [
-        "| " + " | ".join(_escape_markdown(header) for header in headers) + " |",
-        "| " + " | ".join("---" for _ in headers) + " |",
-    ]
-    lines.extend(
-        "| " + " | ".join(_escape_markdown(cell) for cell in row) + " |" for row in rows
-    )
-    return "\n".join(lines)
-
-
 _LAUNCH_STATUS_POLL_INTERVAL = 0.25
 """Seconds between launch status polls while MCP discovery is running."""
 
@@ -5248,6 +5220,10 @@ class DeepAgentsApp(App):
         self._hosted: HostedSession | None = None
         """What the app does for the hosted agent in use, once that is asked."""
 
+        self._relaunch: tuple[str, ...] | None = None
+        """Arguments to start dcode with once this session ends, when the person
+        asked to move to another one (`/robin`, `/local`)."""
+
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
 
@@ -5500,7 +5476,12 @@ class DeepAgentsApp(App):
         if skills and self._discovered_skills:
             entries += build_skill_commands(self._discovered_skills)
         if hosted is None:
-            return entries
+            from deepagents_code._robin_feature import robin_enabled
+
+            if robin_enabled():
+                return entries
+            # Off until the person turns it on, so not offered until then.
+            return [entry for entry in entries if entry.name != "/robin"]
         return [
             entry
             for entry in entries
@@ -7341,13 +7322,22 @@ class DeepAgentsApp(App):
         task.add_done_callback(_log_task_exception)
         self._launch_status_task = task
 
+    def _set_mcp_progress(self, settled: int, total: int) -> None:
+        """Mirror background MCP discovery progress onto the banner and footer."""
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_progress(
+                settled, total
+            )
+        if self._status_bar is not None:
+            pending = 0 <= settled < total
+            self._status_bar.set_activity("Loading tools" if pending else "")
+
     def _cancel_launch_status_watch(self) -> None:
         """Stop any running launch status poll and clear its progress."""
         task, self._launch_status_task = self._launch_status_task, None
         if task is not None and not task.done():
             task.cancel()
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
 
     def _reset_mcp_loading(self, *, loading: bool = False) -> None:
         """Stop following the launch status and start a fresh MCP loading state."""
@@ -7444,10 +7434,8 @@ class DeepAgentsApp(App):
                     else snapshot.mcp_error or "MCP discovery failed."
                 )
                 self._settle_mcp_loading(None, notice=notice)
-            elif self._status_bar is not None:
-                self._status_bar.set_mcp_progress(
-                    snapshot.mcp_settled, snapshot.mcp_total
-                )
+            else:
+                self._set_mcp_progress(snapshot.mcp_settled, snapshot.mcp_total)
         if snapshot.runtime_state == "failed":
             reason = await self._startup_error_from_server_log()
             await self._mount_message(
@@ -7497,8 +7485,7 @@ class DeepAgentsApp(App):
         if not self._mcp_loading:
             return
         self._mcp_loading = False
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
         if servers is None:
             if notice is not None:
                 self.notify(
@@ -16198,16 +16185,8 @@ class DeepAgentsApp(App):
             context_limit=runtime_state.model_context_limit,
             predicted_mode=predicted_mode,
         )
-        try:
-            # Leave room for the message's padding and scrollbar.
-            width = self.query_one("#chat", VerticalScroll).size.width - 4
-        except NoMatches:
-            width = 0
         await self._mount_message(
-            AppMessage(
-                render_context_doctor_report(report, width=width if width > 0 else 100),
-                markdown=False,
-            )
+            AppMessage(render_context_doctor_report(report), markdown=True)
         )
 
     async def _handle_extensions_command(self, command: str) -> None:
@@ -19576,6 +19555,14 @@ class DeepAgentsApp(App):
                 await self._show_command_output(command, output)
             else:
                 await session.handle_open_command(command)
+        elif cmd == "/robin" or cmd.startswith("/robin "):
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_robin_command(self, command)
+        elif cmd == "/local":
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_local_command(self, command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":
@@ -19642,7 +19629,7 @@ class DeepAgentsApp(App):
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
-        elif cmd == "/context-doctor":
+        elif definition is CONTEXT_DOCTOR:
             await self._handle_context_doctor_command(command)
         elif cmd == "/tokens":
             await self._mount_message(UserMessage(command))
@@ -35451,6 +35438,10 @@ class AppResult:
     update_available: tuple[bool, str | None] = (False, None)
     """`(is_available, latest_version)` for post-exit update warning."""
 
+    relaunch: tuple[str, ...] | None = None
+    """Arguments to start dcode with next, in this terminal, when the person
+    asked to move to another session. `None` for an ordinary exit."""
+
 
 class TextualAppError(Exception):
     """`run_textual_app` failure that still carries the app's final state.
@@ -35704,4 +35695,5 @@ async def run_textual_app(
         thread_id=app._lc_thread_id,
         session_stats=app._session_stats,
         update_available=app._update_available,
+        relaunch=app._relaunch,
     )

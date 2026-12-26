@@ -2178,6 +2178,41 @@ class TestTuiExitCode:
         launch.assert_awaited_once()
 
 
+class TestMovingToAnotherSession:
+    """The app can end by asking for another session in its place."""
+
+    def test_a_move_to_robin_takes_the_session_setup_along(self) -> None:
+        """Coming back from Robin must not lose `--no-mcp` and the like."""
+        leaving = ("robin", "https://robin.example.com", "--return-to", "t1")
+        launch = AsyncMock(
+            return_value=AppResult(return_code=0, thread_id="t1", relaunch=leaving)
+        )
+        with (
+            patch("sys.argv", ["dcode", "--no-mcp", "-m", "do it once"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled", return_value=False
+            ),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=None),
+            patch("deepagents_code.main._check_project_hooks_trust", return_value=None),
+            patch("deepagents_code.main._render_teardown_thread_hints"),
+            patch("deepagents_code.main.run_textual_cli_async", launch),
+            patch(
+                "deepagents_code.main._restart_current_process",
+                side_effect=SystemExit(0),
+            ) as restart,
+            pytest.raises(SystemExit),
+        ):
+            cli_main()
+
+        restart.assert_called_once_with(
+            arguments=(*leaving, "--return-with", '["--no-mcp"]')
+        )
+
+
 class TestTeardownHintsOnCrash:
     """Test crash handling still renders checkpoint-backed resume guidance."""
 

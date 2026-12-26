@@ -15844,11 +15844,17 @@ class TestContextDoctorSlashCommand:
                 ),
             ):
                 await app._handle_command("/context-doctor")
-        return str(mount.await_args_list[-1].args[0]._content)
+        message = mount.await_args_list[-1].args[0]
+        assert message._is_markdown
+        return str(message._content)
 
     @staticmethod
     def _row(report: str, prefix: str) -> str:
-        return next(line for line in report.splitlines() if line.startswith(prefix))
+        return next(
+            line.removeprefix("| ")
+            for line in report.splitlines()
+            if line.startswith(f"| {prefix}")
+        )
 
     async def test_reports_nested_startup_instructions(self, tmp_path: Path) -> None:
         """Count the ancestor and launch directory rules in the memory row."""
@@ -17390,6 +17396,7 @@ class TestSlashCommandBypass:
             "/offload",
             "/compact",
             "/remember",
+            "/robin",
             "/skill-creator",
             # Server and package changes.
             "/reload",
@@ -27496,8 +27503,13 @@ class TestLaunchStatusWatch:
         app = DeepAgentsApp(agent=agent)
         async with app.run_test() as pilot:
             await pilot.pause()
+            from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
             status_bar = MagicMock()
             app._status_bar = status_bar
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            banner_progress = MagicMock(wraps=banner.set_mcp_progress)
+            monkeypatch.setattr(banner, "set_mcp_progress", banner_progress)
             app._mcp_preload_kwargs = {}
             app._agent = agent
             app._mcp_loading = True
@@ -27506,8 +27518,10 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             assert app._mcp_server_info == [server]
-            status_bar.set_mcp_progress.assert_any_call(1, 2)
-            assert status_bar.set_mcp_progress.call_args_list[-1] == call(0, 0)
+            banner_progress.assert_any_call(1, 2)
+            assert banner_progress.call_args_list[-1] == call(0, 0)
+            status_bar.set_activity.assert_any_call("Loading tools")
+            assert status_bar.set_activity.call_args_list[-1] == call("")
 
     async def test_late_runtime_failure_is_shown_without_a_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
@@ -27642,15 +27656,19 @@ class TestLaunchStatusWatch:
             assert not app._mcp_logins_during_loading
 
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
             status_bar = app._status_bar
             assert status_bar is not None
-            status_bar.set_mcp_progress(1, 2)
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            assert "(1/2)" in banner._build_banner().plain
             with patch.object(
-                status_bar, "set_mcp_progress", wraps=status_bar.set_mcp_progress
-            ) as progress:
+                status_bar, "set_activity", wraps=status_bar.set_activity
+            ) as activity:
                 app.post_message(
                     app.ServerReady(
                         agent=MagicMock(), server_proc=None, mcp_server_info=[]
@@ -27658,17 +27676,22 @@ class TestLaunchStatusWatch:
                 )
                 await pilot.pause()
 
-                progress.assert_any_call(0, 0)
+                activity.assert_any_call("")
+                assert "(1/2)" not in banner._build_banner().plain
 
     async def test_server_start_failure_clears_mcp_loading(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
             assert app._status_bar is not None
-            set_progress = MagicMock(wraps=app._status_bar.set_mcp_progress)
-            monkeypatch.setattr(app._status_bar, "set_mcp_progress", set_progress)
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            set_activity = MagicMock(wraps=app._status_bar.set_activity)
+            monkeypatch.setattr(app._status_bar, "set_activity", set_activity)
             app._mcp_loading = True
             watch = MagicMock(done=MagicMock(return_value=False))
             app._launch_status_task = watch
@@ -27679,7 +27702,8 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             watch.cancel.assert_called_once()
-            set_progress.assert_called_with(0, 0)
+            set_activity.assert_called_with("")
+            assert "(1/2)" not in banner._build_banner().plain
 
 
 class TestRespawnServer:

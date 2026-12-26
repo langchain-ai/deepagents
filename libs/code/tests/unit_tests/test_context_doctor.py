@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from deepagents.backends.filesystem import FilesystemBackend
 from langchain.agents.middleware.types import ModelRequest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from markdown_it import MarkdownIt
 
 from deepagents_code.config import ASCII_GLYPHS
 from deepagents_code.context_doctor import (
@@ -97,10 +98,10 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
             ),
         ),
         MCPServerInfo(
-            name="broken*server",
+            name="broken*server|extra",
             transport="http",
             status="error",
-            error="connection [failed]",
+            error="connection [failed]\n# details",
         ),
         *(
             MCPServerInfo(
@@ -135,13 +136,13 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
 
     assert report.injected_tokens > 0
     assert "MCP: docs (1 tool)" in rendered
-    assert "MCP: broken*server" in rendered
-    assert "connection [failed]" in rendered
-    disabled_row = next(
-        line
-        for line in rendered.splitlines()
-        if line.startswith("MCP: 2 disabled servers")
-    )
+    assert _cells(rendered, "MCP: broken*server|extra") == [
+        "MCP: broken*server|extra",
+        "~0",
+        "",
+        "connection [failed] # details",
+    ]
+    disabled_row = _row(rendered, "MCP: 2 disabled servers")
     assert "~0" in disabled_row
     assert "notion, slack" in disabled_row
     assert rendered.count("F2 to re-enable") == 1
@@ -198,12 +199,30 @@ def _doctor_text(**overrides: Any) -> str:
     return render_context_doctor_report(build_context_doctor_report(**kwargs))
 
 
+def _table_rows(text: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    in_row = False
+    for token in MarkdownIt("default").parse(text):
+        if token.type == "tr_open":
+            rows.append([])
+            in_row = True
+        elif token.type == "tr_close":
+            in_row = False
+        elif in_row and token.type == "inline":
+            rows[-1].append("".join(child.content for child in token.children or []))
+    return rows
+
+
+def _cells(text: str, prefix: str) -> list[str]:
+    return next(row for row in _table_rows(text) if row[0].startswith(prefix))
+
+
 def _row(text: str, prefix: str) -> str:
-    return next(line for line in text.splitlines() if line.startswith(prefix))
+    return " ".join(_cells(text, prefix))
 
 
 def _row_tokens(text: str, prefix: str) -> int:
-    value = _row(text, prefix)[len(prefix) :].split()[0]
+    value = _cells(text, prefix)[1]
     return int(value.removeprefix("~").replace(",", ""))
 
 
@@ -300,8 +319,8 @@ def test_tokenizer_counts_sections_and_uses_measured_request_tokens() -> None:
         tool_tokens=450,
     )
     text = _doctor_text(request_size=measured, count_tokens=words)
-    assert text.startswith("Fresh-session context audit (tokens)")
-    assert "provider's tokenizer" in text
+    assert text.startswith("**Fresh-session context audit (tokens)**")
+    assert "provider's tokenizer" not in text
     assert _row_tokens(text, "System prompt (base)") == 1
     # 900 measured minus one token each for "system", "memory" and "skills".
     assert _row_tokens(text, "Other system prompt text") == 897
@@ -317,60 +336,13 @@ def test_request_without_tokens_keeps_every_section_estimated() -> None:
     assert "(estimated tokens)" in text
 
 
-def _value_end(line: str, value: str) -> int:
-    return line.index(value) + len(value)
-
-
-def test_summary_rows_align_with_component_rows() -> None:
+def test_summary_rows_keep_counts_in_the_token_column() -> None:
     text = _doctor_text(conversation_tokens=21, provider_tokens=50_000)
-    component = _row(text, "System prompt (base)")
-    total = _row(text, "TOTAL injected before conversation")
-    conversation = _row(text, "Conversation history")
-    # The tilde sits next to the number, not before the padding.
-    assert "~ " not in total
-    assert "~ " not in conversation
-    ends = {
-        _value_end(line, line.split()[-1])
-        for line in (total, conversation, _row(text, "Provider-reported context"))
-    }
-    # Component rows end with their share of the total; the count precedes it.
-    assert component.split()[-1].endswith("%")
-    ends.add(_value_end(component, component.split()[-2]))
-    assert len(ends) == 1
-
-
-def test_long_details_wrap_under_the_detail_column() -> None:
-    servers = [
-        MCPServerInfo(
-            name=f"server{i}",
-            transport="http",
-            status="disabled",
-            error="Disabled by user (F2 to re-enable).",
-        )
-        for i in range(12)
-    ]
-    text = render_context_doctor_report(
-        build_context_doctor_report(
-            system_prompt="system",
-            memory_prompt="memory",
-            memory_files=2,
-            skills_prompt="skills",
-            skills=[],
-            built_in_tools=[],
-            mcp_servers=servers,
-            conversation_tokens=None,
-            provider_tokens=None,
-        ),
-        width=80,
-    )
-    lines = text.splitlines()
-    first = next(i for i, line in enumerate(lines) if "disabled servers" in line)
-    detail_column = lines[first].index("Disabled by user")
-    continuation = lines[first + 1]
-    assert len(continuation) - len(continuation.lstrip()) == detail_column
-    assert "server11" in text
-    assert all(len(line) <= 80 for line in lines)
-    assert "AGENTS.md memory (2 files)" in text
+    assert _table_rows(text)[0] == ["Component", "Tokens", "Share", "Details"]
+    assert _cells(text, "System prompt (base)")[2].endswith("%")
+    assert _cells(text, "TOTAL injected before conversation")[1].startswith("~")
+    assert _cells(text, "Conversation history")[1:] == ["~21", "", ""]
+    assert _cells(text, "Provider-reported context")[1:] == ["50,000", "", ""]
 
 
 def test_tokenized_counts_drop_the_approximation_mark() -> None:
@@ -385,9 +357,9 @@ def test_tokenized_counts_drop_the_approximation_mark() -> None:
 
 def test_components_rank_by_size_with_shares_and_named_advice() -> None:
     text = _doctor_text(context_limit=200_000)
-    rows = text.splitlines()[2:7]
-    assert rows[0].startswith("MCP: docs (1 tool)")
-    assert rows[0].split()[-1].endswith("%")
+    first = _table_rows(text)[1]
+    assert first[0] == "MCP: docs (1 tool)"
+    assert first[2].endswith("%")
     assert "Largest: MCP: docs (1 tool) at" in text
     assert "Disable it in /mcp (F2)" in text
     assert "of the 200,000-token context window" in _row(
@@ -470,7 +442,7 @@ def test_costly_mcp_servers_name_their_costliest_tools() -> None:
     assert "costliest" not in anthropic
 
 
-def test_skills_detail_totals_plugin_skills_per_plugin() -> None:
+def test_skills_detail_labels_built_ins_and_groups_plugins() -> None:
     from deepagents_code.skills.load import ExtendedSkillMetadata
 
     def skill(name: str, source: str, words: int) -> ExtendedSkillMetadata:
@@ -489,10 +461,17 @@ def test_skills_detail_totals_plugin_skills_per_plugin() -> None:
         skill("chat@market:send", "plugin", 40),
         skill("chat@market:configure", "plugin", 40),
         skill("release-checklist", "user", 50),
+        skill("plugin-discovery", "built-in", 90),
+        skill("small-bundled-skill", "built-in", 1),
+        skill("format-check", "project", 30),
         skill("colon:in-user-skill", "user", 5),
     ]
-    detail = _row(_doctor_text(skills=skills), "Skills index (4 loaded)")
-    assert "largest: chat@market (2 skills) ~" in detail
+    text = _doctor_text(skills=skills)
+    detail = _row(text, "Skills index (7 loaded)")
+    assert "2 built-in (not removable); largest:" in detail
+    assert "plugin-discovery (built-in) ~" in detail
+    assert "small-bundled-skill" not in detail
+    assert "chat@market (2 skills) ~" in detail
     assert "chat@market:send" not in detail
     assert ", release-checklist ~" in detail
     # Only plugin skills group; a user skill keeps its full name.

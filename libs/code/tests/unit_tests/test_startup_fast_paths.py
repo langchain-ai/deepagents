@@ -8,6 +8,7 @@ in `CLAUDE.md`.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -21,6 +22,7 @@ from deepagents_code.main import _show_bare_command_group_help, parse_args
 
 if TYPE_CHECKING:
     import argparse
+    from pathlib import Path
 
 # Module *prefixes* that must not appear in `sys.modules` after a help-only
 # invocation. Using prefixes (rather than an explicit allowlist) catches
@@ -54,6 +56,31 @@ def test_app_import_defers_transcript_renderers() -> None:
     """
     subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_asking_whether_robin_is_on_loads_none_of_robin(tmp_path: Path) -> None:
+    """Every session asks, for its command menu, and nearly none of them use Robin."""
+    code = """
+        import sys
+
+        from deepagents_code._robin_feature import robin_enabled
+
+        robin_enabled()
+        for name in (
+            "deepagents_code.client.commands.robin",
+            "deepagents_code.client.robin",
+            "deepagents_code.integrations.langsmith_sign_in",
+            "http.server",
+            "langgraph_sdk",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        check=True,
+        timeout=30,
+        env={**os.environ, "HOME": str(tmp_path)},
     )
 
 

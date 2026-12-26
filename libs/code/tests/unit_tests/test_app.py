@@ -29022,6 +29022,60 @@ class TestResumeScrollPosition:
             # initial tail load, not bottom-follow (see `DeepAgentsApp.on_mount`).
             assert not chat.is_anchored
 
+    async def test_in_session_resume_scrolls_to_bottom_after_post_history_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Switching threads in-session must still open scrolled to the bottom.
+
+        `_resume_owned_thread` clears the outgoing transcript to `y=0` and
+        immediately opens another `batch_update` after `_load_thread_history`
+        to swap the loading spinner for the previous-thread hint. Raw
+        `call_after_refresh` callbacks fire without layout while a batch is
+        open, which previously stranded both the scroll and viewport-fill check
+        on pre-layout zero bounds.
+        """
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(
+                    type=MessageType.USER if index % 2 == 0 else MessageType.ASSISTANT,
+                    content=f"message {index}\nline two",
+                    id=f"switch-message-{index}",
+                )
+                for index in range(60)
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        app = DeepAgentsApp(agent=MagicMock())
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=payload)
+        )
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=True)
+        )
+        monkeypatch.setattr(app, "_maybe_compact_after_resume", AsyncMock())
+
+        async with app.run_test(size=(80, 14)) as pilot:
+            await pilot.pause()
+            await app._resume_thread("switched-thread")
+
+            chat = app.query_one("#chat", _ChatScroll)
+            for _ in range(25):
+                await pilot.pause()
+                if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                    break
+
+            assert app._message_store.visible_count == 31
+            assert app._message_store.has_messages_above
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
+            assert not chat.is_anchored
+
 
 class TestLocalHistoryPaint:
     """`-r` paints the transcript from local disk and settles on the server copy."""

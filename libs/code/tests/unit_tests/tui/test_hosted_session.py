@@ -839,6 +839,73 @@ class TestHostedAgent:
         links = {getattr(span.style, "link", None) for span in note.spans}
         assert links - {None} == ({link} if link else set())
 
+    @pytest.mark.parametrize("scrolled_up", [False, True])
+    async def test_naming_a_resumed_note_that_wraps_preserves_scroll_intent(
+        self, *, scrolled_up: bool
+    ) -> None:
+        from deepagents_code.app import _ChatScroll
+
+        class _LongTitleHosted(_Hosted):
+            async def describe(self, thread_id: str) -> HostedThread | None:
+                del thread_id
+                return HostedThread(
+                    title=(
+                        "Investigate why resumed Robin sessions sometimes start "
+                        "above the newest message after the title wraps onto "
+                        "multiple terminal lines"
+                    ),
+                    repository="org/repo",
+                    branch="fix-scroll",
+                    model="openai:gpt-5",
+                    effort="medium",
+                    context_window=self.context_window,
+                )
+
+        app = _hosted_app(_LongTitleHosted())
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(
+                    type=MessageType.USER,
+                    content=f"message {index}",
+                    id=f"wrap-msg-{index}",
+                )
+                for index in range(25)
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        async with app.run_test(size=(60, 14)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await app._load_thread_history(thread_id="t1", preloaded_payload=payload)
+            chat = app.query_one("#chat", _ChatScroll)
+            for _ in range(20):
+                await pilot.pause()
+                if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                    break
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
+            max_before = chat.max_scroll_y
+
+            if scrolled_up:
+                chat.scroll_to(y=5, animate=False, immediate=True)
+                await pilot.pause()
+
+            await _session(app).show_thread()
+            for _ in range(20):
+                await pilot.pause()
+                if chat.max_scroll_y > max_before and (
+                    scrolled_up or chat.scroll_y == chat.max_scroll_y
+                ):
+                    break
+
+            assert chat.max_scroll_y > max_before
+            if scrolled_up:
+                assert chat.scroll_y < chat.max_scroll_y
+            else:
+                assert chat.scroll_y == chat.max_scroll_y
+                assert not chat.is_anchored
+
     async def test_a_session_on_this_machine_links_a_resumed_thread_as_before(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1517,6 +1584,42 @@ class TestMoveBetweenThreadsOfAHostingService:
             # The same app goes on: nothing ended to start again elsewhere.
             assert app._relaunch is None
             assert not app._exiting
+
+    async def test_switching_to_a_long_hosted_thread_scrolls_to_the_bottom(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.app import _ChatScroll
+
+        class _LongHistoryHosted(_HostedWithThreads):
+            async def aget_state(self, config: dict[str, Any]) -> SimpleNamespace:
+                thread = config["configurable"]["thread_id"]
+                messages = [
+                    {
+                        "type": "human" if index % 2 == 0 else "ai",
+                        "content": f"Said in {thread} turn {index}\nsecond line",
+                        "id": f"{thread}-m{index}",
+                    }
+                    for index in range(60)
+                ]
+                return SimpleNamespace(values={"messages": messages})
+
+        app = self._app(_LongHistoryHosted())
+        async with app.run_test(size=(80, 14)) as pilot:
+            await pilot.pause()
+
+            await self._choose(app, monkeypatch, "s2")
+            chat = app.query_one("#chat", _ChatScroll)
+            for _ in range(25):
+                await pilot.pause()
+                if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                    break
+
+            assert app._lc_thread_id == "s2"
+            assert app._message_store.visible_count == 31
+            assert app._message_store.has_messages_above
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
+            assert not chat.is_anchored
 
     async def test_a_limit_on_how_old_a_saved_thread_may_be_does_not_stop_the_move(
         self, monkeypatch: pytest.MonkeyPatch

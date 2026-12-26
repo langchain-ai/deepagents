@@ -164,23 +164,37 @@ def _skills_detail(
 ) -> str:
     # Plugin skills (`plugin:skill`) are removed together, so rank them per
     # plugin; other skills rank on their own.
-    totals: dict[str, int] = defaultdict(int)
-    sizes: dict[str, int] = defaultdict(int)
+    totals: dict[tuple[str, str], int] = defaultdict(int)
+    sizes: dict[tuple[str, str], int] = defaultdict(int)
+    built_in = 0
     for skill in skills:
-        name = skill["name"]
-        if skill.get("source") == "plugin" and ":" in name:
+        name, source = skill["name"], skill.get("source", "")
+        if source == "plugin" and ":" in name:
             name = name.partition(":")[0]
-            sizes[name] += 1
-        totals[name] += _skill_tokens(skill, count)
+        key = (name, source)
+        built_in += source == "built-in"
+        sizes[key] += 1
+        totals[key] += _skill_tokens(skill, count)
     ranked = sorted(totals.items(), key=itemgetter(1), reverse=True)[:5]
     if not ranked:
         return ""
-    return "largest: " + ", ".join(
-        f"{name} ({sizes[name]} skill{'' if sizes[name] == 1 else 's'}) ~{tokens:,}"
-        if name in sizes
-        else f"{name} ~{tokens:,}"
-        for name, tokens in ranked
+    prefix = f"{built_in} built-in (not removable); " if built_in else ""
+    return (
+        prefix
+        + "largest: "
+        + ", ".join(
+            f"{_skill_cost_label(name, source, sizes[name, source])} ~{tokens:,}"
+            for (name, source), tokens in ranked
+        )
     )
+
+
+def _skill_cost_label(name: str, source: str, size: int) -> str:
+    if source == "built-in":
+        return f"{name} (built-in)"
+    if source == "plugin":
+        return f"{name} ({size} skill{'' if size == 1 else 's'})"
+    return name
 
 
 def _other_sections_detail(
@@ -497,7 +511,7 @@ def _advice(row: ContextDoctorRow, share: str) -> str:
         return f"{largest} Disable it in /mcp (F2) or drop tools it doesn't need."
     if row.label.startswith("Skills index"):
         return (
-            f"{largest} Remove unused skills, or plugins that bundle them (/plugins)."
+            f"{largest} Remove skills you added, or disable their plugins (/plugins)."
         )
     if row.label.startswith("AGENTS.md memory"):
         return f"{largest} Trim AGENTS.md to what every session needs."

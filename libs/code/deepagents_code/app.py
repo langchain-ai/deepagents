@@ -83,12 +83,7 @@ from deepagents_code._git import (
 )
 from deepagents_code._invocation import invoked_name
 from deepagents_code._markdown import escape_markdown as _escape_markdown
-from deepagents_code._paths import (
-    PATHS,
-    get_project_agent_md_path,
-    get_user_agent_md_path,
-    user_deepagents_dir,
-)
+from deepagents_code._paths import PATHS, get_user_agent_md_path, user_deepagents_dir
 from deepagents_code._session_stats import (
     USAGE_KIND_LABELS,
     USAGE_KIND_ORDER,
@@ -16063,13 +16058,14 @@ class DeepAgentsApp(App):
             get_skill_sources,
             get_system_prompt,
         )
-        from deepagents_code.config import credentials, is_memory_auto_save_enabled
+        from deepagents_code.config import is_memory_auto_save_enabled
         from deepagents_code.context_doctor import (
             build_context_doctor_report,
             format_memory_prompt,
             format_skills_prompt,
             render_context_doctor_report,
         )
+        from deepagents_code.project_utils import ProjectContext
         from deepagents_code.tool_catalog import (
             collect_built_in_tools,
             collect_tools_from_agent,
@@ -16103,9 +16099,10 @@ class DeepAgentsApp(App):
                 )
             except Exception:
                 logger.exception("Failed to build base prompt for /context-doctor")
+            project_context = ProjectContext.from_user_cwd(self._cwd)
             memory_paths = [
                 get_user_agent_md_path(self._assistant_id or DEFAULT_AGENT_NAME),
-                *get_project_agent_md_path(credentials.project_root),
+                *project_context.project_agent_md_paths(),
             ]
             for path in memory_paths:
                 try:

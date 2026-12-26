@@ -15846,6 +15846,31 @@ class TestContextDoctorSlashCommand:
     def _row(report: str, prefix: str) -> str:
         return next(line for line in report.splitlines() if line.startswith(prefix))
 
+    async def test_reports_nested_startup_instructions(self, tmp_path: Path) -> None:
+        """Count the ancestor and launch directory rules in the memory row."""
+        (tmp_path / ".git").mkdir()
+        ancestor = tmp_path / "packages"
+        cwd = ancestor / "api"
+        cwd.mkdir(parents=True)
+        (tmp_path / "AGENTS.md").write_text("Root conventions.")
+        (ancestor / "AGENTS.md").write_text("Package conventions.")
+        (cwd / "CLAUDE.md").write_text("API conventions.")
+        app = DeepAgentsApp(agent=MagicMock(spec=[]), cwd=cwd)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_kwargs = {}
+            with (
+                patch.object(app, "_mount_message", new_callable=AsyncMock) as mount,
+                patch(
+                    "deepagents_code.app.get_user_agent_md_path",
+                    return_value=tmp_path / "missing-user-memory.md",
+                ),
+            ):
+                await app._handle_command("/context-doctor")
+
+        report = str(mount.await_args_list[-1].args[0]._content)
+        assert "AGENTS.md memory (3 files)" in report
+
     async def test_predicts_deferral_before_any_request(self) -> None:
         """A fresh dispatching session is not audited as sending every MCP tool."""
         eager = await self._report("eager")

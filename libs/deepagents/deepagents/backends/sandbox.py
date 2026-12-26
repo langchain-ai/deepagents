@@ -167,11 +167,16 @@ def _normalize_classes(pat):
 
 
 def _dot_segment(name, seg):
-    # No DOTMATCH: a leading dot only matches an explicit leading '.'
-    # (after brace expansion), matching wcmatch >= 12.
-    if name.startswith('.') and not seg.startswith('.'):
+    # No DOTMATCH: a wildcard never consumes a leading dot. A leading '*' may
+    # still match nothing, which leaves the rest of the segment free to match
+    # the dot, so '*.env' matches '.env' and '*?d' matches '.d' -- as in wcmatch.
+    # Returns the pattern to test, or None when the segment cannot match.
+    if not name.startswith('.') or seg.startswith('.'):
+        return seg
+    rest = seg.lstrip('*')
+    if rest == seg or not rest:
         return None
-    return seg
+    return rest
 
 
 def _basename_match(name, candidates):

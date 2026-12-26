@@ -266,12 +266,12 @@ class TestSandboxGlobScriptMatrix:
             (".hidden/*.py", {".hidden/x.py"}),
             (".hidden/**/*.py", {".hidden/x.py", ".hidden/nested/y.py"}),
             (".github/**/*.yml", {".github/workflows/ci.yml"}),
-            # Without DOTMATCH, a leading `*` cannot match nothing to expose
-            # a dot, matching wcmatch >= 12.
-            ("*.hidden.py", set()),
-            ("*?hidden.py", set()),
-            ("*.hidden/x.py", set()),
-            ("**/*.github/**/*.yml", set()),
+            # A leading `*` may match nothing, leaving the rest of the segment
+            # to match the dot. The `*` itself still cannot take it.
+            ("*.hidden.py", {".hidden.py"}),
+            ("*?hidden.py", {".hidden.py"}),
+            ("*.hidden/x.py", {".hidden/x.py"}),
+            ("**/*.github/**/*.yml", {".github/workflows/ci.yml"}),
             ("*hidden.py", set()),
             ("?hidden.py", set()),
             ("[.]hidden.py", set()),

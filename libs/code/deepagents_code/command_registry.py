@@ -137,6 +137,15 @@ CONTEXT_DOCTOR = SlashCommand(
 )
 
 
+MCP = SlashCommand(
+    name="/mcp",
+    description="Manage MCP servers and authentication",
+    bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+    hidden_keywords="servers oauth authenticate reconnect disable enable",
+    argument_hint="[login <server> | reconnect]",
+)
+
+
 COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/agents",
@@ -245,13 +254,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         argument_hint="[<level>|clear]",
         hosted_argument_hint="[<level>]",
     ),
-    SlashCommand(
-        name="/mcp",
-        description="Manage MCP servers and authentication",
-        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
-        hidden_keywords="servers oauth authenticate reconnect disable enable",
-        argument_hint="[login <server> | reconnect]",
-    ),
+    MCP,
     SlashCommand(
         name="/plugins",
         description="Manage plugins",

@@ -1,11 +1,11 @@
 """Unit tests for the welcome banner widget."""
 
-from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from textual.app import App, ComposeResult
 from textual.color import Color as TColor
+from textual.content import Content
 from textual.style import Style as TStyle
 
 from deepagents_code import clipboard as clipboard_module
@@ -20,9 +20,6 @@ from deepagents_code._version import __version__
 from deepagents_code.config import reset_glyphs_cache
 from deepagents_code.tui.widgets import welcome as welcome_module
 from deepagents_code.tui.widgets.welcome import WelcomeBanner, _local_tag_style
-
-if TYPE_CHECKING:
-    from textual.content import Content
 
 _EDITABLE = "deepagents_code.tui.widgets.welcome._is_editable_install"
 _PROJECT_NAME = "deepagents_code.tui.widgets.welcome.get_langsmith_project_name"
@@ -517,16 +514,36 @@ class TestMcpToolLine:
 class TestMcpWarnings:
     """Tests for MCP server warning lines."""
 
-    def test_shows_unauthenticated_warning(self) -> None:
-        """An unauthenticated-server warning line is rendered."""
+    def test_login_warning_has_mcp_row_without_tools(self) -> None:
+        """A login-only state still identifies the warning as MCP-related."""
         plain = _make_banner(mcp_unauthenticated=2)._build_banner().plain
-        assert "2 MCP servers need login" in plain
-        assert "open /mcp" in plain
+        row = next(line for line in plain.splitlines() if line.startswith("mcp:"))
+        assert row.endswith("2 servers need login — /mcp")
 
-    def test_singular_unauthenticated(self) -> None:
-        """A single unauthenticated server uses singular wording."""
-        plain = _make_banner(mcp_unauthenticated=1)._build_banner().plain
-        assert "1 MCP server needs login" in plain
+    async def test_login_warning_reflows_on_resize(self) -> None:
+        """The login warning moves intact below the tool count at narrow widths."""
+        banner = _make_banner(mcp_tool_count=298, mcp_unauthenticated=1)
+        banner.set_mcp_tool_mode("native")
+        app = _BannerApp(banner)
+        warning = "1 server needs login — /mcp"
+
+        def lines() -> list[str]:
+            content = banner.content
+            assert isinstance(content, Content)
+            return content.plain.splitlines()
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            assert lines()[-1].endswith(warning)
+            assert "298 tools  deferred" in lines()[-1]
+
+            await pilot.resize_terminal(48, 24)
+            *_, tool_row, warning_row = lines()
+            assert tool_row == "mcp:       298 tools  deferred"
+            assert warning_row.startswith(" " * 11)
+            assert warning_row.endswith(warning)
+
+            await pilot.resize_terminal(80, 24)
+            assert "298 tools  deferred" in lines()[-1]
 
     def test_set_connected_updates_warnings(self) -> None:
         """`set_connected` updates warning counts and re-renders."""
@@ -540,7 +557,7 @@ class TestMcpWarnings:
         assert widget._mcp_errored == 2
         assert widget._mcp_awaiting_reconnect == 3
         plain = widget._build_banner().plain
-        assert "1 MCP server needs login" in plain
+        assert "1 server needs login" in plain
         assert "2 MCP servers failed to load" in plain
         assert "3 MCP servers ready to load" in plain
 

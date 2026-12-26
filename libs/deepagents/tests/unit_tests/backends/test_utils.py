@@ -561,6 +561,16 @@ class TestSliceReadResponse:
         assert "\r" not in content
         assert content == "foo\nbar\n"
 
+    @pytest.mark.parametrize("separator", ["\f", "\v", "\u2028"])
+    def test_read_offset_agrees_with_grep(self, separator: str) -> None:
+        """A page break or Unicode separator within a line must not shift the next match."""
+        data = self._file(f"header{separator}body\r\ntarget\n")
+        matches = grep_matches_from_files({"/report.txt": data}, "target", "/")
+        assert matches.matches is not None
+        result = slice_read_response(data, offset=matches.matches[0]["line"] - 1, limit=1)
+        assert self._content(result) == "target\n"
+        assert result.total_lines == 2
+
     def test_normalizes_bare_cr_to_lf(self) -> None:
         result = slice_read_response(self._file("foo\rbar\r"), offset=0, limit=2000)
         content = self._content(result)

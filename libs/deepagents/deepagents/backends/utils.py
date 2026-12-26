@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
+from io import StringIO
 from pathlib import PurePosixPath
 from typing import Any, Final, Literal, overload
 
@@ -666,13 +667,11 @@ def slice_read_response(
     if limit == 0:
         return ReadResult(file_data=_copy_file_data_with_content(file_data, ""), no_lines_requested=True)
 
-    # `splitlines(keepends=True)` retains each line's terminator, including
-    # the absence of one on the final line. Joining with `""` therefore
-    # round-trips the trailing-newline state of the file faithfully —
-    # required so `edit()` can report EOF-newline mismatches accurately. It
-    # also splits on CR / CRLF, so line indexing matches the LF-normalized
-    # form without first rewriting the whole (potentially huge) string.
-    lines = content.splitlines(keepends=True)
+    # Universal newlines preserve the final newline state and match grep's
+    # CR/LF/CRLF boundaries. str.splitlines also breaks on page separators
+    # such as form feeds in extracted text, shifting subsequent offsets.
+    with StringIO(content, newline="") as stream:
+        lines = stream.readlines()
     start_idx = offset
     end_idx = min(start_idx + limit, len(lines))
     total_lines = len(lines)

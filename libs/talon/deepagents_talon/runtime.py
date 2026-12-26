@@ -30,7 +30,7 @@ from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddlewar
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackManager
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
@@ -78,6 +78,12 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
+from deepagents_talon.goal_tools import (
+    GoalSuspendedError,
+    GoalSuspensionMiddleware,
+    goal_scope,
+    manage_goal,
+)
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
@@ -159,7 +165,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
-    from langgraph.types import Checkpointer, Command
+    from langgraph.types import Checkpointer, Command, StateSnapshot
     from langsmith.run_trees import RunTree
 
     from deepagents_talon.questions import QuestionHandler
@@ -641,6 +647,7 @@ class DeepAgentRuntime:
             summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
+            GoalSuspensionMiddleware(),
         ]
         main_interrupt_on = self._interrupt_on(
             snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
@@ -869,11 +876,34 @@ class DeepAgentRuntime:
             ACTIVE_EFFORT.reset(effort_token)
             ACTIVE_MODEL.reset(model_token)
 
+    def goal_model(self, model: str | None, effort: str | None) -> BaseChatModel:
+        """Resolve a tool-free model for rubric drafting and grading off the event loop.
+
+        Args:
+            model: Model selection captured at creation.
+            effort: Captured reasoning effort.
+
+        Returns:
+            The selected model without changing shared chat settings.
+        """
+        spec = model or self.default_model
+        selected = self._resolve_selection(spec)
+        if selected is None:
+            selected = self._build_model(self.default_model)
+            if spec != self.default_model:
+                return selected  # The stale model's effort does not apply to the fallback.
+        if effort is not None and effort in effort_levels(spec):
+            return selected.model_copy(update=effort_settings(spec, effort))
+        return selected
+
     async def _turn_model(self, spec: str | None) -> BaseChatModel | None:
         if spec is None:
             return None
+        return await asyncio.to_thread(self._resolve_selection, spec)
+
+    def _resolve_selection(self, spec: str) -> BaseChatModel | None:
         try:
-            return await asyncio.to_thread(self.models.resolve, spec)
+            return self.models.resolve(spec)
         except Exception:  # noqa: BLE001  # a stale selection must not fail the turn
             # Warn once per model: every later turn of that chat would repeat it.
             warn = spec not in self._unavailable_models
@@ -918,6 +948,30 @@ class DeepAgentRuntime:
             result = cleanup()
             if isinstance(result, Awaitable):
                 await result
+
+    async def _checkpoint(self, conversation_id: str) -> StateSnapshot:
+        graph = self._invocation_graph.get() or self._graph
+        get_state = getattr(graph, "aget_state", None)
+        if not callable(get_state):
+            msg = "Deep Agents graph does not expose async state"
+            raise TypeError(msg)
+        return await get_state({"configurable": {"thread_id": conversation_id}})
+
+    async def goal_snapshot(self, conversation_id: str) -> list[BaseMessage]:
+        """Read the conversation or goal checkpoint without invoking the agent.
+
+        Args:
+            conversation_id: Host-resolved execution thread.
+
+        Returns:
+            Messages committed to this thread only.
+        """
+        snapshot = await self._checkpoint(conversation_id)
+        return [
+            message
+            for message in snapshot.values.get("messages", ())
+            if message.additional_kwargs.get("talon_history_source") != "planner_goals"
+        ]
 
     async def has_tool_activity(self, conversation_id: str) -> bool:
         """Report checkpointed tool results since the latest user message."""
@@ -1158,6 +1212,7 @@ class DeepAgentRuntime:
         *,
         pending: dict[str, str] | None = None,
     ) -> AsyncGenerator[None]:
+        goal = request.metadata.get("trigger") == "goal"
         scheduled = request.metadata.get("trigger") == "cron"
         operator = (
             request.metadata.get("tool_approval_operator") is True
@@ -1172,16 +1227,18 @@ class DeepAgentRuntime:
             APPROVAL_OPERATOR.set(operator),
             self._pending_results.set(None if pending is None else pending.copy()),
             _CRON_ORIGIN.set(_cron_origin_from_request(request)),
-            _SCHEDULED_TURN.set(scheduled),
+            # Neither cron nor goal threads receive detached worker completion wakes.
+            _SCHEDULED_TURN.set(scheduled or goal),
             set_authorization_handler(request.authorization_handler),
             BREAKOUT_HANDLER.set(request.breakout_handler),
             self._hooks.set(None),
         ):
             self._hooks.set(await self._load_turn_hooks(request))
             with (
-                progress_messages(request.message_handler, self.verbosity),
+                progress_messages(None if goal else request.message_handler, self.verbosity),
                 question_scope(_question_handler_from_request(request)),
                 file_scope(request.file_handler),
+                goal_scope(request.goal_handler, execution=goal),
                 _history_context(request),
             ):
                 async with (
@@ -1416,6 +1473,7 @@ class DeepAgentRuntime:
         tools: list[BaseTool | Callable[..., object]] = [
             current_time,
             ask_user,
+            manage_goal,
             build_send_file_tool(self.backend, max_bytes=max_media_bytes_from_env(self.env)),
         ]
         if self.include_breakout:
@@ -1464,7 +1522,7 @@ class DeepAgentRuntime:
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
-        if text:
+        if text or request.metadata.get("trigger") == "goal":
             return text
 
         state = await self._invoke_until_unblocked(_EMPTY_REPLY_STATUS_PROMPT, request, activity)
@@ -1483,12 +1541,24 @@ class DeepAgentRuntime:
         invoke = partial(
             self._invoke_payload_with_retries, conversation_id=conversation_id, activity=activity
         )
-        payload = self._turn_payload(conversation_id, content, opener_source, pinned_skills)
-        try:
-            state = await invoke(payload)
-        except BaseException:
-            self._skills_seen.pop(conversation_id, None)
-            raise
+        if request.goal_resume and opener_source:
+            snapshot = await self._checkpoint(conversation_id)
+            if not snapshot.interrupts or request.approval_handler is None:
+                msg = "No pending goal approval to resume"
+                raise RuntimeError(msg)
+            state: object = {"__interrupt__": snapshot.interrupts}
+        else:
+            prefix = (
+                await self._goal_prefix(request)
+                if request.metadata.get("trigger") == "goal"
+                else ()
+            )
+            payload = self._turn_payload(request, content, opener_source, pinned_skills, prefix)
+            try:
+                state = await invoke(payload)
+            except BaseException:
+                self._skills_seen.pop(conversation_id, None)
+                raise
         return await resume_interrupts(
             state,
             self._hooks.get(),
@@ -1497,15 +1567,49 @@ class DeepAgentRuntime:
             recursion_limit=self.recursion_limit,
         )
 
+    async def _goal_prefix(self, request: AgentRequest) -> Sequence[BaseMessage]:
+        history = await self.goal_snapshot(request.conversation_id)
+        if not history:
+            return request.goal_seed
+        # A new graph input discards pending writes from the suspended tool batch.
+        # Recommit completed siblings with their original IDs, never rerun them.
+        results: dict[str, ToolMessage] = {}
+        for message in reversed(history):
+            if isinstance(message, ToolMessage):
+                results[message.tool_call_id] = message
+                continue
+            if not isinstance(message, AIMessage) or not message.tool_calls:
+                return ()
+            resumed: list[BaseMessage] = []
+            for call in message.tool_calls:
+                if not (call_id := call.get("id")):
+                    continue
+                if call_id in results:
+                    resumed.append(results[call_id])
+                elif call["name"] in {"ask_user", "manage_goal"}:
+                    resumed.append(
+                        ToolMessage(
+                            "Goal resumed. See the following goal update.",
+                            name=call["name"],
+                            tool_call_id=call_id,
+                        )
+                    )
+            return resumed
+        return ()
+
     def _turn_payload(
         self,
-        conversation_id: str,
+        request: AgentRequest,
         content: ModelContent,
         opener_source: str | None,
         pinned_skills: Sequence[str],
+        prefix: Sequence[BaseMessage],
     ) -> dict[str, object]:
+        conversation_id = request.conversation_id
+        revision = request.metadata.get("talon_goal_revision")
         payload: dict[str, object] = {
             "messages": [
+                *prefix,
                 *[
                     {
                         "role": "user",
@@ -1521,6 +1625,7 @@ class DeepAgentRuntime:
                     "id": str(uuid4()),
                     "additional_kwargs": {
                         "talon_history_source": opener_source or "internal",
+                        **({"talon_goal_revision": revision} if revision else {}),
                         **(turn_time_metadata() if opener_source else {}),
                     },
                 },
@@ -1596,6 +1701,7 @@ class DeepAgentRuntime:
                 "talon_turn",
                 inputs={"input": payload},
                 metadata=metadata,
+                exceptions_to_handle=(GoalSuspendedError,),
             ) as turn,
         ):
             yield turn
@@ -2162,7 +2268,9 @@ def _opener_source(request: AgentRequest, prompt: str | None) -> str | None:
     """Return the opener's history source, or `None` for a follow-up with its own ID."""
     if prompt is not None:
         return None
-    if request.metadata.get("trigger") == "cron" or request.metadata.get("background_delivery"):
+    if request.metadata.get("trigger") in ("cron", "goal") or request.metadata.get(
+        "background_delivery"
+    ):
         return "internal"
     return "user"
 
@@ -2354,7 +2462,9 @@ def _history_context(request: AgentRequest) -> Generator[None]:
     """Expose the host's history scope, archiving into it only on unscheduled turns."""
     scope = _history_scope(request)
     history = _HISTORY_SCOPE.set(scope)
-    archive = ACTIVE_ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
+    archive = ACTIVE_ARCHIVE_SCOPE.set(
+        None if request.metadata.get("trigger") in ("cron", "goal") else scope
+    )
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:
         yield

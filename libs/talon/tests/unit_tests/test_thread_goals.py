@@ -1,0 +1,898 @@
+"""Conversation goals through Talon's host, with scripted work and independent grades."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from deepagents_talon import goals
+from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.host import TalonHost
+from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
+from deepagents_talon.questions import Question, QuestionOption
+from tests.conftest import RecordingChannel
+from tests.test_host import BlockingAgent, _config
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Sequence
+    from pathlib import Path
+
+    from langchain_core.messages import BaseMessage
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(3):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0)
+
+
+class OperatorChannel(RecordingChannel):
+    config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"alice", "bob"})))
+
+
+@dataclass
+class Turn:
+    request: AgentRequest
+    result: asyncio.Future[AgentResult]
+
+    def finish(self, text: str) -> None:
+        self.result.set_result(AgentResult(text))
+
+    async def act(self, action: str, text: str, number: int | None = None) -> str:
+        assert self.request.goal_handler is not None
+        try:
+            return await self.request.goal_handler(action, number, text)
+        except goals.GoalSuspendedError as error:
+            self.result.set_exception(error)
+            return ""
+
+
+class Script(BlockingAgent):
+    def __init__(self, home: Path) -> None:
+        super().__init__()
+        self.config = _config(home)
+        self.channel = OperatorChannel()
+        self.turns = asyncio.Queue[Turn]()
+        self.history: dict[str, list[BaseMessage]] = {}
+        self.drafts: list[str] = []
+        self.grades: list[tuple[str, str, str]] = []
+        self.now = 1_800_000_000.0
+
+    async def open_host(self) -> None:
+        self.host = TalonHost(config=self.config, agent=self, channels=[self.channel])
+        await self.host.start()
+
+    async def send(self, text: str, *, owner: str = "alice", chat: str = "room") -> str:
+        before = len(self.channel.sent)
+        await self.host.receive_message(self.channel, ChannelMessage(chat, text, owner))
+        return "\n".join(reply for _, reply in self.channel.sent[before:])
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.requests.append(request)
+        turn = Turn(request, asyncio.get_running_loop().create_future())
+        self.turns.put_nowait(turn)
+        result = await turn.result
+        if request.metadata.get("trigger") == "goal":
+            self.history.setdefault(request.conversation_id, []).extend(
+                [
+                    HumanMessage(request.text, additional_kwargs=dict(request.metadata)),
+                    ToolMessage("Checked the export fixture", tool_call_id="check"),
+                    AIMessage(result.text),
+                ]
+            )
+        return result
+
+    async def next_turn(self) -> Turn:
+        return await asyncio.wait_for(self.turns.get(), 3)
+
+    @staticmethod
+    def goal_model(model: str | None, effort: str | None) -> tuple[str | None, str | None]:
+        return model, effort
+
+    async def goal_snapshot(self, conversation_id: str) -> list[BaseMessage]:
+        return self.history.get(conversation_id, []).copy()
+
+    async def criteria(self, model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        del model, messages
+        self.drafts.append(objective)
+        return f"- Verify: {objective}"
+
+    async def grade(
+        self, model: object, objective: str, rubric: str, messages: Sequence[BaseMessage]
+    ) -> Verdict:
+        del model
+        evidence = messages[-1].text
+        self.grades.append((objective, rubric, evidence))
+        return Verdict(evidence == f"verified: {objective}", "Check the export fixture")
+
+    def statuses(self, chat: str = "room") -> dict[int, str]:
+        return {g.number: g.status for g in self.host.goals.items.values() if g.chat == chat}
+
+    async def tick(self, seconds: int) -> None:
+        self.now += seconds
+        self.host.goals.wake.set()
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+async def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Script]:
+    agent = Script(tmp_path)
+    monkeypatch.setattr(goals, "time", lambda: agent.now)
+    monkeypatch.setattr(goals, "criteria", agent.criteria)
+    monkeypatch.setattr(goals, "grade", agent.grade)
+    await agent.open_host()
+    try:
+        yield agent
+    finally:
+        await agent.host.stop()
+
+
+async def test_explicit_creation_and_conversation_local_listing(script: Script) -> None:
+    await script.send("Monitor exports every day")
+    ordinary = await script.next_turn()
+    ordinary.finish("Use cron")
+    await _until(lambda: bool(script.channel.sent))
+    denied = await script.send("/goal unauthorized", owner="guest")
+    assert "Only an operator" in denied
+    assert script.turns.empty()
+    assert script.drafts == []
+    assert not script.statuses()
+
+    objective = "Repair export\nKeep CSV headers"
+    reply = await script.send(f"/goal {objective}")
+    assert "1" in reply
+    assert "Verify:" in reply
+    await script.send("/goal update docs")
+    await script.send("/goal inspect logs", chat="elsewhere")
+    assert script.drafts == [objective, "update docs", "inspect logs"]
+    assert set(script.statuses()) == {1, 2}
+    assert set(script.statuses("elsewhere")) == {1}
+    for command in ("pause", "clear", "amend different objective"):
+        assert "Which goal?" in await script.send(f"/goal {command}")
+    assert script.statuses() == {1: "active", 2: "active"}
+    await script.send("/goal pause", chat="elsewhere")
+    await script.send("/goal pause all")
+    await script.host.stop()
+    await script.open_host()
+    listing = await script.send("/goal")
+    assert f"Goal 1 (paused): {objective}\n- Verify: {objective}" in listing
+    assert "Goal 2 (paused): update docs" in listing
+    assert objective not in await script.send("/goal", owner="bob")
+    assert "Only an operator" in await script.send("/goal list all", owner="guest")
+    assert "No matching goal" in await script.send("/goal resume 1", owner="bob")
+    assert "inspect logs" not in listing
+    assert "inspect logs" in await script.send("/goal", chat="elsewhere")
+    assert script.statuses("elsewhere") == {1: "paused"}
+    assert script.statuses() == {1: "paused", 2: "paused"}
+    assert len(script.drafts) == 3
+
+
+async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wait(
+    script: Script,
+) -> None:
+    await script.send("/goal export")
+    first = await script.next_turn()
+    await script.send("/goal files 1 on")
+    direct = script.host.goals.control(
+        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+    )
+    assert direct is not None
+    response = await direct("direct", 1, "Stop sending files; summarize in chat")
+    assert "Goal 1 (active): export" in response
+    assert "Stop sending files; summarize in chat" in response
+    await _until(first.result.cancelled)
+    attempt = await script.next_turn()
+    attempt.finish("Export ran but the checksum was missing")
+    await _until(lambda: script.statuses()[1] == "waiting")
+    await script.tick(30)
+    retry = await script.next_turn()
+    await retry.act("wait", "60 Waiting for the checksum")
+    await script.host.stop()
+    await script.open_host()
+    listing = await script.send("/goal list")
+    assert "Export ran but the checksum was missing" in listing
+    assert "Check the export fixture" in listing
+    assert "Waiting for the checksum" in listing
+    assert "Stop sending files; summarize in chat" in listing
+    await script.tick(60)
+    resumed = await script.next_turn()
+    assert "Stop sending files; summarize in chat" in resumed.request.text
+    assert resumed.request.file_handler is not None
+    assert not (await resumed.request.file_handler(b"fixture", "report.csv", None)).success
+    assert not script.channel.media
+    assert script.drafts == [
+        "export",
+        "export\nOwner update (supersedes conflicting earlier instructions): "
+        "Stop sending files; summarize in chat",
+    ]
+
+
+async def _answer_export_question(script: Script, turn: Turn) -> Turn:
+    assert turn.request.question_handler is not None
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await turn.request.question_handler(
+            [
+                Question(
+                    header="Export",
+                    question="When should I check again?",
+                    options=[
+                        QuestionOption(label="Wait an hour"),
+                        QuestionOption(label="Check now"),
+                    ],
+                )
+            ]
+        )
+    turn.result.set_exception(suspended.value)
+    await _until(
+        lambda: any("When should I check again?" in text for _, text in script.channel.sent)
+    )
+    await script.send("/goal answer 1 1")
+    return await script.next_turn()
+
+
+async def test_amend_drops_prior_owner_input_and_file_opt_in(script: Script) -> None:
+    await script.send("/goal Export CSV")
+    first = await script.next_turn()
+    direct = script.host.goals.control(
+        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+    )
+    assert direct is not None
+    await direct("direct", 1, "Export CSV only")
+    redirected = await script.next_turn()
+    assert first.result.cancelled()
+    answered = await _answer_export_question(script, redirected)
+    assert "Export CSV only" in answered.request.text
+    assert "Wait an hour" in answered.request.text
+    await script.send("/goal files 1 on")
+
+    status = await script.send("/goal amend 1 Export JSON")
+    amended = await script.next_turn()
+    assert answered.result.cancelled()
+    for text in (status, amended.request.text, await script.send("/goal list")):
+        assert "Export JSON" in text
+        assert "Export CSV only" not in text
+        assert "Wait an hour" not in text
+    assert amended.request.file_handler is not None
+    assert not (await amended.request.file_handler(b"fixture", "report.json", None)).success
+    assert not script.channel.media
+
+
+@pytest.mark.parametrize("outcome", ["wait", "result", "failure"])
+async def test_clarification_stays_visible_but_only_pending_answer_steers_next_turn(
+    script: Script, outcome: str
+) -> None:
+    await script.send("/goal export")
+    answered = await _answer_export_question(script, await script.next_turn())
+    assert "Wait an hour" in answered.request.text
+    assert "Wait an hour" in await script.send("/goal list")
+    if outcome == "wait":
+        await answered.act("wait", "3600 External export pending")
+    elif outcome == "result":
+        answered.finish("The export is still pending")
+    else:
+        answered.result.set_exception(RuntimeError("Temporary execution failure"))
+    await _until(lambda: script.statuses() == {1: "waiting"} and not script.host.goals.tasks)
+    await script.host.stop()
+    await script.open_host()
+    assert "Wait an hour" in await script.send("/goal list")
+    await script.tick(3600)
+    resumed = await script.next_turn()
+    assert ("Wait an hour" in resumed.request.text) == (outcome == "failure")
+
+
+async def test_goal_files_require_owner_opt_in_and_can_be_revoked(script: Script) -> None:
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    handler = turn.request.file_handler
+    assert handler is not None
+    assert not (await handler(b"fixture", "report.csv", None)).success
+    assert not script.channel.media
+    assert "No matching goal" in await script.send("/goal files 1 on", owner="bob")
+    await script.send("/goal files 1 on")
+    assert (await handler(b"fixture", "report.csv", None)).success
+    await script.send("/goal files 1 off")
+    assert not (await handler(b"fixture", "report.csv", None)).success
+    assert len(script.channel.media) == 1
+
+
+async def test_no_checkpoint_cannot_complete_even_with_a_passing_grader(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def empty_checkpoint(conversation_id: str) -> list[BaseMessage]:
+        assert conversation_id
+        return []
+
+    monkeypatch.setattr(script, "goal_snapshot", empty_checkpoint)
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    turn.finish("verified: export")
+    await _until(lambda: script.statuses()[1] != "active")
+    assert script.statuses() == {1: "waiting"}
+    assert not script.grades
+    assert len(script.channel.sent) == 1
+
+
+async def test_parallel_work_is_seeded_once_and_graded_separately(script: Script) -> None:
+    script.history["test:room"] = [HumanMessage("old context")]
+    await script.send("/goal export")
+    first = await script.next_turn()
+    script.history["test:room"].append(HumanMessage("new context"))
+    await script.send("/goal import")
+    second = await script.next_turn()
+    assert [m.text for m in first.request.goal_seed] == ["old context"]
+    assert [m.text for m in second.request.goal_seed] == ["old context", "new context"]
+    assert first.request.conversation_id != second.request.conversation_id
+    assert first.request.metadata["trigger"] == second.request.metadata["trigger"] == "goal"
+    await script.send("/stop")
+    await script.send("/new")
+    first.finish("verified: export")
+    await _until(lambda: script.statuses() == {1: "completed", 2: "active"})
+    second.finish("done")
+    await _until(lambda: len(script.grades) == 2)
+    assert script.grades == [
+        ("export", "- Verify: export", "verified: export"),
+        ("import", "- Verify: import", "done"),
+    ]
+    listing = await script.send("/goal")
+    assert "import" in listing
+    assert "Verify: export" not in listing
+    assert "export" in await script.send("/goal list all")
+    assert script.statuses()[2] != "completed"
+
+
+async def test_owner_controls_and_bulk_scope(script: Script) -> None:
+    await script.send("/goal fix upload")
+    first = await script.next_turn()
+    await script.send("/goal fix download", owner="bob")
+    second = await script.next_turn()
+    await script.send("/goal fix permissions", chat="elsewhere")
+    elsewhere = await script.next_turn()
+    for command in ("pause 1", "clear 1", "amend 1 wrong objective"):
+        await script.send(f"/goal {command}", owner="bob")
+    assert script.statuses() == {1: "active", 2: "active"}
+    await script.send("/goal pause all")
+    await _until(first.result.cancelled)
+    assert script.statuses() == {1: "paused", 2: "active"}
+    await script.send("/goal resume 1", owner="bob")
+    assert script.statuses()[1] == "paused"
+    await script.send("/goal resume 1")
+    resumed = await script.next_turn()
+    assert resumed.request.conversation_id == first.request.conversation_id
+    await script.send("/goal clear all")
+    await _until(resumed.result.cancelled)
+    assert script.statuses() == {2: "active"}
+    assert script.statuses("elsewhere") == {1: "active"}
+    assert not second.result.done()
+    assert not elsewhere.result.done()
+    assert "wrong objective" not in script.drafts
+
+
+@pytest.mark.parametrize("intervention", ["pause 1", "clear 1", "amend 1 revised"])
+async def test_late_pass_cannot_override_owner(
+    script: Script, monkeypatch: pytest.MonkeyPatch, intervention: str
+) -> None:
+    grading = asyncio.Event()
+    release = asyncio.Event()
+    returned = asyncio.Event()
+
+    async def slow_grade(*args: object, **kwargs: object) -> Verdict:
+        del args, kwargs
+        grading.set()
+        with suppress(asyncio.CancelledError):
+            await release.wait()
+        returned.set()
+        return Verdict(passed=True, feedback="stale pass")
+
+    monkeypatch.setattr(goals, "grade", slow_grade)
+    await script.send("/goal original")
+    turn = await script.next_turn()
+    turn.finish("verified: original")
+    await asyncio.wait_for(grading.wait(), 3)
+    await script.send(f"/goal {intervention}")
+    release.set()
+    await asyncio.wait_for(returned.wait(), 3)
+    if intervention.startswith("amend"):
+        revised = await script.next_turn()
+        assert revised.request.conversation_id == turn.request.conversation_id
+        assert script.drafts == ["original", "revised"]
+        assert "revised" in revised.request.text
+        assert script.statuses() == {1: "active"}
+    else:
+        assert script.statuses() == ({1: "paused"} if intervention.startswith("pause") else {})
+    assert all("stale pass" not in text for _, text in script.channel.sent)
+
+
+async def test_restart_before_during_and_after_a_due_check(script: Script) -> None:
+    await script.send("/goal publish")
+    first = await script.next_turn()
+    await first.act("wait", "60 awaiting build")
+    if not first.result.done():
+        first.finish("No change")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.host.stop()
+    script.now += 59
+    await script.open_host()
+    await script.tick(0)
+    assert script.statuses() == {1: "waiting"}
+    assert script.turns.empty()
+    await script.host.stop()
+    script.now += 2
+    await script.open_host()
+    due = await script.next_turn()
+    await script.host.stop()
+    await script.open_host()
+    recovered = await script.next_turn()
+    assert (
+        first.request.conversation_id
+        == due.request.conversation_id
+        == recovered.request.conversation_id
+    )
+    assert script.drafts == ["publish"]
+    assert len(script.channel.sent) == 1
+    recovered.finish("verified: publish")
+    await _until(lambda: len(script.channel.sent) == 2)
+    await script.host.stop()
+    await script.open_host()
+    await script.tick(3600)
+    assert script.statuses() == {1: "completed"}
+    assert script.turns.empty()
+    assert len(script.channel.sent) == 2
+
+
+async def test_external_waits_do_not_exhaust_retries_or_survive_clear(script: Script) -> None:
+    await script.send("/goal check build")
+    for _ in range(4):
+        check = await script.next_turn()
+        await check.act("wait", "60 awaiting build")
+        if not check.result.done():
+            check.finish("No change")
+        await _until(lambda: script.statuses() == {1: "waiting"})
+        await script.tick(60)
+    due = await script.next_turn()
+    assert len(script.channel.sent) == 1
+    await script.send("/goal clear 1")
+    await _until(due.result.cancelled)
+    await script.host.stop()
+    await script.open_host()
+    await script.tick(3600)
+    assert script.turns.empty()
+    assert not script.statuses()
+
+
+async def test_first_failure_before_checkpoint_preserves_seed_on_restart(script: Script) -> None:
+    script.history["test:room"] = [HumanMessage("The selected file is data.csv")]
+    await script.send("/goal validate it")
+    first = await script.next_turn()
+    first.result.set_exception(TimeoutError())
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.host.stop()
+    script.history.clear()
+    script.now += 30
+    await script.open_host()
+    retry = await script.next_turn()
+    assert not script.recoveries
+    assert [m.text for m in retry.request.goal_seed] == ["The selected file is data.csv"]
+
+
+async def test_failed_completed_amend_keeps_pending_completion(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unavailable(*_args: object) -> str:
+        msg = "criteria unavailable"
+        raise RuntimeError(msg)
+
+    await script.send("/goal export")
+    turn = await script.next_turn()
+
+    async def offline(_chat: str, _text: str) -> SendResult:
+        return SendResult(success=False)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script.channel, "send_message", offline)
+        turn.finish("verified: export")
+        await _until(lambda: script.statuses() == {1: "completed"} and not script.host.goals.tasks)
+    monkeypatch.setattr(goals, "criteria", unavailable)
+    reply = await script.send("/goal amend 1 export again")
+    assert "Could not generate criteria" in reply
+    assert script.statuses() == {1: "completed"}
+    assert "unavailable" in await script.send("/goal resume 1")
+    await script.host.stop()
+    await script.open_host()
+    assert "verified: export" in await script.send("/goal list all")
+    await script.tick(59)
+    assert not any("completed: export" in text for _, text in script.channel.sent)
+    await script.tick(1)
+    await _until(lambda: any("completed: export" in text for _, text in script.channel.sent))
+    assert len(script.grades) == 1
+    assert script.turns.empty()
+
+
+async def test_failed_completion_retries_only_delivery_after_restart(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    failed = asyncio.Event()
+
+    async def offline(chat: str, text: str) -> SendResult:
+        assert chat == "room"
+        assert "verified: export" in text
+        failed.set()
+        return SendResult(success=False)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script.channel, "send_message", offline)
+        turn.finish("verified: export")
+        await asyncio.wait_for(failed.wait(), 3)
+    await script.host.stop()
+    await script.open_host()
+    assert "verified: export" in await script.send("/goal list all")
+    script.channel.sent.clear()
+    await script.tick(60)
+    await _until(lambda: bool(script.channel.sent))
+    await script.tick(120)
+    assert len(script.channel.sent) == 1
+    assert "verified: export" in script.channel.sent[0][1]
+    assert len(script.grades) == 1
+    assert script.turns.empty()
+
+
+async def test_failed_check_then_fix_is_quiet_until_verified(script: Script) -> None:
+    await script.send("/goal export")
+    work = await script.next_turn()
+    work.finish("Fixture mismatch")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.tick(29)
+    assert script.turns.empty()
+    await script.tick(1)
+    retry = await script.next_turn()
+    assert "Check the export fixture" in retry.request.text
+    assert len(script.channel.sent) == 1
+    retry.finish("verified: export")
+    await _until(lambda: len(script.channel.sent) == 2)
+    assert script.statuses() == {1: "completed"}
+    await script.tick(600)
+    assert len(script.channel.sent) == 2
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_timeout_regrades_saved_result_without_replaying_work(
+    script: Script, monkeypatch: pytest.MonkeyPatch, *, restart: bool
+) -> None:
+    async def flaky(*args: object) -> Verdict:
+        ledger = goals.Ledger.model_validate_json(script.host.goals.path.read_bytes())
+        (saved,) = ledger.items.values()
+        assert saved.verification
+        assert saved.verification.revision == saved.revision
+        assert saved.verification.result == "verified: export"
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise TimeoutError
+        return Verdict(passed=True, feedback="Verified")
+
+    attempts: list[tuple[object, ...]] = []
+    monkeypatch.setattr(goals, "grade", flaky)
+    await script.send("/goal export")
+    (await script.next_turn()).finish("verified: export")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    assert len(script.channel.sent) == 1
+    if restart:
+        await script.host.stop()
+        await script.open_host()
+    await script.tick(30)
+    await _until(lambda: len(script.channel.sent) == 2)
+    assert script.statuses() == {1: "completed"}
+    assert len(attempts) == 2
+    assert attempts[0] == attempts[1]
+    assert len(script.requests) == 1
+    assert "verified: export" in script.channel.sent[-1][1]
+
+
+@pytest.mark.parametrize("phase", ["execution", "verification"])
+async def test_persistent_errors_require_owner_retry_or_pause(
+    script: Script, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    attempts = 0
+
+    async def unavailable(*_args: object) -> None:
+        nonlocal attempts
+        attempts += 1
+
+    await script.send("/goal export")
+    with monkeypatch.context() as patch:
+        patch.setattr(goals, "grade", unavailable)
+        (goal,) = script.host.goals.items.values()
+        for index in range(3):
+            if phase == "execution":
+                (await script.next_turn()).result.set_exception(TimeoutError())
+            elif index == 0:
+                (await script.next_turn()).finish("verified: export")
+            if index < 2:
+                await _until(lambda expected=index + 1: goal.failures == expected)
+                assert script.statuses() == {1: "waiting"}
+                assert len(script.channel.sent) == 1
+                await script.tick(600)
+        await _until(lambda: len(script.channel.sent) == 2)
+        assert phase in script.channel.sent[-1][1]
+        await script.host.stop()
+        await script.open_host()
+        await script.tick(3600)
+        assert script.statuses() == {1: "blocked"}
+        assert len(script.channel.sent) == 2
+    if phase == "verification":
+        assert attempts == 3
+        await script.send("/goal answer 1 1")
+        await _until(lambda: script.statuses() == {1: "completed"})
+        assert len(script.requests) == 1
+    else:
+        await script.send("/goal answer 1 2")
+        assert script.statuses() == {1: "paused"}
+        assert len(script.requests) == 3
+
+
+async def test_progress_resets_stalls_and_only_repeated_gaps_escalate(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scores = iter([0, 1, 2, 3, 3, 3, 3])
+
+    async def partial_grade(*_args: object) -> Verdict:
+        return Verdict(
+            passed=False,
+            feedback="raw grader critique",
+            score=next(scores),
+            missing="Publish release",
+        )
+
+    monkeypatch.setattr(goals, "grade", partial_grade)
+    await script.send("/goal repair")
+    for _ in range(6):
+        (await script.next_turn()).finish("Checked the release registry")
+        await _until(lambda: script.statuses() == {1: "waiting"})
+        assert len(script.channel.sent) == 1
+        await script.tick(600)
+    (await script.next_turn()).finish("Checked registry and retried after rebuilding")
+    await _until(lambda: len(script.channel.sent) == 2)
+    assert script.statuses() == {1: "blocked"}
+    question = script.channel.sent[-1][1]
+    assert "Publish release" in question
+    assert "recommended" in question.lower()
+    assert "Checked registry and retried" in question
+    assert "raw grader critique" not in question
+    await script.host.stop()
+    await script.open_host()
+    await script.tick(3600)
+    assert script.turns.empty()
+    assert len(script.channel.sent) == 2
+    assert "repair" in await script.send("/goal")
+
+
+async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Script) -> None:
+    await script.send("/goal export")
+    export = await script.next_turn()
+    await script.send("/goal import")
+    other = await script.next_turn()
+    await script.send("/new")
+    await script.send("What time is it?")
+    chat = await script.next_turn()
+    chat.finish("Noon")
+    await _until(lambda: any(text == "Noon" for _, text in script.channel.sent))
+    assert not export.result.done()
+    assert not other.result.done()
+    await script.send("For goal 1, use the CSV fixture")
+    direction = await script.next_turn()
+    direction.finish(await direction.act("direct", "Use the CSV fixture", 1))
+    redirected = await script.next_turn()
+    assert export.result.cancelled()
+    assert redirected.request.conversation_id == export.request.conversation_id
+    assert "Use the CSV fixture" in redirected.request.text
+    assert "What time" not in redirected.request.text
+    assert not other.result.done()
+    assert script.drafts == [
+        "export",
+        "import",
+        "export\nOwner update (supersedes conflicting earlier instructions): Use the CSV fixture",
+    ]
+
+
+async def test_explicit_direction_reaches_waiting_goal_without_chat_writer(script: Script) -> None:
+    await script.send("/goal check export")
+    work = await script.next_turn()
+    await work.act("wait", "3600 Export pending")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    assert "No matching goal" in await script.send("/goal direct 1 Unrelated", owner="bob")
+
+    reply = await script.send("/goal direct 1 Check the receipt now")
+    revised = await script.next_turn()
+    assert "Check the receipt now" in reply
+    assert revised.request.conversation_id == work.request.conversation_id
+    assert "Check the receipt now" in revised.request.text
+    assert len(script.requests) == 2
+
+
+@pytest.mark.parametrize("intervention", ["resume", "pause"])
+async def test_direction_draft_does_not_restart_old_work_or_override_pause(
+    script: Script, monkeypatch: pytest.MonkeyPatch, intervention: str
+) -> None:
+    drafting = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Owner update" in objective:
+            drafting.set()
+            await finish.wait()
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", criteria)
+    await script.send("/goal export")
+    original = await script.next_turn()
+    await script.send("For goal 1, use the approved receipt")
+    chat = await script.next_turn()
+    draft = asyncio.create_task(chat.act("direct", "Use the approved receipt", 1))
+    try:
+        await asyncio.wait_for(drafting.wait(), 3)
+        await script.send(f"/goal {intervention} 1")
+        assert script.statuses() == {1: "paused"}
+        assert script.turns.empty()
+    finally:
+        finish.set()
+        response = await draft
+        chat.finish(response)
+    assert original.result.cancelled()
+    if intervention == "pause":
+        assert "Goal changed while drafting" in response
+        assert script.statuses() == {1: "paused"}
+        assert script.turns.empty()
+    else:
+        revised = await script.next_turn()
+        assert "Use the approved receipt" in revised.request.text
+
+
+@pytest.mark.parametrize("hold", [False, True])
+async def test_cancelled_chat_direction_restores_wait_but_not_over_owner_hold(
+    script: Script, monkeypatch: pytest.MonkeyPatch, *, hold: bool
+) -> None:
+    drafting = asyncio.Event()
+
+    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Owner update" in objective:
+            drafting.set()
+            await asyncio.Event().wait()
+        return await script.criteria(model, objective, messages)
+
+    invoke = script.invoke
+
+    async def direct_from_chat(request: AgentRequest) -> AgentResult:
+        if request.text == "Redirect goal 1":
+            assert request.goal_handler is not None
+            return AgentResult(await request.goal_handler("direct", 1, "New direction"))
+        return await invoke(request)
+
+    monkeypatch.setattr(goals, "criteria", criteria)
+    monkeypatch.setattr(script, "invoke", direct_from_chat)
+    await script.send("/goal export")
+    work = await script.next_turn()
+    await work.act("wait", "60 Export pending")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.send("Redirect goal 1")
+    await asyncio.wait_for(drafting.wait(), 3)
+    if hold:
+        await script.send("/goal pause 1")
+    await script.send("/stop")
+    listing = await script.send("/goal list")
+    assert "New direction" not in listing
+    if hold:
+        assert script.statuses() == {1: "paused"}
+        await script.tick(60)
+        assert script.turns.empty()
+    else:
+        assert script.statuses() == {1: "waiting"}
+        assert "Export pending" in listing
+        await script.tick(59)
+        assert script.turns.empty()
+        await script.tick(1)
+        resumed = await script.next_turn()
+        assert resumed.request.conversation_id == work.request.conversation_id
+        assert "Objective: export" in resumed.request.text
+
+
+async def test_owner_direction_updates_file_delivery_criteria(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Owner update" in objective:
+            return "- Report appears in chat\n- No file is sent"
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", criteria)
+    await script.send("/goal Send the report as a file")
+    original = await script.next_turn()
+    await script.send("For goal 1, do not send files; put the report in chat")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("direct", "Do not send files; put the report in chat", 1))
+    revised = await script.next_turn()
+    goal = next(iter(script.host.goals.items.values()))
+    assert original.result.cancelled()
+    assert "Do not send files" in goal.objective
+    assert goal.rubric == "- Report appears in chat\n- No file is sent"
+    assert goal.rubric in revised.request.text
+
+
+@pytest.mark.parametrize("command", [False, True])
+async def test_failed_owner_direction_pauses_old_goal(
+    script: Script, monkeypatch: pytest.MonkeyPatch, *, command: bool
+) -> None:
+    async def unavailable(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Do not send files" in objective:
+            msg = "criteria unavailable"
+            raise RuntimeError(msg)
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", unavailable)
+    await script.send("/goal Send the report as a file")
+    original = await script.next_turn()
+    await script.send("/goal files 1 on")
+    if command:
+        result = await script.send("/goal amend 1 Do not send files; put the report in chat")
+    else:
+        await script.send("For goal 1, do not send files")
+        chat = await script.next_turn()
+        result = await chat.act("direct", "Do not send files", 1)
+        chat.finish(result)
+    assert "Goal paused" in result
+    assert original.result.cancelled()
+    assert script.statuses() == {1: "paused"}
+    assert not next(iter(script.host.goals.items.values())).files_enabled
+    assert script.turns.empty()
+
+
+async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
+    await script.send("/goal export")
+    export = await script.next_turn()
+    await script.send("/goal import")
+    other = await script.next_turn()
+    await script.send("Use a different fixture")
+    ambiguous = await script.next_turn()
+    assert "export" in await ambiguous.act("list", "")
+    clarification = await ambiguous.act("direct", "change fixture")
+    assert "which goal" in clarification.lower()
+    assert not export.result.done()
+    assert not other.result.done()
+    ambiguous.finish(clarification)
+    await script.send("Redirect export", owner="bob")
+    wrong = await script.next_turn()
+    if wrong.request.goal_handler is not None:
+        await wrong.act("direct", "wrong fixture", 1)
+    wrong.finish("Not my goal")
+    assert not export.result.done()
+    assert export.request.question_handler is not None
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await export.request.question_handler(
+            [
+                Question(
+                    header="Export",
+                    question="Which fixture should I use?",
+                    options=[QuestionOption(label="csv-v1"), QuestionOption(label="csv-v2")],
+                )
+            ]
+        )
+    export.result.set_exception(suspended.value)
+    await _until(lambda: script.statuses()[1] == "blocked")
+    await script.send("For goal 1 use csv-v2")
+    answer = await script.next_turn()
+    if answer.request.metadata.get("trigger") != "goal":
+        await answer.act("answer", "csv-v2", 1)
+        answer.finish("Answered")
+        answer = await script.next_turn()
+    assert answer.request.conversation_id == export.request.conversation_id
+    assert "csv-v2" in answer.request.text
+    assert "wrong fixture" not in answer.request.text
+    assert not other.result.done()

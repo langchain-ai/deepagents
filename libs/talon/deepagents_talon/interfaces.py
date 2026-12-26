@@ -12,6 +12,9 @@ from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import BaseMessage
+
     from deepagents_talon.authorization import AuthorizationHandler
     from deepagents_talon.background import BackgroundSubagents
     from deepagents_talon.breakout import BreakoutHandler
@@ -158,6 +161,9 @@ class AgentRequest:
         file_handler: Optional callback that sends a file to the originating chat.
         authorization_handler: Optional callback used for authorization events
             that must be handled outside model context.
+        goal_handler: Host callback scoped to the sender and conversation.
+        goal_resume: Resume a pending tool approval instead of starting a turn.
+        goal_seed: Creation-time conversation snapshot for a new execution thread.
         model: `provider:model` spec the conversation selected with `/model`, or
             `None` for the runtime's default. Set only by the host, never from
             channel metadata.
@@ -196,6 +202,11 @@ class AgentRequest:
     file_handler: FileSendHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
+    goal_handler: Callable[[str, int | None, str], Awaitable[str]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    goal_resume: bool = field(default=False, kw_only=True)
+    goal_seed: Sequence[BaseMessage] = field(default=(), kw_only=True, repr=False)
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
     can_continue: Callable[[], bool] | None = field(
@@ -356,6 +367,17 @@ class AgentRuntime(Protocol):
 
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Record an interrupted turn after its latest committed checkpoint."""
+
+
+@runtime_checkable
+class GoalRuntime(AgentRuntime, Protocol):
+    """Optional runtime support for checkpointed goals and independent grading."""
+
+    async def goal_snapshot(self, conversation_id: str) -> list[BaseMessage]:
+        """Read one thread's committed messages."""
+
+    def goal_model(self, model: str | None, effort: str | None) -> BaseChatModel:
+        """Resolve the selected chat model for tool-free criteria and grading."""
 
 
 @runtime_checkable

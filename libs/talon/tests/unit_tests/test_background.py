@@ -1256,8 +1256,32 @@ async def test_scheduled_flag_does_not_outlive_its_turn(monkeypatch, failing):
     assert _SCHEDULED_TURN.get() is False
 
 
+async def test_goal_delegation_checkpoints_worker_result_before_grading(tmp_path, monkeypatch):
+    model = ToolModel(responses=[_delegate(), AIMessage("verified receipt 493"), AIMessage("done")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:parent",
+        assistant_dir=tmp_path,
+        include_web_tools=False,
+        subagents=[{"name": "researcher", "description": "Research", "tools": []}],
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(
+            AgentRequest("goal:research", "research", metadata={"trigger": "goal"})
+        )
+        history = await runtime.goal_snapshot("goal:research")
+        (receipt,) = [
+            m for m in history if isinstance(m, ToolMessage) and m.tool_call_id == "launch"
+        ]
+        assert "verified receipt 493" in receipt.text
+        assert not runtime.background.owners()
+    finally:
+        await runtime.stop()
+
+
 async def test_chat_turn_is_not_scheduled(monkeypatch):
-    """Only a cron turn inlines; a chat delivery turn keeps detaching."""
+    """A chat delivery turn keeps detaching."""
     seen = []
 
     async def child(_state):

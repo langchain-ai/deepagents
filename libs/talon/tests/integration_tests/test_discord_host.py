@@ -331,7 +331,7 @@ async def test_slash_command_help_answers_the_interaction(tmp_path: Path) -> Non
     await host.stop()
 
     assert len(responder.sends) == 1
-    assert "/new — Stop current work and start a fresh conversation." in responder.sends[0]
+    assert "/new — Start a fresh conversation without stopping goals." in responder.sends[0]
     assert gateway.sent_text == []
 
 

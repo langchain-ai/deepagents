@@ -1,0 +1,452 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.host import TalonHost
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+    SendResult,
+    ToolApprovalRequest,
+)
+from deepagents_talon.questions import Answer, Question, QuestionOption
+from tests.conftest import RecordingChannel
+from tests.test_host import BlockingAgent, _config
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable
+    from pathlib import Path
+
+    from langchain_core.messages import BaseMessage
+
+
+class Chat(RecordingChannel):
+    config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"alice", "bob"})))
+
+    async def say(
+        self, chat: str, text: str, sender: str = "alice", *, quote: str | None = None
+    ) -> None:
+        assert self.handler is not None
+        metadata = {"quoted_message_id": quote} if quote else {}
+        await self.handler(ChannelMessage(chat, text, sender_id=sender, metadata=metadata))
+
+    def prompts(self, chat: str, marker: str) -> list[str]:
+        return [text for target, text in self.sent if target == chat and marker in text]
+
+
+class Agent(BlockingAgent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.decisions: list[tuple[str, str]] = []
+        self.executed: list[str] = []
+        self.answers: list[tuple[Answer, ...] | None] = []
+
+    def goal_model(self, model: str | None, effort: str | None) -> object:
+        return model, effort
+
+    async def goal_snapshot(self, conversation_id: str) -> list[BaseMessage]:
+        assert conversation_id
+        return []
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        if request.metadata.get("trigger") != "goal":
+            return await self._main(request)
+        self.requests.append(request)
+        if request.goal_resume or "publish report" in request.text:
+            assert request.approval_handler is not None
+            thread = request.conversation_id
+            decision = await request.approval_handler(
+                ToolApprovalRequest(
+                    thread,
+                    f"interrupt-{thread}",
+                    [{"name": "send_report", "args": {"to": "accounting"}}],
+                )
+            )
+            self.decisions.append((thread, decision))
+            if decision == "approve":
+                self.executed.append(thread)
+        elif "choose storage" in request.text and "Postgres" not in request.text:
+            assert request.question_handler is not None
+            await request.question_handler(
+                [
+                    Question(
+                        header="Storage",
+                        question="Which database?",
+                        options=[
+                            QuestionOption(label="SQLite"),
+                            QuestionOption(label="Postgres", recommended=True),
+                        ],
+                    )
+                ]
+            )
+        elif "select region" in request.text and "eu-west" not in request.text:
+            assert request.question_handler is not None
+            await request.question_handler(
+                [
+                    Question(
+                        header="Deployment",
+                        question="Which region?",
+                        options=[QuestionOption(label="eu-west"), QuestionOption(label="us-east")],
+                    )
+                ]
+            )
+        return AgentResult(text="Checked the selected outcome.")
+
+    async def _main(self, request: AgentRequest) -> AgentResult:
+        if request.text == "ask me":
+            assert request.question_handler is not None
+            answers = await request.question_handler(
+                [
+                    Question(
+                        header="Format",
+                        question="Which format?",
+                        options=[QuestionOption(label="PDF"), QuestionOption(label="CSV")],
+                    )
+                ]
+            )
+            self.answers.append(answers)
+        elif request.text == "request approval":
+            assert request.approval_handler is not None
+            decision = await request.approval_handler(
+                ToolApprovalRequest(
+                    request.conversation_id, "main-interrupt", [{"name": "publish", "args": {}}]
+                )
+            )
+            self.decisions.append((request.conversation_id, decision))
+        return AgentResult(text="")
+
+
+@pytest.fixture
+def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
+    monkeypatch.setattr(
+        "deepagents_talon.goals.criteria", AsyncMock(return_value="- Verify outcome")
+    )
+    monkeypatch.setattr(
+        "deepagents_talon.goals.grade",
+        AsyncMock(return_value=Verdict(passed=True, feedback="Verified")),
+    )
+    return Chat()
+
+
+@asynccontextmanager
+async def running(tmp_path: Path, chat: Chat) -> AsyncGenerator[tuple[TalonHost, Agent]]:
+    agent = Agent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[chat])
+    await host.start()
+    try:
+        yield host, agent
+    finally:
+        await host.stop()
+
+
+async def until(ready: Callable[[], bool]) -> None:
+    async with asyncio.timeout(3):
+        while not ready():  # noqa: ASYNC110  # The host exposes no goal delivery event.
+            await asyncio.sleep(0)
+
+
+async def test_owner_queue_survives_restart_with_deferred_question_and_pending_approval(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        question = chat.prompts("db", "Which database?")[0]
+        assert "recommended" in question.lower()
+        assert question.index("Postgres") < question.index("SQLite")
+        db_thread = agent.requests[0].conversation_id
+
+        await chat.say("report", "/goal publish report")
+        await until(lambda: sum(g.attention is not None for g in host.goals.items.values()) == 2)
+        report_thread = agent.requests[1].conversation_id
+        assert not chat.prompts("report", "send_report")
+        await chat.say("db", "/goal defer", "bob")
+        assert not chat.prompts("report", "send_report")
+        chat.next_message_id = "approval"
+        await chat.say("db", "/goal defer")
+        await until(lambda: bool(chat.prompts("report", "send_report")))
+        assert "accounting" in chat.prompts("report", "send_report")[0]
+        assert not agent.decisions
+
+    chat.sent.clear()
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("db", "/goal")
+        assert chat.prompts("db", "Which database?")
+        await chat.say("db", "/goal answer 1 Postgres", "bob")
+        await chat.say("report", "/goal answer 1 Postgres")
+        await chat.say("report", "approve", "bob", quote="approval")
+        await chat.say("db", "approve", quote="approval")
+        await chat.say("report", "deny", quote="approval")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(report_thread, "reject")]
+        assert not agent.executed
+        assert [r.conversation_id for r in agent.requests] == [report_thread]
+        assert not chat.prompts("report", "send_report")
+        await chat.say("db", "/goal answer 1 Postgres")
+        await until(lambda: len(agent.requests) == 2)
+        assert agent.requests[-1].conversation_id == db_thread
+        assert "Postgres" in agent.requests[-1].text
+
+
+async def test_restart_preserves_queue_order_without_reposting(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "question"
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        await chat.say("report", "/goal publish report")
+        await until(lambda: sum(g.status == "blocked" for g in host.goals.items.values()) == 2)
+        db, report = [request.conversation_id for request in agent.requests]
+
+    async with running(tmp_path, chat) as (_, agent):
+        # A different owner's prompt proves the scheduler has run after recovery.
+        await chat.say("other", "/goal select region", "bob")
+        await until(lambda: bool(chat.prompts("other", "Which region?")))
+        assert len(chat.prompts("db", "Which database?")) == 1
+        assert not chat.prompts("report", "send_report")
+        chat.next_message_id = "approval"
+        await chat.say("db", "/goal defer")
+        await until(lambda: bool(chat.prompts("report", "send_report")))
+        assert not agent.decisions
+
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("db", "1", quote="question")
+        await until(lambda: bool(agent.requests))
+        assert [request.conversation_id for request in agent.requests] == [db]
+        assert "Postgres" in agent.requests[0].text
+        assert not agent.decisions
+        await chat.say("report", "approve", quote="approval")
+        await until(lambda: bool(agent.executed))
+        assert agent.executed == [report]
+        assert len(chat.prompts("report", "send_report")) == 1
+        assert len(chat.prompts("db", "Which database?")) == 1
+        assert len(chat.prompts("other", "Which region?")) == 1
+
+
+async def test_independent_owners_and_cross_chat_answer_routing(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        await chat.say("one", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("one", "Which database?")))
+        await chat.say("two", "/goal select region")
+        await until(lambda: sum(g.attention is not None for g in host.goals.items.values()) == 2)
+        await chat.say("three", "/goal select region", "bob")
+        await until(lambda: bool(chat.prompts("three", "Which region?")))
+        assert not chat.prompts("two", "Which region?")
+        await chat.say("three", "/goal answer 1 eu-west", "bob")
+        await until(lambda: len(agent.requests) == 4)
+        assert agent.requests[3].conversation_id == agent.requests[2].conversation_id
+        assert "eu-west" in agent.requests[3].text
+        assert not chat.prompts("two", "Which region?")
+        await chat.say("one", "/goal answer 1 1")
+        await until(lambda: len(agent.requests) == 5 and bool(chat.prompts("two", "Which region?")))
+        assert agent.requests[4].conversation_id == agent.requests[0].conversation_id
+        assert "Postgres" in agent.requests[4].text
+        assert "eu-west" not in agent.requests[4].text
+
+
+async def test_deferring_approval_exposes_question_without_authorizing_tool(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        await chat.say("one", "/goal publish report")
+        await until(lambda: bool(chat.prompts("one", "send_report")))
+        await chat.say("two", "/goal select region")
+        await until(lambda: sum(g.attention is not None for g in host.goals.items.values()) == 2)
+        assert not chat.prompts("two", "Which region?")
+        await chat.say("one", "/goal defer")
+        await until(lambda: bool(chat.prompts("two", "Which region?")))
+        await chat.say("two", "/goal answer 1 eu-west")
+        await until(lambda: len(agent.requests) == 3)
+        assert agent.requests[-1].conversation_id == agent.requests[1].conversation_id
+        assert not agent.decisions
+        assert not agent.executed
+
+
+async def test_non_decision_explains_approval_without_replacing_prompt(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "original"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        code = chat.sent[-1][1].split(" approve`")[0].rsplit("`", 1)[-1]
+        chat.next_message_id = "hint"
+        for text, quote in [("What does this publish?", "original"), (f"{code} yes please", None)]:
+            before = len(chat.sent)
+            await chat.say("room", text, quote=quote)
+            assert len(chat.sent) == before + 1
+            hint = chat.sent[-1][1]
+            assert f"{code} approve" in hint
+            assert f"{code} deny" in hint
+            assert "send_report" not in hint
+        await chat.say("room", "approve", quote="hint")
+        assert not agent.decisions
+        await chat.say("room", "deny", quote="original")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]
+        assert not agent.executed
+
+
+@pytest.mark.parametrize("via_reaction", [True, False])
+async def test_approval_binds_to_original_prompt_even_after_clear(
+    tmp_path: Path, chat: Chat, *, via_reaction: bool
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "old"
+        await chat.say("room", "/goal publish report A")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        await chat.say("room", "/goal publish report B")
+        await until(lambda: sum(g.attention is not None for g in host.goals.items.values()) == 2)
+        assert len(chat.prompts("room", "send_report")) == 1
+        chat.next_message_id = "current"
+        await chat.say("room", "/goal clear 1")
+        await until(lambda: len(chat.prompts("room", "send_report")) == 2)
+        await chat.say("room", "approve", quote="old")
+        await chat.receive_reaction(
+            "\U0001f44d", conversation_id="room", message_id="old", sender_id="alice"
+        )
+        await chat.receive_reaction(
+            "\U0001f44d", conversation_id="room", message_id="current", sender_id="bob"
+        )
+        await chat.receive_reaction(
+            "unrelated", conversation_id="room", message_id="current", sender_id="alice"
+        )
+        assert not agent.decisions
+        if via_reaction:
+            await chat.receive_reaction(
+                "\U0001f44d", conversation_id="room", message_id="current", sender_id="alice"
+            )
+        else:
+            await chat.say("room", "approve", quote="current")
+        await until(lambda: bool(agent.decisions))
+        thread = agent.requests[1].conversation_id
+        assert agent.decisions == [(thread, "approve")]
+        assert agent.executed == [thread]
+        assert agent.requests[-1].goal_resume
+
+
+async def test_unreachable_goal_yields_to_live_approval_and_retries(
+    tmp_path: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_800_000_000_000_000_000
+    monkeypatch.setattr("deepagents_talon.attention.time_ns", lambda: now)
+    send = chat.send_message
+    failed = asyncio.Event()
+
+    async def offline(target: str, text: str) -> SendResult:
+        if target == "db" and "Which database?" in text and not failed.is_set():
+            failed.set()
+            return SendResult(success=False)
+        return await send(target, text)
+
+    monkeypatch.setattr(chat, "send_message", offline)
+    async with running(tmp_path, chat) as (host, agent):
+        await chat.say("db", "/goal choose storage")
+        await until(failed.is_set)
+        await chat.say("release", "request approval")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        assert not chat.prompts("db", "Which database?")
+        now += 61_000_000_000
+        host.goals.wake.set()
+        await chat.say("release", "deny")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        assert agent.decisions == [("test:release", "reject")]
+        assert len(chat.prompts("db", "Which database?")) == 1
+
+
+async def test_live_question_goal_question_and_approval_share_one_queue(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "format"
+        await chat.say("main", "ask me")
+        await until(lambda: bool(chat.prompts("main", "Which format?")))
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
+        await chat.say("release", "request approval")
+        await until(lambda: len(host.attention.live) == 2)
+        assert not chat.prompts("db", "Which database?")
+        assert not chat.prompts("release", "Tool approval")
+
+        chat.next_message_id = "database"
+        await chat.say("main", "2", quote="format")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        assert agent.answers == [(Answer(("CSV",)),)]
+        assert not chat.prompts("release", "Tool approval")
+
+        chat.next_message_id = "approval"
+        await chat.say("db", "/goal defer")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        await chat.say("db", "1", quote="database")
+        await until(lambda: len(agent.requests) == 2)
+        assert agent.requests[1].conversation_id == agent.requests[0].conversation_id
+        assert "Postgres" in agent.requests[1].text
+        await chat.say("release", "approve", "bob", quote="approval")
+        await chat.say("release", "approve", quote="database")
+        await chat.say("release", "1", quote="approval")
+        assert not agent.decisions
+        await chat.say("release", "deny", quote="approval")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [("test:release", "reject")]
+
+
+@pytest.mark.parametrize("first", ["main", "goal"])
+async def test_targeted_goal_reply_bypasses_main_question_in_same_thread(
+    tmp_path: Path, chat: Chat, first: str
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = first
+        if first == "main":
+            await chat.say("room", "ask me")
+            await until(lambda: bool(chat.prompts("room", "Which format?")))
+            await chat.say("room", "/goal choose storage")
+            await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
+            assert not chat.prompts("room", "Which database?")
+            chat.next_message_id = "goal"
+            await chat.say("room", "/goal defer")
+            await until(lambda: bool(chat.prompts("room", "Which database?")))
+        else:
+            await chat.say("room", "/goal choose storage")
+            await until(lambda: bool(chat.prompts("room", "Which database?")))
+            await chat.say("room", "ask me")
+            await until(lambda: bool(host.attention.live))
+            assert not chat.prompts("room", "Which format?")
+            chat.next_message_id = "main"
+            await chat.say("room", "/goal defer")
+            await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "1", quote="goal")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[1].text
+        assert not agent.answers
+        await chat.say("room", "2", quote="main")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("CSV",)),)]
+
+
+async def test_deferred_live_approval_keeps_its_reaction_route(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "approval"
+        await chat.say("release", "request approval")
+        await until(lambda: bool(chat.prompts("release", "Tool approval")))
+        await chat.say("main", "ask me")
+        await until(lambda: len(host.attention.live) == 2)
+        assert not chat.prompts("main", "Which format?")
+        chat.next_message_id = "format"
+        await chat.say("release", "/goal defer")
+        await until(lambda: bool(chat.prompts("main", "Which format?")))
+        await chat.say("main", "1", quote="format")
+        await until(lambda: bool(agent.answers))
+        assert not agent.decisions
+        await chat.receive_reaction(
+            "\U0001f44d", conversation_id="release", message_id="approval", sender_id="alice"
+        )
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [("test:release", "approve")]

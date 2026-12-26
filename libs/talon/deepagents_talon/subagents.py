@@ -144,6 +144,7 @@ Do not expand scope.
 _MAIN_ONLY_TOOLS = frozenset(
     {
         "ask_user",
+        "manage_goal",
         "breakout",
         "send_file",
         "update_tool_approvals",

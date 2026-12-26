@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from langsmith import utils as langsmith_utils
+from langsmith import tracing_context, utils as langsmith_utils
 
 from deepagents_talon.interfaces import (
     ChannelMedia,
@@ -14,7 +14,7 @@ from deepagents_talon.interfaces import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
     from pathlib import Path
 
 
@@ -30,12 +30,14 @@ def isolate_langsmith(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("DEEPAGENTS_TALON_HOME", str(tmp_path / "talon-home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     isolate_langsmith(monkeypatch)
     monkeypatch.delenv("DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT", raising=False)
     monkeypatch.delenv("DEEPAGENTS_TALON_DEFER_MCP_TOOLS", raising=False)
+    with tracing_context(enabled=False, parent=False):
+        yield
 
 
 @pytest.fixture

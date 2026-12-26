@@ -4,6 +4,8 @@ import asyncio
 import contextlib
 import json
 import logging
+from functools import partial
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 from uuid import uuid4
@@ -15,9 +17,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from deepagents_talon.background import BackgroundSubagents
+from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.channels.slack import _convert_event
+from deepagents_talon.commands import COMMANDS_BY_NAME, build_help_message
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule, PersistentCronScheduler
 from deepagents_talon.host import (
     _BACKGROUND_FOLLOW_UP,
     TalonHost,
@@ -32,7 +36,6 @@ from deepagents_talon.interfaces import (
     SendResult,
     ToolApprovalRequest,
 )
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.conftest import RecordingChannel
 
@@ -974,6 +977,31 @@ async def test_stop_keeps_ack_when_recovery_fails(tmp_path: Path, caplog) -> Non
     assert agent.recoveries == ["test:chat"]
     assert channel.sent == [("chat", "Stopped current run.")]
     assert "Failed to recover interrupted conversation" in caplog.text
+
+
+async def test_retired_planner_command_does_not_start_work(tmp_path: Path) -> None:
+    assert "planner" not in COMMANDS_BY_NAME
+    assert "/planner" not in build_help_message()
+    channel = RecordingChannel()
+    channel.config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"owner"})))
+    agent = BlockingAgent()
+    config = _config(tmp_path)
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        for text in ("/planner", "/planner on", "/planner@bot reset"):
+            await host.receive_message(
+                channel,
+                ChannelMessage("chat", text, "owner", metadata={"is_dm": True}),
+            )
+            await asyncio.sleep(0)
+        await channel.receive("hello")
+        await _wait_for_request(agent, "hello")
+    finally:
+        await host.stop()
+    assert [request.text for request in agent.requests] == ["hello"]
+    assert not (config.home / "planner.json").exists()
+    assert not (config.home / "planner").exists()
 
 
 async def test_new_command_starts_fresh_conversation_thread(tmp_path: Path) -> None:
@@ -2098,11 +2126,23 @@ async def test_host_runs_scheduled_job_and_delivers_result(tmp_path: Path) -> No
         schedule=CronSchedule.parse("in 5m"),
         origin=CronOrigin(conversation_id="chat"),
     )
+    # A due legacy wake alongside this job must never become an ordinary cron turn.
+    data = json.loads(store.path.read_bytes())
+    data["jobs"].append({**data["jobs"][0], "id": "wake", "prompt": "legacy", "planner_wake": True})
+    store.path.write_text(json.dumps(data))
+    due = job.next_run_at
+    assert due is not None
+    scheduler = PersistentCronScheduler(
+        store=store,
+        run_job=host.run_scheduled_job,
+        deliver_result=partial(host.deliver_scheduled_result, channel),
+        now=lambda: due,
+    )
     await host.start()
-
-    text = await host.run_scheduled_job(job)
-    await host.deliver_scheduled_result(channel, job, text)
-    await host.stop()
+    try:
+        await scheduler.tick_once()
+    finally:
+        await host.stop()
 
     assert [request.text for request in agent.requests] == ["scheduled prompt"]
     assert agent.requests[0].metadata["trigger"] == "cron"
@@ -2641,7 +2681,9 @@ async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> Non
     host._idle_compact_seconds = 0.05
     await host.start()
     try:
-        with set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}):
+        with set_config_context(
+            {"metadata": {"talon_history_channel": "other", "talon_history_chat": "unrelated"}}
+        ):
             await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
         await asyncio.wait_for(agent.compacted.wait(), timeout=2)
     finally:

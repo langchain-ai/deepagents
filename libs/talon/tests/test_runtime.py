@@ -14,7 +14,7 @@ import httpx
 import pytest
 from deepagents.backends import CompositeBackend
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables.config import set_config_context
 from langchain_core.tracers.langchain import wait_for_all_tracers
@@ -36,7 +36,6 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.observability import USER_INTERRUPTED
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
@@ -722,7 +721,9 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
         tracing.setitem(runtime.env, "AGENT_ASSISTANT_ID", "assistant")
         with (
             tracing_context(client=client),
-            set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}),
+            set_config_context(
+                {"metadata": {"talon_history_channel": "other", "talon_history_chat": "unrelated"}}
+            ),
         ):
             assert await runtime.compact_idle_conversation("chat", archive_scope=scope) is True
 
@@ -899,6 +900,26 @@ async def test_runtime_repairs_dangling_tool_call_before_interruption_marker() -
     assert messages[-1].content == (
         "[SYSTEM] Task interrupted by user. Previous operation was cancelled."
     )
+
+
+async def test_upgraded_thread_omits_only_tagged_planner_snapshots(tmp_path: Path) -> None:
+    model = _RecordingToolModel(responses=["Done"])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={}, include_web_tools=False)
+    await runtime.start()
+    try:
+        snapshot = HumanMessage(
+            "<planner_goals>retired objective</planner_goals>",
+            additional_kwargs={"talon_history_source": "planner_goals"},
+        )
+        original = HumanMessage("Explain the <planner_goals> tag")
+        await runtime._graph.aupdate_state(
+            {"configurable": {"thread_id": "chat"}}, {"messages": [original, snapshot]}
+        )
+        await runtime.invoke(AgentRequest("chat", "Continue"))
+        assert original.text in [m.text for m in model.seen[0]]
+        assert all("retired objective" not in m.text for m in model.seen[0])
+    finally:
+        await runtime.stop()
 
 
 async def test_runtime_preserves_conversation_thread_across_turns(

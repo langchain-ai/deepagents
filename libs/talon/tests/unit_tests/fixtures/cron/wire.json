@@ -136,40 +136,5 @@
     "claimed_at": null,
     "deliver_to": "channel",
     "skills": []
-  },
-  {
-    "id": "wake",
-    "assistant_id": "assistant",
-    "name": "",
-    "prompt": "review",
-    "schedule": {
-      "kind": "one_shot",
-      "display": "in 1h",
-      "minutes": 60
-    },
-    "repeat": {
-      "times": null,
-      "completed": 0
-    },
-    "enabled": false,
-    "created_at": "2026-03-07T12:00:00+00:00",
-    "next_run_at": "2026-03-07T13:00:00+00:00",
-    "last_run_at": null,
-    "last_status": null,
-    "last_error": null,
-    "origin": {
-      "conversation_id": "__planner__",
-      "channel": "__planner__",
-      "message_id": null,
-      "sender_id": null,
-      "history_chat": null
-    },
-    "until": null,
-    "claimed_at": null,
-    "deliver_to": "channel",
-    "skills": [],
-    "planner_wake": true,
-    "goal": "launch",
-    "paused_by_planner_off": true
   }
 ]

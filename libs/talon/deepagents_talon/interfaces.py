@@ -13,15 +13,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationHandler
-    from deepagents_talon.background import (
-        BackgroundCompletionHandler,
-        BackgroundJobInfo,
-        BackgroundSubagents,
-        WorkerLifecycleHandler,
-    )
+    from deepagents_talon.background import BackgroundSubagents
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
-    from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
 
 
@@ -131,8 +125,8 @@ class ToolApprovalRequest:
         conversation_id: Conversation or Worker thread whose run is waiting for approval.
         interrupt_id: First LangGraph interrupt identifier in this approval batch.
         action_requests: Tool calls awaiting one approve/reject decision.
-        source_label: Optional label identifying the requesting Planner or Worker.
-        goal: Optional Goal label associated with a Planner or Worker request.
+        source_label: Optional label identifying the requesting Worker.
+        goal: Optional Goal label associated with a tool request.
         task_description: Optional concise task summary for Worker approval prompts.
     """
 
@@ -200,15 +194,6 @@ class AgentRequest:
         default=None, kw_only=True, repr=False, compare=False
     )
     file_handler: FileSendHandler | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    planner_home_check: Callable[[], bool] | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    planner_message_handler: PlannerMessageHandler | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    planner_main_agent_handler: PlannerMessageHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
     model: str | None = field(default=None, kw_only=True)
@@ -468,63 +453,3 @@ class ConversationHistoryRuntime(Protocol):
             channel: Channel provider identifier.
             chat: Channel-specific conversation identifier.
         """
-
-
-@runtime_checkable
-class PlannerRuntime(Protocol):
-    """Optional runtime capability for Talon's persistent Planner thread."""
-
-    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
-        """Invoke the orchestrator-only Planner graph for one serialized turn.
-
-        Args:
-            request: Planner turn request targeting the persistent Planner thread.
-
-        Returns:
-            Optional internal text returned by the Planner turn.
-        """
-
-    async def recover_planner_interrupted(self, conversation_id: str) -> None:
-        """Record an interrupted Planner turn after its latest committed checkpoint.
-
-        Args:
-            conversation_id: Persistent Planner thread identifier to repair.
-        """
-
-
-@dataclass(frozen=True, slots=True)
-class PlannerWorkerHandlers:
-    """Callbacks for completion, tool approvals, and lifecycle of Planner Workers."""
-
-    on_complete: BackgroundCompletionHandler | None = None
-    on_approval: ToolApprovalHandler | None = None
-    on_lifecycle: WorkerLifecycleHandler | None = None
-
-
-@runtime_checkable
-class PlannerWorkerRuntime(Protocol):
-    """Optional runtime capability for Planner-delegated checkpointed Workers."""
-
-    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
-        """Replace or clear the host callbacks for Planner Workers."""
-
-    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
-        """Return currently active Planner Workers across all Goals."""
-
-    async def cancel_planner_workers(self) -> bool:
-        """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
-
-
-def normalize_goal(raw: object) -> str | None:
-    """Normalize an optional Goal label, stripping whitespace and collapsing empty strings.
-
-    Args:
-        raw: Candidate Goal label value.
-
-    Returns:
-        Stripped non-empty Goal string, or `None` when absent or blank.
-    """
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip()
-    return cleaned or None

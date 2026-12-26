@@ -182,6 +182,35 @@ def _credentials_sent(deployment: _Robin) -> list[str]:
     ]
 
 
+def test_ui_import_overlaps_consent_without_taking_over_the_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+) -> None:
+    import threading
+
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    importing = threading.Event()
+    prompting = threading.Event()
+
+    def load(name: str) -> None:
+        assert name == "deepagents_code.app"
+        importing.set()
+        assert prompting.wait(timeout=5)
+
+    def agree(_prompt: str) -> str:
+        assert threading.current_thread() is threading.main_thread()
+        prompting.set()
+        assert importing.wait(timeout=5)
+        assert deployment.chats == 0
+        return "y"
+
+    monkeypatch.setattr(robin_command, "import_module", load)
+    monkeypatch.setattr(builtins, "input", agree)
+    assert _run() == 0
+    assert deployment.chats == 1
+
+
 def test_a_deployment_gets_the_sign_in_only_once_the_person_agrees(
     monkeypatch: pytest.MonkeyPatch,
     profile_file: Path,

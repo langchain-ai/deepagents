@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
+from deepagents_code._constants import USER_PROMPT_METADATA_KEY
 from deepagents_code.client import robin_terminal
 from deepagents_code.client.hosted_agent import (
     HostedAgent,

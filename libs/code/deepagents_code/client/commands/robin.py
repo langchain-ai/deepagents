@@ -8,6 +8,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from functools import partial
+from importlib import import_module
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -508,7 +509,14 @@ def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
         if sign_out:
             sys.stdout.write(_sign_out(http, api) + "\n")
             return None
-        credentials = _credentials(http, api)
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Sign-in can prompt for consent, so keep it on the main thread. Only
+        # import the UI while Robin answers; don't start it until sign-in succeeds.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            app = pool.submit(import_module, "deepagents_code.app")
+            credentials = _credentials(http, api)
+            app.result()
     with contextlib.suppress(OSError):
         robin_session.remember_recent(chat.backend)
     return asyncio.run(_chat(chat, credentials))

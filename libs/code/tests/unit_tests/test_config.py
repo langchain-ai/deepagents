@@ -1228,7 +1228,8 @@ class TestProjectDotenvDeniedKeys:
             )
         finally:
             config_mod._dotenv_loaded_values.clear()
-            monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
+            # dotenv set this directly; monkeypatch would restore it on teardown.
+            os.environ.pop("LANGSMITH_CONFIG_FILE", None)
 
     def test_project_dotenv_denies_every_provider_base_url(self) -> None:
         """Every provider base-URL var is denied, so new providers stay covered."""

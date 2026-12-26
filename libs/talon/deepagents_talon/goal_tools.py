@@ -5,24 +5,60 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 
 from deepagents_talon.background import _IN_SUBAGENT
 
+if TYPE_CHECKING:
+    from langchain.agents.middleware.types import ToolCallRequest
+    from langgraph.types import Command
+
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
 _HANDLER: ContextVar[GoalHandler | None] = ContextVar("talon_goal_handler", default=None)
+_EXECUTION: ContextVar[bool] = ContextVar("talon_goal_execution", default=False)
 
 
 @contextmanager
-def goal_scope(handler: GoalHandler | None) -> Generator[None]:
+def goal_scope(handler: GoalHandler | None, *, execution: bool = False) -> Generator[None]:
     """Bind the host's authorized goal operations for this turn."""
     token = _HANDLER.set(handler)
+    execution_token = _EXECUTION.set(execution)
     try:
         yield
     finally:
+        _EXECUTION.reset(execution_token)
         _HANDLER.reset(token)
+
+
+class GoalSuspensionMiddleware(AgentMiddleware):
+    """Keep goal suspension from racing other tools in the same graph step."""
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        """Defer a mixed-batch suspension until sibling results are checkpointed."""
+        call = request.tool_call
+        if _EXECUTION.get() and (
+            call["name"] == "ask_user"
+            or (call["name"] == "manage_goal" and call["args"].get("action") == "wait")
+        ):
+            batch = next(
+                (m for m in reversed(request.state["messages"]) if isinstance(m, AIMessage)), None
+            )
+            if batch is not None and len(batch.tool_calls) > 1:
+                return ToolMessage(
+                    "Call this tool on its own after the other tool results arrive.",
+                    name=call["name"],
+                    tool_call_id=call["id"] or "",
+                    status="error",
+                )
+        return await handler(request)
 
 
 @tool

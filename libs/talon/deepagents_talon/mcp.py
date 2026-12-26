@@ -570,7 +570,7 @@ async def load_mcp_tools(config: TalonConfig) -> MCPTools:
             async with asyncio.timeout(_MCP_LOAD_TIMEOUT_SECONDS):
                 loaded = await adapter.list_tools()
             for tool in loaded:
-                # Remove once our minimum langchain-core includes the fix for langchain-ai/langchain#42626.
+                # Remove when the minimum langchain-core includes langchain-ai/langchain#42626.
                 if isinstance(tool.args_schema, dict):
                     tool.args_schema.setdefault("properties", {})
                 tool.name = f"{name}_{tool.name}"

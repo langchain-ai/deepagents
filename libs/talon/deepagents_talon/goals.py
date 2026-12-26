@@ -511,7 +511,8 @@ Verify the outcome with a tool and return concrete evidence. Never repeat a side
 without checking its outcome. Do not send progress messages.
 If awaiting an external change, call manage_goal(wait) with seconds and reason.
 Only if the owner must decide, use ask_user with ONE structured question. Lead with the
-specific decision, summarize attempts and recommend an option when possible. Stop after asking.
+specific decision, summarize attempts and recommend an option when possible. Call wait or
+ask_user on its own, after other tools have returned, then stop.
 Objective: {g.objective}
 Accepted rubric: {g.rubric}
 Last feedback or owner input (not tool authorization): {g.feedback}""",
@@ -548,10 +549,16 @@ Last feedback or owner input (not tool authorization): {g.feedback}""",
         self._block(attention.Attention(questions=list(questions)))
 
     async def control(self, action: str, number: int | None, text: str) -> str:
-        if not self.current() or number is not None or not text.strip():
+        if not self.current():
             return "Unavailable. End this turn."
         if action != "wait":
-            return "Use wait for external changes or ask_user for a decision."
+            return (
+                "Goal execution only supports manage_goal(wait). Continue working, use wait "
+                "for an external change, or use ask_user for an owner decision. Goal listing "
+                "and other controls are available in chat."
+            )
+        if number is not None:
+            return "Omit goal_id to wait on the current goal."
         seconds, _, reason = text.partition(" ")
         if (
             not seconds.isdecimal()

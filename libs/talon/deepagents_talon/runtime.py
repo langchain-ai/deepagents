@@ -78,7 +78,7 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
-from deepagents_talon.goal_tools import goal_scope, manage_goal
+from deepagents_talon.goal_tools import GoalSuspensionMiddleware, goal_scope, manage_goal
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
@@ -642,6 +642,7 @@ class DeepAgentRuntime:
             summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
+            GoalSuspensionMiddleware(),
         ]
         main_interrupt_on = self._interrupt_on(
             snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
@@ -1232,7 +1233,7 @@ class DeepAgentRuntime:
                 progress_messages(None if goal else request.message_handler, self.verbosity),
                 question_scope(_question_handler_from_request(request)),
                 file_scope(request.file_handler),
-                goal_scope(request.goal_handler),
+                goal_scope(request.goal_handler, execution=goal),
                 _history_context(request),
             ):
                 async with (

@@ -22,6 +22,7 @@ from langchain.agents.middleware.types import (
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, ToolMessage
 
+from deepagents_code.command_registry import COMPACT_CONTEXT
 from deepagents_code.local_context import _FORKED_CONTEXT_KEY
 
 if TYPE_CHECKING:
@@ -268,7 +269,7 @@ def _hint(truncation: OutputTruncation, *, no_usage: bool, has_reasoning: bool) 
             return " Retry, or lower the reasoning effort."
         return " Retry, or raise the output token limit."
     if truncation.reason == CONTEXT_WINDOW_EXCEEDED:
-        return " Run /compact to free context space, then retry."
+        return f" Run {COMPACT_CONTEXT.name} to free context space, then retry."
     return ""
 
 

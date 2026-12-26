@@ -11,11 +11,20 @@ from deepagents_code.command_registry import (
     QUEUE_BOUND,
     STARTUP_RECOVERY_COMMANDS,
     get_slash_commands,
+    resolve_slash_command,
 )
 
 
 class TestCommandIntegrity:
     """Validate structural invariants of the COMMANDS registry."""
+
+
+def test_resolve_slash_command_uses_the_same_definition_for_every_spelling() -> None:
+    for command in COMMANDS:
+        for name in (command.name, *command.aliases):
+            assert resolve_slash_command(name.upper()) is command
+
+    assert resolve_slash_command("/not-a-command") is None
 
 
 class TestBypassTiers:
@@ -48,29 +57,33 @@ class TestSlashCommands:
     ) -> None:
         names = {entry.name for entry in get_slash_commands()}
 
-        assert "/open" not in names
+        assert "/robin" in names
+        assert not {"/open", "/local"} & names
 
-    def test_a_hosted_thread_is_offered_its_own_commands(self) -> None:
+    def test_a_hosted_thread_is_offered_its_own_commands_and_not_the_way_in(
+        self,
+    ) -> None:
         names = {entry.name for entry in get_slash_commands(hosted="Elsewhere")}
 
-        assert {"/open", "/help"} <= names
+        assert {"/open", "/local", "/help"} <= names
+        assert "/robin" not in names
 
     def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
         """Commands that do the hosting service's version of the job say so."""
         local = {entry.name: entry for entry in get_slash_commands()}
         hosted = {entry.name: entry for entry in get_slash_commands(hosted="Elsewhere")}
 
-        assert local["/threads"].description == "Browse and resume past threads"
-        assert local["/threads"].argument_hint == "[-r [ID]]"
+        assert local["/resume"].description == "Browse and resume past threads"
+        assert local["/resume"].argument_hint == "[-r [ID]]"
         # Named for the service that hosts the thread, whichever it is.
-        assert hosted["/threads"].description == (
+        assert hosted["/resume"].description == (
             "Browse your Elsewhere threads and open one"
         )
         assert hosted["/model"].description == (
             "Choose the model Elsewhere runs this thread with"
         )
         # Nothing saved on this machine to resume by ID.
-        assert hosted["/threads"].argument_hint == ""
+        assert hosted["/resume"].argument_hint == ""
         # A hosted thread always runs with some effort: there is none to clear.
         assert (local["/effort"].argument_hint, hosted["/effort"].argument_hint) == (
             "[<level>|clear]",

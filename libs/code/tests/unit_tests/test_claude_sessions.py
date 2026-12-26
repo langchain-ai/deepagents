@@ -29,7 +29,9 @@ if TYPE_CHECKING:
 _SESSION = "69d9800a-6513-4d20-ad28-48738b79130e"
 
 
-def _write_session(root: Path, cwd: Path) -> Path:
+def _write_session(
+    root: Path, cwd: Path, *, prompt: str = "Find the failing test"
+) -> Path:
     directory = root / "projects" / "project"
     directory.mkdir(parents=True)
     transcript = directory / f"{_SESSION}.jsonl"
@@ -46,7 +48,7 @@ def _write_session(root: Path, cwd: Path) -> Path:
                 }
             ],
         ),
-        ("u", "output", "user", "Find the failing test"),
+        ("u", "output", "user", prompt),
         ("old", "u", "assistant", "Abandoned answer after rewind"),
         (
             "a",
@@ -180,6 +182,25 @@ def test_select_from_recent_sessions(
     assert "<command-name>" not in output.getvalue()
     with pytest.raises(ClaudeSessionError, match="Expected a Claude Code session UUID"):
         select_session("*", Console(file=output))
+
+
+async def test_picker_and_import_preserve_user_skill_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    _write_session(
+        tmp_path,
+        tmp_path,
+        prompt="<command-message>review</command-message>\n"
+        "<command-name>/review</command-name>\n"
+        "<command-args>fix the auth bug</command-args>",
+    )
+    session = select_session(_SESSION, Console())
+    assert session is not None
+    assert session.title == "/review fix the auth bug"
+    thread = await import_session(session, agent_name="agent", cwd=str(tmp_path))
+    assert (await sessions.read_thread_messages(thread))[0].text == session.title
 
 
 @pytest.mark.parametrize("stdin", ["", "\n"], ids=["ctrl-d", "enter"])

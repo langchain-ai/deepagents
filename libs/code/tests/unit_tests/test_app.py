@@ -650,7 +650,7 @@ class TestStartupSequence:
             patch.object(app, "notify"),
         ):
             await app._resume_owned_thread("t")
-            assert "/threads -r t" in (app._resume_goal_state_notice() or "")
+            assert "/resume -r t" in (app._resume_goal_state_notice() or "")
             await app._resume_owned_thread("t")
             assert app._resume_goal_state_notice() is None
             assert app._active_goal == "ship it"
@@ -4515,9 +4515,13 @@ class TestMessageQueue:
             )
             app._pending_messages.append(QueuedMessage("do not lose me", "normal"))
 
-            await app._restore_queue_to_input(
-                "Prompts restored.", empty_notice="No prompts to restore."
+            restart_task = asyncio.create_task(
+                app._restore_queue_to_input(
+                    "Prompts restored.", empty_notice="No prompts to restore."
+                )
             )
+            app._restart_respawn_task = restart_task
+            await restart_task
 
             errors = [str(w._content) for w in app.query(ErrorMessage)]
             assert any("do not lose me" in text for text in errors)
@@ -6650,17 +6654,17 @@ class TestClearCommand:
             app_msgs = list(app.query(AppMessage))
             assert any(
                 str(widget._content)
-                == "Previous thread: old-thread (Resume with /threads -r)"
+                == "Previous thread: old-thread (Resume with /resume -r)"
                 for widget in app_msgs
             )
             assert not any(
-                str(widget._content) == "Resume it with /threads -r"
+                str(widget._content) == "Resume it with /resume -r"
                 for widget in app_msgs
             )
             assert schedule.call_args_list[1].kwargs == {
                 "prefix": "Previous thread",
                 "thread_id": "old-thread",
-                "suffix": " (Resume with /threads -r)",
+                "suffix": " (Resume with /resume -r)",
             }
 
     async def test_clear_hides_thread_ids_without_tracing(self) -> None:
@@ -6694,7 +6698,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Started new thread" in contents
-            assert "Resume previous thread with /threads -r" in contents
+            assert "Resume previous thread with /resume -r" in contents
             assert not any(
                 "old-thread" in text or "new-thread" in text for text in contents
             )
@@ -6722,7 +6726,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Previous thread: old-thread" not in contents
-            assert not any("Resume it with /threads -r" in text for text in contents)
+            assert not any("Resume it with /resume -r" in text for text in contents)
             schedule.assert_called_once()
 
     async def test_clear_omits_previous_thread_without_agent_output(self) -> None:
@@ -15840,11 +15844,42 @@ class TestContextDoctorSlashCommand:
                 ),
             ):
                 await app._handle_command("/context-doctor")
-        return str(mount.await_args_list[-1].args[0]._content)
+        message = mount.await_args_list[-1].args[0]
+        assert message._is_markdown
+        return str(message._content)
 
     @staticmethod
     def _row(report: str, prefix: str) -> str:
-        return next(line for line in report.splitlines() if line.startswith(prefix))
+        return next(
+            line.removeprefix("| ")
+            for line in report.splitlines()
+            if line.startswith(f"| {prefix}")
+        )
+
+    async def test_reports_nested_startup_instructions(self, tmp_path: Path) -> None:
+        """Count the ancestor and launch directory rules in the memory row."""
+        (tmp_path / ".git").mkdir()
+        ancestor = tmp_path / "packages"
+        cwd = ancestor / "api"
+        cwd.mkdir(parents=True)
+        (tmp_path / "AGENTS.md").write_text("Root conventions.")
+        (ancestor / "AGENTS.md").write_text("Package conventions.")
+        (cwd / "CLAUDE.md").write_text("API conventions.")
+        app = DeepAgentsApp(agent=MagicMock(spec=[]), cwd=cwd)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_kwargs = {}
+            with (
+                patch.object(app, "_mount_message", new_callable=AsyncMock) as mount,
+                patch(
+                    "deepagents_code.app.get_user_agent_md_path",
+                    return_value=tmp_path / "missing-user-memory.md",
+                ),
+            ):
+                await app._handle_command("/context-doctor")
+
+        report = str(mount.await_args_list[-1].args[0]._content)
+        assert "AGENTS.md memory (3 files)" in report
 
     async def test_predicts_deferral_before_any_request(self) -> None:
         """A fresh dispatching session is not audited as sending every MCP tool."""
@@ -17361,6 +17396,7 @@ class TestSlashCommandBypass:
             "/offload",
             "/compact",
             "/remember",
+            "/robin",
             "/skill-creator",
             # Server and package changes.
             "/reload",
@@ -19152,19 +19188,22 @@ class TestDeferredActions:
             await app._drain_deferred_actions()
             assert executed == ["thread", "second_model"]
 
+    @pytest.mark.parametrize("name", ["/compact", "/offload"])
     @pytest.mark.parametrize(
-        ("command", "expected"),
+        ("suffix", "expected"),
         [
-            ("/offload model", True),
-            ("/offload  model", True),
-            ("/offload\tmodel", True),
-            ("/offload model openai:gpt-5.4-mini", False),
-            ("/offload model clear", False),
-            ("/offload", False),
-            ("/compact", False),
+            (" model", True),
+            ("  model", True),
+            ("\tmodel", True),
+            (" model openai:gpt-5.4-mini", False),
+            (" model clear", False),
+            ("", False),
         ],
     )
-    def test_offload_model_queue_bypass(self, command: str, expected: bool) -> None:
+    def test_compact_model_queue_bypass(
+        self, name: str, suffix: str, expected: bool
+    ) -> None:
+        command = name + suffix
         app = DeepAgentsApp()
         app._agent_running = True
         assert app._can_bypass_queue(command) is expected
@@ -20102,7 +20141,7 @@ class TestRestartServerForAgentSwap:
                 await app._restart_server_for_agent_swap("researcher")
 
         plain = [str(getattr(m, "_content", m)) for m in mounted]
-        assert "Resume previous thread with /threads -r" in plain
+        assert "Resume previous thread with /resume -r" in plain
         assert not any("old-thread" in s for s in plain)
         assert not any("Relaunch with" in s for s in plain)
 
@@ -27464,8 +27503,13 @@ class TestLaunchStatusWatch:
         app = DeepAgentsApp(agent=agent)
         async with app.run_test() as pilot:
             await pilot.pause()
+            from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
             status_bar = MagicMock()
             app._status_bar = status_bar
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            banner_progress = MagicMock(wraps=banner.set_mcp_progress)
+            monkeypatch.setattr(banner, "set_mcp_progress", banner_progress)
             app._mcp_preload_kwargs = {}
             app._agent = agent
             app._mcp_loading = True
@@ -27474,8 +27518,10 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             assert app._mcp_server_info == [server]
-            status_bar.set_mcp_progress.assert_any_call(1, 2)
-            assert status_bar.set_mcp_progress.call_args_list[-1] == call(0, 0)
+            banner_progress.assert_any_call(1, 2)
+            assert banner_progress.call_args_list[-1] == call(0, 0)
+            status_bar.set_activity.assert_any_call("Loading tools")
+            assert status_bar.set_activity.call_args_list[-1] == call("")
 
     async def test_late_runtime_failure_is_shown_without_a_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
@@ -27610,15 +27656,19 @@ class TestLaunchStatusWatch:
             assert not app._mcp_logins_during_loading
 
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
             status_bar = app._status_bar
             assert status_bar is not None
-            status_bar.set_mcp_progress(1, 2)
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            assert "(1/2)" in banner._build_banner().plain
             with patch.object(
-                status_bar, "set_mcp_progress", wraps=status_bar.set_mcp_progress
-            ) as progress:
+                status_bar, "set_activity", wraps=status_bar.set_activity
+            ) as activity:
                 app.post_message(
                     app.ServerReady(
                         agent=MagicMock(), server_proc=None, mcp_server_info=[]
@@ -27626,14 +27676,22 @@ class TestLaunchStatusWatch:
                 )
                 await pilot.pause()
 
-                progress.assert_any_call(0, 0)
+                activity.assert_any_call("")
+                assert "(1/2)" not in banner._build_banner().plain
 
-    async def test_server_start_failure_clears_mcp_loading(self) -> None:
+    async def test_server_start_failure_clears_mcp_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            assert app._status_bar is not None
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            set_activity = MagicMock(wraps=app._status_bar.set_activity)
+            monkeypatch.setattr(app._status_bar, "set_activity", set_activity)
             app._mcp_loading = True
             watch = MagicMock(done=MagicMock(return_value=False))
             app._launch_status_task = watch
@@ -27644,7 +27702,8 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             watch.cancel.assert_called_once()
-            status_bar.set_mcp_progress.assert_called_with(0, 0)
+            set_activity.assert_called_with("")
+            assert "(1/2)" not in banner._build_banner().plain
 
 
 class TestRespawnServer:
@@ -30001,7 +30060,7 @@ class TestResumeThreadCwdSwitch:
             error = app.query_one(ErrorMessage).render().plain
             assert "Could not resume thread target-thread" in error
             assert reason in error
-            assert "Use /threads to try again" in error
+            assert "Use /resume to try again" in error
             assert ("Server refusal:" in error) is with_diagnostics
             assert ("detailed comparison is unavailable" in error) is with_diagnostics
             assert "Same-agent resume failed for thread target-thread" in caplog.text

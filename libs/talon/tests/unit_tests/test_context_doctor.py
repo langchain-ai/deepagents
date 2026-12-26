@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 from deepagents.backends import FilesystemBackend
@@ -183,8 +184,9 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     ]
 
     def estimate(report: str) -> int:
-        row = next(line for line in report.splitlines() if line.startswith("Active tool schemas"))
-        return int(row.split("~")[1].split()[0].replace(",", ""))
+        match = re.search(r"^\| Active tool schemas[^|]* \| \\~([\d,]+) \|", report, re.MULTILINE)
+        assert match, "Expected an Active tool schemas row with an estimated token count"
+        return int(match[1].replace(",", ""))
 
     visible_estimates = [
         estimate_text_tokens(

@@ -613,6 +613,16 @@ that mode-dependent default, as does an empty value, which reads as false. Also
 settable as `[features].resume_term_program` in config.toml.
 """
 
+ROBIN = "DEEPAGENTS_CODE_ROBIN"
+"""Turn on chatting with Robin from dcode (`dcode robin`).
+
+Experimental and off by default; parsed by `is_env_truthy`. Also settable as
+`[features].robin` in config.toml.
+
+Set only through the launching shell or global `~/.deepagents/.env`; a project
+`.env` cannot set it.
+"""
+
 RIPGREP_INSTALLER = "DEEPAGENTS_CODE_RIPGREP_INSTALLER"
 """Select how ripgrep is provisioned: `managed` (default) or `system`.
 

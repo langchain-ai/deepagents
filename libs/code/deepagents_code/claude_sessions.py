@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -138,21 +139,22 @@ def _user_text(record: dict[str, object]) -> str:
             if block.get("type") == "text"
         ]
     )
-    return "\n".join(
-        item
-        for item in items
-        if item.strip()
-        and not item.lstrip().startswith(
-            (
-                "<command-name>",
-                "<command-message>",
-                "<command-args>",
-                "<local-command-stdout>",
-                "<local-command-stderr>",
-                "<local-command-caveat>",
-            )
-        )
-    )
+    return "\n".join(text for item in items if (text := _user_block(item)))
+
+
+def _user_block(item: str) -> str:
+    prefix = item.lstrip()
+    if prefix.startswith(("<command-name>", "<command-message>", "<command-args>")):
+        name = re.search(r"<command-name>(/[^<>\s]+)</command-name>", prefix)
+        args = re.search(r"<command-args>(.*?)</command-args>", prefix, re.DOTALL)
+        if name and args and (argument := args[1].strip()):
+            return f"{name[1]} {argument}"
+        return ""
+    if prefix.startswith(
+        ("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>")
+    ):
+        return ""
+    return item if prefix else ""
 
 
 def _chain(records: list[dict[str, object]]) -> list[dict[str, object]]:

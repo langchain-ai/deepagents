@@ -164,6 +164,15 @@ class HostedAgent(ABC):
         return None
 
     @property
+    def leave_arguments(self) -> tuple[str, ...]:
+        """Arguments for dcode that reopen the session the person came here from.
+
+        Used when they ask to go back to this machine. Empty starts a new
+        session, which is right for someone who started in the service.
+        """
+        return ()
+
+    @property
     def renames_threads(self) -> bool:
         """Whether a person can give the service's threads another name from here."""
         return False
@@ -178,6 +187,26 @@ class HostedAgent(ABC):
             thread_id: A thread ID as the app knows it.
             title: The thread's new name.
         """
+
+    async def run_shell(self, thread_id: str, command: str) -> tuple[str, int | None]:  # noqa: PLR6301 - subclasses run it where their agent works
+        """Run a shell command where the agent works, not on this machine.
+
+        Only called for a command `unavailable_reason` let through in shell
+        mode, so a service that runs none refuses there. Cancelling the call
+        stops the command. A service that runs one returns what it printed, as
+        plain text safe to show, and its exit status when it has one.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+            command: The command, as typed after `!`.
+
+        Raises:
+            HostedError: The command could not be run. Says why, after the
+                service's name.
+        """
+        del thread_id, command
+        msg = "runs no shell commands."
+        raise HostedError(msg)
 
     async def model_choice(self, thread_id: str) -> HostedModelChoice | None:  # noqa: PLR6301 - subclasses ask their service
         """Ask the service which models a person can run a thread with.

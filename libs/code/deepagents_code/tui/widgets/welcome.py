@@ -257,6 +257,8 @@ class WelcomeBanner(Static):
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
         self._mcp_tool_mode: ToolSearchMode | None = None
         self._mcp_loading = mcp_loading
+        self._mcp_settled = 0
+        self._mcp_total = 0
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
             None
@@ -421,6 +423,9 @@ class WelcomeBanner(Static):
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
         if mcp_loading is not None:
             self._mcp_loading = mcp_loading
+        if mcp_loading is False or mcp_tool_count > 0:
+            self._mcp_settled = 0
+            self._mcp_total = 0
         self.update(self._build_banner())
 
     def set_mcp_loading(self, loading: bool) -> None:
@@ -429,9 +434,36 @@ class WelcomeBanner(Static):
         Args:
             loading: Whether MCP discovery is still expected to report tools.
         """
-        if loading == self._mcp_loading:
+        cleared_progress = not loading and (self._mcp_settled or self._mcp_total)
+        if loading == self._mcp_loading and not cleared_progress:
             return
         self._mcp_loading = loading
+        if not loading:
+            self._mcp_settled = 0
+            self._mcp_total = 0
+        self.update(self._build_banner())
+
+    def _mcp_progress_pending(self) -> bool:
+        """Whether background MCP server discovery counts are in progress.
+
+        Returns:
+            `True` while some of the reported servers have not settled.
+        """
+        return 0 <= self._mcp_settled < self._mcp_total
+
+    def set_mcp_progress(self, settled: int, total: int) -> None:
+        """Show how many MCP servers have finished connecting.
+
+        Args:
+            settled: Servers whose discovery has finished.
+            total: Servers being discovered; `0` clears progress counts.
+        """
+        clamped_total = max(total, 0)
+        clamped_settled = min(max(settled, 0), clamped_total)
+        if clamped_settled == self._mcp_settled and clamped_total == self._mcp_total:
+            return
+        self._mcp_settled = clamped_settled
+        self._mcp_total = clamped_total
         self.update(self._build_banner())
 
     def set_mcp_tool_mode(self, mode: ToolSearchMode | None) -> None:
@@ -630,10 +662,14 @@ class WelcomeBanner(Static):
             if self._mcp_tool_mode in {"native", "dispatch"}:
                 mcp_row.append(("  deferred", "dim"))
             rows.append(mcp_row)
-        elif self._mcp_loading:
-            rows.append(
-                [("mcp:       ", "dim"), (f"loading{get_glyphs().ellipsis}", "dim")]
+        elif self._mcp_loading or self._mcp_progress_pending():
+            loading_text = f"loading{get_glyphs().ellipsis}"
+            if self._mcp_progress_pending():
+                loading_text = f"{loading_text} ({self._mcp_settled}/{self._mcp_total})"
+            loading_style = TStyle(dim=True) + TStyle.from_meta(
+                {_MCP_TOOL_COUNT_META: True}
             )
+            rows.append([("mcp:       ", "dim"), (loading_text, loading_style)])
 
         for index, row in enumerate(rows):
             parts.append("\n\n" if index == 0 else "\n")

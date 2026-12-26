@@ -25,6 +25,8 @@ class Goal(BaseModel):
     number: int
     objective: str
     rubric: str
+    revision: str = Field(default_factory=lambda: uuid4().hex)
+    pending_result: str = ""
     model: str | None
     effort: str | None
     seed: list[AnyMessage] = Field(default_factory=list)
@@ -44,7 +46,8 @@ class Goal(BaseModel):
             else ""
         )
         title = f"Goal {self.number} ({self.status}{when}): {self.objective}"
-        return f"{title}\n{self.rubric}\n{self.feedback}".strip()
+        detail = self.pending_result or self.feedback
+        return f"{title}\n{self.rubric}\n{detail}".strip()
 
 
 class Ledger(BaseModel):

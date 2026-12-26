@@ -233,6 +233,31 @@ async def test_deferring_approval_exposes_question_without_authorizing_tool(
         assert not agent.executed
 
 
+async def test_non_decision_explains_approval_without_replacing_prompt(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "original"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        code = chat.sent[-1][1].split(" approve`")[0].rsplit("`", 1)[-1]
+        chat.next_message_id = "hint"
+        for text, quote in [("What does this publish?", "original"), (f"{code} yes please", None)]:
+            before = len(chat.sent)
+            await chat.say("room", text, quote=quote)
+            assert len(chat.sent) == before + 1
+            hint = chat.sent[-1][1]
+            assert f"{code} approve" in hint
+            assert f"{code} deny" in hint
+            assert "send_report" not in hint
+        await chat.say("room", "approve", quote="hint")
+        assert not agent.decisions
+        await chat.say("room", "deny", quote="original")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]
+        assert not agent.executed
+
+
 @pytest.mark.parametrize("via_reaction", [True, False])
 async def test_approval_binds_to_original_prompt_even_after_clear(
     tmp_path: Path, chat: Chat, *, via_reaction: bool

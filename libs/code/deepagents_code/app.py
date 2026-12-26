@@ -82,7 +82,10 @@ from deepagents_code._git import (
     read_git_branch_via_subprocess,
 )
 from deepagents_code._invocation import invoked_name
-from deepagents_code._markdown import escape_markdown as _escape_markdown
+from deepagents_code._markdown import (
+    escape_markdown as _escape_markdown,
+    markdown_table as _markdown_table,
+)
 from deepagents_code._paths import (
     PATHS,
     get_project_agent_md_path,
@@ -109,6 +112,7 @@ from deepagents_code._turn_heap import TurnHeap
 from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.command_registry import (
     COMPACT_CONTEXT,
+    CONTEXT_DOCTOR,
     RESUME_THREAD,
     resolve_slash_command,
 )
@@ -2801,38 +2805,6 @@ def _cap_shell_output_for_model(output: str) -> str:
         f"... [{omitted:,} characters omitted from the middle of this output] ...\n\n"
         f"{output[-half:]}"
     )
-
-
-def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    """Build a markdown pipe table whose cells render as literal text.
-
-    Every header and cell is escaped via `_escape_markdown`, so external text
-    can neither forge additional cells with `|` nor be parsed as markdown.
-
-    Args:
-        headers: Column headings.
-        rows: One sequence of cells per row, each matching `headers` in length.
-
-    Returns:
-        The table as markdown source.
-
-    Raises:
-        ValueError: If a row's length does not match `headers`. Checked because
-            markdown silently drops surplus cells and pads missing ones, so a
-            ragged row would corrupt the table with no other diagnostic.
-    """
-    for row in rows:
-        if len(row) != len(headers):
-            msg = f"row has {len(row)} cells, expected {len(headers)}"
-            raise ValueError(msg)
-    lines = [
-        "| " + " | ".join(_escape_markdown(header) for header in headers) + " |",
-        "| " + " | ".join("---" for _ in headers) + " |",
-    ]
-    lines.extend(
-        "| " + " | ".join(_escape_markdown(cell) for cell in row) + " |" for row in rows
-    )
-    return "\n".join(lines)
 
 
 _LAUNCH_STATUS_POLL_INTERVAL = 0.25
@@ -16201,16 +16173,8 @@ class DeepAgentsApp(App):
             context_limit=runtime_state.model_context_limit,
             predicted_mode=predicted_mode,
         )
-        try:
-            # Leave room for the message's padding and scrollbar.
-            width = self.query_one("#chat", VerticalScroll).size.width - 4
-        except NoMatches:
-            width = 0
         await self._mount_message(
-            AppMessage(
-                render_context_doctor_report(report, width=width if width > 0 else 100),
-                markdown=False,
-            )
+            AppMessage(render_context_doctor_report(report), markdown=True)
         )
 
     async def _handle_extensions_command(self, command: str) -> None:
@@ -19645,7 +19609,7 @@ class DeepAgentsApp(App):
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
-        elif cmd == "/context-doctor":
+        elif definition is CONTEXT_DOCTOR:
             await self._handle_context_doctor_command(command)
         elif cmd == "/tokens":
             await self._mount_message(UserMessage(command))

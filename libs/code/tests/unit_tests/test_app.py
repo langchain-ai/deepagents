@@ -15844,11 +15844,17 @@ class TestContextDoctorSlashCommand:
                 ),
             ):
                 await app._handle_command("/context-doctor")
-        return str(mount.await_args_list[-1].args[0]._content)
+        message = mount.await_args_list[-1].args[0]
+        assert message._is_markdown
+        return str(message._content)
 
     @staticmethod
     def _row(report: str, prefix: str) -> str:
-        return next(line for line in report.splitlines() if line.startswith(prefix))
+        return next(
+            line.removeprefix("| ")
+            for line in report.splitlines()
+            if line.startswith(f"| {prefix}")
+        )
 
     async def test_predicts_deferral_before_any_request(self) -> None:
         """A fresh dispatching session is not audited as sending every MCP tool."""

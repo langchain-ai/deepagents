@@ -129,6 +129,14 @@ RESUME_THREAD = SlashCommand(
 )
 
 
+CONTEXT_DOCTOR = SlashCommand(
+    name="/context-doctor",
+    description="Audit what a session injects and its estimated token cost",
+    bypass_tier=BypassTier.QUEUED,
+    hidden_keywords="tokens prompt skills memory mcp schemas bloat",
+)
+
+
 COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/agents",
@@ -196,12 +204,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="tokens window usage remaining offload compact",
     ),
-    SlashCommand(
-        name="/context-doctor",
-        description="Audit what a session injects and its estimated token cost",
-        bypass_tier=BypassTier.QUEUED,
-        hidden_keywords="tokens prompt skills memory mcp schemas bloat",
-    ),
+    CONTEXT_DOCTOR,
     SlashCommand(
         name="/cost",
         description="Show estimated thread cost",

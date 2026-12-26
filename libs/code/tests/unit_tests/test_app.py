@@ -27407,15 +27407,20 @@ class TestLaunchStatusWatch:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            status_bar = app._status_bar
+            assert status_bar is not None
+            status_bar.set_mcp_progress(1, 2)
+            with patch.object(
+                status_bar, "set_mcp_progress", wraps=status_bar.set_mcp_progress
+            ) as progress:
+                app.post_message(
+                    app.ServerReady(
+                        agent=MagicMock(), server_proc=None, mcp_server_info=[]
+                    )
+                )
+                await pilot.pause()
 
-            app.post_message(
-                app.ServerReady(agent=MagicMock(), server_proc=None, mcp_server_info=[])
-            )
-            await pilot.pause()
-
-            status_bar.set_mcp_progress.assert_any_call(0, 0)
+                progress.assert_any_call(0, 0)
 
     async def test_server_start_failure_clears_mcp_loading(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())

@@ -1277,8 +1277,9 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert failed is not None
             assert "Failed to switch to thread s2" in str(failed._content)
 
+    @pytest.mark.parametrize("failure", ["read", "convert", "cwd_abort"])
     async def test_a_thread_that_cannot_be_opened_leaves_the_turn_and_the_queue_alone(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, failure: str
     ) -> None:
         """Nothing is given up for a thread that then does not open."""
         agent = _HostedWithThreads()
@@ -1291,7 +1292,18 @@ class TestMoveBetweenThreadsOfAHostingService:
             app._agent_worker = worker
             waiting = QueuedMessage(text="And then this", mode="normal")
             app._pending_messages.append(waiting)
-            agent.unreadable = True
+            if failure == "read":
+                agent.unreadable = True
+            elif failure == "convert":
+                monkeypatch.setattr(
+                    app,
+                    "_prepare_thread_history_messages",
+                    MagicMock(side_effect=ValueError("Unreadable message")),
+                )
+            else:
+                monkeypatch.setattr(
+                    app, "_offer_thread_cwd_switch", AsyncMock(return_value="abort")
+                )
 
             await self._choose(app, monkeypatch, "s2")
             await pilot.pause()
@@ -1302,8 +1314,11 @@ class TestMoveBetweenThreadsOfAHostingService:
             assert app._lc_thread_id == "s1"
             assert (agent.opened, agent.shown) == (["s2"], ["s1"])
             failed = app._thread_switch_error_widget
-            assert failed is not None
-            assert "Failed to switch to thread s2" in str(failed._content)
+            if failure == "cwd_abort":
+                assert failed is None
+            else:
+                assert failed is not None
+                assert "Failed to switch to thread s2" in str(failed._content)
             app._pending_messages.clear()
 
     async def test_leaving_a_thread_the_service_is_working_in_does_not_stop_it(

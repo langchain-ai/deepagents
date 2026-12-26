@@ -34392,11 +34392,8 @@ class DeepAgentsApp(App):
                 self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
             # The policy reads the threads saved on this machine, which a
             # hosted thread is not one of: its service says what may be opened.
-            blocked = (
-                None
-                if self._hosted_agent() is not None
-                else await self._thread_resume_block(thread_id)
-            )
+            hosted = self._hosted_agent() is not None
+            blocked = None if hosted else await self._thread_resume_block(thread_id)
             if blocked:
                 await self._mount_message(AppMessage(blocked))
                 return
@@ -34406,11 +34403,6 @@ class DeepAgentsApp(App):
             prev_session_thread = self._session_state.thread_id
             prev_previous_thread = self._session_state.previous_thread_id
             prev_cwd = Path(self._cwd)
-
-            # Not rollback state, unlike the block above: sampled here because
-            # `_clear_messages` further down empties the store, and this has to
-            # describe the outgoing thread. See `_store_has_server_output`.
-            previous_thread_has_agent_output = self._store_has_server_output()
 
             cwd_choice = await self._offer_thread_cwd_switch(
                 thread_id,
@@ -34433,6 +34425,15 @@ class DeepAgentsApp(App):
                 if isinstance(self._agent, RemoteAgent):
                     self._agent.bind_thread_ownership(thread_id)
                 prefetched_payload = await self._fetch_thread_history_data(thread_id)
+                # A hosted turn keeps running in the service. Stop watching it
+                # only after the cwd check and history load both succeed: either
+                # can abort the switch, and stopping also discards queued input.
+                if hosted and (self._agent_running or self._shell_running):
+                    self._force_interrupt_active_work()
+                    await self._wait_for_cancelled_turn()
+
+                # Capture this before clearing the outgoing transcript.
+                previous_thread_has_agent_output = self._store_has_server_output()
                 from deepagents_code.hooks.models.domain import (
                     SessionEndCause,
                     SessionStartCause,

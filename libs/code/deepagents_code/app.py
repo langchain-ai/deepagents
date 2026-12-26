@@ -1611,7 +1611,7 @@ def _handoff_seed_text(summary: str, thread_id: str, archive_path: str) -> str:
         f"{summary}\n\nPrevious thread ID: {thread_id}\n"
         f"Transcript path (agent filesystem): {archive_path}\n"
         "Read the transcript to recover details omitted from the summary, "
-        f"or resume the previous thread unchanged with /threads -r {thread_id}."
+        f"or resume the previous thread unchanged with /resume -r {thread_id}."
     )
 
 
@@ -11547,7 +11547,7 @@ class DeepAgentsApp(App):
             await self._mount_message(
                 AppMessage(
                     "This thread has new activity, so you're staying here. "
-                    "Open your saved summary with /threads."
+                    "Open your saved summary with /resume."
                 )
             )
         elif self._lc_thread_id == thread_id and not self._exiting:
@@ -15681,7 +15681,7 @@ class DeepAgentsApp(App):
             prefix: Label before the thread ID (e.g. `'Resumed thread'`).
             thread_id: The thread identifier.
             suffix: Optional trailing text appended after the thread ID
-                (e.g. `' (Resume with /threads -r)'`).
+                (e.g. `' (Resume with /resume -r)'`).
 
         Returns:
             `Content` with a clickable thread ID, or a plain string. The
@@ -17784,7 +17784,7 @@ class DeepAgentsApp(App):
                 return "Still restoring the saved goal and rubric. Try again shortly."
             return (
                 "Could not restore the goal and rubric. "
-                f"Run `/threads -r {self._lc_thread_id}` to retry."
+                f"Run `/resume -r {self._lc_thread_id}` to retry."
             )
         return None
 
@@ -19735,7 +19735,7 @@ class DeepAgentsApp(App):
             self._open_notification_center()
         elif cmd == "/effort" or cmd.startswith("/effort "):
             await self._handle_effort_command(command)
-        elif cmd.split()[:2] == ["/offload", "model"]:
+        elif cmd.split()[:2] in (["/compact", "model"], ["/offload", "model"]):
             await self._handle_summarization_model_command(command)
         elif cmd == "/model" or cmd.startswith("/model "):
             model_arg = None
@@ -23173,11 +23173,11 @@ class DeepAgentsApp(App):
             return False
 
         thread_links_configured = self._thread_links_configured()
-        resume_hint = " (Resume with /threads -r)"
+        resume_hint = " (Resume with /resume -r)"
         previous_message = (
             f"Previous thread: {previous_thread_id}{resume_hint}"
             if thread_links_configured
-            else "Resume previous thread with /threads -r"
+            else "Resume previous thread with /resume -r"
         )
         previous_msg_widget = AppMessage(previous_message)
         # The hint is cosmetic, so a mount fault must not escape into the
@@ -33085,7 +33085,7 @@ class DeepAgentsApp(App):
             await self._mount_message(UserMessage(command))
             await self._mount_message(
                 AppMessage(
-                    "Usage: /threads (open selector) or /threads -r [ID] "
+                    "Usage: /resume (open selector) or /resume -r [ID] "
                     "(resume the previous or a specific thread)."
                 )
             )
@@ -33095,7 +33095,7 @@ class DeepAgentsApp(App):
         if len(args) > max_resume_args:
             await self._mount_message(UserMessage(command))
             await self._mount_message(
-                AppMessage("Usage: /threads -r [ID] accepts at most one thread ID."),
+                AppMessage("Usage: /resume -r [ID] accepts at most one thread ID."),
             )
             return
 
@@ -33139,7 +33139,7 @@ class DeepAgentsApp(App):
             logger.exception("Same-agent resume failed for thread %s", thread_id)
             body = _build_agent_error_body(
                 f"Could not resume thread {thread_id}: {exc}\n"
-                "Use /threads to try again.",
+                "Use /resume to try again.",
                 exc,
             )
             await self._mount_thread_switch_error(body)
@@ -33324,7 +33324,7 @@ class DeepAgentsApp(App):
             await self._mount_message(
                 AppMessage(
                     "Cannot switch agents until the local server is ready. "
-                    "Try /threads -r again after it connects."
+                    "Try /resume -r again after it connects."
                 )
             )
             return
@@ -34641,7 +34641,7 @@ class DeepAgentsApp(App):
                         raise
                     await self._mount_thread_switch_error(
                         f"Failed to switch to thread {thread_id}: {exc}. "
-                        "Use /threads to try again."
+                        "Use /resume to try again."
                     )
                     return
                 logger.exception("Failed to switch to thread %s", thread_id)
@@ -34688,7 +34688,7 @@ class DeepAgentsApp(App):
                 error_message = f"Failed to switch to thread {thread_id}: {exc}."
                 if rollback_restore_failed:
                     error_message += " Previous thread history could not be restored."
-                error_message += " Use /threads to try again."
+                error_message += " Use /resume to try again."
                 await self._mount_thread_switch_error(error_message)
             finally:
                 if self._chat_input:
@@ -34785,7 +34785,7 @@ class DeepAgentsApp(App):
             return
         if " " in argument:
             await self._mount_message(
-                ErrorMessage("Usage: /offload model [<spec>|clear]")
+                ErrorMessage("Usage: /compact model [<spec>|clear]")
             )
             return
 
@@ -34839,7 +34839,7 @@ class DeepAgentsApp(App):
             title="Choose the summarization model",
             description=(
                 "Pick the model used for context-compaction summaries. Clear it "
-                "with `/offload model clear` to follow the main agent model."
+                "with `/compact model clear` to follow the main agent model."
             ),
             default_scope=SUMMARIZATION_DEFAULT_SCOPE,
             recommended_models=AUXILIARY_RECOMMENDED_MODELS,

@@ -93,7 +93,7 @@ class HostedSession:
         """
         if command.split()[1:]:
             output = (
-                f"In a {self.agent.label} thread, /threads takes no arguments. It "
+                f"In a {self.agent.label} thread, /resume takes no arguments. It "
                 f"lists your {self.agent.label} threads to choose from."
             )
             await self._app._show_command_output(command, output)

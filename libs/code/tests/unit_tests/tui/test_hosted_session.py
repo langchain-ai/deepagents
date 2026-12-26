@@ -1439,7 +1439,7 @@ class TestMoveBetweenThreadsOfAHostingService:
 
         said = await _run_command(app, "/threads -r abc", monkeypatch)
 
-        assert said.startswith("In a Elsewhere thread, /threads takes no arguments.")
+        assert said.startswith("In a Elsewhere thread, /resume takes no arguments.")
 
     async def test_clear_starts_a_new_thread_in_place(self) -> None:
         agent = _HostedWithThreads()

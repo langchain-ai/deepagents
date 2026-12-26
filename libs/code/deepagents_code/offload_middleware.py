@@ -343,7 +343,7 @@ class _LazySummaryModel:
                     logger.warning(
                         "Could not build the summarization model %r; compaction "
                         "summaries use the main agent model instead. Run "
-                        "`/offload model clear` to stop trying it.",
+                        "`/compact model clear` to stop trying it.",
                         self._model_spec,
                         exc_info=True,
                     )
@@ -383,7 +383,7 @@ class _LazySummaryModel:
                 logger.warning(
                     "The summarization model %r failed to generate a summary; "
                     "compaction summaries use the main agent model instead. Run "
-                    "`/offload model clear` to stop trying it.",
+                    "`/compact model clear` to stop trying it.",
                     self._model_spec,
                     exc_info=exc,
                 )

@@ -74,7 +74,7 @@ class SlashCommand:
     """What the command does in a hosted thread, when that differs.
 
     Some commands keep their name and do the hosting service's version of the
-    job: `/threads` lists the service's threads, not the ones saved here.
+    job: `/resume` lists the service's threads, not the ones saved here.
     `{service}` stands for the service's name.
     """
 
@@ -250,13 +250,13 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="warnings alerts suppress startup yolo",
     ),
     SlashCommand(
-        name="/offload",
-        description="Offload older messages or choose the summarization model",
+        name="/compact",
+        description="Summarize older messages or choose the summarization model",
         bypass_tier=BypassTier.QUEUED,
         immediate_args=("model",),
-        hidden_keywords="compact summary summarize model",
+        hidden_keywords="summary summarize model",
         argument_hint="[model [<spec>|clear]]",
-        aliases=("/compact",),
+        aliases=("/offload",),
     ),
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/remember",
@@ -287,12 +287,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hosted_description="Rename this thread",
     ),
     SlashCommand(
-        name="/threads",
+        name="/resume",
         description="Browse and resume past threads",
         bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="continue history sessions resume back previous",
+        hidden_keywords="continue history sessions back previous",
         argument_hint="[-r [ID]]",
-        aliases=("/resume",),
+        aliases=("/threads",),
         hosted_description="Browse your {service} threads and open one",
         hosted_argument_hint="",
     ),

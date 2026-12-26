@@ -650,7 +650,7 @@ class TestStartupSequence:
             patch.object(app, "notify"),
         ):
             await app._resume_owned_thread("t")
-            assert "/threads -r t" in (app._resume_goal_state_notice() or "")
+            assert "/resume -r t" in (app._resume_goal_state_notice() or "")
             await app._resume_owned_thread("t")
             assert app._resume_goal_state_notice() is None
             assert app._active_goal == "ship it"
@@ -6650,17 +6650,17 @@ class TestClearCommand:
             app_msgs = list(app.query(AppMessage))
             assert any(
                 str(widget._content)
-                == "Previous thread: old-thread (Resume with /threads -r)"
+                == "Previous thread: old-thread (Resume with /resume -r)"
                 for widget in app_msgs
             )
             assert not any(
-                str(widget._content) == "Resume it with /threads -r"
+                str(widget._content) == "Resume it with /resume -r"
                 for widget in app_msgs
             )
             assert schedule.call_args_list[1].kwargs == {
                 "prefix": "Previous thread",
                 "thread_id": "old-thread",
-                "suffix": " (Resume with /threads -r)",
+                "suffix": " (Resume with /resume -r)",
             }
 
     async def test_clear_hides_thread_ids_without_tracing(self) -> None:
@@ -6694,7 +6694,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Started new thread" in contents
-            assert "Resume previous thread with /threads -r" in contents
+            assert "Resume previous thread with /resume -r" in contents
             assert not any(
                 "old-thread" in text or "new-thread" in text for text in contents
             )
@@ -6722,7 +6722,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Previous thread: old-thread" not in contents
-            assert not any("Resume it with /threads -r" in text for text in contents)
+            assert not any("Resume it with /resume -r" in text for text in contents)
             schedule.assert_called_once()
 
     async def test_clear_omits_previous_thread_without_agent_output(self) -> None:
@@ -19152,19 +19152,22 @@ class TestDeferredActions:
             await app._drain_deferred_actions()
             assert executed == ["thread", "second_model"]
 
+    @pytest.mark.parametrize("name", ["/compact", "/offload"])
     @pytest.mark.parametrize(
-        ("command", "expected"),
+        ("suffix", "expected"),
         [
-            ("/offload model", True),
-            ("/offload  model", True),
-            ("/offload\tmodel", True),
-            ("/offload model openai:gpt-5.4-mini", False),
-            ("/offload model clear", False),
-            ("/offload", False),
-            ("/compact", False),
+            (" model", True),
+            ("  model", True),
+            ("\tmodel", True),
+            (" model openai:gpt-5.4-mini", False),
+            (" model clear", False),
+            ("", False),
         ],
     )
-    def test_offload_model_queue_bypass(self, command: str, expected: bool) -> None:
+    def test_compact_model_queue_bypass(
+        self, name: str, suffix: str, expected: bool
+    ) -> None:
+        command = name + suffix
         app = DeepAgentsApp()
         app._agent_running = True
         assert app._can_bypass_queue(command) is expected
@@ -20102,7 +20105,7 @@ class TestRestartServerForAgentSwap:
                 await app._restart_server_for_agent_swap("researcher")
 
         plain = [str(getattr(m, "_content", m)) for m in mounted]
-        assert "Resume previous thread with /threads -r" in plain
+        assert "Resume previous thread with /resume -r" in plain
         assert not any("old-thread" in s for s in plain)
         assert not any("Relaunch with" in s for s in plain)
 
@@ -30001,7 +30004,7 @@ class TestResumeThreadCwdSwitch:
             error = app.query_one(ErrorMessage).render().plain
             assert "Could not resume thread target-thread" in error
             assert reason in error
-            assert "Use /threads to try again" in error
+            assert "Use /resume to try again" in error
             assert ("Server refusal:" in error) is with_diagnostics
             assert ("detailed comparison is unavailable" in error) is with_diagnostics
             assert "Same-agent resume failed for thread target-thread" in caplog.text

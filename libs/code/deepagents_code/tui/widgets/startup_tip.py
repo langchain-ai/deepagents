@@ -28,9 +28,9 @@ _TIP_RESIZE = "Drag the chat input's top border to resize it"
 
 _TIPS: dict[str, int] = {
     "Use @@ to reference a recent conversation": 2,
-    "Use /threads to resume a previous conversation": 2,
+    "Use /resume to resume a previous conversation": 2,
     "Ask /btw side questions and follow-ups while the agent keeps working": 2,
-    "Use /offload to summarize older messages and free up the context window": 2,
+    "Use /compact to summarize older messages and free up the context window": 2,
     "Use /context to see context window usage and remaining space": 1,
     "Press Ctrl+R to search and reuse previously submitted prompts": 2,
     "Use /cost to see a breakdown of estimated spend": 1,

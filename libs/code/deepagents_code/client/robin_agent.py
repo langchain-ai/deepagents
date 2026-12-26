@@ -638,7 +638,14 @@ class RobinAgent(HostedAgent):
             return HostedThread(
                 repository=self._repo or "", model=model, effort=effort, started=False
             )
-        summary = await self._client.thread_summary(thread)
+        # The catalog is deployment-wide. Only the lookup within it needs the
+        # thread's model, so start both requests together on a cold cache.
+        async with asyncio.TaskGroup() as group:
+            catalog = group.create_task(self._model_windows())
+            summary = await self._client.thread_summary(thread)
+            window_model = chosen[0] if chosen is not None else _named(summary, "model")
+            if not summary or not window_model:
+                catalog.cancel()
         if not summary:
             return None
         self._listed_with = (thread, *_summary_selection(summary))
@@ -654,14 +661,16 @@ class RobinAgent(HostedAgent):
         model, effort = (
             _chosen_display(chosen) if chosen is not None else _summary_display(summary)
         )
-        window_model = chosen[0] if chosen is not None else _named(summary, "model")
+        windows = catalog.result() if window_model else {}
+        # Robin names a thread's model with or without its provider.
+        bare = window_model.partition(":")[2] or window_model
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
             model=model,
             effort=effort,
-            context_window=await self._window_of(window_model),
+            context_window=windows.get(window_model) or windows.get(bare),
             cost_usd=_spent(summary),
             trace_url=_link(summary, "traceUrl"),
             pull_request_url=_link(pull_request, "url"),
@@ -669,30 +678,13 @@ class RobinAgent(HostedAgent):
             pull_request=f"#{number}" if type(number) is int else "",
         )
 
-    async def _window_of(self, model: str) -> int | None:
-        """Find how many tokens a model's context holds, as Robin lists it.
-
-        Robin's own app sizes its context meter with this figure. A thread is
-        described after every turn, and Robin is not asked for its models each
-        time: the client keeps the answer for a while.
-
-        Args:
-            model: The model, as Robin names it.
-
-        Returns:
-            The size, or `None` when Robin lists none for the model or could
-                not be asked. The meter then shows a count without a share.
-        """
-        if not model:
-            return None
+    async def _model_windows(self) -> dict[str, int]:
+        """Return context sizes, or none if the meter can only show a token count."""
         try:
             options = await self._client.options()
         except RobinError:
-            return None
-        windows = _windows(options.get("models"))
-        # Robin names a thread's model with or without its provider.
-        bare = model.partition(":")[2] or model
-        return windows.get(model) or windows.get(bare)
+            return {}
+        return _windows(options.get("models"))
 
     @override
     def unavailable_reason(self, value: str, mode: str) -> str | None:

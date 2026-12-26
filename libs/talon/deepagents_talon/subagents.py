@@ -32,6 +32,7 @@ from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.background import _IN_SUBAGENT, _result_text, _worker_failure
 from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time, turn_time_metadata
 from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.goal_tools import OBSERVE_TOOL, GoalSuspensionMiddleware
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
@@ -533,6 +534,8 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
         )
         storage = backend if backend is not None else StateBackend()
         fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = []
+        if OBSERVE_TOOL.get():
+            fresh_middleware.append(GoalSuspensionMiddleware())
         if settings:
             fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):

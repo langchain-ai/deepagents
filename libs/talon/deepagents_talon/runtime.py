@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,8 +22,9 @@ from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
 
 from deepagents import create_deep_agent
-from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
-from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend, StateBackend
+from deepagents.backends.utils import validate_path
+from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.profiles.provider.provider_profiles import apply_provider_profile
@@ -886,6 +888,45 @@ class DeepAgentRuntime:
             ACTIVE_EFFORT.reset(effort_token)
             ACTIVE_MODEL.reset(model_token)
 
+    def goal_context_tools(self, *, objective: str = "") -> Sequence[BaseTool]:
+        """Limit drafting to literal workspace files named by the owner.
+
+        Args:
+            objective: Owner-supplied text for this draft.
+
+        Returns:
+            A scoped reader, or no tools when access is unavailable.
+        """
+        paths = [
+            validate_path(path)
+            for word in objective.split()
+            if re.fullmatch(r"[\w./-]+\.[a-zA-Z]\w*", path := word.rstrip(".,;:").strip("`'\""))
+        ]
+        home = self.assistant_dir or TalonConfig.from_env(self.env).home
+        if not paths or self.middleware or (home / "hooks.json").exists():
+            return ()
+        try:
+            if "read_file" in self.approval_store.read().interrupt_on:
+                return ()
+        except OSError, ValueError:
+            return ()
+        backend = self.backend
+        if self._uses_default_backend and isinstance(backend, CompositeBackend):
+            if not isinstance(backend.default, LocalShellBackend):
+                return ()
+            backend = FilesystemBackend(root_dir=backend.default.cwd, virtual_mode=True)
+        if not isinstance(backend, FilesystemBackend) or not backend.virtual_mode:
+            return ()
+        return FilesystemMiddleware(
+            backend=backend,
+            tools=["read_file"],
+            tool_token_limit_before_evict=3000,
+            permissions=[
+                FilesystemPermission(operations=["read"], paths=paths),
+                FilesystemPermission(operations=["read"], paths=["/**"], mode="deny"),
+            ],
+        ).tools
+
     def goal_model(self, model: str | None, effort: str | None) -> BaseChatModel:
         """Resolve a tool-free model for rubric drafting and grading off the event loop.
 
@@ -1143,6 +1184,10 @@ class DeepAgentRuntime:
                 _CRON_EVIDENCE.set(self._cron_evidence(request)),
             ):
                 text = await self._run_main_turns(request, activity, pending)
+        except GoalSuspendedError:
+            if activity is not None:
+                activity.run_suspended()
+            raise
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)

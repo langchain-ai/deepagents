@@ -619,7 +619,10 @@ where you want to receive decisions and results.
 An operator can start a finite task in any authorized conversation with
 `/goal Fix the failing export test and verify the full suite passes`. Talon
 shows the numeric ID and completion criteria (the rubric), accepts the rubric
-automatically, and starts work. On Slack, use `/talon goal <objective>` in a
+automatically, and starts work. Talon can read named workspace files while
+drafting only in a confirmed private chat. A successful read pauses the goal
+for your review. Check the proposed criteria and send `/goal resume ID` to
+accept them or `/goal amend ID <objective>` to revise them. On Slack, use `/talon goal <objective>` in a
 DM or `@Talon /goal <objective>` in a thread. Ordinary messages never create
 goals. For recurring monitoring, use [cron](#cron-schedules).
 
@@ -629,7 +632,9 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 
 | Command | Effect |
 | --- | --- |
-| `/goal` | Show unfinished goals and outstanding requests here. |
+| `/goal` | Summarize unfinished goals, saved progress and next steps here. |
+| `/goal show ID` | Inspect one goal's criteria, latest review, check time and pending requests. |
+| `/goal list` | Show details for all unfinished goals. |
 | `/goal list all` | Include completed goals. |
 | `/goal pause [ID]` | Stop work until resumed. |
 | `/goal resume [ID]` | Continue paused work. |
@@ -671,22 +676,22 @@ The remaining criteria still need evidence. If grading times out, Talon retries
 verification of the saved result. A failed check guides the next attempt.
 
 If a grade uses file, shell, MCP, or Worker output, Talon asks you to confirm completion.
-Check the saved result with `/goal` before approving. Denying pauses the goal.
+Check the saved result with `/goal show ID` before approving. Denying pauses the goal.
 
 ### Waiting, notifications, and restarts
 
 A **waiting** goal records why and when to check again. For example, while a
 build runs, Talon can schedule a later check without creating a cron job. No
 message from you is needed, and the wake grants no extra permissions. Use
-`/goal` to see the reason and wake time. A **blocked** goal needs your input.
+`/goal` to see the next step and wake time. A **blocked** goal needs your input.
 
 Talon tries authorized fixes and backs off after transient failures. After three
 checks without progress, Talon asks for a decision. Satisfying more criteria
 resets that count. Errors and external waits don't count as stalled checks.
-Routine checks, failed grades, and fixes stay quiet. The goal list shows the
-latest reviewed result and verdict separately from the wait reason and owner
-direction. Talon reports completion and asks for decisions in the original
-conversation. To request file delivery for a goal, explicitly turn it on with
+Routine checks, failed grades, and fixes stay quiet. `/goal show ID` shows the
+latest reviewed result, verdict and owner direction. Saved checks show only
+the tool name and time. Talon reports completion and asks for decisions in the
+original conversation. To request file delivery for a goal, explicitly turn it on with
 `/goal files [ID] on`. Turn it off at any time with `/goal files [ID] off`;
 redirecting or amending a goal also turns it off. If the completion message
 fails to send, Talon retries delivery, not the work.

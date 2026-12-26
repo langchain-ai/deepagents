@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -169,9 +170,11 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     await script.host.stop()
     await script.open_host()
     listing = await script.send("/goal")
-    assert f"Goal 1 (paused): {objective}\n- Verify: {objective}" in listing
+    assert "Goal 1 (paused): Repair export Keep CSV headers" in listing
+    assert "Progress unknown" in listing
+    assert "/goal resume 1" in listing
     assert "Goal 2 (paused): update docs" in listing
-    assert objective not in await script.send("/goal", owner="bob")
+    assert "Repair export" not in await script.send("/goal", owner="bob")
     assert "Only an operator" in await script.send("/goal list all", owner="guest")
     assert "No matching goal" in await script.send("/goal resume 1", owner="bob")
     assert "inspect logs" not in listing
@@ -179,6 +182,34 @@ async def test_explicit_creation_and_conversation_local_listing(script: Script) 
     assert script.statuses("elsewhere") == {1: "paused"}
     assert script.statuses() == {1: "paused", 2: "paused"}
     assert len(script.drafts) == 3
+
+
+async def test_compact_listing_of_six_long_reports(script: Script) -> None:
+    for number in range(1, 7):
+        await script.send(f"/goal Export {number} " + "with headers " * 30)
+        attempt = await script.next_turn()
+        attempt.finish(f"Report {number} " + "details " * 500)
+        await _until(lambda: all(s == "waiting" for s in script.statuses().values()))
+
+    listing = await script.send("/goal")
+    assert len(listing) < 1600
+    for number in range(1, 7):
+        assert f"Goal {number} (waiting" in listing
+        assert f"Export {number}" in listing
+    assert "Report" not in listing
+    assert "Verify:" not in listing
+    assert "Grade failed" in listing
+    assert "Check the export fixture" in listing
+    assert "2027-01-15T08:00:30" in listing
+
+    detail = await script.send("/goal show 2")
+    assert "- Verify: Export 2" in detail
+    assert "Report 2 " + "details " * 500 in detail
+    assert "Check the export fixture" in detail
+    assert "Report 1" not in detail
+    assert "No matching goal" in await script.send("/goal show 2", owner="bob")
+    assert "No matching goal" in await script.send("/goal show 2", chat="elsewhere")
+    assert "Use /goal show" in await script.send("/goal show")
 
 
 async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wait(
@@ -436,6 +467,8 @@ async def test_restart_before_during_and_after_a_due_check(script: Script) -> No
     await script.host.stop()
     await script.open_host()
     recovered = await script.next_turn()
+    assert "awaiting build" in due.request.text
+    assert "awaiting build" in recovered.request.text
     assert (
         first.request.conversation_id
         == due.request.conversation_id
@@ -453,19 +486,34 @@ async def test_restart_before_during_and_after_a_due_check(script: Script) -> No
     assert len(script.channel.sent) == 2
 
 
-async def test_external_waits_do_not_exhaust_retries_or_survive_clear(script: Script) -> None:
+async def test_unchecked_renewals_cannot_keep_rescheduling_after_restart(script: Script) -> None:
     await script.send("/goal check build")
-    for _ in range(4):
-        check = await script.next_turn()
-        await check.act("wait", "60 awaiting build")
-        if not check.result.done():
-            check.finish("No change")
-        await _until(lambda: script.statuses() == {1: "waiting"})
-        await script.tick(60)
-    due = await script.next_turn()
-    assert len(script.channel.sent) == 1
+    first = await script.next_turn()
+    await first.act("wait", "60 Check build 42")
+    await script.tick(60)
+    wake = await script.next_turn()
+    feedback = await wake.act("wait", "60 Still pending")
+    assert "build 42" in feedback
+    await script.host.stop()
+    await script.open_host()
+    retry = await script.next_turn()
+    for attempt in range(3):
+        await retry.act("wait", f"60 Waiting again {attempt}")
+        if retry.result.done():
+            break
+    await _until(lambda: len(script.channel.sent) == 2)
+    assert script.statuses() == {1: "blocked"}
+    assert "build 42" in script.channel.sent[-1][1]
+    await script.tick(3600)
+    assert script.turns.empty()
+    assert not script.grades
+    await script.send("/goal answer 1 1")
+    resumed = await script.next_turn()
+    for _ in range(3):
+        assert "Wait declined" in await resumed.act("wait", "60 Still pending")
+    await resumed.act("wait", "60 Still pending")
+    await _until(lambda: script.statuses() == {1: "blocked"})
     await script.send("/goal clear 1")
-    await _until(due.result.cancelled)
     await script.host.stop()
     await script.open_host()
     await script.tick(3600)
@@ -534,7 +582,14 @@ async def test_mention_does_not_restore_goal_access_in_removed_chat(script: Scri
     )
     script.channel.config = SimpleNamespace(exposure=exposure)
     assert exposure.allows(ChannelMessage("room", "/goal list", "alice"))
-    for command in ("/goal", "/goal list", "/goal list all", "/goal pause all", "/goal clear 1"):
+    for command in (
+        "/goal",
+        "/goal list",
+        "/goal list all",
+        "/goal show 1",
+        "/goal pause all",
+        "/goal clear 1",
+    ):
         response = await script.send(command)
         assert "allowlisted" in response
         assert "export" not in response
@@ -993,6 +1048,62 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     assert "csv-v2" in answer.request.text
     assert "wrong fixture" not in answer.request.text
     assert not other.result.done()
+
+
+async def test_legacy_shared_draft_stays_private_after_restart(script: Script) -> None:
+    await script.send("/goal Check the plan")
+    await script.next_turn()
+    await script.send("/goal pause 1")
+    await script.host.stop()
+    path = script.config.goal_state_path
+    ledger = json.loads(path.read_text())
+    (saved,) = ledger["items"].values()
+    saved.update(review_pending=True, rubric="- Confidential project name")
+    path.write_text(json.dumps(ledger))
+    await script.open_host()
+    for command in ("/goal", "/goal list", "/goal show 1", "/goal resume 1"):
+        reply = await script.send(command)
+        assert "private chat" in reply
+        assert "Confidential project name" not in reply
+    assert script.statuses() == {1: "paused"}
+
+
+async def test_legacy_execution_retry_allows_first_external_wait(script: Script) -> None:
+    await script.send("/goal publish")
+    first = await script.next_turn()
+    first.result.set_exception(TimeoutError())
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.host.stop()
+    path = script.config.goal_state_path
+    ledger = json.loads(path.read_text())
+    (saved,) = ledger["items"].values()
+    saved["wait_reason"] = saved.pop("retry_reason")
+    path.write_text(json.dumps(ledger))
+    await script.open_host()
+    await script.tick(30)
+    retry = await script.next_turn()
+    assert "Retry: Execution failed" in retry.request.text
+    assert not await retry.act("wait", "60 Build queued")
+    assert script.statuses() == {1: "waiting"}
+
+
+async def test_failed_wake_keeps_pending_check_until_amended(script: Script) -> None:
+    await script.send("/goal publish")
+    first = await script.next_turn()
+    await first.act("wait", "60 Build 42 pending, check its logs")
+    await script.tick(60)
+    due = await script.next_turn()
+    due.result.set_exception(TimeoutError())
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    await script.tick(30)
+    retry = await script.next_turn()
+    assert "Build 42" in retry.request.text
+    assert "Execution failed" in retry.request.text
+
+    await script.send("/goal amend 1 Review release notes")
+    amended = await script.next_turn()
+    assert "Build 42" not in amended.request.text
+    assert "Execution failed" not in amended.request.text
 
 
 async def test_stalled_answer_regrades_saved_work_before_running_again(

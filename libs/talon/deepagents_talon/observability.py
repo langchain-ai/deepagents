@@ -24,6 +24,7 @@ from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tracers.context import tracing_v2_callback_var
 
 from deepagents_talon._flags import parse_flag
+from deepagents_talon.goal_tools import GoalSuspendedError
 from deepagents_talon.interfaces import is_private_session
 
 if TYPE_CHECKING:
@@ -142,6 +143,15 @@ class AgentActivityCallback(AsyncCallbackHandler):
             text_chars=len(text),
         )
 
+    def run_suspended(self) -> None:
+        """Log a goal yielding for a scheduled wake or owner input."""
+        log_event(
+            self._logger,
+            "agent.run.suspended",
+            conversation_ref=self._conversation_ref,
+            duration_ms=_duration_ms(self._run_started_at),
+        )
+
     def run_failed(self, error: BaseException) -> None:
         """Log failure of the enclosing agent invocation."""
         log_event(
@@ -243,6 +253,9 @@ class AgentActivityCallback(AsyncCallbackHandler):
         **_kwargs: Any,
     ) -> None:
         """Log failure of a tool call."""
+        if isinstance(error, GoalSuspendedError):
+            self._finish_tool("agent.tool.suspended", run_id)
+            return
         self._finish_tool("agent.tool.failed", run_id, error_type=type(error).__name__)
 
     def _thinking_started(

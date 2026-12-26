@@ -13,9 +13,9 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 
-from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.hooks import hook_approval_required
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
+from deepagents_talon.subagent_control import _IN_SUBAGENT
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from langgraph.types import Command
 
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
+OBSERVE_TOOL: ContextVar[Callable[[ToolMessage, str], None] | None] = ContextVar(
+    "talon_observe_tool", default=None
+)
 _HANDLER: ContextVar[GoalHandler | None] = ContextVar("talon_goal_handler", default=None)
 _EXECUTION: ContextVar[bool] = ContextVar("talon_goal_execution", default=False)
 
@@ -138,7 +141,23 @@ class GoalSuspensionMiddleware(AgentMiddleware):
             result.additional_kwargs[MCP_TOOL_METADATA_KEY] = True
         if chat and isinstance(result, ToolMessage) and call["name"] not in _LOCAL_TOOLS:
             chat.checked |= result.status == "success" and bool(result.text.strip())
+        observe = OBSERVE_TOOL.get()
+        if observe:
+            message = _result_message(result, call)
+            if message is not None:
+                observe(message, str(call["args"]))
         return result
+
+
+def _result_message(result: ToolMessage | Command, call: ToolCall) -> ToolMessage | None:
+    if isinstance(result, ToolMessage):
+        return result
+    # The SDK's task tool returns the worker's receipt in a state update.
+    if isinstance(result.update, dict):
+        for message in result.update.get("messages") or []:
+            if isinstance(message, ToolMessage) and message.tool_call_id == call["id"]:
+                return message.model_copy(update={"name": call["name"]})
+    return None
 
 
 def _final(response: ModelResponse) -> AIMessage | None:
@@ -187,7 +206,9 @@ async def manage_goal(
         action: In chat: list, direct or stop_files. During goal
             work: wait for an external change.
         goal_id: Conversation-local number. Omit for wait or a unique target.
-        text: Owner direction, worker finding or wait reason.
+        text: Owner direction or worker finding. For wait, identify the
+            pending condition and next permitted check. To defer a check, quote
+            the owner's hold or known future event verbatim in double quotes.
         seconds: Positive delay for wait only. Talon resumes automatically.
     """
     handler = _HANDLER.get()

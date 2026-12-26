@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from langgraph.runtime import Runtime
     from langgraph.types import Command
 
+_IN_SUBAGENT: ContextVar[bool] = ContextVar("talon_subagent", default=False)
 _MAX_EVENTS = 50
 _MAX_MESSAGES = 20
 _MAX_MESSAGE_CHARACTERS = 2000

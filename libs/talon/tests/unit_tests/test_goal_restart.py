@@ -49,6 +49,52 @@ async def _boot(
             await host.stop()
 
 
+async def test_restart_during_grading_reuses_sqlite_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grading = asyncio.Event()
+    deployments: list[str] = []
+
+    @tool
+    def deploy() -> str:
+        """Start a deployment and return its receipt."""
+        deployments.append("release")
+        return "Receipt 493"
+
+    async def interrupted(*_args: object) -> None:
+        grading.set()
+        await asyncio.Event().wait()
+
+    initial = ToolRecorder(
+        responses=[
+            call("GoalProposal", objective="Release", criteria="- Deployed"),
+            call("deploy"),
+            AIMessage("Release verified"),
+        ]
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr("deepagents_talon.goals.grade", interrupted)
+        async with _boot(tmp_path, patch, initial, [deploy]) as (_, chat):
+            await chat.say("releases", "/goal Release")
+            await asyncio.wait_for(grading.wait(), 3)
+
+    resumed = ToolRecorder(
+        responses=[
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Verified receipt",
+                criteria=[{"name": "Deployed", "passed": True}],
+            )
+        ]
+    )
+    async with _boot(tmp_path, monkeypatch, resumed, [deploy]) as (_, chat):
+        await until(lambda: bool(chat.prompts("releases", "Release verified")))
+        assert resumed.schemas == [["GraderResponse"]]
+        assert "Receipt 493" in resumed.seen[0][-1].text
+        assert deployments == ["release"]
+
+
 @pytest.mark.parametrize("restart", ["active", "future_wait", "overdue_wait"])
 async def test_start_automatically_recovers_goal_from_sqlite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: str

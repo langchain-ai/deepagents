@@ -620,7 +620,8 @@ own evidence against its current rubric completes it.** Grading requires a
 nonempty, successful tool result from the current revision. A claim of success,
 a wait, a clarification, or a to-do update alone doesn't qualify. Every criterion
 must pass. An incomplete or contradictory grade, a grading error, or a run limit
-never counts as success. A failed grade guides the next attempt.
+never counts as success. If grading times out, Talon retries verification of the
+saved result, not the work. A failed check guides the next attempt.
 
 ### Waiting, notifications, and restarts
 
@@ -629,10 +630,11 @@ build runs, Talon can schedule a later check without creating a cron job. No
 message from you is needed, and the wake grants no extra permissions. Use
 `/goal` to see the reason and wake time. A **blocked** goal needs your input.
 
-Talon tries authorized fixes and backs off after transient failures. Repeated
-unproductive attempts lead to a blocker, but waiting for an external change
-doesn't use up retries. Routine checks, failed grades, and fixes stay quiet.
-Talon reports completion and requests decisions in the original conversation.
+Talon tries authorized fixes and backs off after transient failures. After three
+checks without progress, Talon asks for a decision. Satisfying more criteria
+resets that count. Errors and external waits don't count as stalled checks.
+Routine checks, failed grades, and fixes stay quiet. Talon delivers requested
+files, reports completion, and asks for decisions in the original conversation.
 If delivery fails, `/goal list all` shows the pending result while Talon retries
 delivery, not the work.
 
@@ -642,18 +644,18 @@ goals stay idle; cleared goals stay absent.
 
 ### Questions and approvals
 
-Talon presents one goal question or [tool approval](#tool-approvals) at a time
-per owner across conversations. Respond in the originating conversation:
+Chat and goals share one queue for questions and [tool approvals](#tool-approvals).
+Talon presents one prompt at a time per user across conversations on a channel.
+Respond in the originating conversation:
 
-- **Question:** Choose a numbered option, reply to the question, or use
-  `/goal answer 2 Use the CSV fixture`. Your answer goes only to that goal.
-- **Approval:** Reply `approve` or `deny` directly to the original prompt,
-  send the decision code shown there followed by `approve` or `deny`, or react
-  to that prompt where supported. A clarification or stale reply cannot
+- **Question:** Choose a numbered option or reply to the question. For a goal,
+  you can also use `/goal answer 2 Use the CSV fixture`.
+- **Approval:** Follow the original prompt's reply or reaction instructions.
+  For a goal, you can also send its decision code followed by `approve` or `deny`. A clarification or stale reply cannot
   authorize a tool.
 - **Decide later:** `/goal defer` exposes the next request without answering
   the current one. Use `/goal` in the original conversation to find it again.
-  Pending and deferred requests survive restarts without repeat prompts.
+  Pending and deferred goal requests survive restarts without repeat prompts.
   Pausing, amending, or clearing a goal invalidates its outstanding request.
 
 ## MCP Tools

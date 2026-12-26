@@ -1207,7 +1207,7 @@ class DeepAgentRuntime:
         pending: dict[str, str] | None = None,
     ) -> AsyncGenerator[None]:
         goal = request.metadata.get("trigger") == "goal"
-        scheduled = request.metadata.get("trigger") == "cron" or goal
+        scheduled = request.metadata.get("trigger") == "cron"
         operator = (
             request.metadata.get("tool_approval_operator") is True
             and not scheduled
@@ -1220,17 +1220,17 @@ class DeepAgentRuntime:
             ACTIVE_APPROVALS.set(snapshot),
             APPROVAL_OPERATOR.set(operator),
             self._pending_results.set(None if pending is None else pending.copy()),
-            _CRON_ORIGIN.set(None if goal else _cron_origin_from_request(request)),
+            _CRON_ORIGIN.set(_cron_origin_from_request(request)),
             _SCHEDULED_TURN.set(scheduled),
             set_authorization_handler(request.authorization_handler),
-            BREAKOUT_HANDLER.set(None if goal else request.breakout_handler),
+            BREAKOUT_HANDLER.set(request.breakout_handler),
             self._hooks.set(None),
         ):
             self._hooks.set(await self._load_turn_hooks(request))
             with (
                 progress_messages(None if goal else request.message_handler, self.verbosity),
                 question_scope(_question_handler_from_request(request)),
-                file_scope(None if goal else request.file_handler),
+                file_scope(request.file_handler),
                 goal_scope(request.goal_handler),
                 _history_context(request),
             ):

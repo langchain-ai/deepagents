@@ -32,6 +32,7 @@ from deepagents_talon.authorization import (
     CallbackURLRequested,
     DeviceCode,
 )
+from deepagents_talon.breakout import BreakoutFailure
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ExposureMode,
@@ -102,9 +103,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from deepagents_talon.attention import LivePrompt
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.cron.jobs import CronJob, CronOrigin
+    from deepagents_talon.goal_state import Goal
     from deepagents_talon.questions import Question, QuestionHandler
     from deepagents_talon.speech import VoiceTranscriber
 
@@ -261,11 +264,11 @@ class _BackgroundRoute:
 
 @dataclass(slots=True)
 class _PendingToolApproval:
+    prompt: LivePrompt
     future: asyncio.Future[ToolApprovalDecision]
     provider: str
     channel_conversation_id: str
     prompt_text: str
-    prompt_message_id: str | None
     sender_id: str | None
     action_count: int = 1
 
@@ -291,6 +294,7 @@ class _ApprovalBroker:
 
 @dataclass(slots=True)
 class _PendingQuestions:
+    prompt: LivePrompt
     future: asyncio.Future[tuple[Answer, ...] | None]
     session: QuestionSession
     sender_id: str
@@ -343,6 +347,7 @@ class TalonHost:
         voice_transcriber: VoiceTranscriber | None = None,
     ) -> None:
         """Initialize the host without starting managed components."""
+        from deepagents_talon import attention  # noqa: PLC0415  # Avoid host import cycle.
         from deepagents_talon.goals import Goals  # noqa: PLC0415  # Avoid host import cycle.
 
         self.config = config
@@ -361,6 +366,7 @@ class TalonHost:
         self._model_selections = _load_model_selections(config.model_state_path)
         self._effort_selections = _load_model_selections(config.effort_state_path)
         self.goals = Goals(self)
+        self.attention = attention.AttentionQueue(self.goals)
         self._approval_broker = _ApprovalBroker()
         self._pending_questions: dict[str, _PendingQuestions] = {}
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
@@ -623,9 +629,7 @@ class TalonHost:
                 ):
                     return
 
-                if await self._intercept_tool_approval_reply(
-                    channel, message, agent_conversation_id
-                ) or await self._intercept_authorization_message(
+                if await self._intercept_authorization_message(
                     channel,
                     message,
                     provider=_channel_key(channel, provider),
@@ -633,14 +637,7 @@ class TalonHost:
                 ):
                     return
 
-                questions = self._pending_questions.get(agent_conversation_id)
-                if questions is not None and not questions.future.done():
-                    await self._handle_question_reply(channel, message, questions)
-                    return
-
-                if _is_operator(channel, message) and await self.goals.reply(
-                    channel, message, conversation_root
-                ):
+                if await self._intercept_attention_reply(channel, message, conversation_root):
                     return
 
                 await self._replace_agent_turn(
@@ -700,6 +697,10 @@ class TalonHost:
     async def _goal_command(
         self, channel: ChannelAdapter, message: ChannelMessage, conversation_root: str
     ) -> str:
+        if message.text.lower().split() == ["/goal", "defer"] and self.attention.defer_live(
+            conversation_root, message.sender_id
+        ):
+            return "Deferred. Reply to the original prompt to decide later."
         if not _is_operator(channel, message):
             return "Only an operator can manage goals."
         # Unlike model names or pairing codes, objectives may span multiple lines.
@@ -1210,7 +1211,12 @@ class TalonHost:
             text = redact_credentials(text)
             return await send_with_retry(lambda: send_progress(text))
 
-        breakout_handler = self._breakout_handler(route, turn, lambda: active and not unattended)
+        breakout_handler = self._breakout_handler(
+            route,
+            lambda: (
+                active and not unattended and self._turn_reaches_chat(turn, agent_conversation_id)
+            ),
+        )
         question_handler = self._question_handler(
             channel, message, turn, (lambda: active) if not unattended else None
         )
@@ -1293,23 +1299,79 @@ class TalonHost:
             suppress_result=suppress_result,
         )
 
+    def goal_request(self, goal: Goal, current: Callable[[], bool]) -> AgentRequest:
+        """Bind channel tools to the originating chat for one independent goal turn.
+
+        Args:
+            goal: Persisted objective and operator identity.
+            current: Whether this execution still owns the goal.
+
+        Returns:
+            A request ready for the goal prompt and its durable decision handlers.
+        """
+        channel = self.goals.channels[goal.provider]
+        message = ChannelMessage(
+            goal.chat,
+            "",
+            goal.owner,
+            metadata={
+                "from_self": goal.from_self,
+                "is_dm": goal.is_dm,
+                "history_chat": goal.history_chat,
+            },
+        )
+        route = _BackgroundRoute(channel, message, goal.root, goal.thread, goal.provider)
+        task = self.goals.tasks[goal.thread]
+        task.add_done_callback(lambda _: self._clear_authorization(goal.thread))
+
+        def active() -> bool:
+            return (
+                current() and not task.done() and goal.thread not in self._terminal_authorizations
+            )
+
+        async def authorize(event: AuthorizationEvent) -> str | None:
+            if not active():
+                msg = "Goal turn is no longer active."
+                raise MCPAuthorizationError(msg)
+            return await self._handle_authorization_event(
+                channel,
+                event,
+                provider=goal.provider,
+                reply_conversation_id=goal.chat,
+                agent_conversation_id=goal.thread,
+                sender_id=goal.owner,
+            )
+
+        return AgentRequest(
+            goal.thread,
+            "",
+            metadata={
+                **message.metadata,
+                "trigger": "goal",
+                "talon_goal_revision": goal.revision,
+                "channel": goal.provider,
+                "sender_id": goal.owner,
+                "origin_conversation_id": goal.chat,
+                "history_channel": goal.provider,
+                "tool_approval_operator": _is_operator(channel, message),
+            },
+            file_handler=self._file_handler(channel, goal.chat, active),
+            breakout_handler=self._breakout_handler(route, active),
+            authorization_handler=authorize,
+            can_continue=active,
+        )
+
     def _breakout_handler(
-        self, route: _BackgroundRoute, turn: _Turn, is_active: Callable[[], bool]
+        self, route: _BackgroundRoute, is_active: Callable[[], bool]
     ) -> BreakoutHandler:
         used = False
 
         async def handle(title: str, instructions: str) -> str:
             nonlocal used
-            if (
-                not is_active()
-                or self._generations[turn.conversation_id] != turn.generation
-                or self._agent_conversation_id(turn.conversation_root) != turn.conversation_id
-                or route.metadata.get("breakout_parent")
-                or used
-            ):
-                return "Breakout unavailable for this turn."
+            if not is_active() or route.metadata.get("breakout_parent") or used:
+                return BreakoutFailure("Breakout unavailable for this turn.")
             if not isinstance(route.channel, (SlackChannel, DiscordChannel)):
-                return "Breakout is currently supported only on Slack and Discord."
+                return BreakoutFailure("Breakout is currently supported only on Slack and Discord.")
             used = True
             return await self._start_breakout(route, title, instructions)
 
@@ -1318,7 +1380,7 @@ class TalonHost:
     async def _start_breakout(self, route: _BackgroundRoute, title: str, instructions: str) -> str:
         channel = route.channel
         if not isinstance(channel, (SlackChannel, DiscordChannel)):
-            return "Breakout is currently supported only on Slack and Discord."
+            return BreakoutFailure("Breakout is currently supported only on Slack and Discord.")
         try:
             async with asyncio.timeout(30):
                 target = await channel.create_breakout(
@@ -1326,7 +1388,7 @@ class TalonHost:
                 )
         except Exception:
             logger.exception("Failed to create breakout thread")
-            return (
+            return BreakoutFailure(
                 "Breakout creation failed; no task was started. Check the channel before retrying."
             )
         root = self._conversation_root(route.provider or type(channel).__name__, target)
@@ -1829,6 +1891,17 @@ class TalonHost:
         self._authorization_flows.clear()
         self._terminal_authorizations.clear()
 
+    def _authorization_owner(self, provider: str, chat: str) -> str | None:
+        # The goal thread outlives /new. Route callbacks by chat, cleanup by execution.
+        return next(
+            (
+                thread
+                for thread, flow in self._authorization_flows.items()
+                if flow.provider == provider and flow.channel_conversation_id == chat
+            ),
+            None,
+        )
+
     async def _handle_authorization_event(  # noqa: PLR0913  # binds all channel identities.
         self,
         channel: ChannelAdapter,
@@ -1842,6 +1915,11 @@ class TalonHost:
         if sender_id is None:
             msg = "Channel authorization requires an identified operator"
             raise RuntimeError(msg)
+        if isinstance(event, (AuthorizationURL, DeviceCode)):
+            owner = self._authorization_owner(provider, reply_conversation_id)
+            if owner is not None and owner != agent_conversation_id:
+                msg = "Another MCP authorization is pending in this chat. Retry after it finishes."
+                raise MCPAuthorizationError(msg)
         if isinstance(event, AuthorizationURL):
             await self._begin_authorization(
                 channel,
@@ -1980,6 +2058,11 @@ class TalonHost:
         agent_conversation_id: str,
     ) -> bool:
         callback_url = extract_loopback_oauth_callback_url(message.text)
+        if callback_url is not None:
+            agent_conversation_id = (
+                self._authorization_owner(provider, message.conversation_id)
+                or agent_conversation_id
+            )
         pending = self._pending_authorizations.get(agent_conversation_id)
         if pending is None:
             flow = self._authorization_flows.get(agent_conversation_id)
@@ -2142,17 +2225,19 @@ class TalonHost:
         provider: str,
         channel_conversation_id: str,
         sender_id: str,
+        prompt: LivePrompt,
     ) -> _PendingToolApproval:
         loop = asyncio.get_running_loop()
         return _PendingToolApproval(
+            prompt=prompt,
             future=loop.create_future(),
             provider=provider,
             channel_conversation_id=channel_conversation_id,
             prompt_text=_format_tool_approval_prompt(
                 approval, reaction_only=provider == "slack" and ":" in channel_conversation_id
-            ),
+            )
+            + "\nUse `/goal defer` to decide later.",
             action_count=len(approval.action_requests),
-            prompt_message_id=None,
             sender_id=sender_id,
         )
 
@@ -2167,22 +2252,25 @@ class TalonHost:
     ) -> ToolApprovalDecision:
         if not sender_id:
             return "reject"
-        pending = self._create_pending_tool_approval(
-            approval,
-            provider=provider,
-            channel_conversation_id=reply_conversation_id,
-            sender_id=sender_id,
-        )
-        key = approval.conversation_id
-        self._approval_broker.register(key, pending)
-        try:
-            await self._send_tool_approval_prompt(channel, pending)
-            return await pending.future
-        finally:
-            if not pending.future.done():
-                pending.future.cancel()
-            self._set_tool_approval_prompt_id(channel, pending, None)
-            self._approval_broker.discard(key, pending)
+        root = self._conversation_root(provider, reply_conversation_id)
+        async with self.attention.turn(provider, sender_id, root) as prompt:
+            pending = self._create_pending_tool_approval(
+                approval,
+                provider=provider,
+                channel_conversation_id=reply_conversation_id,
+                sender_id=sender_id,
+                prompt=prompt,
+            )
+            key = approval.conversation_id
+            self._approval_broker.register(key, pending)
+            try:
+                await self._send_tool_approval_prompt(channel, pending)
+                return await pending.future
+            finally:
+                if not pending.future.done():
+                    pending.future.cancel()
+                self._set_tool_approval_prompt_id(channel, pending, None)
+                self._approval_broker.discard(key, pending)
 
     async def _send_tool_approval_prompt(
         self,
@@ -2206,6 +2294,7 @@ class TalonHost:
         if not result.success:
             pending.future.set_result("reject")
             return
+        pending.prompt.delivered = True
         self._set_tool_approval_prompt_id(channel, pending, result.message_id)
 
     @staticmethod
@@ -2213,13 +2302,37 @@ class TalonHost:
         channel: ChannelAdapter, pending: _PendingToolApproval, message_id: str | None
     ) -> None:
         if isinstance(channel, SlackChannel):
-            if pending.prompt_message_id is not None:
+            if pending.prompt.message_id is not None:
                 channel.untrack_tool_approval_prompt(
-                    pending.channel_conversation_id, pending.prompt_message_id
+                    pending.channel_conversation_id, pending.prompt.message_id
                 )
             if message_id is not None:
                 channel.track_tool_approval_prompt(pending.channel_conversation_id, message_id)
-        pending.prompt_message_id = message_id
+        pending.prompt.message_id = message_id
+
+    async def _intercept_attention_reply(
+        self, channel: ChannelAdapter, message: ChannelMessage, root: str
+    ) -> bool:
+        # A deferred prompt can still receive an explicit reply while another is active.
+        if _is_operator(channel, message) and await self.goals.reply(channel, message, root):
+            return True
+        key = self._agent_conversation_id(root)
+        if await self._intercept_tool_approval_reply(channel, message, key):
+            return True
+        questions = self._pending_questions.get(key)
+        if questions and not questions.future.done():
+            quoted = message.metadata.get("quoted_message_id")
+            if isinstance(channel, SlackChannel) and message.conversation_id.endswith(f":{quoted}"):
+                quoted = None
+            if self.attention.accepts(questions.prompt, quoted):
+                await self._handle_question_reply(channel, message, questions)
+                return True
+        elif key not in self._approval_broker.pending:
+            return False
+        # A stale quote must neither resolve the current request nor cancel its turn.
+        hint = "Reply to the original prompt, or use /stop to cancel this run."
+        await send_with_retry(lambda: channel.send_message(message.conversation_id, hint))
+        return True
 
     async def _intercept_tool_approval_reply(
         self,
@@ -2229,7 +2342,7 @@ class TalonHost:
     ) -> bool:
         pending = self._approval_broker.pending.get(agent_conversation_id)
         quoted = message.metadata.get("quoted_message_id")
-        if pending is None or (quoted is not None and quoted != pending.prompt_message_id):
+        if pending is None or not self.attention.accepts(pending.prompt, quoted, approval=True):
             return False
         await self._handle_tool_approval_reply(channel, message, pending)
         return True
@@ -2316,20 +2429,27 @@ class TalonHost:
     ) -> tuple[Answer, ...] | None:
         if message.sender_id is None:
             return None
-        pending = _PendingQuestions(
-            future=asyncio.get_running_loop().create_future(),
-            session=QuestionSession(questions),
-            sender_id=message.sender_id,
-        )
-        self._pending_questions[conversation_id] = pending
-        try:
-            result = await _send_question_message(channel, message, pending.session.prompt())
-            if not result.success:
-                return None
-            return await pending.future
-        finally:
-            if self._pending_questions.get(conversation_id) is pending:
-                del self._pending_questions[conversation_id]
+        provider = _channel_key(channel, await _channel_provider(channel))
+        root = self._conversation_root(provider, message.conversation_id)
+        async with self.attention.turn(provider, message.sender_id, root) as prompt:
+            pending = _PendingQuestions(
+                prompt=prompt,
+                future=asyncio.get_running_loop().create_future(),
+                session=QuestionSession(questions),
+                sender_id=message.sender_id,
+            )
+            self._pending_questions[conversation_id] = pending
+            try:
+                text = pending.session.prompt() + "\nUse `/goal defer` to decide later."
+                result = await _send_question_message(channel, message, text)
+                if not result.success:
+                    return None
+                prompt.delivered = True
+                prompt.message_id = result.message_id
+                return await pending.future
+            finally:
+                if self._pending_questions.get(conversation_id) is pending:
+                    del self._pending_questions[conversation_id]
 
     async def _handle_question_reply(
         self,
@@ -2343,6 +2463,7 @@ class TalonHost:
             return
         step = pending.session.reply(message.text)
         result = await _send_question_message(channel, message, step.message)
+        pending.prompt.message_id = result.message_id
         if (step.status != "asking" or not result.success) and not pending.future.done():
             answered = step.status == "submitted"
             pending.future.set_result(pending.session.result if answered else None)
@@ -2832,10 +2953,10 @@ def _reaction_mismatch_resolution(
 ) -> str | None:
     checks = (
         (decision is None, "unsupported_emoji"),
-        (pending.prompt_message_id is None, "missing_prompt_message_id"),
+        (pending.prompt.message_id is None, "missing_prompt_message_id"),
         (provider != pending.provider, "provider_mismatch"),
         (reaction.conversation_id != pending.channel_conversation_id, "conversation_mismatch"),
-        (reaction.message_id != pending.prompt_message_id, "message_mismatch"),
+        (reaction.message_id != pending.prompt.message_id, "message_mismatch"),
         (pending.sender_id is not None and reaction.sender_id is None, "sender_missing"),
         (
             pending.sender_id is not None and reaction.sender_id != pending.sender_id,

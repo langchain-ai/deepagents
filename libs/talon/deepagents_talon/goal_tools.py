@@ -27,7 +27,7 @@ def goal_scope(handler: GoalHandler | None) -> Generator[None]:
 
 @tool
 async def manage_goal(
-    action: Literal["list", "direct", "answer", "pause", "resume", "clear", "wait", "block"],
+    action: Literal["list", "direct", "answer", "pause", "resume", "clear", "wait"],
     goal_id: int | None = None,
     text: str = "",
     seconds: int | None = None,
@@ -36,21 +36,20 @@ async def manage_goal(
 
     In chat, list goals or follow an explicit owner instruction for one goal.
     Ask which goal if ambiguous. Never forward unrelated chat or infer approval.
-    During autonomous work, use only wait or block, then end the turn. Try
-    authorized fixes first. Prefer ask_user for structured decisions.
+    During goal work, use wait for external changes, then end the turn. Try
+    authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
         action: In chat: list, direct, answer, pause, resume or clear. During goal
-            work: wait for an external change or block for necessary owner input.
-        goal_id: Conversation-local number. Omit for wait, block or a unique target.
-        text: Owner direction, clarification answer, wait reason or blocking question.
-            Lead with the decision, summarize attempts and recommend a choice.
+            work: wait for an external change.
+        goal_id: Conversation-local number. Omit for wait or a unique target.
+        text: Owner direction, clarification answer or wait reason.
         seconds: Positive delay for wait only. Talon resumes automatically.
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
         return "Goal controls are unavailable in this turn."
-    if action in {"direct", "answer", "wait", "block"} and not text.strip():
+    if action in {"direct", "answer", "wait"} and not text.strip():
         return f"Provide text for {action}."
     if action == "wait":
         if seconds is None or seconds <= 0:

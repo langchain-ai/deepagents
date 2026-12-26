@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from deepagents.middleware.rubric import GRADER_SYSTEM_PROMPT, RubricMiddleware
@@ -50,9 +51,19 @@ async def criteria(model: BaseChatModel, objective: str, messages: Sequence[Base
     return proposal.criteria
 
 
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """Only verified criteria count toward a goal's progress."""
+
+    passed: bool
+    feedback: str
+    score: int = 0
+    missing: str = ""
+
+
 async def grade(
     model: BaseChatModel, objective: str, rubric: str, messages: Sequence[BaseMessage]
-) -> tuple[bool, str]:
+) -> Verdict | None:
     """Run one independent SDK evaluation, leaving work retries to the host.
 
     Args:
@@ -62,18 +73,21 @@ async def grade(
         messages: Only the current goal's execution evidence, excluding the seed.
 
     Returns:
-        Whether the rubric passed and feedback for the next turn.
+        A verdict, or `None` if verification must be retried.
     """
     evidence = [m for m in messages if isinstance(m, (AIMessage, ToolMessage)) and m.text.strip()]
     if not rubric.strip() or not objective.strip():
-        return False, "Missing objective or criteria."
+        return Verdict(passed=False, feedback="Missing objective or criteria.")
     if not any(
         isinstance(m, ToolMessage)
         and m.status == "success"
-        and m.name not in {"manage_goal", "ask_user", "write_todos"}
+        and m.name not in {"manage_goal", "ask_user", "write_todos", "send_message"}
         for m in evidence
     ):
-        return False, "Verify the outcome with a tool. A completion claim alone is not evidence."
+        return Verdict(
+            passed=False,
+            feedback="Verify the outcome with a tool. A completion claim alone is not evidence.",
+        )
 
     evaluations: list[RubricEvaluation] = []
     grader = RubricMiddleware(
@@ -91,13 +105,25 @@ async def grade(
         {"rubric": rubric, "messages": [HumanMessage(objective), *evidence]}, Runtime()
     )
     if not evaluations or evaluations[0]["result"] == "grader_error":
-        return False, "Grading unavailable; retry verification."
-    evaluation = evaluations[0]
-    if evaluation["result"] == "satisfied":
-        expected = [line.strip().lstrip("-*+ ") for line in rubric.splitlines() if line.strip()]
-        checked = [item["name"].strip() for item in evaluation["criteria"]]
-        if checked != expected or "" in checked or not evaluation["explanation"].strip():
-            return False, "The grader did not verify every criterion."
-        return True, evaluation["explanation"]
-    gaps = [item["gap"] for item in evaluation["criteria"] if not item["passed"]]
-    return False, "\n".join([evaluation["explanation"], *gaps])
+        return None
+    return _verdict(rubric, evaluations[0])
+
+
+def _verdict(rubric: str, evaluation: RubricEvaluation) -> Verdict | None:
+    expected = [line.strip().lstrip("-*+ ") for line in rubric.splitlines() if line.strip()]
+    checks = evaluation["criteria"]
+    names = [item["name"].strip() for item in checks]
+    if names != expected or "" in names or not evaluation["explanation"].strip():
+        return None
+    missing = [item for item in checks if not item["passed"]]
+    if evaluation["result"] == "satisfied" and not missing:
+        return Verdict(passed=True, feedback=evaluation["explanation"])
+    if not missing:
+        return None
+    feedback = "\n".join([evaluation["explanation"], *(item["gap"] for item in missing)])
+    return Verdict(
+        passed=False,
+        feedback=feedback,
+        score=len(checks) - len(missing),
+        missing=missing[0]["name"],
+    )

@@ -3813,3 +3813,61 @@ def test_cutoff_message_id_survives_checkpoint_and_removal(tmp_path: Path) -> No
 
     assert messages[event["cutoff_index"]].id != cutoff_message.id
     assert SummarizationMiddleware._apply_event_to_messages(messages, event)[1].id == cutoff_message.id
+
+
+def _failing_summary_middleware(backend: MockBackend | None = None) -> SummarizationMiddleware:
+    model = make_mock_model()
+    model.invoke.side_effect = RuntimeError("summary model unavailable")
+    model.ainvoke.side_effect = RuntimeError("summary model unavailable")
+    return SummarizationMiddleware(
+        model=model,
+        backend=backend or MockBackend(),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+        reuse_agent_prompt=False,
+    )
+
+
+def test_failed_summary_sends_the_uncompacted_call() -> None:
+    messages = make_conversation_messages(num_old=6, num_recent=2)
+    state = cast("AgentState[Any]", {"messages": messages})
+
+    backend = MockBackend()
+
+    result, sent = call_wrap_model_call(_failing_summary_middleware(backend), state, make_mock_runtime())
+
+    assert not isinstance(result, ExtendedModelResponse)
+    assert sent is not None
+    assert sent.messages == messages
+    # Nothing was offloaded, so the next compaction saves this history once.
+    assert backend.write_calls == []
+    assert backend.edit_calls == []
+
+
+async def test_failed_summary_sends_the_uncompacted_call_async() -> None:
+    messages = make_conversation_messages(num_old=6, num_recent=2)
+    state = cast("AgentState[Any]", {"messages": messages})
+
+    backend = MockBackend()
+
+    result, sent = await call_awrap_model_call(_failing_summary_middleware(backend), state, make_mock_runtime())
+
+    assert not isinstance(result, ExtendedModelResponse)
+    assert sent is not None
+    assert sent.messages == messages
+    # Nothing was offloaded, so the next compaction saves this history once.
+    assert backend.write_calls == []
+    assert backend.edit_calls == []
+
+
+def test_failed_summary_after_an_overflow_still_raises() -> None:
+    middleware = _failing_summary_middleware()
+    messages = make_conversation_messages(num_old=1, num_recent=2)
+    request = make_model_request(cast("AgentState[Any]", {"messages": messages}), make_mock_runtime())
+
+    def handler(_req: ModelRequest) -> "ModelResponse":
+        msg = "prompt is too long"
+        raise ContextOverflowError(msg)
+
+    with pytest.raises(RuntimeError, match="summary model unavailable"):
+        middleware.wrap_model_call(request, handler)

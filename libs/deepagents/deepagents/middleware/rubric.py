@@ -47,6 +47,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
     add_notification_metadata,
+    get_notification_metadata,
 )
 from langchain_core.runnables import RunnableConfig, ensure_config
 from langgraph.errors import GraphBubbleUp
@@ -102,9 +103,9 @@ _MAX_TRANSCRIPT_MESSAGES = 30
 grader, to keep the grader prompt and input-token cost bounded.
 
 When the transcript is longer than this, only the most recent
-`_MAX_TRANSCRIPT_MESSAGES` are kept, plus the original user prompt
-(prepended if it would otherwise fall outside the window). See
-`_build_grader_transcript`.
+`_MAX_TRANSCRIPT_MESSAGES` are kept, plus the original user prompt and
+the latest user request (each prepended if it would otherwise fall
+outside the window). See `_build_grader_transcript`.
 """
 
 _MAX_TRANSCRIPT_CHARS_PER_MESSAGE = 4_000
@@ -1363,32 +1364,16 @@ def _sanitize_for_payload(content: str) -> str:
 def _build_grader_transcript(messages: list[AnyMessage]) -> str:
     """Build a bounded, role-labeled transcript for the grader.
 
-    The first `HumanMessage` (the original user prompt) is always retained
-    so the grader can see the request. The rest of the transcript is taken
-    from the tail up to `_MAX_TRANSCRIPT_MESSAGES`. Each message is
-    truncated to `_MAX_TRANSCRIPT_CHARS_PER_MESSAGE`.
-
-    `HumanMessage`s the middleware injected itself (`lc_source ==
-    RUBRIC_GRADER_MESSAGE_SOURCE`) are skipped when identifying the
-    original prompt -- otherwise, after the first revision loop the
-    grader would see its own prior feedback as the user's request.
+    The transcript is taken from the tail up to `_MAX_TRANSCRIPT_MESSAGES`,
+    with the user's requests from `_pinned_prompts` prepended when the window
+    has cut them off. Each message is truncated to
+    `_MAX_TRANSCRIPT_CHARS_PER_MESSAGE`.
     """
     if not messages:
         return "(empty transcript)"
 
-    first_human: AnyMessage | None = None
-    for msg in messages:
-        if not isinstance(msg, HumanMessage):
-            continue
-        if msg.additional_kwargs.get("lc_source") == RUBRIC_GRADER_MESSAGE_SOURCE:
-            continue
-        first_human = msg
-        break
-
     tail = messages[-_MAX_TRANSCRIPT_MESSAGES:]
-    selected: list[AnyMessage] = []
-    if first_human is not None and first_human not in tail:
-        selected.append(first_human)
+    selected = [msg for msg in _pinned_prompts(messages) if msg not in tail]
     selected.extend(tail)
 
     chunks: list[str] = []
@@ -1399,6 +1384,32 @@ def _build_grader_transcript(messages: list[AnyMessage]) -> str:
             text = text[:_MAX_TRANSCRIPT_CHARS_PER_MESSAGE] + "...(truncated)"
         chunks.append(f"[{role}] {text}")
     return "\n\n".join(chunks)
+
+
+def _pinned_prompts(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Return the user's requests the grader must see, oldest first.
+
+    Two `HumanMessage`s are kept whatever the transcript window:
+
+    - The first one, the thread's original prompt. Messages the middleware
+        injected itself (`lc_source == RUBRIC_GRADER_MESSAGE_SOURCE`) are
+        skipped; otherwise, after the first revision loop the grader would
+        see its own prior feedback as the user's request.
+    - The latest one the user typed, the request the current grading run
+        checks. On a multi-turn thread a long turn pushes it out of the
+        window, and the grader would then judge the turn against the first
+        prompt alone. Every harness notification (any `lc_source`) is
+        skipped here, since nobody typed it.
+
+    On a single-turn thread both are the same message, returned once.
+    """
+    humans = [msg for msg in messages if isinstance(msg, HumanMessage)]
+    first = next((msg for msg in humans if msg.additional_kwargs.get("lc_source") != RUBRIC_GRADER_MESSAGE_SOURCE), None)
+    latest = next((msg for msg in reversed(humans) if get_notification_metadata(msg) is None), None)
+    pinned = [first] if first is not None else []
+    if latest is not None and latest is not first:
+        pinned.append(latest)
+    return pinned
 
 
 def _role_label(msg: AnyMessage) -> str:

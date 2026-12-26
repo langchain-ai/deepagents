@@ -128,12 +128,18 @@ class HostedModelChoice:
     effort: str = ""
     """The reasoning effort the next message runs with."""
 
+    supports_auto: bool = False
+    """Whether the person can leave the choice to the service (Auto mode)."""
+
+    auto: bool = False
+    """Whether the thread is currently on Auto mode."""
+
     def running(self) -> HostedModel | None:
         """Find the offered model the next message runs with.
 
         Returns:
-            The model, or `None` when the thread runs with one the service no
-                longer offers.
+            The model, or `None` when the thread leaves the choice to the
+                service or runs with one the service no longer offers.
         """
         return next((model for model in self.models if model.model == self.model), None)
 
@@ -229,11 +235,12 @@ class HostedAgent(ABC):
     def choose_model(self, model: str, effort: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
         """Run the thread's next message with another model or effort.
 
-        Only called with a model and an effort `model_choice` offered.
+        Only called with a model and an effort `model_choice` offered, or
+        empty strings when `model_choice` offers Auto mode.
 
         Args:
-            model: The model, as the service names it.
-            effort: The reasoning effort.
+            model: The model, as the service names it, or `""` for Auto mode.
+            effort: The reasoning effort, or `""` for Auto mode.
         """
 
     def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice

@@ -2200,6 +2200,137 @@ class TestChooseTheModelOfAHostedThread:
 
         assert described.profile == {"name": "Careful", "max_input_tokens": None}
 
+    async def test_auto_mode_can_be_chosen_from_the_selector(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(
+            _OFFERED, "a:careful", "high", supports_auto=True
+        )
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            assert [spec for spec, _ in screen._filtered_models] == [
+                "auto",
+                "a:careful",
+                "b:fast",
+            ]
+            # Auto sits above the providers without a provider header of its own.
+            headers = screen.query(".model-provider-header").results(Static)
+            assert [str(header.render()) for header in headers] == ["A", "B"]
+            # Cursor starts on the current explicit model; arrowing up lands on Auto.
+            await pilot.press("up")
+            await pilot.pause()
+            footer = screen.query_one("#model-detail-footer", Static)
+            assert "Automatically picks the model and effort" in str(footer.render())
+
+            await pilot.press("enter")
+            for _ in range(5):
+                await pilot.pause()
+
+            assert not isinstance(app.screen, ModelSelectorScreen)
+            assert agent.chosen == [("", "")]
+
+    async def test_auto_mode_is_highlighted_when_the_thread_is_on_auto(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=True)
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model (current: Auto)" in shown
+            assert screen._selected_index == 0
+            assert screen._filtered_models[0] == ("auto", "")
+
+    @pytest.mark.parametrize("named", ["auto", "Auto", "AUTO"])
+    async def test_auto_mode_can_be_named_with_the_command(
+        self, monkeypatch: pytest.MonkeyPatch, named: str
+    ) -> None:
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(
+            _OFFERED, "a:careful", "high", supports_auto=True
+        )
+
+        asked, said = await self._run(
+            _hosted_app(agent), monkeypatch, f"/model {named}"
+        )
+
+        assert asked == []
+        assert agent.chosen == [("", "")]
+        assert said == (
+            "Elsewhere picks the model for this thread (Auto) from your next message."
+        )
+
+    async def test_choosing_auto_when_already_on_auto_changes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=True)
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model auto")
+
+        assert asked == []
+        assert agent.chosen == []
+        assert said == "This thread already lets Elsewhere pick the model (Auto)."
+
+    async def test_auto_mode_can_be_chosen_when_pinned_to_an_unoffered_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=False)
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model auto")
+
+        assert asked == []
+        assert agent.chosen == [("", "")]
+        assert said == (
+            "Elsewhere picks the model for this thread (Auto) from your next message."
+        )
+
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model" in shown
+            assert "Select Elsewhere Model (current: Auto)" not in shown
+            assert screen._current_spec is None
+
+    async def test_unknown_model_lists_auto_when_service_supports_auto(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True)
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model best")
+
+        assert asked == []
+        assert agent.chosen == []
+        assert said == (
+            "Elsewhere offers no model named best. It offers: auto, a:careful, b:fast."
+        )
+
     async def test_a_thread_left_to_the_service_says_so(self) -> None:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 

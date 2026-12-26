@@ -44,6 +44,12 @@ _THREAD_ASK_WAIT_SECONDS = 3.0
 is waiting on the answer.
 """
 
+_AUTO_MODEL = "auto"
+"""Spec representing a hosting service's Auto model mode in `/model`."""
+
+_AUTO_DESCRIPTION = "Automatically picks the model and effort for this thread."
+"""Detail footer text shown for Auto mode in `/model`."""
+
 
 class HostedSession:
     """The app's side of a session whose thread a hosting service runs."""
@@ -198,34 +204,57 @@ class HostedSession:
             await self._app._show_command_output(command, output)
             return
         if name.casefold() == "/effort":
-            picked = await self._pick_effort(command, choice, wanted)
+            picked: tuple[HostedModel | None, str] | None = await self._pick_effort(
+                command, choice, wanted
+            )
         else:
             picked = await self._pick_model(command, choice, wanted)
         if picked is None:
             return
         model, effort = picked
+        if model is None:
+            await self._apply_auto_model(command, choice)
+            return
         if (model.model, effort) == (choice.model, choice.effort):
             output = f"This thread already runs with {model.label} ({effort})."
             await self._app._show_command_output(command, output)
             return
         self.agent.choose_model(model.model, effort)
-        try:
-            await self.show_thread()
-        except Exception:
-            # The choice is made either way: only the status bar is behind.
-            logger.warning("Could not show a hosted thread's model", exc_info=True)
+        await self._refresh_chosen_model()
         output = (
             f"{self.agent.label} runs this thread with {model.label} ({effort}) "
             "from your next message."
         )
         await self._app._show_command_output(command, output)
 
+    async def _apply_auto_model(self, command: str, choice: HostedModelChoice) -> None:
+        """Switch a hosted thread back to Auto mode, or report it is already on Auto."""
+        label = self.agent.label
+        if choice.auto:
+            output = f"This thread already lets {label} pick the model (Auto)."
+            await self._app._show_command_output(command, output)
+            return
+        self.agent.choose_model("", "")
+        await self._refresh_chosen_model()
+        output = (
+            f"{label} picks the model for this thread (Auto) from your next message."
+        )
+        await self._app._show_command_output(command, output)
+
+    async def _refresh_chosen_model(self) -> None:
+        """Refresh the status bar after changing a hosted thread's model."""
+        try:
+            await self.show_thread()
+        except Exception:
+            # The choice is made either way: only the status bar is behind.
+            logger.warning("Could not show a hosted thread's model", exc_info=True)
+
     async def _pick_model(
         self,
         command: str,
         choice: HostedModelChoice,
         wanted: str,
-    ) -> tuple[HostedModel, str] | None:
+    ) -> tuple[HostedModel | None, str] | None:
         """Settle which of a hosting service's models the person means.
 
         Args:
@@ -234,9 +263,10 @@ class HostedSession:
             wanted: The model named with the command. Empty opens the list.
 
         Returns:
-            The model and the effort to run it with, or `None` when nothing
-                was chosen. The effort in effect is kept for the same model;
-                another model starts from the effort its service suggests.
+            The model and the effort to run it with, `(None, "")` for Auto
+                mode, or `None` when nothing was chosen. The effort in effect
+                is kept for the same model; another model starts from the
+                effort its service suggests.
         """
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
@@ -250,22 +280,24 @@ class HostedSession:
                 del recommended, current
                 return await asyncio.to_thread(_model_catalog, choice)
 
+            if choice.running():
+                title = f"Select {label} Model (current: {choice.model})"
+            elif choice.auto:
+                title = f"Select {label} Model (current: Auto)"
+            else:
+                title = f"Select {label} Model"
+            description = (
+                None
+                if choice.running() or choice.supports_auto
+                else f"{label} picks the model for this thread until you choose one."
+            )
             # The app's own model selector, listing what the service offers.
             # The service holds the credentials and keeps no default here, so
             # the selector checks no provider and offers no Ctrl+S.
             picked = await self._app._push_screen_wait(
                 ModelSelectorScreen(
-                    title=(
-                        f"Select {label} Model (current: {choice.model})"
-                        if choice.running()
-                        else f"Select {label} Model"
-                    ),
-                    description=(
-                        None
-                        if choice.running()
-                        else f"{label} picks the model for this thread until "
-                        "you choose one."
-                    ),
+                    title=title,
+                    description=description,
                     recommended_models={},
                     include_recent_models=False,
                     default_scope=None,
@@ -277,6 +309,8 @@ class HostedSession:
                 return None
             wanted = picked[0]
         asked = wanted.casefold()
+        if choice.supports_auto and asked == _AUTO_MODEL:
+            return None, ""
         named = [
             model
             for model in choice.models
@@ -288,7 +322,10 @@ class HostedSession:
             }
         ]
         if len(named) != 1:
-            offered_models = ", ".join(model.model for model in choice.models)
+            offered_names = ([_AUTO_MODEL] if choice.supports_auto else []) + [
+                model.model for model in choice.models
+            ]
+            offered_models = ", ".join(offered_names)
             output = (
                 f"{label} offers no model named {wanted}. It offers: {offered_models}."
             )
@@ -908,22 +945,41 @@ def _model_catalog(choice: HostedModelChoice) -> ModelCatalog:
             service runs the models with its own credentials, so no provider
             asks for a key on this machine or says where one came from.
     """
-    from deepagents_code.model_catalog import CatalogProvider, ModelCatalog
+    from deepagents_code.model_catalog import (
+        CatalogProfile,
+        CatalogProvider,
+        ModelCatalog,
+    )
     from deepagents_code.model_config import ProviderAuthState, get_model_profiles
 
     published = get_model_profiles()
     # An empty detail: nothing is said after a provider's name.
     held_by_service = CatalogProvider(state=ProviderAuthState.NOT_REQUIRED, detail="")
+    models = [model.model for model in choice.models]
+    profiles = {
+        model.model: _model_profile(model, published.get(model.model))
+        for model in choice.models
+    }
+    providers = {
+        model.model.partition(":")[0]: held_by_service for model in choice.models
+    }
+    if choice.supports_auto:
+        models.insert(0, _AUTO_MODEL)
+        profiles[_AUTO_MODEL] = CatalogProfile(
+            profile={"name": "Auto", "description": _AUTO_DESCRIPTION},
+            overridden_keys=[],
+        )
+        providers[""] = held_by_service
+    current_spec = (
+        choice.model
+        if choice.running()
+        else (_AUTO_MODEL if choice.supports_auto and choice.auto else None)
+    )
     return ModelCatalog(
-        models=[model.model for model in choice.models],
-        profiles={
-            model.model: _model_profile(model, published.get(model.model))
-            for model in choice.models
-        },
-        providers={
-            model.model.partition(":")[0]: held_by_service for model in choice.models
-        },
-        current_spec=choice.model if choice.running() else None,
+        models=models,
+        profiles=profiles,
+        providers=providers,
+        current_spec=current_spec,
     )
 
 

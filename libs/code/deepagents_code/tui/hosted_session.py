@@ -230,7 +230,7 @@ class HostedSession:
     async def _apply_auto_model(self, command: str, choice: HostedModelChoice) -> None:
         """Switch a hosted thread back to Auto mode, or report it is already on Auto."""
         label = self.agent.label
-        if choice.running() is None:
+        if choice.auto:
             output = f"This thread already lets {label} pick the model (Auto)."
             await self._app._show_command_output(command, output)
             return
@@ -282,7 +282,7 @@ class HostedSession:
 
             if choice.running():
                 title = f"Select {label} Model (current: {choice.model})"
-            elif choice.supports_auto:
+            elif choice.auto:
                 title = f"Select {label} Model (current: Auto)"
             else:
                 title = f"Select {label} Model"
@@ -973,7 +973,7 @@ def _model_catalog(choice: HostedModelChoice) -> ModelCatalog:
     current_spec = (
         choice.model
         if choice.running()
-        else (_AUTO_MODEL if choice.supports_auto else None)
+        else (_AUTO_MODEL if choice.supports_auto and choice.auto else None)
     )
     return ModelCatalog(
         models=models,

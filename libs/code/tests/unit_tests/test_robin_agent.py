@@ -2247,19 +2247,24 @@ async def test_a_saved_thread_says_how_full_its_context_is(
 
 
 @pytest.mark.parametrize(
-    "summary",
+    ("summary", "expected_auto"),
     [
         # Robin lists a thread left on the deployment's default this way.
-        {"model": "Default", "effort": None},
-        {"model": "Default", "effort": None, "modelSelection": "auto"},
+        ({"model": "Default", "effort": None}, True),
+        ({"model": "Default", "effort": None, "modelSelection": "auto"}, True),
         # Once Auto routes a turn, Robin records the routed model alongside
         # `modelSelection: "auto"`; the thread is still on Auto, not pinned.
-        {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
-        {"model": "z:retired", "effort": "high"},
+        ({"model": "b:fast", "effort": "medium", "modelSelection": "auto"}, True),
+        # Explicitly pinned retired/unoffered models are not on Auto.
+        ({"model": "z:retired", "effort": "high"}, False),
+        (
+            {"model": "z:retired", "effort": "high", "modelSelection": "explicit"},
+            False,
+        ),
     ],
 )
 async def test_a_thread_robin_picks_the_model_for_names_none(
-    summary: dict[str, Any],
+    summary: dict[str, Any], *, expected_auto: bool
 ) -> None:
     robin = _Robin()
     robin.summary = summary
@@ -2268,27 +2273,30 @@ async def test_a_thread_robin_picks_the_model_for_names_none(
 
     assert choice is not None
     assert choice.supports_auto is True
+    assert choice.auto is expected_auto
     assert (choice.model, choice.effort) == ("", "")
     assert choice.running() is None
 
 
 @pytest.mark.parametrize(
-    "summary",
+    ("summary", "expected_window"),
     [
-        {"model": "Default", "effort": None, "modelSelection": "auto"},
-        {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
+        ({"model": "Default", "effort": None, "modelSelection": "auto"}, None),
+        ({"model": "b:fast", "effort": "medium", "modelSelection": "auto"}, 128_000),
     ],
 )
 async def test_a_thread_on_auto_is_described_as_auto(
-    summary: dict[str, Any],
+    summary: dict[str, Any], expected_window: int | None
 ) -> None:
     robin = _Robin()
+    robin.options["models"][1]["context_window"] = 128_000
     robin.summary = summary
     async with _agent(robin) as agent:
         described = await agent.describe(_THREAD)
 
     assert described is not None
     assert (described.model, described.effort) == ("Auto", "")
+    assert described.context_window == expected_window
 
 
 async def test_switching_to_auto_goes_to_robin_with_the_next_message_only() -> None:
@@ -2314,6 +2322,7 @@ async def test_switching_to_auto_goes_to_robin_with_the_next_message_only() -> N
     assert described is not None
     assert (described.model, described.effort) == ("Auto", "")
     assert choice is not None
+    assert choice.auto is True
     assert (choice.model, choice.effort) == ("", "")
     assert choice.running() is None
     assert [run.get("config") for run in robin.started] == [

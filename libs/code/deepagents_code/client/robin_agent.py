@@ -292,8 +292,8 @@ class RobinAgent(HostedAgent):
         """A thread the app is about to show, and what was made of its runs."""
         self._accounting = asyncio.Lock()
         self._chosen: tuple[str, str] | None = None
-        self._listed_with: tuple[str, str, str] | None = None
-        """The thread last described, and the model and effort Robin listed."""
+        self._listed_with: tuple[str, str, str, bool] | None = None
+        """The thread last described, its model and effort, and Auto state."""
         self._follows = False
         self._answered_at: float | None = None
         """When the watch of the thread now under way last had Robin's answer."""
@@ -560,11 +560,14 @@ class RobinAgent(HostedAgent):
         if options.get("model_selection_enabled") is not True or not models:
             return None
         if self._chosen is not None:
-            return HostedModelChoice(models, *self._chosen, supports_auto=True)
-        choice = HostedModelChoice(models, *(running or ()), supports_auto=True)
+            return HostedModelChoice(
+                models, *self._chosen, supports_auto=True, auto=not self._chosen[0]
+            )
+        model, effort, auto = running if running is not None else ("", "", True)
+        choice = HostedModelChoice(models, model, effort, supports_auto=True, auto=auto)
         if choice.running():
             return choice
-        return HostedModelChoice(models, supports_auto=True)
+        return HostedModelChoice(models, supports_auto=True, auto=auto)
 
     @override
     def choose_model(self, model: str, effort: str) -> None:
@@ -794,7 +797,7 @@ class RobinAgent(HostedAgent):
                     thread = self.service_thread(local)
                     if thread is not None:
                         # Nor is Robin asked what the thread runs with now.
-                        self._listed_with = (thread, *chosen)
+                        self._listed_with = (thread, *chosen, not chosen[0])
                     chosen = None
                 if in_history and _message_id(part) in in_history:
                     # The app loaded this message with the thread's history.
@@ -1647,18 +1650,22 @@ def _count(value: object) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
-def _summary_selection(summary: dict[str, object]) -> tuple[str, str]:
+def _summary_selection(summary: dict[str, object]) -> tuple[str, str, bool]:
     """Read the thread's active model selection from a Robin summary.
 
-    A thread on Auto (`modelSelection == "auto"`) is not pinned to a model,
-    even after Robin has routed a turn to one.
+    A thread on Auto (`modelSelection == "auto"`) or without an explicit model
+    (`model` empty or `"Default"`) is treated as Auto, even after Robin has
+    routed a turn to a concrete model.
 
     Returns:
-        The `(model, effort)` selection, or `("", "")` for Auto mode.
+        `(model, effort, auto)`.
     """
     if summary.get("modelSelection") == "auto":
-        return ("", "")
-    return (_named(summary, "model"), _named(summary, "effort"))
+        return ("", "", True)
+    model, effort = _named(summary, "model"), _named(summary, "effort")
+    if model in {"", "Default"}:
+        return ("", "", True)
+    return (model, effort, False)
 
 
 def _summary_display(summary: dict[str, object]) -> tuple[str, str]:

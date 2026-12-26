@@ -131,6 +131,9 @@ class HostedModelChoice:
     supports_auto: bool = False
     """Whether the person can leave the choice to the service (Auto mode)."""
 
+    auto: bool = False
+    """Whether the thread is currently on Auto mode."""
+
     def running(self) -> HostedModel | None:
         """Find the offered model the next message runs with.
 

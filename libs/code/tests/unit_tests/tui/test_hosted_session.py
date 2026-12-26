@@ -2241,7 +2241,7 @@ class TestChooseTheModelOfAHostedThread:
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
         agent = _HostedWithModels()
-        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True)
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=True)
         app = _hosted_app(agent)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
@@ -2279,13 +2279,43 @@ class TestChooseTheModelOfAHostedThread:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         agent = _HostedWithModels()
-        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True)
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=True)
 
         asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model auto")
 
         assert asked == []
         assert agent.chosen == []
         assert said == "This thread already lets Elsewhere pick the model (Auto)."
+
+    async def test_auto_mode_can_be_chosen_when_pinned_to_an_unoffered_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        agent = _HostedWithModels()
+        agent.choice = HostedModelChoice(_OFFERED, supports_auto=True, auto=False)
+
+        asked, said = await self._run(_hosted_app(agent), monkeypatch, "/model auto")
+
+        assert asked == []
+        assert agent.chosen == [("", "")]
+        assert said == (
+            "Elsewhere picks the model for this thread (Auto) from your next message."
+        )
+
+        app = _hosted_app(agent)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._handle_command("/model")
+            for _ in range(5):
+                await pilot.pause()
+
+            screen = app.screen
+            assert isinstance(screen, ModelSelectorScreen)
+            shown = [str(widget.render()) for widget in screen.query(Static)]
+            assert "Select Elsewhere Model" in shown
+            assert "Select Elsewhere Model (current: Auto)" not in shown
+            assert screen._current_spec is None
 
     async def test_unknown_model_lists_auto_when_service_supports_auto(
         self, monkeypatch: pytest.MonkeyPatch

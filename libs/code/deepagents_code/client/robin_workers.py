@@ -1,21 +1,15 @@
-"""Translate Robin's worker tool results and task event envelopes."""
+"""Translate Robin's worker tool results and task event metadata."""
 
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from html import unescape
 from uuid import UUID
-
-from deepagents_code.client.robin import message_text
 
 WORKER_LAUNCH_TOOL = "start_async_task"
 """Robin's asynchronous worker launch tool, not dcode's local `task` tool."""
 
-_ENVELOPE_OPEN = re.compile(r'<input-message((?: [\w:-]+="[^"]*")+)>')
-_ATTRIBUTE = re.compile(r' ([\w:-]+)="([^"]*)"')
 _EVENT_SENDER = "system:event-subscription"
 _COMPLETION_LABELS = {
     "success": "Worker result received",
@@ -70,24 +64,20 @@ class WorkerResult:
     content: str
 
     @classmethod
-    def parse(cls, content: object, additional_kwargs: object) -> WorkerResult | None:
-        """Read only a validated worker completion from Robin's event envelope.
+    def parse(cls, additional_kwargs: object) -> WorkerResult | None:
+        """Read only validated completion metadata from a Robin system delivery.
 
         Returns:
             The decoded completion, or `None` for any other message.
         """
-        if not (attributes := _task_event_attributes(content, additional_kwargs)):
+        if not isinstance(additional_kwargs, Mapping) or not _event_provenance(
+            additional_kwargs.get("open_swe_provenance")
+        ):
             return None
-        event_id, encoded = attributes
-        try:
-            data: object = json.loads(encoded)
-        except json.JSONDecodeError, RecursionError:
-            return None
-        return cls._from_event(event_id, data)
-
-    @classmethod
-    def _from_event(cls, event_id: str, data: object) -> WorkerResult | None:
-        if not isinstance(data, dict):
+        data = additional_kwargs.get("open_swe_task_event")
+        if not isinstance(data, Mapping) or not (
+            event_id := _thread_id(data.get("event_id"))
+        ):
             return None
         version = data.get("version")
         if (
@@ -115,31 +105,6 @@ class WorkerResult:
             sender or f"Worker {thread_id[-8:]}",
             content,
         )
-
-
-def _task_event_attributes(
-    content: object, additional_kwargs: object
-) -> tuple[str, str] | None:
-    kwargs = additional_kwargs if isinstance(additional_kwargs, Mapping) else {}
-    if "open_swe_provenance" in kwargs and not _event_provenance(
-        kwargs.get("open_swe_provenance")
-    ):
-        return None
-    match = _ENVELOPE_OPEN.match(message_text(content).lstrip())
-    if not match:
-        return None
-    pairs = _ATTRIBUTE.findall(match[1])
-    attributes = {name: unescape(value) for name, value in pairs}
-    if len(attributes) != len(pairs):
-        return None
-    event_id = _thread_id(attributes.get("event_match"))
-    if (
-        event_id
-        and (encoded := attributes.get("task_event"))
-        and _event_provenance(attributes)
-    ):
-        return event_id, encoded
-    return None
 
 
 def _event_provenance(value: object) -> bool:

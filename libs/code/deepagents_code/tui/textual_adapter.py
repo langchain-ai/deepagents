@@ -2977,9 +2977,7 @@ async def execute_task_textual(
 
                     if isinstance(message, HumanMessage):
                         result = (
-                            WorkerResult.parse(
-                                message.content, message.additional_kwargs
-                            )
+                            WorkerResult.parse(message.additional_kwargs)
                             if hosted
                             else None
                         )

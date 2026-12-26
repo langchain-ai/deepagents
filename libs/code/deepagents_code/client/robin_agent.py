@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import re
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -846,18 +844,15 @@ class RobinAgent(HostedAgent):
                 event = self._event(part, subgraphs=subgraphs)
                 if event is not None:
                     yield event
-                    fingerprint = _workflow_approval(event)
-                    if fingerprint and fingerprint not in workflow_notices:
-                        workflow_notices.add(fingerprint)
-                        url = await self.thread_url(local)
+                    url = _workflow_approval(event)
+                    if url and url not in workflow_notices:
+                        workflow_notices.add(url)
                         yield (
                             (),
                             "custom",
                             RobinWebAction(
                                 "Push paused for workflow approval.",
-                                f"{url}?workflowApproval={fingerprint}"
-                                if url
-                                else None,
+                                url,
                             ),
                         )
         except _WebInterruptError as exc:
@@ -2038,7 +2033,7 @@ def _starting_worker_messages(run: Mapping[str, Any]) -> tuple[dict[str, Any], .
         for message in messages
         if isinstance(message, dict)
         and (message.get("role") or message.get("type")) in {"user", "human"}
-        and WorkerResult.parse(message.get("content"), message.get("additional_kwargs"))
+        and WorkerResult.parse(message.get("additional_kwargs"))
     )
 
 
@@ -2129,33 +2124,19 @@ def _answered_here(value: object) -> bool:
 
 
 def _workflow_approval(event: tuple[tuple[str, ...], str, Any]) -> str | None:
-    """Read the fingerprint of a push the workflow guard paused for approval.
+    """Read the server's review link, not the model-facing refusal text.
 
     Returns:
-        A validated fingerprint, or `None` for any other result.
+        A validated HTTPS URL, or `None` for any other result.
     """
     _, mode, data = event
     if mode != "messages" or getattr(data[0], "type", None) != "tool":
         return None
-    content = data[0].content
-    if not isinstance(content, str) or "WorkflowPushApprovalRequired" not in content:
-        return None
-    try:
-        result = json.loads(content)
-    except ValueError, RecursionError:
-        return None
-    if (
-        not isinstance(result, dict)
-        or result.get("error_type") != "WorkflowPushApprovalRequired"
-        or result.get("workflow_approval_status") != "approval_required"
-    ):
-        return None
-    fingerprint = result.get("fingerprint")
-    return (
-        fingerprint
-        if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint)
-        else None
+    artifact = data[0].artifact
+    approval = (
+        artifact.get("workflow_push_approval") if isinstance(artifact, dict) else None
     )
+    return _https_url(approval.get("url")) if isinstance(approval, dict) else None
 
 
 def _connection(wanted: object) -> tuple[str, str]:
@@ -2359,12 +2340,12 @@ def _said(message: Any) -> Any:  # noqa: ANN401 - streamed JSON in, a LangChain 
 
     if isinstance(message, dict):
         if message.get("type") in {"human", "HumanMessage"} and not WorkerResult.parse(
-            message.get("content"), message.get("additional_kwargs")
+            message.get("additional_kwargs")
         ):
             return None
         return _convert_message_data(message)
     if getattr(message, "type", None) == "human" and not WorkerResult.parse(
-        message.content, message.additional_kwargs
+        message.additional_kwargs
     ):
         return None
     return message
@@ -2386,7 +2367,7 @@ def _transcript(messages: list[Any]) -> list[Any]:
     for message in messages:
         if isinstance(message, dict) and message.get("type") == "human":
             content = message.get("content")
-            if WorkerResult.parse(content, message.get("additional_kwargs")):
+            if WorkerResult.parse(message.get("additional_kwargs")):
                 shown.append(message)
             elif (said := person_text(message_text(content))) is not None:
                 shown.append({**message, "content": said})

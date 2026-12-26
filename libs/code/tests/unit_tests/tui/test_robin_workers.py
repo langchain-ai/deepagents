@@ -18,6 +18,7 @@ from textual.widgets import Static
 from deepagents_code.app import DeepAgentsApp, TextualSessionState
 from deepagents_code.client.robin import RobinClient
 from deepagents_code.client.robin_agent import RobinAgent
+from deepagents_code.client.robin_workers import WorkerResult
 from deepagents_code.tui.textual_adapter import TextualUIAdapter, execute_task_textual
 from deepagents_code.tui.widgets.message_store import (
     MessageData,
@@ -33,31 +34,28 @@ _START = "start_async_task"
 
 
 def _completion() -> dict:
-    event = escape(
-        json.dumps(
-            {
-                "version": 1,
-                "task_id": _TASK,
-                "sender_thread_id": _WORKER,
-                "sender_role": "worker",
-                "sender_label": "Check [unit] tests",
-                "kind": "completion",
-                "status": "success",
-                "content": _CONTENT,
-            }
-        ),
-        quote=True,
-    )
+    event = {
+        "event_id": _DELIVERY,
+        "version": 1,
+        "task_id": _TASK,
+        "sender_thread_id": _WORKER,
+        "sender_role": "worker",
+        "sender_label": "Check [unit] tests",
+        "kind": "completion",
+        "status": "success",
+        "content": _CONTENT,
+    }
     return {
         "role": "user",
         "id": f"event-match:{_DELIVERY}",
         "content": (
             '<input-message sender="system:event-subscription" surface="automation" '
-            f'kind="system" event_match="{_DELIVERY}" task_event="{event}">\n'
+            'kind="system" task_event="not a JSON record">\n'
             "Model-only envelope body\n</input-message>"
         ),
         "additional_kwargs": {
             "lc_source": "system:event-subscription",
+            "open_swe_task_event": event,
             "open_swe_provenance": {
                 "sender": "system:event-subscription",
                 "surface": "automation",
@@ -245,12 +243,31 @@ async def test_restoring_a_launch_preserves_worker_outcome_and_local_tools(
     assert not DeepAgentsApp._convert_messages_to_data(messages)[0].tool_worker_launch
 
 
-def test_non_worker_envelopes_are_not_projected_as_worker_results() -> None:
+@pytest.mark.parametrize("stamped", [False, True])
+def test_legacy_xml_and_unstamped_metadata_do_not_render_worker_rows(
+    stamped: bool,
+) -> None:
     completion = _completion()
+    kwargs = completion["additional_kwargs"]
+    event = kwargs["open_swe_task_event"]
+    legacy_xml = (
+        '<input-message sender="system:event-subscription" surface="automation" '
+        f'kind="system" event_match="{_DELIVERY}" '
+        f'task_event="{escape(json.dumps(event), quote=True)}">Note</input-message>'
+    )
+    assert (
+        WorkerResult.parse(
+            {"open_swe_provenance": kwargs["open_swe_provenance"]}
+            if stamped
+            else {"open_swe_task_event": event}
+        )
+        is None
+    )
     non_worker = HumanMessage(
-        content=completion["content"],
+        content=legacy_xml,
         additional_kwargs={
-            "open_swe_provenance": {"kind": "human", "sender": "user:1"}
+            "open_swe_task_event": event,
+            "open_swe_provenance": {"kind": "human", "sender": "user:1"},
         },
     )
     [row] = DeepAgentsApp._convert_messages_to_data([non_worker], robin=True)

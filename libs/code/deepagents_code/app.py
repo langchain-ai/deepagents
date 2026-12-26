@@ -22673,9 +22673,7 @@ class DeepAgentsApp(App):
             if is_internal_message(msg):
                 continue
             if isinstance(msg, HumanMessage):
-                if robin and (
-                    worker := WorkerResult.parse(msg.content, msg.additional_kwargs)
-                ):
+                if robin and (worker := WorkerResult.parse(msg.additional_kwargs)):
                     if worker.event_id not in worker_events:
                         worker_events.add(worker.event_id)
                         result.append(

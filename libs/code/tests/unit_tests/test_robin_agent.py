@@ -606,9 +606,11 @@ async def test_web_only_interrupt_hands_off_without_resending(
 
 async def test_workflow_approval_links_to_review_without_pausing_run() -> None:
     robin = _Robin()
-    fingerprint = "a" * 64
+    review_url = "https://reviews.example.com/workflow/123"
 
-    def tool_result(status: str, fingerprint: str) -> tuple[str, object]:
+    def tool_result(
+        artifact: object, content: str = "Push blocked"
+    ) -> tuple[str, object]:
         return (
             "messages",
             [
@@ -616,22 +618,26 @@ async def test_workflow_approval_links_to_review_without_pausing_run() -> None:
                     "type": "tool",
                     "tool_call_id": "push",
                     "status": "error",
-                    "content": json.dumps(
-                        {
-                            "error_type": "WorkflowPushApprovalRequired",
-                            "workflow_approval_status": status,
-                            "fingerprint": fingerprint,
-                        }
-                    ),
+                    "content": content,
+                    "artifact": artifact,
                 },
                 {},
             ],
         )
 
-    pending = tool_result("approval_required", fingerprint)
+    pending = tool_result({"workflow_push_approval": {"url": review_url}})
     robin.reply = (
-        tool_result("rejected", "b" * 64),
-        tool_result("approval_required", "https://example.com"),
+        tool_result(
+            None,
+            json.dumps(
+                {
+                    "error_type": "WorkflowPushApprovalRequired",
+                    "workflow_approval_status": "approval_required",
+                    "fingerprint": "a" * 64,
+                }
+            ),
+        ),
+        tool_result({"workflow_push_approval": {"url": "http://reviews.example.com"}}),
         pending,
         pending,
         ("messages", [{"type": "AIMessageChunk", "content": "Waiting to push."}, {}]),
@@ -645,7 +651,7 @@ async def test_workflow_approval_links_to_review_without_pausing_run() -> None:
             "custom",
             RobinWebAction(
                 "Push paused for workflow approval.",
-                f"{_PAGES}/agents/{_THREAD}?workflowApproval={fingerprint}",
+                review_url,
             ),
         )
     ]

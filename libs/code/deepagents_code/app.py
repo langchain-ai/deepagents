@@ -10288,8 +10288,10 @@ class DeepAgentsApp(App):
             # A hosting service pays for its own model calls and keeps the
             # count. Nothing this machine tallies is part of that.
             thread = session.thread
-            cost = thread.cost_usd if thread is not None else None
-            self._status_bar.set_cost(cost or 0.0)
+            self._status_bar.set_cost(
+                thread.cost_usd if thread is not None else None,
+                estimated=thread is not None and thread.cost_estimated,
+            )
             return
         if self._status_bar:
             self._status_bar.set_cost(
@@ -29502,12 +29504,15 @@ class DeepAgentsApp(App):
             # The service pays for its model calls and keeps the count, so
             # there is no breakdown on this machine to open.
             service = session.agent.label
-            cost = session.thread.cost_usd if session.thread is not None else None
+            thread = session.thread
+            cost = thread.cost_usd if thread is not None else None
+            estimated = thread is not None and thread.cost_estimated
             # Written as the status bar writes it, which is what was clicked.
             said = (
                 f"{service} has not said what this thread has cost yet."
                 if cost is None
-                else f"{service} says this thread has cost {format_cost(cost)} so far."
+                else f"{service} says this thread has cost "
+                f"{format_cost(cost, estimated=estimated)} so far."
             )
             self.notify(said, markup=False, timeout=6)
             return

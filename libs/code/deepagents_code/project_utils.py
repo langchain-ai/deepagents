@@ -17,6 +17,8 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+_INSTRUCTION_NAMES = ("AGENTS.md", "CLAUDE.md")
+
 
 @dataclass(frozen=True)
 class ProjectContext:
@@ -74,10 +76,22 @@ class ProjectContext:
         return (self.user_cwd / candidate).resolve()
 
     def project_agent_md_paths(self) -> list[Path]:
-        """Return project instruction files for this context."""
+        """Return root instructions followed by those on the path to the cwd."""
         if self.project_root is None:
             return []
-        return find_project_agent_md(self.project_root)
+        root = self.project_root.resolve()
+        paths = _root_instruction_paths(root)
+        cwd = self.user_cwd.resolve()
+        if not cwd.is_relative_to(root):
+            return paths
+
+        directory = root
+        for part in cwd.relative_to(root).parts:
+            directory /= part
+            path = _find_instruction_file(directory, root, _INSTRUCTION_NAMES)
+            if path is not None and path not in paths:
+                paths.append(path)
+        return paths
 
     def project_skills_dir(self) -> Path | None:
         """Return the project `.deepagents/skills` directory, if any."""
@@ -158,10 +172,18 @@ def find_project_agent_md(project_root: Path) -> list[Path]:
     Returns:
         Existing instruction paths, with in-project symlinks resolved.
     """
-    root = project_root.resolve()
+    return _root_instruction_paths(project_root.resolve())
+
+
+def _root_instruction_paths(root: Path) -> list[Path]:
+    """Collect instructions from an already resolved root.
+
+    Returns:
+        Existing root instruction paths in loading order.
+    """
     paths = (
         _find_instruction_file(root / ".deepagents", root, ("AGENTS.md",)),
-        _find_instruction_file(root, root, ("AGENTS.md", "CLAUDE.md")),
+        _find_instruction_file(root, root, _INSTRUCTION_NAMES),
     )
     return [path for path in paths if path is not None]
 

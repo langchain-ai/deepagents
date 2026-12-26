@@ -605,8 +605,10 @@ Each goal starts from a snapshot of the conversation and runs in its own
 thread with the chat's model, reasoning, skills, tools, and normal permissions.
 Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
 create child goals or rewrite the rubric. **Only a passing grade on that goal's
-own evidence against its current rubric completes it.** A failed grade guides
-further work. Missing evidence, grading errors, and run limits aren't success.
+own evidence against its current rubric completes it.** Grading requires a
+nonempty, successful tool result from the current revision. A claim of success,
+a wait, a clarification, or a to-do update alone doesn't qualify. A failed grade
+guides further work. Grading errors and run limits aren't success.
 
 A **waiting** goal records why and when to check again, then wakes automatically.
 Talon backs off after transient failures and tries authorized fixes before asking

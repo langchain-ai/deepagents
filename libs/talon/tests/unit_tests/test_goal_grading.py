@@ -18,6 +18,35 @@ async def test_draft_only_offers_structured_output() -> None:
     assert "CI is red" in prompt
 
 
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [],
+        [AIMessage("Done. All tests passed.")],
+        [ToolMessage("", tool_call_id="ci")],
+        [ToolMessage("Command failed", tool_call_id="ci", status="error")],
+        [ToolMessage("Goal resumed", tool_call_id="wait", name="manage_goal")],
+    ],
+    ids=["missing", "declaration", "empty-result", "failed-tool", "wait-only"],
+)
+async def test_unsupported_claim_cannot_reach_a_passing_grader(
+    messages: list[AIMessage | ToolMessage],
+) -> None:
+    model = ToolRecorder(
+        responses=[
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Green",
+                criteria=[{"name": "CI passes", "passed": True}],
+            )
+        ]
+    )
+    passed, _ = await grade(model, "Fix CI", "- CI passes", messages)
+    assert not passed
+    assert not model.seen
+
+
 async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
     model = ToolRecorder(
         responses=[
@@ -35,7 +64,9 @@ async def test_grade_is_scoped_and_returns_actionable_gaps() -> None:
             ),
         ]
     )
-    passed, feedback = await grade(model, "Fix tests", "- Tests pass", [AIMessage("Done")])
+    passed, feedback = await grade(
+        model, "Fix tests", "- Tests pass", [ToolMessage("Tests not run", tool_call_id="ci")]
+    )
     assert not passed
     assert "Run tests" in feedback
     assert await grade(
@@ -74,5 +105,7 @@ async def test_no_success_without_verified_evidence(response: AIMessage) -> None
     passed, _ = await grade(model, "Fix CI", "- CI passes", [HumanMessage("Done")])
     assert not passed
     assert not model.seen
-    passed, _ = await grade(model, "Fix CI", "- CI passes\n- Committed", [AIMessage("Done")])
+    passed, _ = await grade(
+        model, "Fix CI", "- CI passes\n- Committed", [ToolMessage("Build green", tool_call_id="ci")]
+    )
     assert not passed

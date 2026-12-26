@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon.background import _IN_SUBAGENT
 
@@ -20,6 +21,10 @@ if TYPE_CHECKING:
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
 _HANDLER: ContextVar[GoalHandler | None] = ContextVar("talon_goal_handler", default=None)
 _EXECUTION: ContextVar[bool] = ContextVar("talon_goal_execution", default=False)
+
+
+class GoalSuspendedError(GraphBubbleUp):
+    """Stop graph execution at a durable wait, question or approval boundary."""
 
 
 @contextmanager

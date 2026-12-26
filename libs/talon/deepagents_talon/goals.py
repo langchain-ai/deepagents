@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Never, cast
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
-from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon import attention
 from deepagents_talon._files import atomic_write_private_json, ensure_private_directory
@@ -21,6 +20,7 @@ from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goal_state import Goal, Ledger, Verification
+from deepagents_talon.goal_tools import GoalSuspendedError
 from deepagents_talon.host import (
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
     _channel_key,
@@ -29,6 +29,7 @@ from deepagents_talon.host import (
     _is_operator,
 )
 from deepagents_talon.interfaces import ChannelMessage, GoalRuntime
+from deepagents_talon.observability import langsmith_trace_context
 from deepagents_talon.questions import Question, QuestionOption
 
 if TYPE_CHECKING:
@@ -50,10 +51,6 @@ _CONTROLS = {"pause", "resume", "clear", "amend", "answer"}
 _MAX_STALLS = 3
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
-
-
-class GoalSuspendedError(GraphBubbleUp):
-    """Stop graph execution at a durable wait, question or approval boundary."""
 
 
 class Goals:
@@ -338,7 +335,15 @@ class Goals:
         async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
             if recover and await self.agent.goal_snapshot(goal.thread):
                 await self.agent.recover_interrupted(goal.thread)
-            result = await self.agent.invoke(turn.request())
+            request = turn.request()
+            config = self.host.config
+            with langsmith_trace_context(
+                config.env,
+                assistant_id=config.assistant_id,
+                conversation_id=request.conversation_id,
+                metadata=request.metadata,
+            ):
+                result = await self.agent.invoke(request)
         if turn.current():
             goal.interrupted = False
             goal.seed.clear()

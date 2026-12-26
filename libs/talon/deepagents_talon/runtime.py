@@ -78,7 +78,12 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
-from deepagents_talon.goal_tools import GoalSuspensionMiddleware, goal_scope, manage_goal
+from deepagents_talon.goal_tools import (
+    GoalSuspendedError,
+    GoalSuspensionMiddleware,
+    goal_scope,
+    manage_goal,
+)
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
@@ -1696,6 +1701,7 @@ class DeepAgentRuntime:
                 "talon_turn",
                 inputs={"input": payload},
                 metadata=metadata,
+                exceptions_to_handle=(GoalSuspendedError,),
             ) as turn,
         ):
             yield turn

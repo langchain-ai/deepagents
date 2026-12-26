@@ -11,11 +11,20 @@ from deepagents_code.command_registry import (
     QUEUE_BOUND,
     STARTUP_RECOVERY_COMMANDS,
     get_slash_commands,
+    resolve_slash_command,
 )
 
 
 class TestCommandIntegrity:
     """Validate structural invariants of the COMMANDS registry."""
+
+
+def test_resolve_slash_command_uses_the_same_definition_for_every_spelling() -> None:
+    for command in COMMANDS:
+        for name in (command.name, *command.aliases):
+            assert resolve_slash_command(name.upper()) is command
+
+    assert resolve_slash_command("/not-a-command") is None
 
 
 class TestBypassTiers:
@@ -60,17 +69,17 @@ class TestSlashCommands:
         local = {entry.name: entry for entry in get_slash_commands()}
         hosted = {entry.name: entry for entry in get_slash_commands(hosted="Elsewhere")}
 
-        assert local["/threads"].description == "Browse and resume past threads"
-        assert local["/threads"].argument_hint == "[-r [ID]]"
+        assert local["/resume"].description == "Browse and resume past threads"
+        assert local["/resume"].argument_hint == "[-r [ID]]"
         # Named for the service that hosts the thread, whichever it is.
-        assert hosted["/threads"].description == (
+        assert hosted["/resume"].description == (
             "Browse your Elsewhere threads and open one"
         )
         assert hosted["/model"].description == (
             "Choose the model Elsewhere runs this thread with"
         )
         # Nothing saved on this machine to resume by ID.
-        assert hosted["/threads"].argument_hint == ""
+        assert hosted["/resume"].argument_hint == ""
         # A hosted thread always runs with some effort: there is none to clear.
         assert (local["/effort"].argument_hint, hosted["/effort"].argument_hint) == (
             "[<level>|clear]",

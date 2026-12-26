@@ -1558,7 +1558,25 @@ class TestProjectContext:
 
 
 class TestProjectAgentMdFinding:
-    """Test finding project-specific AGENTS.md files."""
+    """Test finding project-specific instruction files."""
+
+    @pytest.mark.parametrize("has_agents_md", [False, True])
+    def test_root_claude_fallback(self, tmp_path: Path, *, has_agents_md: bool) -> None:
+        """`CLAUDE.md` only substitutes for root `AGENTS.md`, not the dotfile."""
+        root = tmp_path.resolve()
+        dotfile = root / ".deepagents" / "AGENTS.md"
+        dotfile.parent.mkdir()
+        dotfile.write_text("dcode instructions")
+        claude_md = root / "CLAUDE.md"
+        claude_md.write_text("fallback instructions")
+        agents_md = root / "AGENTS.md"
+        if has_agents_md:
+            agents_md.write_text("preferred instructions")
+
+        assert _find_project_agent_md(root) == [
+            dotfile,
+            agents_md if has_agents_md else claude_md,
+        ]
 
     def test_skips_paths_with_permission_errors(self, tmp_path: Path) -> None:
         """`OSError` from `Path.resolve()` is caught and the candidate is skipped."""
@@ -1604,16 +1622,17 @@ class TestProjectAgentMdFinding:
         assert result[0].samefile(target)
         assert result[0].is_relative_to(project_root.resolve())
 
+    @pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
     def test_out_of_tree_symlink_skipped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
     ) -> None:
         """Symlink pointing outside project root is skipped with a warning."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         outside_target = tmp_path / "outside.md"
-        outside_target.write_text("attacker-controlled")
+        outside_target.write_text("outside instructions")
 
-        link = project_root / "AGENTS.md"
+        link = project_root / name
         link.symlink_to(outside_target)
 
         with caplog.at_level(logging.WARNING, logger="deepagents_code.project_utils"):

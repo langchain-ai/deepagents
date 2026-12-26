@@ -1081,7 +1081,7 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
         }
 
     assert {"/open", "/trace", "/help", "/quit", "/theme", "/vim"} <= offered
-    assert {"/threads", "/clear", "/rename", "/model", "/effort", "/cost"} <= offered
+    assert {"/resume", "/clear", "/rename", "/model", "/effort", "/cost"} <= offered
     # Keeping dcode itself up to date has nothing to do with where the agent runs.
     assert {"/update", "/auto-update", "/version"} <= offered
     assert not {"/agents", "/goal", "/offload", "/yolo", "/mcp"} & offered

@@ -15,6 +15,13 @@
 
 * **sdk:** roll back the wcmatch 13 upgrade ([#8887](https://github.com/langchain-ai/deepagents/issues/8887)) ([6475a10](https://github.com/langchain-ai/deepagents/commit/6475a10859103bf0e81ceaffe81883d332a5593f))
 
+### Dependencies
+
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langgraph`: `>=1.3.5,<2.0.0` → `>=1.3.6,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.3`
+- `wcmatch`: `>=11.0` → `>=11.0,<12.0`
+
 ## [0.7.56](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.55...deepagents==0.7.56) (2026-12-23)
 
 ### Bug Fixes

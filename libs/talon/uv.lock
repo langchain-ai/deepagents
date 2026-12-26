@@ -672,7 +672,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.56"
+version = "0.7.57"
 source = { editable = "../deepagents" }
 dependencies = [
     { name = "langchain" },
@@ -4237,9 +4237,9 @@ name = "torch"
 version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "sys_platform == 'linux'",
     "platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(platform_machine != 'x86_64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
-    "sys_platform == 'linux'",
 ]
 dependencies = [
     { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'extra-16-deepagents-talon-media-cpu') or (extra == 'extra-16-deepagents-talon-media' and extra == 'extra-16-deepagents-talon-media-cpu')" },
@@ -4300,9 +4300,9 @@ name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "sys_platform == 'linux'",
     "platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(platform_machine != 'x86_64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
-    "sys_platform == 'linux'",
 ]
 dependencies = [
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'extra-16-deepagents-talon-media-cpu') or extra == 'extra-16-deepagents-talon-media'" },

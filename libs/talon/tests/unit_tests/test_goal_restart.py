@@ -116,6 +116,11 @@ async def test_start_automatically_recovers_goal_from_sqlite(
         await asyncio.Event().wait()
         return "Unexpected completion"
 
+    @tool
+    async def check_rollout() -> str:
+        """Read the status of the existing rollout without redeploying."""
+        return "Rollout 493 completed"
+
     initial = ToolRecorder(
         responses=[
             call("GoalProposal", objective="Release", criteria="- Deployed"),
@@ -138,6 +143,7 @@ async def test_start_automatically_recovers_goal_from_sqlite(
 
     resumed = ToolRecorder(
         responses=[
+            *([call("check_rollout")] if restart != "active" else []),
             AIMessage("Release verified"),
             call(
                 "GraderResponse",
@@ -156,7 +162,8 @@ async def test_start_automatically_recovers_goal_from_sqlite(
         return 1061.0
 
     monkeypatch.setattr("deepagents_talon.goals.time", restart_time)
-    async with _boot(tmp_path, monkeypatch, resumed, [deploy, monitor]) as (host, chat):
+    tools = [deploy, monitor, check_rollout]
+    async with _boot(tmp_path, monkeypatch, resumed, tools) as (host, chat):
         (restored,) = host.goals.items.values()
         assert restored.thread == original.thread
         assert restored.revision == original.revision
@@ -168,8 +175,10 @@ async def test_start_automatically_recovers_goal_from_sqlite(
             assert not resumed.seen
         await until(lambda: bool(chat.prompts("releases", "Release verified")))
         assert restored.status == "completed"
-        assert len(resumed.seen) == 2  # One execution and one grade, no redraft or replay.
+        assert len(resumed.seen) == (2 if restart == "active" else 3)
+        if restart != "active":
+            assert "Rollout 493 completed" in resumed.seen[-1][-1].text
         assert any(m.text == "Deployment receipt 493" for m in resumed.seen[0])
-        assert "Deployment receipt 493" in resumed.seen[1][-1].text
+        assert "Deployment receipt 493" in resumed.seen[-1][-1].text
         assert deployments == ["release"]
         assert len(chat.sent) == 1

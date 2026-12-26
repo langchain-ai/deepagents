@@ -670,6 +670,59 @@ async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Scri
     ]
 
 
+async def test_explicit_direction_reaches_waiting_goal_without_chat_writer(script: Script) -> None:
+    await script.send("/goal check export")
+    work = await script.next_turn()
+    await work.act("wait", "3600 Export pending")
+    await _until(lambda: script.statuses() == {1: "waiting"})
+    assert "No matching goal" in await script.send("/goal direct 1 Unrelated", owner="bob")
+
+    reply = await script.send("/goal direct 1 Check the receipt now")
+    revised = await script.next_turn()
+    assert "Check the receipt now" in reply
+    assert revised.request.conversation_id == work.request.conversation_id
+    assert "Check the receipt now" in revised.request.text
+    assert len(script.requests) == 2
+
+
+@pytest.mark.parametrize("intervention", ["resume", "pause"])
+async def test_direction_draft_does_not_restart_old_work_or_override_pause(
+    script: Script, monkeypatch: pytest.MonkeyPatch, intervention: str
+) -> None:
+    drafting = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Owner update" in objective:
+            drafting.set()
+            await finish.wait()
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", criteria)
+    await script.send("/goal export")
+    original = await script.next_turn()
+    await script.send("For goal 1, use the approved receipt")
+    chat = await script.next_turn()
+    draft = asyncio.create_task(chat.act("direct", "Use the approved receipt", 1))
+    try:
+        await asyncio.wait_for(drafting.wait(), 3)
+        await script.send(f"/goal {intervention} 1")
+        assert script.statuses() == {1: "paused"}
+        assert script.turns.empty()
+    finally:
+        finish.set()
+        response = await draft
+        chat.finish(response)
+    assert original.result.cancelled()
+    if intervention == "pause":
+        assert "Goal changed while drafting" in response
+        assert script.statuses() == {1: "paused"}
+        assert script.turns.empty()
+    else:
+        revised = await script.next_turn()
+        assert "Use the approved receipt" in revised.request.text
+
+
 async def test_owner_direction_updates_file_delivery_criteria(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:

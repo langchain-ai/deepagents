@@ -344,6 +344,47 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
         await runtime.stop()
 
 
+async def test_chat_direction_does_not_run_parallel_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    effects: list[str] = []
+
+    @tool
+    async def write_report() -> str:
+        """Write the report."""
+        effects.append("chat wrote report")
+        return "Report written"
+
+    direct = call("manage_goal", action="direct", goal_id=1, text="Use the approved receipt")
+    batch = AIMessage(content="", tool_calls=[*direct.tool_calls, *call("write_report").tool_calls])
+    direct.tool_calls = [{**direct.tool_calls[0], "id": "direct-alone"}]
+    model = ToolRecorder(responses=[batch, direct, AIMessage("Goal updated")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=tmp_path,
+        env={},
+        tools=[write_report],
+        include_web_tools=False,
+        max_retries=1,
+    )
+
+    async def direct_goal(action: str, number: int | None, text: str) -> str:
+        assert (action, number, text) == ("direct", 1, "Use the approved receipt")
+        effects.append("goal updated")
+        return "Goal updated"
+
+    await runtime.start()
+    try:
+        request = AgentRequest("chat", "Direct goal 1", goal_handler=direct_goal)
+        assert (await runtime.invoke(request)).text == "Goal updated"
+        assert effects == ["goal updated"]
+        results = [m for m in model.seen[-1] if isinstance(m, ToolMessage)]
+        assert [m.status for m in results] == ["error", "error", "success"]
+    finally:
+        await runtime.stop()
+
+
 async def test_resume_preserves_tool_receipt_when_wait_is_requested_in_parallel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

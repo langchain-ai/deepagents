@@ -22,6 +22,7 @@ from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
 from deepagents_talon.goal_tools import GoalSuspendedError
 from deepagents_talon.host import (
+    _CANCEL_TIMEOUT_SECONDS,
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
     _channel_key,
     _channel_provider,
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
-_CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files"}
+_CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files", "direct"}
 _MAX_STALLS = 3
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
@@ -69,6 +70,7 @@ class Goals:
         self.items = self.ledger.items
         self.wake = asyncio.Event()
         self.tasks: dict[str, asyncio.Task[None]] = {}
+        self._drafting: dict[str, Goal] = {}
         self.scheduler: asyncio.Task[None] | None = None
         self.channels: dict[str, ChannelAdapter] = {}
 
@@ -157,7 +159,7 @@ class Goals:
             if isinstance(target, str):
                 return target
             return await self._amend(channel, target, text)
-        if verb == "amend" or (text and verb != "answer"):
+        if verb == "amend" or (text and verb not in {"answer", "direct"}):
             return "Use /goal pause|resume|clear [ID] or /goal amend [ID] <objective>."
         return await self._control(channel, (root, owner), verb, number, text)
 
@@ -207,9 +209,24 @@ class Goals:
         return redact_credentials(goal.summary())
 
     async def _amend(self, channel: ChannelAdapter, goal: Goal, objective: str) -> str:
+        task = self.tasks.get(goal.thread)
         goal = self._invalidate(channel, goal)
         goal.files_enabled = False
-        self.save()
+        self._drafting[goal.thread] = goal
+        try:
+            self.save()
+            if task is not None:
+                _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
+                if pending:
+                    return "Previous goal work is still stopping. Goal paused."
+            if self.items.get(goal.thread) is not goal:
+                return "Goal changed while drafting. Try again."
+            return await self._draft_amendment(goal, objective)
+        finally:
+            if self._drafting.get(goal.thread) is goal:
+                del self._drafting[goal.thread]
+
+    async def _draft_amendment(self, goal: Goal, objective: str) -> str:
         try:
             history = await self.agent.goal_snapshot(goal.thread)
             model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
@@ -235,7 +252,7 @@ class Goals:
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
         # Replacement invalidates even a grading coroutine that swallows cancellation.
-        if task := self.tasks.get(goal.thread):
+        if (task := self.tasks.get(goal.thread)) and not task.cancelling():
             task.cancel()
         attention.retire(goal, channel)
         updated = goal.model_copy(
@@ -268,7 +285,9 @@ class Goals:
         return partial(self._control, channel, (root, message.sender_id))
 
     async def _direct(self, channel: ChannelAdapter, goal: Goal, text: str) -> str:
-        if not text.strip() or goal.status not in {"active", "waiting", "blocked"}:
+        if not text.strip():
+            return "Use /goal direct [ID] <direction>."
+        if goal.status not in {"active", "waiting", "blocked"}:
             return "That operation is unavailable for this goal."
         if goal.attention and goal.attention.approval:
             return "Resolve the original approval or pause first."
@@ -295,17 +314,27 @@ class Goals:
             return attention.answer(self, channel, goal, text)
         if action == "direct":
             return await self._direct(channel, goal, text)
+        return self._transition(channel, goal, action)
+
+    def _transition(self, channel: ChannelAdapter, goal: Goal, action: str) -> str:
         if action == "clear":
             self._invalidate(channel, goal, clear=True)
         elif action == "pause" and goal.status != "completed":
             self._invalidate(channel, goal)
         elif action == "resume" and goal.status == "paused":
-            goal.status = "active"
+            return self._resume(goal)
         else:
             return "That operation is unavailable for this goal."
         self.save()
-        status = "cleared" if action == "clear" else self.items[goal.thread].status
+        status = "cleared" if action == "clear" else "paused"
         return f"Goal {goal.number}: {status}."
+
+    def _resume(self, goal: Goal) -> str:
+        if self._drafting.get(goal.thread) is goal:
+            return "Goal update in progress. Wait for it to finish before resuming."
+        goal.status = "active"
+        self.save()
+        return f"Goal {goal.number}: active."
 
     async def _schedule(self) -> None:
         for channel in self.host.channels:
@@ -326,7 +355,9 @@ class Goals:
         for goal in self.items.values():
             if goal.thread in self.tasks:
                 continue
-            if not goal.pending_result and goal.status not in {"active", "waiting"}:
+            if goal.status not in {"active", "waiting"} and not (
+                goal.status == "completed" and goal.pending_result
+            ):
                 continue
             if len(self.tasks) >= _MAX_RUNNING:
                 break
@@ -553,7 +584,11 @@ owner explicitly enables file delivery for this goal. File delivery is currently
 The latest owner update overrides earlier requests.
 Verify the outcome with a tool and return concrete evidence. Never repeat a side effect
 without checking its outcome. Do not send progress messages.
-If awaiting an external change, call manage_goal(wait) with seconds and reason.
+Honor explicit owner holds; a scheduled wake is not permission to take a held action.
+Unless the owner asked you to defer checking, use an available read-only tool to check existing
+external work now, including after a wait. Return evidence if it is complete. Use manage_goal(wait)
+with seconds and a specific reason only if work is still pending, no check is available, or the
+owner explicitly asked you to wait.
 Only if the owner must decide, use ask_user with ONE structured question. Lead with the
 specific decision, summarize attempts and recommend an option when possible. Call wait or
 ask_user on its own, after other tools have returned, then stop.

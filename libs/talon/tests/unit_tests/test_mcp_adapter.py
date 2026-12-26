@@ -399,12 +399,9 @@ async def test_dispatch_only_exposes_visible_mcp_tools(
 ) -> None:
     server = FastMCP("records")
 
+    @server.tool
     async def lookup() -> str:
         return "found"
-
-    remote = FunctionTool.from_function(lookup)
-    remote.parameters = {"type": "object", "additionalProperties": False}
-    server.add_tool(remote)
 
     @server.tool
     async def write() -> str:

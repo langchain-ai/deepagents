@@ -598,6 +598,7 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal list all` | Include completed goals. |
 | `/goal pause [ID]` | Stop work until resumed. |
 | `/goal resume [ID]` | Continue paused work. |
+| `/goal direct [ID] <direction>` | Update a running or waiting goal without starting a chat turn. |
 | `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
 | `/goal clear [ID]` | Cancel work and remove the goal from the list. |
 | `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
@@ -606,8 +607,10 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
-fixture." This redirects the work without changing the rubric. To change the
-outcome instead, use `/goal amend 2 Export both CSV and JSON`. Talon asks which
+fixture." Use `/goal direct 2 Use the CSV fixture` to send the direction
+straight to the background goal without starting a chat turn. A direction
+updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
+to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
 

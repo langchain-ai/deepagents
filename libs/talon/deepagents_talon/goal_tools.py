@@ -16,6 +16,7 @@ from deepagents_talon.background import _IN_SUBAGENT
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ToolCallRequest
+    from langchain_core.messages import ToolCall
     from langgraph.types import Command
 
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
@@ -40,30 +41,40 @@ def goal_scope(handler: GoalHandler | None, *, execution: bool = False) -> Gener
 
 
 class GoalSuspensionMiddleware(AgentMiddleware):
-    """Keep goal suspension from racing other tools in the same graph step."""
+    """Keep goal suspension and handoff from racing tools in the same step."""
 
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
     ) -> ToolMessage | Command:
-        """Defer a mixed-batch suspension until sibling results are checkpointed."""
+        """Apply goal-specific rules to mixed tool batches."""
         call = request.tool_call
-        if _EXECUTION.get() and (
-            call["name"] == "ask_user"
-            or (call["name"] == "manage_goal" and call["args"].get("action") == "wait")
-        ):
+        if _EXECUTION.get() or _HANDLER.get() is not None:
             batch = next(
                 (m for m in reversed(request.state["messages"]) if isinstance(m, AIMessage)), None
             )
             if batch is not None and len(batch.tool_calls) > 1:
-                return ToolMessage(
-                    "Call this tool on its own after the other tool results arrive.",
-                    name=call["name"],
-                    tool_call_id=call["id"] or "",
-                    status="error",
-                )
+                hint = _mixed_batch_hint(call, batch)
+                if hint:
+                    return ToolMessage(
+                        hint, name=call["name"], tool_call_id=call["id"] or "", status="error"
+                    )
         return await handler(request)
+
+
+def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
+    if not _EXECUTION.get() and any(
+        item["name"] == "manage_goal" and item["args"].get("action") == "direct"
+        for item in batch.tool_calls
+    ):
+        return "Call manage_goal(direct) on its own. Leave execution to the goal."
+    if _EXECUTION.get() and (
+        call["name"] == "ask_user"
+        or (call["name"] == "manage_goal" and call["args"].get("action") == "wait")
+    ):
+        return "Call this tool on its own after the other tool results arrive."
+    return ""
 
 
 @tool
@@ -76,7 +87,9 @@ async def manage_goal(
     """Inspect or direct existing goals. Only the user can create one with /goal.
 
     In chat, list goals or follow an explicit owner instruction for one goal.
-    Direct updates the goal's objective and criteria, including delivery preferences.
+    For an explicit direction to a background goal, call direct and report its result.
+    Direct updates the goal's objective and criteria; the goal is the only worker.
+    Do not execute, delegate, or repeat its work from chat.
     Ask which goal if ambiguous. Never forward unrelated chat or infer approval.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.

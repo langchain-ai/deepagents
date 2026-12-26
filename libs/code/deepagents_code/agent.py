@@ -3361,6 +3361,7 @@ def create_cli_agent(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
                 sandbox_id=sandbox.id if sandbox is not None else None,
+                sandbox_workspace=trace_cwd if sandbox is not None else None,
                 shell_allow_list=narrow_allow_list,
                 classifier_model=classifier_model,
                 cli_max_retries=cli_max_retries,

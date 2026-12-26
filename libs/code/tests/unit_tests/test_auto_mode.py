@@ -638,6 +638,7 @@ async def test_sandbox_side_effect_waits_for_review(
         {tool_name: {"allowed_decisions": ["approve", "reject"]}},
         worktree_root=None,
         sandbox_id=sandbox.id,
+        sandbox_workspace="/workspace",
         classifier_model=cast("BaseChatModel", classifier),
     )
     assert not auto.tools
@@ -666,7 +667,10 @@ async def test_sandbox_side_effect_waits_for_review(
     assert len(classifier.calls) == 1
     review = cast("HumanMessage", classifier.calls[0][-1])
     payload = json.loads(str(review.content))
-    assert payload["trusted_environment"] == {"execution_environment": "remote_sandbox"}
+    assert payload["trusted_environment"] == {
+        "execution_environment": "remote_sandbox",
+        "sandbox_workspace": "/workspace",
+    }
     target_key = "command" if tool_name == "execute" else "file_path"
     assert payload["current_actions"][0]["arguments"][target_key] == args[target_key]
     if outcome != "allow":
@@ -726,6 +730,66 @@ async def test_sandbox_delegation_is_not_classified(name: str, tmp_path: Path) -
     rejection = update["messages"][-1]
     assert isinstance(rejection, ToolMessage)
     assert rejection.tool_call_id == "delegate"
+
+
+@pytest.mark.parametrize("approve_escalated_call", [False, True])
+async def test_sandbox_manual_approval_does_not_reset_classifier_counters(
+    tmp_path: Path, approve_escalated_call: bool
+) -> None:
+    classifier = _StructuredModel(result=_deny_result())
+    request, store, key = _request(
+        tmp_path,
+        model=classifier,
+        tool_name="execute",
+        args={},
+        tools=[_tool("execute"), _tool("task")],
+    )
+    counters = _default_counters(ApprovalMode.AUTO)
+    counters["last_turn_id"] = "turn-1"
+    counters["consecutive_denials"] = 3
+    counters["total_denials"] = 3
+    store.put(AUTO_MODE_COUNTERS_NAMESPACE, key, counters)
+    middleware = AutoModeHITLMiddleware(
+        {"execute": True, "task": True}, worktree_root=None, sandbox_id="sandbox"
+    )
+    calls: list[ToolCall] = [
+        {"name": "task", "args": {}, "id": "delegate", "type": "tool_call"},
+        {
+            "name": "execute",
+            "args": {"command": "git status"},
+            "id": "shell",
+            "type": "tool_call",
+        },
+    ]
+    plan = await _plan_calls(middleware, request, calls)
+    with patch(
+        "deepagents_code.auto_mode.interrupt",
+        return_value={
+            "decisions": [
+                {"type": "approve"},
+                {"type": "approve"}
+                if approve_escalated_call
+                else {"type": "reject", "message": "not approved"},
+            ]
+        },
+    ) as interrupt:
+        await middleware.aafter_model(
+            cast(
+                "AgentState[Any]",
+                {
+                    "messages": [AIMessage(content="", tool_calls=calls)],
+                    "_auto_decision_plan": plan,
+                },
+            ),
+            request.runtime,
+        )
+    assert [
+        action["name"] for action in interrupt.call_args.args[0]["action_requests"]
+    ] == ["task", "execute"]
+    assert not classifier.calls
+    saved = cast("dict[str, object]", store.items[AUTO_MODE_COUNTERS_NAMESPACE, key])
+    assert saved["consecutive_denials"] == (0 if approve_escalated_call else 3)
+    assert saved["total_denials"] == 3
 
 
 async def test_sandbox_plan_cannot_approve_on_another_backend(tmp_path: Path) -> None:

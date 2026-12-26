@@ -574,6 +574,13 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## Conversation goals
 
+**Upgrading from planner mode?** `/planner` is retired. You no longer need a
+Home DM or a setup command. Talon ignores old planner wakes and does not import
+Markdown goals. Start any work you want to continue with `/goal` in the chat
+where you want to receive decisions and results.
+
+### Start and manage a goal
+
 An operator can start a finite task in any authorized conversation with
 `/goal Fix the failing export test and verify the full suite passes`. Talon
 shows the numeric ID and completion criteria (the rubric), accepts the rubric
@@ -598,8 +605,12 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
-fixture." Talon asks which goal you mean if several match. Unrelated chat
-messages don't become instructions for running goals.
+fixture." This redirects the work without changing the rubric. To change the
+outcome instead, use `/goal amend 2 Export both CSV and JSON`. Talon asks which
+goal you mean if several match. Unrelated chat messages don't become instructions
+for running goals.
+
+### Execution and completion
 
 Each goal starts from a snapshot of the conversation and runs in its own
 thread with the chat's model, reasoning, skills, tools, and normal permissions.
@@ -607,27 +618,43 @@ Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
 create child goals or rewrite the rubric. **Only a passing grade on that goal's
 own evidence against its current rubric completes it.** Grading requires a
 nonempty, successful tool result from the current revision. A claim of success,
-a wait, a clarification, or a to-do update alone doesn't qualify. A failed grade
-guides further work. Grading errors and run limits aren't success.
+a wait, a clarification, or a to-do update alone doesn't qualify. Every criterion
+must pass. An incomplete or contradictory grade, a grading error, or a run limit
+never counts as success. A failed grade guides the next attempt.
 
-A **waiting** goal records why and when to check again, then wakes automatically.
-Talon backs off after transient failures and tries authorized fixes before asking
-for help. A **blocked** goal needs your input, including when repeated attempts
-make no progress. Routine checks, retries, and fixes stay quiet. Talon reports
-completion and requests decisions in the original conversation. If delivery fails,
-`/goal list all` shows the pending result while Talon retries delivery, not the work.
+### Waiting, notifications, and restarts
 
-Talon presents one goal question or [tool approval](#tool-approvals) at a time
-per owner across conversations. Respond in the originating conversation. For
-an approval, reply directly to the original prompt, use its unique decision
-code, or react on that prompt where supported. An answer to a question, a
-deferral, or a stale reply never approves a tool. Use `/goal` to find deferred
-requests.
+A **waiting** goal records why and when to check again. For example, while a
+build runs, Talon can schedule a later check without creating a cron job. No
+message from you is needed, and the wake grants no extra permissions. Use
+`/goal` to see the reason and wake time. A **blocked** goal needs your input.
+
+Talon tries authorized fixes and backs off after transient failures. Repeated
+unproductive attempts lead to a blocker, but waiting for an external change
+doesn't use up retries. Routine checks, failed grades, and fixes stay quiet.
+Talon reports completion and requests decisions in the original conversation.
+If delivery fails, `/goal list all` shows the pending result while Talon retries
+delivery, not the work.
 
 After a restart, Talon resumes active work with its saved history and rubric,
-runs overdue checks, and honors future wake times. Pending and deferred requests
-survive without repeat prompts. Paused, blocked, and completed goals stay idle;
-cleared goals stay absent.
+runs overdue checks, and honors future wake times. Paused, blocked, and completed
+goals stay idle; cleared goals stay absent.
+
+### Questions and approvals
+
+Talon presents one goal question or [tool approval](#tool-approvals) at a time
+per owner across conversations. Respond in the originating conversation:
+
+- **Question:** Choose a numbered option, reply to the question, or use
+  `/goal answer 2 Use the CSV fixture`. Your answer goes only to that goal.
+- **Approval:** Reply `approve` or `deny` directly to the original prompt,
+  send the decision code shown there followed by `approve` or `deny`, or react
+  to that prompt where supported. A clarification or stale reply cannot
+  authorize a tool.
+- **Decide later:** `/goal defer` exposes the next request without answering
+  the current one. Use `/goal` in the original conversation to find it again.
+  Pending and deferred requests survive restarts without repeat prompts.
+  Pausing, amending, or clearing a goal invalidates its outstanding request.
 
 ## MCP Tools
 

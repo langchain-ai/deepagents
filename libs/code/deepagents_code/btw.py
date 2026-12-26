@@ -14,6 +14,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
 
 from deepagents.backends import StateBackend
+from deepagents.middleware import without_configuration_updates
 from deepagents.middleware.memory import MemoryState
 from deepagents.middleware.skills import SkillsMiddleware, SkillsState
 from deepagents.middleware.summarization import create_summarization_middleware
@@ -348,7 +349,9 @@ def _tool_free_transcript(messages: Sequence[BaseMessage]) -> list[AnyMessage]:
         A transcript without executable tool calls or provider-only metadata.
     """
     transcript: list[AnyMessage] = []
-    for message in messages:
+    # Persisted `/effort` blocks would reach a side question that may go to
+    # Chat Completions, which rejects them.
+    for message in without_configuration_updates(cast("list[AnyMessage]", messages)):
         if isinstance(message, HumanMessage):
             if message.content:
                 transcript.append(HumanMessage(content=deepcopy(message.content)))

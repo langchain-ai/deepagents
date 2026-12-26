@@ -2165,6 +2165,32 @@ async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
     ]
 
 
+async def test_description_requests_options_while_waiting_for_the_thread() -> None:
+    robin = _Robin()
+    robin.summary = {"model": "a:careful"}
+    robin.options["models"][0]["context_window"] = 400_000
+    requesting_options = asyncio.Event()
+    requesting_thread = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/options"):
+            requesting_options.set()
+            await requesting_thread.wait()
+        else:
+            requesting_thread.set()
+            await requesting_options.wait()
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(answer)
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD)
+        async with asyncio.timeout(5):
+            described = await agent.describe(_THREAD)
+        assert described is not None
+        assert described.context_window == 400_000
+
+
 async def test_a_thread_is_described_with_how_much_its_model_holds() -> None:
     """Robin's own app sizes its context meter with the same figure."""
     robin = _Robin()

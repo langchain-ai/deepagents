@@ -63,6 +63,7 @@ from deepagents_code.model_config import (
     clear_caches,
 )
 from deepagents_code.project_utils import (
+    ProjectContext,
     find_project_agent_md as _find_project_agent_md,
 )
 
@@ -1555,6 +1556,35 @@ class TestGitMetadataLookup:
 
 class TestProjectContext:
     """Tests for explicit project context handling."""
+
+    def test_nested_symlink_cannot_load_outside_instructions(
+        self, tmp_path: Path
+    ) -> None:
+        """Project containment applies to instructions below the root as well."""
+        root = tmp_path.resolve() / "project"
+        cwd = root / "src"
+        cwd.mkdir(parents=True)
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside_md = tmp_path / "outside.md"
+        outside_md.write_text("outside instructions")
+        (cwd / "CLAUDE.md").symlink_to(outside_md)
+
+        assert ProjectContext(cwd, root).project_agent_md_paths() == [root_md]
+
+    def test_cwd_outside_project_does_not_extend_discovery(
+        self, tmp_path: Path
+    ) -> None:
+        """An unrelated cwd cannot add instructions to a bound project."""
+        root = tmp_path.resolve() / "project"
+        root.mkdir()
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("outside instructions")
+
+        assert ProjectContext(outside, root).project_agent_md_paths() == [root_md]
 
 
 class TestProjectAgentMdFinding:

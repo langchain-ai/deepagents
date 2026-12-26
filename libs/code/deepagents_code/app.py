@@ -13367,9 +13367,16 @@ class DeepAgentsApp(App):
                 if self._initial_resume_requested
                 else SessionStartCause.STARTUP
             )
-            should_load_history = bool(self._lc_thread_id and self._agent) and (
-                self._resume_thread_intent is not None
-                or not self._has_initial_submission()
+            # A new CLI session has a freshly generated thread ID. Even an
+            # empty checkpoint read can wait for the graph (including MCP).
+            # An injected agent may have history without an explicit -r.
+            should_load_history = (
+                bool(self._lc_thread_id and self._agent)
+                and (self._initial_resume_requested or self._server_kwargs is None)
+                and (
+                    self._resume_thread_intent is not None
+                    or not self._has_initial_submission()
+                )
             )
             try:
                 if should_load_history:
@@ -14304,7 +14311,11 @@ class DeepAgentsApp(App):
         ):
             return True
         if cmd in BYPASS_WHEN_CONNECTING:
-            return self._connecting and not (
+            return (
+                self._connecting
+                or self._startup_sequence_running
+                or self._server_startup_error is not None
+            ) and not (
                 self._agent_running
                 or self._shell_running
                 or self._modal_command_running()
@@ -19072,9 +19083,14 @@ class DeepAgentsApp(App):
         Args:
             command: The slash command (including /)
         """
+        from deepagents_code.command_registry import IMMEDIATE_UI_ARG_FORMS
         from deepagents_code.config import get_glyphs, newline_shortcut, runtime_state
 
         cmd = command.lower().strip()
+        # Match the queue's exact read-only forms. Never normalize free-form
+        # arguments like a goal or rubric.
+        if canonical := IMMEDIATE_UI_ARG_FORMS.get(" ".join(cmd.split())):
+            command = cmd = canonical
 
         if cmd in {"/quit", "/q"}:
             self.exit()

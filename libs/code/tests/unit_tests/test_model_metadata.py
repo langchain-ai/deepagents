@@ -614,6 +614,45 @@ async def test_invalid_default_without_server_preserves_config(
     )
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/model",
+        "/auto model",
+        "/offload model",
+        "/compact model",
+        "/goal model",
+        "/rubric model",
+        "/criteria  model",
+    ],
+)
+async def test_picker_opens_during_startup_but_mutations_queue(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deepagents_code.model_catalog import CatalogProvider, ModelCatalog
+    from deepagents_code.model_config import ProviderAuthState
+    from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+    app = DeepAgentsApp()
+    catalog = ModelCatalog(
+        models=["custom:test"],
+        profiles={},
+        providers={"custom": CatalogProvider(state=ProviderAuthState.MISSING)},
+    )
+    monkeypatch.setattr(app, "_load_model_catalog", AsyncMock(return_value=catalog))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._connecting = True
+        await app._submit_input(command, "command")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectorScreen)
+        assert app.screen._catalog is catalog
+        await pilot.press("escape")
+        change = f"{command} custom:test"
+        await app._submit_input(change, "command")
+        assert [item.text for item in app._pending_messages] == [change]
+
+
 async def test_picker_saves_default_without_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

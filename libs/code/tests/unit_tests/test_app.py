@@ -422,6 +422,22 @@ class TestStartupSequence:
 
         monkeypatch.setenv(GOAL_AUTO_ACCEPT_CRITERIA, "false")
 
+    @pytest.mark.parametrize("resume", [False, True])
+    async def test_only_resumes_read_history_on_cli_launch(self, resume: bool) -> None:
+        app = DeepAgentsApp(
+            server_kwargs={},
+            thread_id="thread-123",
+            resume_thread="thread-123" if resume else None,
+        )
+        # ServerReady runs after the raw resume argument has been consumed.
+        app._resume_thread_intent = None
+        app._connecting = False
+        app._agent = MagicMock()
+        with patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load:
+            await app._run_session_start_sequence()
+        assert load.await_count == int(resume)
+        assert app._initial_session_started
+
     async def test_session_start_sequence_is_idempotent_across_server_ready(
         self,
     ) -> None:
@@ -17177,6 +17193,51 @@ class TestExitGracefulWorkerHandoff:
 
 class TestSlashCommandBypass:
     """Test that certain slash commands bypass the queue gate."""
+
+    @pytest.mark.parametrize("connecting", [True, False])
+    async def test_only_session_work_queues_during_startup(
+        self, connecting: bool
+    ) -> None:
+        """New UI commands should work before the first turn can run."""
+        from deepagents_code.command_registry import COMMANDS, IMMEDIATE_UI_ARG_FORMS
+
+        # Review new waits here: opening a picker is not the same as applying
+        # its result. Keep the wait on the latter whenever possible.
+        needs_session = {
+            # Thread state, transcript or tool inventory.
+            "/copy",
+            "/context",
+            "/context-doctor",
+            "/tokens",
+            "/extensions",
+            "/tools",
+            # Agent work and thread changes.
+            "/clear",
+            "/offload",
+            "/compact",
+            "/remember",
+            "/skill-creator",
+            # Server and package changes.
+            "/reload",
+            "/install",
+            "/uninstall",
+            "/update",
+        }
+        commands = {name for cmd in COMMANDS for name in (cmd.name, *cmd.aliases)}
+        app = DeepAgentsApp()
+        app._connecting = connecting
+        app._startup_sequence_running = not connecting
+        with (
+            patch.object(app, "_process_message", new_callable=AsyncMock) as process,
+            patch.object(app, "_mount_message", new_callable=AsyncMock),
+            patch.object(app, "_dismiss_startup_tip", new_callable=AsyncMock),
+        ):
+            for command in sorted(commands | set(IMMEDIATE_UI_ARG_FORMS)):
+                await app._submit_input(command, "command")
+        assert {message.text for message in app._pending_messages} == needs_session
+        assert {call.args[0] for call in process.await_args_list} == (
+            commands | set(IMMEDIATE_UI_ARG_FORMS)
+        ) - needs_session
 
     async def test_exit_keyword_exits_from_normal_mode(self) -> None:
         """Plain exit quits from normal mode, case-insensitive and whitespace-stripped.

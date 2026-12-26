@@ -371,6 +371,16 @@ def test_a_sign_in_with_another_langsmith_is_not_replaced(
     assert "other" not in error.replace("another", "")
 
 
+def test_the_suggested_login_quotes_the_issuer(profile_file: Path) -> None:
+    _signed_in(profile_file, default=(_OTHER_LANGSMITH, "other"))
+    issuer = f"{_LANGSMITH}/team&research"
+
+    with pytest.raises(robin.RobinError) as error:
+        robin_command.find_langsmith_session(issuer)
+
+    assert str(error.value).endswith(f"auth login --base-url '{issuer}'")
+
+
 def test_a_langsmith_api_key_is_never_sent_to_robin(
     monkeypatch: pytest.MonkeyPatch,
     profile_file: Path,

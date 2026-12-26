@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import shlex
 import sys
 from dataclasses import dataclass
 from functools import partial
@@ -154,7 +155,8 @@ def find_langsmith_session(issuer: str) -> LangSmithSession | None:
         f"this Robin signs in with LangSmith at {shown_host(issuer)}, but you are "
         f"signed in to {shown_host(elsewhere.api_url)}. Sign in there under "
         "another LangSmith profile, then try again: "
-        f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url {issuer}"
+        f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url "
+        f"{shlex.quote(issuer)}"
     )
     raise RobinError(msg)
 
@@ -232,9 +234,10 @@ def _sign_in_again(session: LangSmithSession) -> str:
     profile = (
         ""
         if active is not None and active.profile == session.profile
-        else f"LANGSMITH_PROFILE={session.profile} "
+        else f"LANGSMITH_PROFILE={shlex.quote(session.profile)} "
     )
-    command = f"{profile}{invoked_name()} auth login --base-url {session.api_url}"
+    api_url = shlex.quote(session.api_url)
+    command = f"{profile}{invoked_name()} auth login --base-url {api_url}"
     return f"Run: {command}"
 
 

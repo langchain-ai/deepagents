@@ -1564,19 +1564,31 @@ class DeepAgentRuntime:
         history = await self.goal_snapshot(request.conversation_id)
         if not history:
             return request.goal_seed
-        # A deliberate suspension exits the graph before its tool can return a result.
-        last = history[-1]
-        if not isinstance(last, AIMessage):
-            return ()
-        return [
-            ToolMessage(
-                "Goal resumed. See the following goal update.",
-                name=call["name"],
-                tool_call_id=call["id"],
-            )
-            for call in last.tool_calls
-            if call["name"] in {"ask_user", "manage_goal"} and call.get("id")
-        ]
+        # A new graph input discards pending writes from the suspended tool batch.
+        # Recommit completed siblings with their original IDs, never rerun them.
+        results: dict[str, ToolMessage] = {}
+        for message in reversed(history):
+            if isinstance(message, ToolMessage):
+                results[message.tool_call_id] = message
+                continue
+            if not isinstance(message, AIMessage) or not message.tool_calls:
+                return ()
+            resumed: list[BaseMessage] = []
+            for call in message.tool_calls:
+                if not (call_id := call.get("id")):
+                    continue
+                if call_id in results:
+                    resumed.append(results[call_id])
+                elif call["name"] in {"ask_user", "manage_goal"}:
+                    resumed.append(
+                        ToolMessage(
+                            "Goal resumed. See the following goal update.",
+                            name=call["name"],
+                            tool_call_id=call_id,
+                        )
+                    )
+            return resumed
+        return ()
 
     def _turn_payload(
         self,

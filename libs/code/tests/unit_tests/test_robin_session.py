@@ -174,6 +174,23 @@ def _run(*, sign_out: bool = False) -> int:
     )
 
 
+def test_one_interrupt_stops_the_browser_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    deployment = _Robin(monkeypatch, accepts="first")
+
+    def interrupt(_http: httpx.Client) -> tuple[str, float | None]:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(robin_command, "sign_in", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run()
+    assert robin_session.remembered(_API) is None
+    assert deployment.chatted_with == []
+
+
 def test_a_second_launch_reuses_the_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
     deployment = _Robin(monkeypatch, accepts="first")
 

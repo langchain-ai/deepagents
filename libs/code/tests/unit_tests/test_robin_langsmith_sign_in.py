@@ -202,6 +202,27 @@ def test_discovery_access_and_chat_share_one_connection_pool(
     ]
 
 
+def test_one_interrupt_at_consent_leaves_nothing_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    def interrupt(_prompt: str) -> str:
+        # Inside Runner.run the first Ctrl+C only queues cancellation. It
+        # cannot interrupt input(), so the person could still answer yes.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(builtins, "input", interrupt)
+    assert _run() == 1
+    assert not robin_session.shares_langsmith(_API, _LANGSMITH)
+    assert _credentials_sent(deployment) == []
+    assert deployment.chats == 0
+
+
 def test_ui_import_overlaps_consent_without_taking_over_the_terminal(
     monkeypatch: pytest.MonkeyPatch,
     profile_file: Path,

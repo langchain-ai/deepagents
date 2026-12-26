@@ -9,6 +9,7 @@ from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMi
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission, FsToolName
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import RubricMiddleware
+from deepagents.middleware.rules import Rule, RuleFiring, RulesMiddleware, load_rules
 from deepagents.middleware.subagents import (
     CompiledSubAgent,
     SubAgent,
@@ -39,10 +40,14 @@ __all__ = [
     "MemoryMiddleware",
     "ProviderProfile",
     "RubricMiddleware",
+    "Rule",
+    "RuleFiring",
+    "RulesMiddleware",
     "SubAgent",
     "SubAgentMiddleware",
     "__version__",
     "create_deep_agent",
+    "load_rules",
     "register_harness_profile",
     "register_provider_profile",
 ]

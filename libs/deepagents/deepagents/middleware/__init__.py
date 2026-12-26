@@ -67,6 +67,14 @@ from deepagents.middleware.rubric import (
     RubricResult,
     RubricState,
 )
+from deepagents.middleware.rules import (
+    RULES_MESSAGE_SOURCE,
+    Rule,
+    RuleFiring,
+    RulesMiddleware,
+    RulesState,
+    load_rules,
+)
 from deepagents.middleware.skills import SkillMetadata, SkillsMiddleware, SkillsState, SkillToolResolver
 from deepagents.middleware.subagents import (
     CompiledSubAgent,
@@ -85,6 +93,7 @@ __all__ = [
     "DEEPAGENTS_DEFAULT_SUMMARY_PROMPT",
     "GRADER_SYSTEM_PROMPT",
     "RUBRIC_GRADER_MESSAGE_SOURCE",
+    "RULES_MESSAGE_SOURCE",
     "AsyncSubAgent",
     "AsyncSubAgentMiddleware",
     "CompiledSubAgent",
@@ -100,6 +109,10 @@ __all__ = [
     "RubricMiddleware",
     "RubricResult",
     "RubricState",
+    "Rule",
+    "RuleFiring",
+    "RulesMiddleware",
+    "RulesState",
     "SkillMetadata",
     "SkillToolResolver",
     "SkillsMiddleware",
@@ -111,4 +124,5 @@ __all__ = [
     "TaskEvent",
     "UnsupportedContentMiddleware",
     "create_summarization_tool_middleware",
+    "load_rules",
 ]

@@ -210,6 +210,79 @@ async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wai
     assert script.drafts == ["export"]
 
 
+async def _answer_export_question(script: Script, turn: Turn) -> Turn:
+    assert turn.request.question_handler is not None
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await turn.request.question_handler(
+            [
+                Question(
+                    header="Export",
+                    question="When should I check again?",
+                    options=[
+                        QuestionOption(label="Wait an hour"),
+                        QuestionOption(label="Check now"),
+                    ],
+                )
+            ]
+        )
+    turn.result.set_exception(suspended.value)
+    await _until(
+        lambda: any("When should I check again?" in text for _, text in script.channel.sent)
+    )
+    await script.send("/goal answer 1 1")
+    return await script.next_turn()
+
+
+async def test_amend_drops_prior_owner_input_and_file_opt_in(script: Script) -> None:
+    await script.send("/goal Export CSV")
+    first = await script.next_turn()
+    direct = script.host.goals.control(
+        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+    )
+    assert direct is not None
+    await direct("direct", 1, "Export CSV only")
+    redirected = await script.next_turn()
+    assert first.result.cancelled()
+    answered = await _answer_export_question(script, redirected)
+    assert "Export CSV only" in answered.request.text
+    assert "Wait an hour" in answered.request.text
+    await script.send("/goal files 1 on")
+
+    status = await script.send("/goal amend 1 Export JSON")
+    amended = await script.next_turn()
+    assert answered.result.cancelled()
+    for text in (status, amended.request.text, await script.send("/goal list")):
+        assert "Export JSON" in text
+        assert "Export CSV only" not in text
+        assert "Wait an hour" not in text
+    assert amended.request.file_handler is not None
+    assert not (await amended.request.file_handler(b"fixture", "report.json", None)).success
+    assert not script.channel.media
+
+
+@pytest.mark.parametrize("outcome", ["wait", "result", "failure"])
+async def test_clarification_stays_visible_but_only_pending_answer_steers_next_turn(
+    script: Script, outcome: str
+) -> None:
+    await script.send("/goal export")
+    answered = await _answer_export_question(script, await script.next_turn())
+    assert "Wait an hour" in answered.request.text
+    assert "Wait an hour" in await script.send("/goal list")
+    if outcome == "wait":
+        await answered.act("wait", "3600 External export pending")
+    elif outcome == "result":
+        answered.finish("The export is still pending")
+    else:
+        answered.result.set_exception(RuntimeError("Temporary execution failure"))
+    await _until(lambda: script.statuses() == {1: "waiting"} and not script.host.goals.tasks)
+    await script.host.stop()
+    await script.open_host()
+    assert "Wait an hour" in await script.send("/goal list")
+    await script.tick(3600)
+    resumed = await script.next_turn()
+    assert ("Wait an hour" in resumed.request.text) == (outcome == "failure")
+
+
 async def test_goal_files_require_owner_opt_in_and_can_be_revoked(script: Script) -> None:
     await script.send("/goal export")
     turn = await script.next_turn()

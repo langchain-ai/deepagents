@@ -289,6 +289,7 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
     goal.failures = 0
     goal.stalls = 0
     goal.owner_answer = text
+    goal.owner_answer_consumed = False
     goal.status = "active"
     goals.save()
     return f"Goal {goal.number} continuing."

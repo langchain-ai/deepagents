@@ -44,6 +44,7 @@ from deepagents.backends.protocol import (
 from deepagents.backends.utils import (
     MAX_VIDEO_INPUT_BYTES,
     InvalidGlobPatternError,
+    _encodable_text,
     _get_backend_read_file_type,
     _glob_can_match_in_hidden_dir,
     check_empty_content,
@@ -605,6 +606,10 @@ class FilesystemBackend(BackendProtocol):
         except (OSError, RuntimeError) as e:
             return WriteResult(error=f"Error writing file '{file_path}': {e}")
 
+        # Sanitize before opening with O_TRUNC so a failed UTF-8 encode cannot
+        # leave an existing file empty.
+        content = _encodable_text(content)
+
         try:
             # Create parent directories if needed
             resolved_path.parent.mkdir(parents=True, exist_ok=True)
@@ -663,6 +668,9 @@ class FilesystemBackend(BackendProtocol):
                 return EditResult(error=result)
 
             new_content, occurrences = result
+            # Sanitize before O_TRUNC so a failed UTF-8 encode cannot leave the
+            # existing file empty.
+            new_content = _encodable_text(new_content)
 
             # Write securely
             flags = os.O_WRONLY | os.O_TRUNC

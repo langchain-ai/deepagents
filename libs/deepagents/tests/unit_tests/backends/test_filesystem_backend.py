@@ -3337,3 +3337,36 @@ class TestRealPath:
         real_path = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)._real_path
         expected = Path(os.path.realpath(tmp_path / "secrets" / "key.txt"))
         assert real_path(str(tmp_path / "link" / "key.txt")) == "/" + expected.relative_to(expected.anchor).as_posix()
+
+
+class TestSurrogateTextWrites:
+    """Text with lone UTF-16 surrogates must not truncate files on failed encodes."""
+
+    def test_edit_with_lone_surrogate_keeps_other_content(self, tmp_path: Path) -> None:
+        notes = tmp_path / "notes.md"
+        notes.write_text("# TITLE\n\nImportant notes.\n", encoding="utf-8")
+        backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+        # A JS slice() that splits a surrogate pair leaves a lone high surrogate.
+        result = backend.edit("/notes.md", "TITLE", "Launch party \ud83c at noon"[:14])
+
+        assert result.error is None
+        assert notes.read_text(encoding="utf-8") == "# Launch party \ufffd\n\nImportant notes.\n"
+
+    def test_write_with_lone_surrogate_does_not_erase_existing_file(self, tmp_path: Path) -> None:
+        notes = tmp_path / "notes.md"
+        notes.write_text("# TITLE\n", encoding="utf-8")
+        backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+        result = backend.write("/notes.md", "Launch \ud83c")
+
+        assert result.error is None
+        assert notes.read_text(encoding="utf-8") == "Launch \ufffd"
+
+    def test_split_surrogate_pair_is_rejoined(self, tmp_path: Path) -> None:
+        backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+        result = backend.write("/emoji.txt", "party \ud83c\udf89")
+
+        assert result.error is None
+        assert (tmp_path / "emoji.txt").read_text(encoding="utf-8") == "party \U0001f389"

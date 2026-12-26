@@ -544,7 +544,7 @@ class RobinAgent(HostedAgent):
             raise
         if reading is not None:
             summary = await reading
-            running = (_named(summary, "model"), _named(summary, "effort"))
+            running = _summary_selection(summary)
         offered = options.get("models")
         # A list names each model once: a second entry could not be told from
         # the first, here or in what is sent to Robin.
@@ -556,20 +556,22 @@ class RobinAgent(HostedAgent):
         if options.get("model_selection_enabled") is not True or not models:
             return None
         if self._chosen is not None:
-            return HostedModelChoice(models, *self._chosen)
-        choice = HostedModelChoice(models, *(running or ()))
-        return choice if choice.running() else HostedModelChoice(models)
+            return HostedModelChoice(models, *self._chosen, supports_auto=True)
+        choice = HostedModelChoice(models, *(running or ()), supports_auto=True)
+        if choice.running():
+            return choice
+        return HostedModelChoice(models, supports_auto=True)
 
     @override
     def choose_model(self, model: str, effort: str) -> None:
-        """Run the thread's next message with another model or effort.
+        """Run the thread's next message with another model or effort, or Auto.
 
         Robin takes the choice with a message, as its own app sends it, and
-        keeps it for the thread from then on.
+        keeps it for the thread from then on. Empty strings select Auto mode.
 
         Args:
-            model: The model, as Robin names it.
-            effort: The reasoning effort.
+            model: The model, as Robin names it, or `""` for Auto mode.
+            effort: The reasoning effort, or `""` for Auto mode.
         """
         self._chosen = (model, effort)
 
@@ -603,24 +605,21 @@ class RobinAgent(HostedAgent):
         shown = thread == self._followed
         # A model chosen here is what the next message runs with, whatever
         # Robin still lists for the thread.
-        model, effort = (self._chosen if shown else None) or ("", "")
+        chosen = self._chosen if shown else None
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
             # the thread will work, and should see that before sending. With
             # nothing chosen this is still an answer, and not Robin being out
             # of reach: the thread has no pull request, which is what a first
             # turn that opens one is told apart by.
+            model, effort = _chosen_display(chosen) if chosen is not None else ("", "")
             return HostedThread(
                 repository=self._repo or "", model=model, effort=effort, started=False
             )
         summary = await self._client.thread_summary(thread)
         if not summary:
             return None
-        self._listed_with = (
-            thread,
-            _named(summary, "model"),
-            _named(summary, "effort"),
-        )
+        self._listed_with = (thread, *_summary_selection(summary))
         opened = summary.get("pr")
         pull_request: dict[str, object] = (
             {str(field): value for field, value in opened.items()}
@@ -630,12 +629,15 @@ class RobinAgent(HostedAgent):
         number = pull_request.get("number")
         if shown:
             self._working_in = _named(summary, "repoFullName") or None
+        model, effort = (
+            _chosen_display(chosen) if chosen is not None else _summary_display(summary)
+        )
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
-            model=model or _named(summary, "model"),
-            effort=effort if model else _named(summary, "effort"),
+            model=model,
+            effort=effort,
             cost_usd=_spent(summary),
             trace_url=_link(summary, "traceUrl"),
             pull_request_url=_link(pull_request, "url"),
@@ -1536,11 +1538,47 @@ def _offered(option: object) -> HostedModel | None:
     )
 
 
+def _summary_selection(summary: dict[str, object]) -> tuple[str, str]:
+    """Read the thread's active model selection from a Robin summary.
+
+    A thread on Auto (`modelSelection == "auto"`) is not pinned to a model,
+    even after Robin has routed a turn to one.
+
+    Returns:
+        The `(model, effort)` selection, or `("", "")` for Auto mode.
+    """
+    if summary.get("modelSelection") == "auto":
+        return ("", "")
+    return (_named(summary, "model"), _named(summary, "effort"))
+
+
+def _summary_display(summary: dict[str, object]) -> tuple[str, str]:
+    """Format the model and effort shown for a Robin thread summary.
+
+    Returns:
+        The `(model, effort)` strings to display in the status bar.
+    """
+    if summary.get("modelSelection") == "auto":
+        return ("Auto", "")
+    return (_named(summary, "model"), _named(summary, "effort"))
+
+
+def _chosen_display(chosen: tuple[str, str]) -> tuple[str, str]:
+    """Format a pending local model choice for display.
+
+    Returns:
+        The `(model, effort)` strings to display, or `("Auto", "")` for Auto.
+    """
+    model, effort = chosen
+    return (model, effort) if model else ("Auto", "")
+
+
 def _running_with(chosen: tuple[str, str] | None) -> Config | None:
     """Build the run config that carries a model chosen for the thread.
 
     Args:
-        chosen: The model and effort, as Robin names them.
+        chosen: The model and effort as Robin names them, or empty strings for
+            Auto mode.
 
     Returns:
         The config Robin's own app sends with a message after its model picker
@@ -1549,6 +1587,13 @@ def _running_with(chosen: tuple[str, str] | None) -> Config | None:
     if chosen is None:
         return None
     model, effort = chosen
+    if not model:
+        return {
+            "configurable": {
+                "model_selection": "auto",
+                "model_selection_changed": True,
+            }
+        }
     return {
         "configurable": {
             "agent_model_id": model,

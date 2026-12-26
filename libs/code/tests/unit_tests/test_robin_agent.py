@@ -2139,6 +2139,10 @@ async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
     [
         # Robin lists a thread left on the deployment's default this way.
         {"model": "Default", "effort": None},
+        {"model": "Default", "effort": None, "modelSelection": "auto"},
+        # Once Auto routes a turn, Robin records the routed model alongside
+        # `modelSelection: "auto"`; the thread is still on Auto, not pinned.
+        {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
         {"model": "z:retired", "effort": "high"},
     ],
 )
@@ -2151,8 +2155,66 @@ async def test_a_thread_robin_picks_the_model_for_names_none(
         choice = await agent.model_choice(_THREAD)
 
     assert choice is not None
+    assert choice.supports_auto is True
     assert (choice.model, choice.effort) == ("", "")
     assert choice.running() is None
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"model": "Default", "effort": None, "modelSelection": "auto"},
+        {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
+    ],
+)
+async def test_a_thread_on_auto_is_described_as_auto(
+    summary: dict[str, Any],
+) -> None:
+    robin = _Robin()
+    robin.summary = summary
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.effort) == ("Auto", "")
+
+
+async def test_switching_to_auto_goes_to_robin_with_the_next_message_only() -> None:
+    robin = _Robin()
+    robin.summary = {
+        "model": "b:fast",
+        "effort": "medium",
+        "modelSelection": "explicit",
+    }
+    async with _agent(robin) as agent:
+        agent.choose_model("", "")
+        described = await agent.describe(_THREAD)
+        choice = await agent.model_choice(_THREAD)
+        robin.summary = {
+            "model": "b:fast",
+            "effort": "medium",
+            "modelSelection": "auto",
+        }
+        await _turn(agent, "First")
+        await _turn(agent, "Second")
+        after = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.effort) == ("Auto", "")
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("", "")
+    assert choice.running() is None
+    assert [run.get("config") for run in robin.started] == [
+        {
+            "configurable": {
+                "model_selection": "auto",
+                "model_selection_changed": True,
+            }
+        },
+        None,
+    ]
+    assert after is not None
+    assert (after.model, after.effort) == ("Auto", "")
 
 
 @pytest.mark.parametrize("enabled", [False, None])

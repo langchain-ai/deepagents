@@ -2420,6 +2420,7 @@ class ChatInput(Vertical):
         image_tracker: MediaTracker | None = None,
         *,
         defer_cache_warmers: bool = False,
+        thread_references: bool = True,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2433,10 +2434,13 @@ class ChatInput(Vertical):
                 completion cache warmers on mount. The owner starts them with
                 `start_cache_warmers`, so that they can run after the first
                 frame.
+            thread_references: Whether `@@` completes to a thread saved on
+                this machine. Off when the agent cannot read those threads.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
         self._defer_cache_warmers = defer_cache_warmers
+        self._thread_references = thread_references
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2600,12 +2604,17 @@ class ChatInput(Vertical):
         self._slash_controller = SlashCommandController(
             get_slash_commands(), self._completion_view
         )
-        self._thread_controller = ThreadCompletionController(self._completion_view)
+        if self._thread_references:
+            self._thread_controller = ThreadCompletionController(self._completion_view)
         self._completion_manager = MultiCompletionManager(
             [
-                self._slash_controller,
-                self._thread_controller,
-                self._file_controller,
+                controller
+                for controller in (
+                    self._slash_controller,
+                    self._thread_controller,
+                    self._file_controller,
+                )
+                if controller is not None
             ]  # ty: ignore[invalid-argument-type]  # Controller types are compatible at runtime
         )
 
@@ -2783,6 +2792,9 @@ class ChatInput(Vertical):
             populate_thread_checkpoint_details,
         )
 
+        if self._thread_controller is None:
+            # Nothing completes to a thread, so none need loading.
+            return
         threads = await list_threads(limit=get_thread_limit())
         await populate_thread_checkpoint_details(
             threads, include_message_count=False, include_initial_prompt=True

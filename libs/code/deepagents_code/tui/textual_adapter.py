@@ -170,6 +170,7 @@ from deepagents_code.tui.widgets.messages import (
     AppMessage,
     AssistantMessage,
     DiffMessage,
+    ErrorMessage,
     ReasoningMessage,
     RubricResultMessage,
     SummarizationMessage,
@@ -4589,6 +4590,8 @@ async def _handle_interrupt_cleanup(
     # Absent on local agents, so this is a no-op for them.
     cancel_active_runs = getattr(agent, "acancel_active_runs", None)
     if cancel_active_runs is not None:
+        from deepagents_code.client.hosted_agent import HostedError
+
         try:
             await cancel_active_runs(config)
         except ValueError:
@@ -4596,6 +4599,17 @@ async def _handle_interrupt_cleanup(
             # transient remote failure — surface it rather than downgrading it
             # to a warning alongside the swallowed network errors below.
             raise
+        except HostedError as exc:
+            # A hosting service keeps working until it is told to stop, and
+            # nothing below tells it again. The turn has just been shown as
+            # interrupted, so only this says the work may be going on.
+            logger.warning(
+                "The hosting service was not told to stop thread %s",
+                config.get("configurable", {}).get("thread_id"),
+                exc_info=True,
+            )
+            if str(exc):
+                await adapter._mount_message(ErrorMessage(str(exc)))
         except Exception:
             # Remote cancel is best-effort defense-in-depth; transient remote
             # failures here are recovered by aupdate_state's 409 retry below.
@@ -4607,7 +4621,13 @@ async def _handle_interrupt_cleanup(
 
     persisted_tool_call_ids: set[str] = set()
     persisted_text = ""
-    get_state = getattr(agent, "aget_state", None)
+    # A hosting service keeps its own record of a turn it was told to stop
+    # and takes no state write, so its state is not read back to make one.
+    from deepagents_code.client.hosted_agent import HostedAgent
+
+    get_state = (
+        None if isinstance(agent, HostedAgent) else getattr(agent, "aget_state", None)
+    )
     if recover_interrupted_turn and get_state is not None:
         try:
             state = await get_state(config)

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from deepagents.backends.filesystem import FilesystemBackend
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 
 from deepagents_talon.authorization import (
@@ -33,6 +34,100 @@ from tests.unit_tests.test_tool_approval_runtime import ToolModel, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize("outcome", ["wait", "question", "approval", "failure"])
+async def test_goal_turn_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    env = {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key", "LANGSMITH_PROJECT": "goals"}
+    config = _config(tmp_path, env)
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    chat = Chat()
+
+    @tool
+    def check() -> str:
+        """Check the goal outcome."""
+        msg = "check failed unexpectedly"
+        raise RuntimeError(msg)
+
+    responses = {
+        "wait": call("manage_goal", action="wait", seconds=3600, text="Wait for rollout"),
+        "question": call(
+            "ask_user",
+            questions=[
+                {
+                    "header": "Region",
+                    "question": "Which region?",
+                    "options": [{"label": "West"}, {"label": "East"}],
+                }
+            ],
+        ),
+        "approval": call("check"),
+        "failure": call("check"),
+    }
+    model = ToolModel(responses=[responses[outcome]])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    monkeypatch.setattr("deepagents_talon.goals.criteria", AsyncMock(return_value="- Check"))
+    grade = AsyncMock()
+    monkeypatch.setattr("deepagents_talon.goals.grade", grade)
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=config.home,
+        env=env,
+        tools=[check],
+        include_web_tools=False,
+        max_retries=1,
+    )
+    if outcome == "approval":
+        store = runtime.approval_store
+        store.update({"check": True}, store.ensure().revision)
+    host = TalonHost(config=config, agent=runtime, channels=[chat])
+    await host.start()
+    try:
+        await chat.say("room", "/goal Check the rollout")
+        (goal,) = host.goals.items.values()
+        await until(lambda: goal.status in {"waiting", "blocked"} and not host.goals.tasks)
+        assert goal.status == ("blocked" if outcome in {"question", "approval"} else "waiting")
+        assert goal.failures == (1 if outcome == "failure" else 0)
+        if outcome in {"question", "approval"}:
+            assert goal.attention is not None
+            assert bool(goal.attention.approval) == (outcome == "approval")
+            assert bool(goal.attention.questions) == (outcome == "question")
+        grade.assert_not_awaited()
+    finally:
+        await host.stop()
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    (root,) = [
+        call.kwargs
+        for call in client.create_run.call_args_list
+        if not call.kwargs.get("parent_run_id")
+    ]
+    assert root["name"] == "talon_turn"
+    (final,) = [
+        call.kwargs
+        for call in client.update_run.call_args_list
+        if call.kwargs["run_id"] == root["id"]
+    ]
+    assert final["end_time"] >= root["start_time"]
+    if outcome == "failure":
+        assert "check failed unexpectedly" in final["error"]
+    else:
+        assert not final.get("error")
+    assert root["session_name"] == "goals"
+    assert set(root["tags"]) >= {"deepagents-talon", "assistant:test", "trigger:goal"}
+    assert (
+        root["extra"]["metadata"].items()
+        >= {
+            "assistant_id": "test",
+            "conversation_id": goal.thread,
+            "origin_conversation_id": "room",
+            "trigger": "goal",
+            "talon_goal_revision": goal.revision,
+        }.items()
+    )
 
 
 @pytest.mark.parametrize("delivered", [True, False])

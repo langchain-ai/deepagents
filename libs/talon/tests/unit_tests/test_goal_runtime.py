@@ -217,7 +217,7 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
         await runtime.stop()
 
 
-async def test_resume_preserves_parallel_tool_receipt(
+async def test_resume_preserves_tool_receipt_when_wait_is_requested_in_parallel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     effects: list[str] = []
@@ -235,7 +235,9 @@ async def test_resume_preserves_parallel_tool_receipt(
             *call("manage_goal", action="wait", seconds=60, text="Rollout").tool_calls,
         ],
     )
-    model = ToolRecorder(responses=[batch, AIMessage("Rollout healthy")])
+    wait = call("manage_goal", action="wait", seconds=60, text="Rollout")
+    wait.tool_calls[0]["id"] = "wait-alone"
+    model = ToolRecorder(responses=[batch, wait, AIMessage("Rollout healthy")])
     monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
     runtime = DeepAgentRuntime(
         model="test:goal",
@@ -248,13 +250,9 @@ async def test_resume_preserves_parallel_tool_receipt(
 
     async def wait_for_receipt(action: str, number: int | None, text: str) -> str:
         assert (action, number, text) == ("wait", None, "60 Rollout")
-        # Suspend only once the sibling has finished and its pending write is visible.
-        async with asyncio.timeout(3):
-            while True:
-                history = await runtime.goal_snapshot("goal:parallel")
-                if any(isinstance(m, ToolMessage) and m.text == "Receipt 987" for m in history):
-                    raise GoalSuspendedError
-                await asyncio.sleep(0)
+        history = await runtime.goal_snapshot("goal:parallel")
+        assert any(isinstance(m, ToolMessage) and m.text == "Receipt 987" for m in history)
+        raise GoalSuspendedError
 
     request = AgentRequest(
         "goal:parallel", "Deploy", metadata={"trigger": "goal"}, goal_handler=wait_for_receipt
@@ -268,9 +266,12 @@ async def test_resume_preserves_parallel_tool_receipt(
         )
         for messages in (model.seen[-1], await runtime.goal_snapshot("goal:parallel")):
             results = [m for m in messages if isinstance(m, ToolMessage)]
-            assert [m.tool_call_id for m in results] == ["deploy", "manage_goal"]
-            assert results[0].text == "Receipt 987"
-            assert all(m.status == "success" for m in results)
+            assert [m.tool_call_id for m in results] == ["deploy", "manage_goal", "wait-alone"]
+            deploy_result, mixed_wait, resumed_wait = results
+            assert deploy_result.text == "Receipt 987"
+            assert mixed_wait.status == "error"
+            assert "on its own" in mixed_wait.text
+            assert resumed_wait.status == "success"
         assert effects == ["deploy"]
     finally:
         await runtime.stop()
@@ -354,6 +355,7 @@ async def test_grade_includes_pre_wait_evidence_but_not_seed_or_previous_revisio
         responses=[
             AIMessage("Earlier chat result"),
             call("deploy"),
+            call("manage_goal", action="list"),
             call("manage_goal", action="wait", seconds=60, text="Waiting for the rollout"),
             AIMessage("Rollout healthy"),
             call(
@@ -390,10 +392,19 @@ async def test_grade_includes_pre_wait_evidence_but_not_seed_or_previous_revisio
         await until(lambda: bool(chat.prompts("room", "Earlier chat result")))
         await chat.say("room", "/goal Deploy")
         await until(lambda: any(g.status == "waiting" for g in host.goals.items.values()))
+        (goal,) = host.goals.items.values()
+        assert goal.feedback == "Waiting for the rollout"
+        await chat.say("room", "/goal list")
+        assert any("Deploy" in text for text in chat.prompts("room", "Goal 1 (waiting"))
+        assert any(
+            isinstance(m, ToolMessage)
+            and "Goal execution only supports manage_goal(wait)" in m.text
+            for m in model.seen[3]
+        )
         now += 60
         host.goals.wake.set()
         await until(lambda: bool(chat.prompts("room", "Rollout healthy")))
-        assert not any("Task interrupted by user" in m.text for m in model.seen[3])
+        assert not any("Task interrupted by user" in m.text for m in model.seen[4])
         evidence = model.seen[-1][-1].text
         assert "Deployment receipt: 987" in evidence
         assert "Rollout healthy" in evidence

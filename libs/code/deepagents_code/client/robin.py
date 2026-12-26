@@ -176,6 +176,11 @@ def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | No
             msg = f"Could not reach Robin at {http.base_url.host}."
             raise RobinError(msg) from exc
         return None
+    return issuer_from(response)
+
+
+def issuer_from(response: httpx.Response) -> str | None:
+    """Return the LangSmith issuer from Robin's public deployment information."""
     try:
         payload = response.raise_for_status().json()
     except httpx.HTTPError, ValueError:

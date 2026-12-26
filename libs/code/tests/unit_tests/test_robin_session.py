@@ -129,7 +129,7 @@ class _Robin:
         self.sign_ins = 0
         self.chatted_with: list[str | None] = []
         self.signed_out: list[str | None] = []
-        client = httpx.Client
+        client, async_client = httpx.Client, httpx.AsyncClient
 
         def sign_in(http: httpx.Client) -> tuple[str, float | None]:
             del http
@@ -143,6 +143,11 @@ class _Robin:
         def offline_client(**kwargs: object) -> httpx.Client:
             return client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
+        def offline_async(**kwargs: object) -> httpx.AsyncClient:
+            transport = httpx.MockTransport(self._answer)
+            return async_client(**kwargs, transport=transport)  # ty: ignore[invalid-argument-type]
+
+        monkeypatch.setattr(robin_command.httpx, "AsyncClient", offline_async)
         monkeypatch.setattr(robin_command, "sign_in", sign_in)
         monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
         monkeypatch.setattr(robin_command.httpx, "Client", offline_client)

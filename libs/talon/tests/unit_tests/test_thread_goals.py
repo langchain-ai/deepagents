@@ -186,7 +186,9 @@ async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wai
         script.channel, ChannelMessage("room", "", "alice"), "test:room"
     )
     assert direct is not None
-    assert await direct("direct", 1, "Stop sending files; summarize in chat") == "Goal 1: active."
+    response = await direct("direct", 1, "Stop sending files; summarize in chat")
+    assert "Goal 1 (active): export" in response
+    assert "Stop sending files; summarize in chat" in response
     await _until(first.result.cancelled)
     attempt = await script.next_turn()
     attempt.finish("Export ran but the checksum was missing")
@@ -207,7 +209,11 @@ async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wai
     assert resumed.request.file_handler is not None
     assert not (await resumed.request.file_handler(b"fixture", "report.csv", None)).success
     assert not script.channel.media
-    assert script.drafts == ["export"]
+    assert script.drafts == [
+        "export",
+        "export\nOwner update (supersedes conflicting earlier instructions): "
+        "Stop sending files; summarize in chat",
+    ]
 
 
 async def _answer_export_question(script: Script, turn: Turn) -> Turn:
@@ -657,7 +663,61 @@ async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Scri
     assert "Use the CSV fixture" in redirected.request.text
     assert "What time" not in redirected.request.text
     assert not other.result.done()
-    assert script.drafts == ["export", "import"]
+    assert script.drafts == [
+        "export",
+        "import",
+        "export\nOwner update (supersedes conflicting earlier instructions): Use the CSV fixture",
+    ]
+
+
+async def test_owner_direction_updates_file_delivery_criteria(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Owner update" in objective:
+            return "- Report appears in chat\n- No file is sent"
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", criteria)
+    await script.send("/goal Send the report as a file")
+    original = await script.next_turn()
+    await script.send("For goal 1, do not send files; put the report in chat")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("direct", "Do not send files; put the report in chat", 1))
+    revised = await script.next_turn()
+    goal = next(iter(script.host.goals.items.values()))
+    assert original.result.cancelled()
+    assert "Do not send files" in goal.objective
+    assert goal.rubric == "- Report appears in chat\n- No file is sent"
+    assert goal.rubric in revised.request.text
+
+
+@pytest.mark.parametrize("command", [False, True])
+async def test_failed_owner_direction_pauses_old_goal(
+    script: Script, monkeypatch: pytest.MonkeyPatch, *, command: bool
+) -> None:
+    async def unavailable(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+        if "Do not send files" in objective:
+            msg = "criteria unavailable"
+            raise RuntimeError(msg)
+        return await script.criteria(model, objective, messages)
+
+    monkeypatch.setattr(goals, "criteria", unavailable)
+    await script.send("/goal Send the report as a file")
+    original = await script.next_turn()
+    await script.send("/goal files 1 on")
+    if command:
+        result = await script.send("/goal amend 1 Do not send files; put the report in chat")
+    else:
+        await script.send("For goal 1, do not send files")
+        chat = await script.next_turn()
+        result = await chat.act("direct", "Do not send files", 1)
+        chat.finish(result)
+    assert "Goal paused" in result
+    assert original.result.cancelled()
+    assert script.statuses() == {1: "paused"}
+    assert not next(iter(script.host.goals.items.values())).files_enabled
+    assert script.turns.empty()
 
 
 async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:

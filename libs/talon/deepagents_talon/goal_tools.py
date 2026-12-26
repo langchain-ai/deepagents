@@ -76,6 +76,7 @@ async def manage_goal(
     """Inspect or direct existing goals. Only the user can create one with /goal.
 
     In chat, list goals or follow an explicit owner instruction for one goal.
+    Direct updates the goal's objective and criteria, including delivery preferences.
     Ask which goal if ambiguous. Never forward unrelated chat or infer approval.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.

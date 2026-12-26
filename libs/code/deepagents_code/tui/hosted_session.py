@@ -417,6 +417,8 @@ class HostedSession:
         self._app._update_terminal_title()
         if self._app._status_bar is not None:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
+            # Nor is the last thread's model the measure of this one's context.
+            self._app._status_bar.set_context_limit(None)
         self.refresh_thread()
 
     async def learn_where_thread_works(self) -> None:
@@ -672,7 +674,6 @@ class HostedSession:
         ):
             return
         self.thread = thread
-        await self._note_pull_request(asked, thread, turn_ended=turn_ended)
         # The service names its threads, so its title is the thread's name: once
         # it has the thread, and unless the thread was renamed here while the
         # service was answering, which is newer than what it said.
@@ -688,9 +689,13 @@ class HostedSession:
         self._app._status_bar.set_model(
             provider=provider, model=model, effort=thread.effort
         )
+        self._app._status_bar.set_context_limit(thread.context_window)
         self._app._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
+        # Publish the description before awaiting a notification: the active
+        # thread can change while the notification is being mounted.
+        await self._note_pull_request(asked, thread, turn_ended=turn_ended)
         await self._name_resumed_note(asked, thread)
 
     async def _name_resumed_note(self, asked: str, thread: HostedThread) -> None:
@@ -803,6 +808,19 @@ class HostedSession:
         when the app closes or fails, and the service's work outlives that.
         """
         self.agent.stop_asked()
+
+    def model_and_context_limit(self) -> tuple[str, int | None]:
+        """Name the model a hosted thread runs with, and what its context holds.
+
+        Returns:
+            The model as its service names it and that model's context size.
+                Either is empty until the service has described the thread, or
+                when it did not say.
+        """
+        thread = self.thread
+        if thread is None:
+            return "", None
+        return thread.model.partition(":")[2] or thread.model, thread.context_window
 
     def debug_fields(self) -> list[SnapshotField]:
         """Describe a hosted thread for the debug console header.

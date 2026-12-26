@@ -1993,6 +1993,9 @@ async def execute_task_textual(
         skill_name=skill_name,
     )
 
+    from deepagents_code.client.hosted_agent import HostedAgent
+
+    hosted = isinstance(agent, HostedAgent)
     captured_input_tokens = 0
     captured_output_tokens = 0
     recorded_usage_requests: dict[
@@ -2904,10 +2907,14 @@ async def execute_task_textual(
                     # Only a visible top-level model call represents the active
                     # conversation context. Hidden usage was still recorded above.
                     if recorded_usage is not None:
-                        captured_input_tokens = max(
-                            captured_input_tokens,
-                            recorded_usage.request_tokens,
-                        )
+                        used = recorded_usage.request_tokens
+                        # Hosted history reports the latest answer, not the
+                        # largest request in the turn. Match it in the live UI.
+                        if hosted:
+                            if used > 0:
+                                captured_input_tokens = used
+                        else:
+                            captured_input_tokens = max(captured_input_tokens, used)
 
                     # Regular (non-summarization) chunks resumed — summarization
                     # has finished. Mount the notification and reset the spinner.

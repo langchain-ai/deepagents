@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from rich.cells import cell_len
 from textual.color import Color as TColor
 from textual.content import Content
 from textual.style import Style as TStyle
@@ -30,6 +31,7 @@ from deepagents_code._env_vars import (
     is_env_truthy,
 )
 from deepagents_code._version import __version__
+from deepagents_code.command_registry import MCP
 from deepagents_code.config import (
     _assemble_langsmith_thread_url,
     _is_editable_install,
@@ -55,6 +57,7 @@ _THREAD_COPY_LABEL: Final[str] = "Thread ID"
 """Label used to word the toast shown after copying the thread ID."""
 
 _MCP_TOOL_COUNT_META: Final = "welcome-mcp-tool-count"
+_MCP_LABEL: Final = "mcp:       "
 
 
 def _langsmith_project_link(project_url: str) -> str:
@@ -259,6 +262,7 @@ class WelcomeBanner(Static):
         self._mcp_loading = mcp_loading
         self._mcp_settled = 0
         self._mcp_total = 0
+        self._banner_width = 0
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
             None
@@ -286,6 +290,14 @@ class WelcomeBanner(Static):
         self._update_border()
         if self._project_name:
             self.run_worker(self._fetch_and_update, exclusive=True)
+
+    def on_resize(self) -> None:
+        """Reflow the login warning when the available width changes."""
+        width = self.content_size.width
+        if width != self._banner_width:
+            self._banner_width = width
+            if self._mcp_unauthenticated:
+                self.update(self._build_banner())
 
     def _on_theme_change(self) -> None:
         """Re-render the banner when the app theme changes."""
@@ -648,6 +660,7 @@ class WelcomeBanner(Static):
                     [("  ", "dim"), ("(open in langsmith)", TStyle(link=thread_url))]
                 )
             rows.append(thread_row)
+        mcp_row: list[tuple[str, str | TStyle]] = []
         if self._mcp_tool_count > 0:
             label = "tool" if self._mcp_tool_count == 1 else "tools"
             count_style = TStyle(
@@ -655,13 +668,12 @@ class WelcomeBanner(Static):
                 bold=ansi,
                 underline=True,
             ) + TStyle.from_meta({_MCP_TOOL_COUNT_META: True})
-            mcp_row: list[tuple[str, str | TStyle]] = [
-                ("mcp:       ", "dim"),
+            mcp_row = [
+                (_MCP_LABEL, "dim"),
                 (f"{self._mcp_tool_count} {label}", count_style),
             ]
             if self._mcp_tool_mode in {"native", "dispatch"}:
                 mcp_row.append(("  deferred", "dim"))
-            rows.append(mcp_row)
         elif self._mcp_loading or self._mcp_progress_pending():
             loading_text = f"loading{get_glyphs().ellipsis}"
             if self._mcp_progress_pending():
@@ -669,7 +681,11 @@ class WelcomeBanner(Static):
             loading_style = TStyle(dim=True) + TStyle.from_meta(
                 {_MCP_TOOL_COUNT_META: True}
             )
-            rows.append([("mcp:       ", "dim"), (loading_text, loading_style)])
+            mcp_row = [(_MCP_LABEL, "dim"), (loading_text, loading_style)]
+        if mcp_row:
+            rows.append(mcp_row)
+        if self._mcp_unauthenticated > 0:
+            self._place_login_warning(rows, mcp_row, warn_color)
 
         for index, row in enumerate(rows):
             parts.append("\n\n" if index == 0 else "\n")
@@ -677,21 +693,6 @@ class WelcomeBanner(Static):
 
         # MCP server warnings — actionable alerts not shown elsewhere in the banner.
         warning_lines: list[list[tuple[str, str | TStyle]]] = []
-        if self._mcp_unauthenticated > 0:
-            server_label = "server" if self._mcp_unauthenticated == 1 else "servers"
-            verb = "needs" if self._mcp_unauthenticated == 1 else "need"
-            warning_lines.append(
-                [
-                    (f"{get_glyphs().warning} ", warn_color),
-                    (
-                        (
-                            f"{self._mcp_unauthenticated} MCP {server_label} {verb}"
-                            " login — open /mcp"
-                        ),
-                        "dim",
-                    ),
-                ]
-            )
         if self._mcp_errored > 0:
             server_label = "server" if self._mcp_errored == 1 else "servers"
             warning_lines.append(
@@ -726,3 +727,30 @@ class WelcomeBanner(Static):
             parts.extend(line)
 
         return Content.assemble(*parts)
+
+    def _place_login_warning(
+        self,
+        rows: list[list[tuple[str, str | TStyle]]],
+        mcp_row: list[tuple[str, str | TStyle]],
+        warn_color: str,
+    ) -> None:
+        """Keep the login warning together on or below its MCP row."""
+        count = self._mcp_unauthenticated
+        status = "server needs" if count == 1 else "servers need"
+        message = f"{count} {status} login — {MCP.name}"
+        icon = f"{get_glyphs().warning} "
+        warning = [(icon, warn_color), (message, "dim")]
+        separator = "  "
+        warning_width = cell_len(icon + message)
+        if not mcp_row:
+            rows.append([(_MCP_LABEL, "dim"), *warning])
+        elif (
+            sum(cell_len(text) for text, _ in mcp_row) + len(separator) + warning_width
+            <= self._banner_width
+        ):
+            mcp_row.extend([(separator, "dim"), *warning])
+        else:
+            indent = len(_MCP_LABEL)
+            if indent + warning_width <= self._banner_width:
+                warning.insert(0, (" " * indent, "dim"))
+            rows.append(list(warning))

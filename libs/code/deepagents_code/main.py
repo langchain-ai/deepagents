@@ -4469,7 +4469,9 @@ def prompt_for_dep_floor_mismatch(
         console.print(f"  - {escape(v.describe())}", highlight=False)
     refresh = refresh_command()
     console.print(
-        f"\nRefresh the active environment:\n  {escape(refresh)}", highlight=False
+        f"\nRefresh the active environment:\n  {escape(refresh)}",
+        highlight=False,
+        soft_wrap=True,
     )
     console.print(
         "[yellow]\nRunning stale source against older dependencies can break "
@@ -5626,6 +5628,38 @@ def _skip_final_gc() -> None:
     gc.freeze()
 
 
+def _check_editable_deps(*, interactive: bool) -> bool:
+    """Warn or offer an interactive refresh before starting a session.
+
+    Args:
+        interactive: Whether this launch is intended to open a chat UI.
+
+    Returns:
+        `False` if the user chose to abort; `True` if startup should continue.
+
+    Raises:
+        SystemExit: With code 130 if the user pressed Ctrl+C.
+    """
+    from deepagents_code import _dep_floor_check
+
+    if not interactive or not _trust_picker_has_terminal():
+        _dep_floor_check.warn_if_editable_deps_stale()
+        return True
+
+    outcome = _dep_floor_check.prompt_if_editable_deps_stale()
+    if outcome is _TrustPromptOutcome.INTERRUPTED:
+        raise SystemExit(130)
+    if outcome is _TrustPromptOutcome.CANCELLED:
+        from rich.console import Console
+
+        Console(stderr=True).print(
+            "[dim]Aborted; refresh the environment and relaunch.[/dim]",
+            highlight=False,
+        )
+        return False
+    return True
+
+
 def cli_main() -> None:
     """Entry point for console script.
 
@@ -5716,10 +5750,8 @@ def cli_main() -> None:
         # subcommands only. ACP/root-mode invocations may not define `command`,
         # and should fall through to the later handlers instead of raising here.
         command = getattr(args, "command", None)
-        if command is not None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        if command not in {None, "robin"}:
+            _check_editable_deps(interactive=False)
 
         if command == "config":
             from deepagents_code.client.commands.config import run_config_command
@@ -5750,6 +5782,9 @@ def cli_main() -> None:
             _require_managed_config_or_exit()
 
         if command == "robin":
+            if not _check_editable_deps(interactive=not args.sign_out):
+                return
+
             from deepagents_code.client.commands.robin import run_robin_command
 
             sys.exit(
@@ -6019,45 +6054,14 @@ def cli_main() -> None:
             # It also gets no first frame to end the collector pause.
             resume_startup_gc()
 
-        # Gate on stale editable-install dependencies. Choose the channel from
-        # the launch mode, not from `sys.stdout.isatty()`: a TTY does not imply
-        # the interactive TUI. This runs after `apply_stdin_pipe` so
-        # `non_interactive_message` is final. An interactive launch that can
-        # actually answer a prompt gets a blocking pre-TUI continue/mute/abort
-        # prompt (printed to stderr before the alternate screen mounts);
-        # headless (`-n`) launches and subcommands print the full warning to
-        # stderr once instead — they have no TUI to prompt in and must never
-        # block. Subcommands are warned earlier, before the `config`/`update`
-        # fast paths exit. (ACP exits above, before this point.)
-        #
-        # `_trust_picker_has_terminal()` is part of the condition because a
-        # piped-stdin interactive launch still mounts the TUI: per
-        # `apply_stdin_pipe`, `cat x | dcode -m ...` and `cat x | dcode
-        # --skill ...` set `initial_prompt`, not `non_interactive_message`.
-        # Prompting there would find no TTY for the picker, read EOF from the
-        # text fallback, and abort the launch outright — with no way to answer
-        # the prompt and mute it. Those launches get the warning instead.
-        interactive_tui = (
-            not getattr(args, "command", None) and not args.non_interactive_message
-        )
-        if interactive_tui and _trust_picker_has_terminal():
-            from deepagents_code._dep_floor_check import prompt_if_editable_deps_stale
-
-            dep_floor_outcome = prompt_if_editable_deps_stale()
-            if dep_floor_outcome is _TrustPromptOutcome.INTERRUPTED:
-                sys.exit(130)
-            if dep_floor_outcome is _TrustPromptOutcome.CANCELLED:
-                from rich.console import Console as _Console
-
-                _Console(stderr=True).print(
-                    "[dim]Aborted; refresh the environment and relaunch.[/dim]",
-                    highlight=False,
-                )
-                return
-        elif command is None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        # Wait for `apply_stdin_pipe` to settle headless mode. Some piped
+        # launches (e.g. `cat x | dcode -m ...`) still open the TUI but cannot
+        # answer the picker, so `_check_editable_deps` warns instead.
+        # Subcommands were checked earlier; ACP exits above.
+        if command is None and not _check_editable_deps(
+            interactive=not args.non_interactive_message
+        ):
+            return
 
         # Checked *before* the approval-flag warning below, so a run that
         # exits here does not first print a warning about `--auto-approve`

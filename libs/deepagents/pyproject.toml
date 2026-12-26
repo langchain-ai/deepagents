@@ -27,7 +27,7 @@ dependencies = [
     "langgraph>=1.3.6,<2.0.0",
     "langsmith>=0.18.3",
     "packaging>=23.2",
-    "wcmatch>=11.0",
+    "wcmatch>=11.0,<12.0",
 ]
 
 [project.optional-dependencies]

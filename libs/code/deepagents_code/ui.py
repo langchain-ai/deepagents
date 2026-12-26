@@ -161,6 +161,9 @@ def show_help() -> None:
         "  -r, --resume [ID]          Resume thread: -r for most recent, -r ID for specific"  # noqa: E501
     )
     console.print("                             With -n, an ID is required")
+    console.print(
+        "  --resume-claude [ID]       Import a Claude Code session; omit ID to browse"
+    )
     console.print("  -a, --agent NAME           Agent to use")
     console.print("  -M, --model MODEL          Model to use (e.g., gpt-5.5)")
     console.print(

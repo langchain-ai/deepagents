@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from deepagents_code._dep_floor_check import _FloorViolation
     from deepagents_code.app import AppResult
     from deepagents_code.approval_mode import ApprovalMode
+    from deepagents_code.claude_sessions import ClaudeSession
     from deepagents_code.client.headless_resume import ResumeRequest
     from deepagents_code.config import Glyphs
     from deepagents_code.configuration.resolver import ConfigResolver
@@ -2615,7 +2616,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Default interactive mode — argument order here determines the
     # usage line printed by argparse; keep in sync with ui.show_help().
-    parser.add_argument(
+    resume_group = parser.add_mutually_exclusive_group()
+    resume_group.add_argument(
         "-r",
         "--resume",
         dest="resume_thread",
@@ -2627,6 +2629,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Resume thread: -r for most recent, -r <ID> for specific thread "
             "(-n requires <ID>)"
         ),
+    )
+
+    resume_group.add_argument(
+        "--resume-claude",
+        nargs="?",
+        const="",
+        metavar="ID",
+        help="Import a Claude Code session; omit ID to browse recent sessions",
     )
 
     parser.add_argument(
@@ -3066,6 +3076,11 @@ def parse_args() -> argparse.Namespace:
 
     parser = build_parser()
     args = parser.parse_args()
+    if args.resume_claude is not None:
+        if not _is_session_launch(args) or getattr(args, "acp", False):
+            parser.error("--resume-claude requires an interactive or headless chat")
+        if not args.resume_claude and args.non_interactive_message:
+            parser.error("--resume-claude requires a session ID with -n")
     if args.package and (args.uninstall is not None or args.command == "uninstall"):
         parser.error("--package cannot be used with uninstall")
 
@@ -3919,6 +3934,60 @@ def _is_session_launch(args: argparse.Namespace) -> bool:
         or args.clear_default_model
         or args.default_model is not None
     )
+
+
+def _select_claude_session(session_id: str) -> ClaudeSession | None:
+    """Enter the imported session's workspace before project config loads.
+
+    Returns:
+        The chosen session, or `None` on cancellation.
+    """
+    from rich.console import Console
+
+    from deepagents_code.claude_sessions import ClaudeSessionError, select_session
+
+    stderr = Console(stderr=True)
+    if not session_id and not _trust_picker_has_terminal():
+        stderr.print(
+            "--resume-claude needs a session ID without a terminal.", style="red"
+        )
+        sys.exit(2)
+    try:
+        session = select_session(session_id, stderr)
+        if session is not None:
+            os.chdir(session.cwd)
+    except (OSError, ClaudeSessionError) as exc:
+        stderr.print(str(exc), style="red", markup=False)
+        sys.exit(1)
+    return session
+
+
+def _seed_claude_resume(args: argparse.Namespace, session: ClaudeSession) -> str:
+    """Convert a selected import into an ordinary dcode resume request.
+
+    Returns:
+        The dcode thread ID.
+    """
+    import sqlite3
+
+    from rich.console import Console
+
+    from deepagents_code.claude_sessions import ClaudeSessionError, import_session
+    from deepagents_code.thread_ownership import ThreadOwnershipError
+
+    try:
+        return asyncio.run(
+            import_session(
+                session,
+                agent_name=_resolve_agent_arg(args),
+                cwd=str(session.cwd.resolve()),
+            )
+        )
+    except (OSError, sqlite3.Error, ClaudeSessionError, ThreadOwnershipError) as exc:
+        Console(stderr=True).print(
+            f"Claude Code import failed: {exc}", style="red", markup=False
+        )
+        sys.exit(1)
 
 
 def _may_open_tui(args: argparse.Namespace) -> bool:
@@ -5737,6 +5806,12 @@ def cli_main() -> None:
 
             sys.exit(run_uninstall_command(args))
 
+        claude_session = None
+        if (claude_id := getattr(args, "resume_claude", None)) is not None:
+            claude_session = _select_claude_session(claude_id)
+            if claude_session is None:
+                return
+
         # Best-effort, idempotent migration. Placed after parse_args and the
         # bare-help fast path so --help / --version / `deepagents <group>`
         # exit before any I/O. Wrapped broadly so an unexpected non-OSError
@@ -6211,12 +6286,14 @@ def cli_main() -> None:
                 f"  {invoked_name()} -r <ID> -n 'continue the refactor'"
             )
             sys.exit(2)
-        if resume_thread is not None and getattr(args, "rubric", None) is not None:
+        if (resume_thread is not None or claude_session is not None) and getattr(
+            args, "rubric", None
+        ) is not None:
             from rich.console import Console as _Console
 
             _Console(stderr=True).print(
                 "[bold red]Error:[/bold red] --rubric cannot be combined with "
-                "-r in non-interactive mode yet. Resume without --rubric."
+                "a resume flag in non-interactive mode yet. Resume without --rubric."
             )
             sys.exit(2)
 
@@ -6247,6 +6324,9 @@ def cli_main() -> None:
                 "or the update subcommand"
             )
             sys.exit(2)
+
+        if claude_session is not None:
+            args.resume_thread = _seed_claude_resume(args, claude_session)
 
         # Handle --update flag or `update` subcommand (headless, no session)
         if args.update or args.command == "update":

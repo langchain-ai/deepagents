@@ -119,7 +119,7 @@ class _Robin:
             # Twice, so a cookie the deployment set would come back if kept.
             await agent._client._http.get("me")
             await agent._client._http.get("me")
-            return SimpleNamespace(thread_id=None)
+            return SimpleNamespace(thread_id=None, relaunch=None)
 
         def offline(**kwargs: object) -> httpx.Client:
             return sync_client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]

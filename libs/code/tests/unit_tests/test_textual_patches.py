@@ -939,6 +939,23 @@ class TestInputThreadStop:
         assert set(threading.enumerate()) <= threads
         assert _open_descriptors() <= descriptors
 
+    async def test_input_thread_cannot_keep_the_process_alive(
+        self, terminal: tuple[LinuxDriver, KeyRecorderApp, int]
+    ) -> None:
+        """A process that skips the app shutdown must still be able to exit.
+
+        The interpreter waits for each non-daemon thread at exit, and only
+        `disable_input` stops this one.
+        """
+        driver, _app, _primary = terminal
+        threads = set(threading.enumerate())
+
+        driver.start_application_mode()
+        started = set(threading.enumerate()) - threads
+
+        assert "textual-input" in {thread.name for thread in started}
+        assert all(thread.daemon for thread in started)
+
     def test_wait_without_input_lasts_when_no_stop_is_requested(self) -> None:
         """Only a stop request ends a wait early, so no input loop can spin."""
         from textual.drivers import linux_driver

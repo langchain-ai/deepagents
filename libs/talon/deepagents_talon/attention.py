@@ -41,6 +41,8 @@ class Attention(BaseModel):
 
     approval: ToolApprovalRequest | None = None
     questions: list[Question] = Field(default_factory=list)
+    recovery: bool = False
+    retry_at_ns: int = 0
     deferred: bool = False
     created: int = Field(default_factory=time_ns)
     code: str = Field(default_factory=lambda: uuid4().hex[:10])
@@ -133,7 +135,7 @@ class AttentionQueue:
         entries: list[tuple[bool, int, tuple[str, str], LivePrompt | tuple[Goal, Attention]]] = [
             (not item.delivered, item.created, (goal.provider, goal.owner), (goal, item))
             for goal, item in _pending(self.goals)
-            if not item.deferred
+            if not item.deferred and item.retry_at_ns <= time_ns()
         ]
         entries.extend(
             (not prompt.ready.is_set(), prompt.created, (prompt.provider, prompt.owner), prompt)
@@ -213,7 +215,12 @@ async def _deliver(goals: Goals, channel: ChannelAdapter, goal: Goal, item: Atte
         return await send(goal.chat, _prompt(goal, item))
 
     result = await send_with_retry(send_current)
-    if not result.success or goal.attention is not item or goal.status != "blocked":
+    if goal.attention is not item or goal.status != "blocked":
+        return
+    if not result.success:
+        # Yield this owner's slot until the next minute, even across restarts.
+        item.retry_at_ns = time_ns() + 60_000_000_000
+        goals.save()
         return
     item.delivered = True
     item.message_id = result.message_id
@@ -245,6 +252,14 @@ def defer(goals: Goals, channel: ChannelAdapter, root: str, owner: str) -> str: 
     return "No current request to defer here."
 
 
+def _retry_selected(session: QuestionSession, status: str, text: str) -> bool:
+    # Only an explicit retry can restart potentially side-effecting work.
+    if status != "submitted":
+        return False
+    retry = session.questions[0].options[0].label
+    return session.result[0].selected == (retry,) or text.strip().casefold() == retry.casefold()
+
+
 def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
     """Submit an explicitly targeted owner clarification, never a tool decision."""
     item = goal.attention
@@ -259,6 +274,12 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
             item.index, item.answers = session.index, session.answers
             goals.save()
             return step.message
+        if item.recovery and not _retry_selected(session, step.status, text):
+            retire(goal, channel)
+            goal.status = "paused"
+            goal.failures = 0
+            goals.save()
+            return f"Goal {goal.number} paused."
         text = (
             format_answers(session.questions, session.result)
             if step.status == "submitted"

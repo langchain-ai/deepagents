@@ -207,29 +207,31 @@ class Goals:
         return redact_credentials(goal.summary())
 
     async def _amend(self, channel: ChannelAdapter, goal: Goal, objective: str) -> str:
+        goal = self._invalidate(channel, goal)
+        goal.files_enabled = False
+        self.save()
         try:
             history = await self.agent.goal_snapshot(goal.thread)
             model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
             rubric = await criteria(model, objective, history or goal.seed)
         except Exception:
             logger.exception("Goal amendment failed")
-            return "Could not generate criteria. Goal unchanged."
+            return "Could not generate criteria. Goal paused."
         if self.items.get(goal.thread) is not goal:
             return "Goal changed while drafting. Try again."
-        updated = self._invalidate(channel, goal)
-        updated.objective, updated.rubric = objective, rubric
-        updated.revision = uuid4().hex
-        updated.pending_result = ""
-        updated.verification = None
-        updated.latest_review = None
-        updated.feedback = ""
-        updated.owner_direction = updated.owner_answer = ""
-        updated.owner_answer_consumed = False
-        updated.files_enabled = False
-        updated.best_score = 0
-        updated.status = "active"
+        goal.objective, goal.rubric = objective, rubric
+        goal.revision = uuid4().hex
+        goal.pending_result = ""
+        goal.verification = None
+        goal.latest_review = None
+        goal.feedback = ""
+        goal.owner_direction = goal.owner_answer = ""
+        goal.owner_answer_consumed = False
+        goal.files_enabled = False
+        goal.best_score = 0
+        goal.status = "active"
         self.save()
-        return redact_credentials(updated.summary())
+        return redact_credentials(goal.summary())
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
         # Replacement invalidates even a grading coroutine that swallows cancellation.
@@ -265,6 +267,16 @@ class Goals:
             return None
         return partial(self._control, channel, (root, message.sender_id))
 
+    async def _direct(self, channel: ChannelAdapter, goal: Goal, text: str) -> str:
+        if not text.strip() or goal.status not in {"active", "waiting", "blocked"}:
+            return "That operation is unavailable for this goal."
+        if goal.attention and goal.attention.approval:
+            return "Resolve the original approval or pause first."
+        objective = (
+            f"{goal.objective}\nOwner update (supersedes conflicting earlier instructions): {text}"
+        )
+        return await self._amend(channel, goal, objective)
+
     async def _control(
         self,
         channel: ChannelAdapter,
@@ -281,21 +293,13 @@ class Goals:
             return goal
         if action == "answer":
             return attention.answer(self, channel, goal, text)
+        if action == "direct":
+            return await self._direct(channel, goal, text)
         if action == "clear":
             self._invalidate(channel, goal, clear=True)
         elif action == "pause" and goal.status != "completed":
             self._invalidate(channel, goal)
         elif action == "resume" and goal.status == "paused":
-            goal.status = "active"
-        elif (
-            action == "direct" and text.strip() and goal.status in {"active", "waiting", "blocked"}
-        ):
-            if goal.attention and goal.attention.approval:
-                return "Resolve the original approval or pause first."
-            goal = self._invalidate(channel, goal)
-            goal.verification = None
-            goal.owner_direction = text
-            goal.files_enabled = False
             goal.status = "active"
         else:
             return "That operation is unavailable for this goal."
@@ -546,6 +550,7 @@ Investigate failures and attempt reasonable authorized fixes before asking. If a
 try another approach and summarize what you tried in your result. Do not send files unless the
 owner explicitly enables file delivery for this goal. File delivery is currently
 {"enabled" if g.files_enabled else "disabled"}.
+The latest owner update overrides earlier requests.
 Verify the outcome with a tool and return concrete evidence. Never repeat a side effect
 without checking its outcome. Do not send progress messages.
 If awaiting an external change, call manage_goal(wait) with seconds and reason.

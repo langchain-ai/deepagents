@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from deepagents_code.skills.load import ExtendedSkillMetadata
@@ -58,6 +58,14 @@ class SlashCommand:
 
     experimental: bool = False
     """Whether autocomplete requires experimental mode."""
+
+    session: Literal["any", "local", "hosted"] = "any"
+    """Kind of session autocomplete offers the command in.
+
+    `"local"` is a session on this machine, `"hosted"` a thread a hosting
+    service runs (a Robin thread). A command typed anyway still runs, and says
+    why it does not apply.
+    """
 
     hosted_description: str = ""
     """What the command does in a hosted thread, when that differs.
@@ -274,6 +282,14 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="continue history sessions resume back previous",
         argument_hint="[-r [ID]]",
         aliases=("/resume",),
+    ),
+    SlashCommand(
+        name="/open",
+        description="Open this Robin thread, or its pull request, outside the terminal",
+        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+        hidden_keywords="browser link url share view robin pull request github",
+        argument_hint="[web|desktop|pr]",
+        session="hosted",
     ),
     SlashCommand(
         name="/trace",
@@ -528,16 +544,17 @@ def get_slash_commands(*, hosted: str | None = None) -> list[CommandEntry]:
             not one on this machine.
 
     Returns:
-        Autocomplete entries derived from `COMMANDS`, worded for the kind
-            of session.
+        Autocomplete entries derived from `COMMANDS`, without the commands
+            meant only for the other kind of session.
     """
     from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
 
     experimental = is_env_truthy(EXPERIMENTAL)
+    offered = {"any", "local" if hosted is None else "hosted"}
     return [
         command.to_entry(hosted=hosted)
         for command in COMMANDS
-        if experimental or not command.experimental
+        if (experimental or not command.experimental) and command.session in offered
     ]
 
 

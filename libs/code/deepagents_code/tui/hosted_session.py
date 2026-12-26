@@ -25,6 +25,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_THREAD_ASK_WAIT_SECONDS = 3.0
+"""Longest wait for a hosting service to answer about a thread, when a person
+is waiting on the answer.
+"""
+
 
 class HostedSession:
     """The app's side of a session whose thread a hosting service runs."""
@@ -42,6 +47,8 @@ class HostedSession:
         """What the hosting service last said about the open thread."""
         self.resumed_note: tuple[str, AppMessage] | None = None
         """The thread a "Resumed thread" note was shown for, and the note."""
+        self._pull_request: tuple[str, str] | None = None
+        """The thread last asked about, and the pull request it had then."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
 
@@ -54,6 +61,132 @@ class HostedSession:
         for lookup in self._tasks:
             lookup.cancel()
         self.agent.detach()
+
+    async def handle_open_command(self, command: str) -> None:
+        """Open the current thread in the app of the service hosting it.
+
+        Args:
+            command: The raw command text (displayed as user message).
+        """
+        place = command.strip().lower().partition(" ")[2].strip() or "web"
+        if place == "pr":
+            output: str | Content = await self._open_pull_request()
+        elif place not in {"web", "desktop"}:
+            output = "Usage: /open [web|desktop|pr]"
+        else:
+            output = await self._open_thread(desktop=place == "desktop")
+        await self._app._show_command_output(command, output)
+
+    async def _open_thread(self, *, desktop: bool) -> str | Content:
+        """Open the current thread in a hosting service's web or desktop app.
+
+        Args:
+            desktop: Whether to open the desktop app instead of the browser.
+
+        Returns:
+            What happened, with the thread's link whenever there is one.
+        """
+        thread_id = (
+            self._app._session_state.thread_id if self._app._session_state else None
+        )
+        url = await self.agent.thread_url(thread_id) if thread_id else None
+        if url is None:
+            return (
+                f"This thread is not in {self.agent.label} yet. Send a message first."
+            )
+        if desktop:
+            outcome = await self._open_in_desktop_app(url)
+        else:
+            outcome = await self._open_in_browser(url)
+        return _with_link(outcome, url)
+
+    async def _open_in_browser(self, url: str) -> str:
+        """Open a link in the default browser, the way the app opens any link.
+
+        Args:
+            url: The link to open.
+
+        Returns:
+            What happened, phrased to sit in front of the link.
+        """
+        from deepagents_code.tui.widgets._links import open_url_async
+
+        if await open_url_async(url, app=self._app):
+            return "Opened in the browser:"
+        return "Could not start a browser. Open it yourself:"
+
+    async def _thread_now(self) -> HostedThread | None:
+        """Ask the hosting service about the current thread, for a link to open.
+
+        The service is asked so a link it made a moment ago is found. When it
+        cannot be asked, or takes too long, what it last said still holds: a
+        pull request the transcript already pointed out has not gone away.
+
+        Returns:
+            What the service says about the thread, or said last. `None` when
+                it has said nothing about this thread.
+        """
+        thread_id = (
+            self._app._session_state.thread_id if self._app._session_state else None
+        )
+        if not thread_id:
+            return None
+        try:
+            thread = await asyncio.wait_for(
+                self.agent.describe(thread_id), timeout=_THREAD_ASK_WAIT_SECONDS
+            )
+        except Exception:  # a link already known is still worth opening
+            logger.debug("Could not ask about a hosted thread", exc_info=True)
+            thread = None
+        if thread is not None or thread_id != self._app._lc_thread_id:
+            return thread
+        return self.thread
+
+    async def open_trace(self) -> str | Content:
+        """Open the hosting service's own trace of the current thread.
+
+        Returns:
+            What happened, with the trace's link when there is one.
+        """
+        thread = await self._thread_now()
+        if thread is None or not thread.trace_url:
+            return f"{self.agent.label} has no trace of this thread yet."
+        outcome = await self._open_in_browser(thread.trace_url)
+        return _with_link(outcome, thread.trace_url)
+
+    async def _open_pull_request(self) -> str | Content:
+        """Open the pull request the hosting service opened in the current thread.
+
+        Returns:
+            What happened, with the pull request's link when there is one.
+        """
+        thread = await self._thread_now()
+        if thread is None or not thread.pull_request_url:
+            return f"{self.agent.label} has not opened a pull request in this thread."
+        outcome = await self._open_in_browser(thread.pull_request_url)
+        if thread.pull_request:
+            outcome = f"Pull request {thread.pull_request}. {outcome}"
+        return _with_link(outcome, thread.pull_request_url)
+
+    async def _open_in_desktop_app(self, url: str) -> str:
+        """Hand a thread's link to the hosting service's desktop app.
+
+        Args:
+            url: The thread's link.
+
+        Returns:
+            What happened, phrased to sit in front of the link.
+        """
+        from deepagents_code import _desktop_app
+
+        app = f"the {self.agent.label} desktop app"
+        if self.agent.desktop_app is None:
+            return f"{self.agent.label} has no desktop app. Open it in the browser:"
+        if not _desktop_app.supported():
+            return f"Opening {app} from here needs macOS. Open it in the browser:"
+        if await _desktop_app.open_link(self.agent.desktop_app, url):
+            return f"Opened in {app}:"
+        return f"Could not find {app} on this machine. Open it in the browser:"
 
     async def save_thread_name(self, thread_id: str, name: str) -> None:
         """Rename a thread in the service that hosts it, and show the new name.
@@ -93,11 +226,15 @@ class HostedSession:
                     AppMessage(f"Thread renamed: {name} (F2 to edit)")
                 )
 
-    def refresh_thread(self) -> None:
+    def refresh_thread(self, *, turn_ended: bool = False) -> None:
         """Start showing where a hosted thread runs, without waiting for it.
 
         The hosting service is asked over the network, which must not hold up
         the start of the app or the end of a turn.
+
+        Args:
+            turn_ended: Whether a turn just ended, which is when the service
+                may have opened a pull request worth pointing out.
         """
         if self._app._exiting:
             # A turn cut short by the app closing still ends, with nothing
@@ -105,22 +242,29 @@ class HostedSession:
             return
         from deepagents_code.app import _log_task_exception
 
-        task = asyncio.create_task(self.show_thread())
+        task = asyncio.create_task(self.show_thread(turn_ended=turn_ended))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(_log_task_exception)
 
-    async def show_thread(self) -> None:
+    async def show_thread(self, *, turn_ended: bool = False) -> None:
         """Show the repository, branch and model a hosted thread runs with.
 
         The hosting service decides these and can change them between turns,
         so what it says replaces what this machine would otherwise show.
+
+        Args:
+            turn_ended: Whether a turn just ended, which is when a pull request
+                the thread did not have before is pointed out.
         """
         asked = self._app._lc_thread_id
         if not asked:
             return
         name_asked_with = (self._app._thread_name, self._app._thread_name_owner)
+        new = self.agent.service_thread(asked) is None
         thread = await self.agent.describe(asked)
+        if thread is None and new and not turn_ended:
+            self._settle_new_thread(asked)
         if (
             thread is None
             or self._app._status_bar is None
@@ -128,6 +272,7 @@ class HostedSession:
         ):
             return
         self.thread = thread
+        await self._note_pull_request(asked, thread, turn_ended=turn_ended)
         # The service names its threads, so its title is the thread's name: once
         # it has the thread, and unless the thread was renamed here while the
         # service was answering, which is newer than what it said.
@@ -178,6 +323,57 @@ class HostedSession:
         # Keep serialized content in sync with the rendered content.
         widget._content = named
         widget.update(named)
+
+    def _settle_new_thread(self, asked: str) -> None:
+        """Settle that a thread the service does not have yet has no pull request.
+
+        The service has a thread once the first message reaches it, and cannot
+        be asked about it before. Without this, what the thread had before its
+        first turn would count as unknown, and a pull request that turn opens
+        would go unmentioned.
+
+        Args:
+            asked: The thread the hosting service was asked about.
+        """
+        known = self._pull_request
+        if asked == self._app._lc_thread_id and (known is None or known[0] != asked):
+            self._pull_request = (asked, "")
+
+    async def _note_pull_request(
+        self, asked: str, thread: HostedThread, *, turn_ended: bool
+    ) -> None:
+        """Point out a pull request a hosted thread did not have before.
+
+        A thread that already had one when it was opened here says nothing:
+        only a turn can bring news.
+
+        Args:
+            asked: The thread the hosting service was asked about.
+            thread: What the service said about it.
+            turn_ended: Whether a turn just ended.
+        """
+        found = (asked, thread.pull_request_url)
+        known = self._pull_request
+        if not turn_ended:
+            # Only a turn brings news. Anything else settles what the thread
+            # had when it was opened here, and leaves later changes for the
+            # end of the turn that made them.
+            if known is None or known[0] != asked:
+                self._pull_request = found
+            return
+        self._pull_request = found
+        if known is None or known[0] != asked:
+            # What the thread had before this turn was never learned (the
+            # service could not be asked when the thread was opened), so
+            # whether the turn opened this pull request cannot be told.
+            return
+        if not thread.pull_request_url or known == found:
+            return
+        named = f" {thread.pull_request}" if thread.pull_request else ""
+        note = f"This thread has pull request{named}. /open pr opens it:"
+        await self._app._mount_message(
+            AppMessage(_with_link(note, thread.pull_request_url))
+        )
 
     def tell_to_stop(self) -> None:
         """Tell a hosting service the person asked for its turn to stop.
@@ -231,6 +427,8 @@ class HostedSession:
             "Model": model or f"(chosen by {self.agent.label})",
             "Repository": thread.repository,
             "Branch": thread.branch,
+            "Pull request": thread.pull_request_url,
+            "Trace": thread.trace_url,
             "Cost": "" if thread.cost_usd is None else format_cost(thread.cost_usd),
         }
         fields.extend(
@@ -239,3 +437,19 @@ class HostedSession:
             if value
         )
         return fields
+
+
+def _with_link(outcome: str, url: str) -> Content:
+    """Put a clickable link after a note about what happened to it.
+
+    Args:
+        outcome: What happened, ending where the link should follow.
+        url: The link.
+
+    Returns:
+        The note and the link, styled like other notes from the app.
+    """
+    note = TStyle(dim=True, italic=True)
+    return Content.assemble(
+        (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
+    )

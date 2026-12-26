@@ -548,6 +548,112 @@ class TestStartupSequence:
             assert app._restoring_resumed_history is False
             assert app._status_bar.connection_state == ""
 
+    @pytest.mark.parametrize("failed", [False, True])
+    async def test_resume_defers_grader_until_goal_is_restored(
+        self, failed: bool
+    ) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t", resume_thread="t")
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fetch(thread_id: str) -> _ThreadHistoryPayload:
+            assert thread_id == "t"
+            started.set()
+            await release.wait()
+            if failed:
+                msg = "checkpoint unavailable"
+                raise RuntimeError(msg)
+            return _ThreadHistoryPayload(
+                [],
+                0,
+                "",
+                goal_objective="ship it",
+                goal_status="active",
+                goal_rubric="tests pass",
+                rubric_model_spec="custom:old",
+                rubric_model_recorded=True,
+            )
+
+        with (
+            patch.object(app, "_fetch_thread_history_data", fetch),
+            patch.object(app, "_mount_message", new_callable=AsyncMock) as messages,
+            patch.object(app, "_aupdate_thread_state", new_callable=AsyncMock) as write,
+            patch.object(
+                app,
+                "_resolve_auxiliary_model",
+                return_value=SimpleNamespace(provider="custom", model_name="new"),
+            ),
+            patch.object(app, "notify"),
+        ):
+            task = asyncio.create_task(app._run_session_start_sequence())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                await app._set_rubric_model("custom:new", source="goal")
+                await app._maybe_drain_deferred()
+                write.assert_not_awaited()
+                assert [action.kind for action in app._deferred_actions] == [
+                    "rubric_model_switch"
+                ]
+            finally:
+                release.set()
+                await task
+            assert not app._deferred_actions
+            if failed:
+                write.assert_not_awaited()
+                assert "Grader model unchanged" in str(
+                    messages.await_args_list[-1].args[0]._content
+                )
+            else:
+                write.assert_awaited_once()
+                update = write.await_args_list[0].args[0]
+                assert update["_goal_objective"] == "ship it"
+                assert update["rubric"] == "tests pass"
+                assert update["_rubric_model_spec"] == "custom:new"
+
+    @pytest.mark.parametrize("failed", [False, True])
+    async def test_resume_status_does_not_report_empty_goal(self, failed: bool) -> None:
+        app = DeepAgentsApp(thread_id="t", resume_thread="t")
+        app._connecting = not failed
+        if failed:
+            app._server_startup_error = "unavailable"
+        expected = "startup failed" if failed else "Still restoring"
+        with (
+            patch.object(app, "_mount_message", new_callable=AsyncMock) as messages,
+            patch.object(app, "_dismiss_startup_tip", new_callable=AsyncMock),
+        ):
+            for command in (
+                "/goal",
+                "/goal show",
+                "/goal status",
+                "/rubric show",
+                "/rubric status",
+                "/criteria show",
+                "/criteria status",
+            ):
+                messages.reset_mock()
+                await app._submit_input(command, "command")
+                assert expected in str(messages.await_args_list[-1].args[0]._content)
+
+    async def test_resume_with_prompt_restores_goal_before_submission(self) -> None:
+        app = DeepAgentsApp(
+            agent=MagicMock(), thread_id="t", resume_thread="t", initial_prompt="go"
+        )
+        app._resume_thread_intent = None
+        state = {"_goal_objective": "ship it", "_goal_rubric": "tests pass"}
+        with (
+            patch.object(app, "_get_thread_state_values", return_value=state),
+            patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load,
+            patch.object(
+                app, "_submit_initial_submission", new_callable=AsyncMock
+            ) as submit,
+        ):
+            await app._run_session_start_sequence()
+        load.assert_not_awaited()
+        submit.assert_awaited_once()
+        assert app._active_goal == "ship it"
+        assert app._active_rubric == "tests pass"
+        assert app._resume_goal_state_notice() is None
+
     async def test_update_message_waits_for_resumed_history(self) -> None:
         """A startup update notice mounts below restored transcript history."""
         app = DeepAgentsApp(

@@ -4112,6 +4112,9 @@ class DeepAgentsApp(App):
         `_restore_startup_tip_after_resume_fallback` uses to mount the tip.
         """
 
+        self._unrestored_goal_thread_id: str | None = None
+        """Resumed thread awaiting goal state, including after a failed read."""
+
         self._startup_history_ready = asyncio.Event()
         """Whether startup can safely append messages after restored history.
 
@@ -13367,6 +13370,8 @@ class DeepAgentsApp(App):
                 if self._initial_resume_requested
                 else SessionStartCause.STARTUP
             )
+            if self._initial_resume_requested:
+                self._unrestored_goal_thread_id = self._lc_thread_id
             # A new CLI session has a freshly generated thread ID. Even an
             # empty checkpoint read can wait for the graph (including MCP).
             # An injected agent may have history without an explicit -r.
@@ -13408,7 +13413,7 @@ class DeepAgentsApp(App):
                     )
                     return
                 if start_cause is SessionStartCause.RESUME:
-                    await self._restore_resumed_context_tokens()
+                    await self._restore_resumed_metadata()
 
             if not await self._run_session_start_hook(start_cause):
                 self._initial_session_start_stopped = True
@@ -16857,6 +16862,7 @@ class DeepAgentsApp(App):
         # *current* turn's grading run in `_resolve_pending_goal_completion`.
         # Wiring a persisted "satisfied" status into restore would reintroduce
         # stale auto-completion on resume/thread-switch.
+        self._unrestored_goal_thread_id = None
         self._active_goal = payload.goal_objective
         status_unrecognized = (
             payload.goal_objective is not None
@@ -17640,6 +17646,18 @@ class DeepAgentsApp(App):
             f"{GOAL_APPLICATION_CHAR_LIMIT:,}."
         )
 
+    def _resume_goal_state_notice(self) -> str | None:
+        """Return why the resumed goal cannot yet be displayed or overwritten."""
+        if self._initial_resume_requested and not self._startup_history_ready.is_set():
+            if self._server_startup_error is not None:
+                return "Goal and rubric unavailable because startup failed."
+            return "Still restoring the saved goal and rubric. Try again shortly."
+        if self._lc_thread_id and self._unrestored_goal_thread_id == self._lc_thread_id:
+            if self._startup_sequence_running:
+                return "Still restoring the saved goal and rubric. Try again shortly."
+            return "Could not restore the goal and rubric. Resume the thread to retry."
+        return None
+
     async def _show_goal_state(
         self,
         *,
@@ -17653,6 +17671,9 @@ class DeepAgentsApp(App):
         """
         from deepagents_code.config import get_glyphs
 
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(AppMessage(notice))
+            return
         lines: list[str] = []
         if self._active_goal:
             status = self._goal_status or "active"
@@ -18705,6 +18726,9 @@ class DeepAgentsApp(App):
 
     async def _show_rubric_state(self) -> None:
         """Render current rubric state."""
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(AppMessage(notice))
+            return
         lines: list[str] = []
         if self._active_rubric:
             lines.append(f"Rubric:\n{self._active_rubric}")
@@ -18990,6 +19014,9 @@ class DeepAgentsApp(App):
                 selection=selection,
             ),
         ):
+            return
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(ErrorMessage(f"{notice} Grader model unchanged."))
             return
         if extra and model_spec is not None:
             if await self._prepare_model_provider(extra, model_spec):
@@ -24835,9 +24862,17 @@ class DeepAgentsApp(App):
         ]
         self._deferred_actions.append(action)
 
+    def _startup_blocks_deferred_actions(self) -> bool:
+        """Return whether startup or a scheduled resume still owns the session."""
+        return (
+            self._connecting
+            or self._startup_sequence_running
+            or not self._startup_history_ready.is_set()
+        )
+
     async def _maybe_drain_deferred(self) -> None:
         """Drain deferred actions unless startup sequencing is still in progress."""
-        if not self._connecting and not self._startup_sequence_running:
+        if not self._startup_blocks_deferred_actions():
             await self._drain_deferred_actions()
 
     async def _drain_deferred_actions(self) -> None:
@@ -24852,7 +24887,9 @@ class DeepAgentsApp(App):
             # An action can yield during installation/authentication while new
             # work starts. Leave any requeued selection for the next completion.
             while self._deferred_actions and not (
-                self._agent_running or self._shell_running or self._connecting
+                self._agent_running
+                or self._shell_running
+                or self._startup_blocks_deferred_actions()
             ):
                 await self._execute_deferred_action(self._deferred_actions.pop(0))
         finally:
@@ -27704,12 +27741,17 @@ class DeepAgentsApp(App):
         execute: Callable[[], Awaitable[None]],
     ) -> bool:
         """Return whether a model change was queued until current work finishes."""
-        if not (self._agent_running or self._shell_running or self._connecting):
+        # The grader writes the full goal checkpoint. Other pickers, especially
+        # /model for startup recovery, do not need the resumed goal state.
+        starting = self._connecting or (
+            kind == "rubric_model_switch" and self._startup_blocks_deferred_actions()
+        )
+        if not (self._agent_running or self._shell_running or starting):
             return False
         self._defer_action(DeferredAction(kind=kind, execute=execute))
         message = (
             "Model selection will apply once the session is ready."
-            if self._connecting
+            if starting
             else "Model selection will apply after current work finishes."
         )
         self.notify(message, markup=False)
@@ -33717,8 +33759,8 @@ class DeepAgentsApp(App):
             return False
         return bool(changes)
 
-    async def _restore_resumed_context_tokens(self) -> None:
-        """Seed `_context_tokens` from the checkpoint without loading history.
+    async def _restore_resumed_metadata(self) -> None:
+        """Restore goal state and token usage without rendering the transcript.
 
         A launch that resumes *and* carries an initial prompt skips the history
         load, so nothing would populate the context size — and that path is the
@@ -33731,13 +33773,20 @@ class DeepAgentsApp(App):
             state_values = await self._get_thread_state_values(self._lc_thread_id)
         except Exception:
             logger.warning(
-                "Could not read the context size for resumed thread %s; "
+                "Could not read goal state or context size for resumed thread %s; "
                 "skipping the compaction suggestion",
                 self._lc_thread_id,
                 exc_info=True,
             )
             return
         tokens = _persisted_context_tokens(state_values)
+        # A resume with an initial prompt skips transcript rendering, but
+        # saving a grader choice still writes all goal and rubric fields.
+        await self._restore_goal_rubric_state(
+            self._goal_rubric_payload_from_state(
+                state_values, messages=[], context_tokens=tokens, model_spec=""
+            )
+        )
         if tokens > 0:
             self._on_tokens_update(tokens)
 

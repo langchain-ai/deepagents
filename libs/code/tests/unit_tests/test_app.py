@@ -634,6 +634,45 @@ class TestStartupSequence:
                 await app._submit_input(command, "command")
                 assert expected in str(messages.await_args_list[-1].args[0]._content)
 
+    async def test_same_thread_resume_retries_missing_goal_metadata(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t")
+        await app._init_session_state()
+        app._unrestored_goal_thread_id = "t"
+        state = {"_goal_objective": "ship it", "_goal_rubric": "tests pass"}
+        with (
+            patch.object(app, "_offer_thread_cwd_switch", return_value="continue"),
+            patch.object(app, "_set_spinner", new_callable=AsyncMock),
+            patch.object(app, "_mount_message", new_callable=AsyncMock),
+            patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load,
+            patch.object(
+                app, "_get_thread_state_values", side_effect=[OSError(), state]
+            ) as read,
+            patch.object(app, "notify"),
+        ):
+            await app._resume_owned_thread("t")
+            assert "/threads -r t" in (app._resume_goal_state_notice() or "")
+            await app._resume_owned_thread("t")
+            assert app._resume_goal_state_notice() is None
+            assert app._active_goal == "ship it"
+            assert app._active_rubric == "tests pass"
+            # A healthy same-thread resume is still a no-op.
+            await app._resume_owned_thread("t")
+            assert read.await_count == 2
+            load.assert_not_awaited()
+
+    async def test_only_successful_goal_save_clears_failed_resume(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t")
+        app._unrestored_goal_thread_id = "t"
+        app._active_goal = "replacement"
+        with (
+            patch.object(app, "_aupdate_thread_state", side_effect=[OSError(), None]),
+            patch.object(app, "notify"),
+        ):
+            assert not await app._persist_goal_rubric_state()
+            assert app._resume_goal_state_notice() is not None
+            assert await app._persist_goal_rubric_state()
+            assert app._resume_goal_state_notice() is None
+
     async def test_resume_with_prompt_restores_goal_before_submission(self) -> None:
         app = DeepAgentsApp(
             agent=MagicMock(), thread_id="t", resume_thread="t", initial_prompt="go"

@@ -16394,6 +16394,7 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return True
+        thread_id = self._lc_thread_id
         update = dict(state_update or self._goal_state_update())
         if notice is not None:
             update["messages"] = [notice]
@@ -16407,6 +16408,10 @@ class DeepAgentsApp(App):
                 markup=False,
             )
             return False
+        # A successful replacement makes the local goal state authoritative
+        # even if the original resume could not read the checkpoint.
+        if self._unrestored_goal_thread_id == thread_id:
+            self._unrestored_goal_thread_id = None
         return True
 
     async def _carry_rubric_model_to_fresh_thread(self) -> None:
@@ -17655,7 +17660,10 @@ class DeepAgentsApp(App):
         if self._lc_thread_id and self._unrestored_goal_thread_id == self._lc_thread_id:
             if self._startup_sequence_running:
                 return "Still restoring the saved goal and rubric. Try again shortly."
-            return "Could not restore the goal and rubric. Resume the thread to retry."
+            return (
+                "Could not restore the goal and rubric. "
+                f"Run `/threads -r {self._lc_thread_id}` to retry."
+            )
         return None
 
     async def _show_goal_state(
@@ -34139,7 +34147,20 @@ class DeepAgentsApp(App):
                 await self._set_spinner(None)
             if cwd_choice == "abort":
                 return
+            retry_goal = self._unrestored_goal_thread_id == thread_id
+            if retry_goal:
+                async with self._goal_state_mutation_boundary():
+                    # A save may have completed while we waited for the lock.
+                    if self._unrestored_goal_thread_id == thread_id:
+                        await self._restore_resumed_metadata()
+                await self._mount_message(
+                    AppMessage(
+                        self._resume_goal_state_notice() or "Goal and rubric restored."
+                    )
+                )
             if await asyncio.to_thread(self._cwd_paths_equal, self._cwd, prev_cwd):
+                if retry_goal:
+                    return
                 self._last_thread_unchanged = self._notify_unchanged_once(
                     f"Already on thread: {thread_id}",
                     self._last_thread_unchanged,

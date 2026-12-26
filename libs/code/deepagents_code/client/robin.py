@@ -10,6 +10,7 @@ import re
 import secrets
 import sys
 import webbrowser
+from functools import cached_property
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from time import monotonic
@@ -18,13 +19,14 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
-from langgraph_sdk.client import LangGraphClient
 
 from deepagents_code.client.hosted_agent import HostedError
 from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Generator
+
+    from langgraph_sdk.client import LangGraphClient
 
 _HELD = 30.0
 """Seconds a LangSmith credential is reused before it is asked for again.
@@ -386,11 +388,16 @@ class RobinClient:
     def __init__(self, http: httpx.AsyncClient) -> None:
         """Use an authenticated HTTP client for Robin's dashboard API."""
         self._http = http
-        self.sdk = LangGraphClient(http)
-        """LangGraph SDK client for the run protocol the deployment serves."""
         self._pages: tuple[str | None] | None = None
-        self._options: tuple[float, dict[str, object]] | None = None
         """Where the deployment said its pages live, once it has answered."""
+        self._options: tuple[float, dict[str, object]] | None = None
+
+    @cached_property
+    def sdk(self) -> LangGraphClient:
+        """Load the run protocol only when resuming or sending a message."""
+        from langgraph_sdk.client import LangGraphClient
+
+        return LangGraphClient(self._http)
 
     @property
     def host(self) -> str:

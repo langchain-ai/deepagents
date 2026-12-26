@@ -59,6 +59,25 @@ def test_app_import_defers_transcript_renderers() -> None:
     )
 
 
+def test_new_robin_chat_defers_run_dependencies() -> None:
+    """A new chat needs neither local middleware nor the SDK until a run starts."""
+    code = """
+        import sys
+        import httpx
+        from deepagents_code.client.commands.robin import RobinClient
+        from deepagents_code.client.robin_agent import RobinAgent
+
+        client = RobinClient(httpx.AsyncClient(base_url="https://example.org"))
+        RobinAgent(client, thread=None, repo=None, leave_arguments=())
+        for name in ("deepagents_code.auto_mode", "langchain.agents", "langgraph_sdk"):
+            assert name not in sys.modules, name
+        assert client.sdk is client.sdk
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
 def test_asking_whether_robin_is_on_loads_none_of_robin(tmp_path: Path) -> None:
     """Every session asks, for its command menu, and nearly none of them use Robin."""
     code = """

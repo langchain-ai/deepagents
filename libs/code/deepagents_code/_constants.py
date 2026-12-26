@@ -13,6 +13,9 @@ from typing import Final
 DEFAULT_AGENT_NAME: Final[str] = "agent"
 """Default agent / assistant identifier when no `-a` flag is given."""
 
+USER_PROMPT_METADATA_KEY: Final[str] = "deepagents_code_user_prompt"
+"""Key for the original user prompt metadata in a message's `additional_kwargs`."""
+
 DEFAULT_THREAD_LIMIT: Final[int] = 100
 """Fallback for `get_thread_limit()`, the thread switcher batch size."""
 

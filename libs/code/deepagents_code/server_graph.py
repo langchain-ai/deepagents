@@ -505,6 +505,7 @@ async def _make_graphs_in_environment(
         # Readiness only needs the model. Interactive local sessions report any
         # later build failure through the status route instead of exiting, so
         # the client can stop waiting for MCP discovery and graph assembly.
+        launch_status.model_environment = workspace_env
         launch_status.publish_model(
             model_metadata,
             deferred_failures=config.interactive and not config.sandbox_type,
@@ -1149,6 +1150,38 @@ async def _validate_workspace_runtime(binding: WorkspaceBinding) -> None:
     await asyncio.to_thread(validate_tracing)
 
 
+class WorkspaceModels(NamedTuple):
+    """The part of a workspace that model pickers need, without tools or a graph."""
+
+    config: ServerConfig
+    model_metadata: ModelMetadata | None
+    model_environment: Mapping[str, str] | None
+
+
+async def workspace_models(binding: WorkspaceBinding) -> WorkspaceModels:
+    """Return the inference environment after checking current workspace policy.
+
+    The launch build holds the runtime lock throughout MCP discovery. Only the
+    exact workspace and runtime being built may use its earlier model snapshot.
+    Other workspaces still need their own environment and resource checks.
+    """
+    config = await _resolve_bound_workspace_config(binding)
+    status = LAUNCH_STATUS
+    if (
+        status.runtime_key is not None
+        and status.runtime_state == "building"
+        and status.deferred_failures
+        and status.model_environment is not None
+        and status.runtime_key
+        == _runtime_cache_key(
+            binding, current_config_fingerprint=config.runtime_fingerprint()
+        )
+    ):
+        return WorkspaceModels(config, status.model_metadata, status.model_environment)
+    runtime = await _workspace_runtime(binding)
+    return WorkspaceModels(config, runtime.model_metadata, runtime.model_environment)
+
+
 async def _workspace_runtime(binding: WorkspaceBinding) -> ServerRuntime:
     """Build or reuse a runtime from the persisted workspace resource policy.
 
@@ -1237,11 +1270,16 @@ async def get_server_runtime() -> ServerRuntime:
             _adopt_cached_launch_runtime(cached)
             return cached
         _claim_sandbox_workspace(config.sandbox_type, binding)
+        key = _runtime_cache_key(binding)
+        LAUNCH_STATUS.runtime_key = key
         try:
             runtime = await _get_runtime()
         except RuntimeBuildError as exc:
-            _failed_workspace_runtimes[_runtime_cache_key(binding)] = str(exc)
+            _failed_workspace_runtimes[key] = str(exc)
             raise
+        finally:
+            LAUNCH_STATUS.runtime_key = None
+            LAUNCH_STATUS.model_environment = None
         _remember_workspace_runtime(binding, runtime)
         return runtime
 

@@ -87,6 +87,121 @@ def model_api_client(monkeypatch: pytest.MonkeyPatch) -> RemoteAgent:
     return remote
 
 
+async def test_cold_model_requests_do_not_wait_for_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Start without a cached binding, as on the first /model after launch."""
+    import asyncio
+
+    import httpx
+
+    from deepagents_code import offload_api, server_graph
+    from deepagents_code._server_config import ServerConfig
+    from deepagents_code.config import active_environment
+    from deepagents_code.launch_status import LaunchStatus
+    from deepagents_code.model_catalog import ModelCatalog
+
+    monkeypatch.setenv("DEEPAGENTS_CODE_SERVER_DB_PATH", str(tmp_path / "sessions.db"))
+    config = ServerConfig(cwd=str(tmp_path), interactive=True)
+    status = LaunchStatus()
+    discovering = asyncio.Event()
+
+    async def build_tools(*_args: object, **_kwargs: object) -> None:
+        discovering.set()
+        await asyncio.Event().wait()
+
+    def catalog(**_kwargs: object) -> ModelCatalog:
+        assert active_environment() is status.model_environment
+        return ModelCatalog(models=["custom:test"], providers={}, profiles={})
+
+    model = SimpleNamespace(
+        model_name="test",
+        provider="custom",
+        model=SimpleNamespace(profile=None),
+        context_limit=4096,
+        unsupported_modalities=frozenset(),
+        apply_to_runtime_state=Mock(),
+    )
+    monkeypatch.setattr(ServerConfig, "from_env", lambda: config)
+    monkeypatch.setattr(server_graph, "LAUNCH_STATUS", status)
+    monkeypatch.setattr(server_graph, "_workspace_runtime_lock", asyncio.Lock())
+    monkeypatch.setattr(
+        server_graph, "_get_runtime", server_graph._build_runtime_factory(status=status)
+    )
+    monkeypatch.setattr(server_graph, "_build_tools", build_tools)
+    monkeypatch.setattr(server_graph, "_configure_server_tracing", Mock())
+    monkeypatch.setattr(server_graph, "_server_tracing_settings", None)
+    monkeypatch.setattr("deepagents_code.config.create_model", Mock(return_value=model))
+    monkeypatch.setattr("deepagents_code.model_catalog.load_model_catalog", catalog)
+    monkeypatch.setattr(
+        "deepagents_code.configuration.service.require_healthy_managed_config", Mock()
+    )
+    remote = RemoteAgent("http://test")
+    remote.set_workspace(str(tmp_path))
+    thread = {"configurable": {"thread_id": "thread"}}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=offload_api.app), base_url="http://test"
+    ) as client:
+
+        async def post(path: str, *, json: dict[str, object]) -> object:
+            response = await client.post(path, json=json)
+            response.raise_for_status()
+            return response.json()
+
+        graph = Mock()
+        graph.client.http.post = post
+        monkeypatch.setattr(remote, "_get_graph", lambda: graph)
+        build = asyncio.create_task(server_graph.get_server_runtime())
+        try:
+            async with asyncio.timeout(5):
+                await discovering.wait()
+                assert (await remote.aget_model_catalog(thread)).models == [
+                    "custom:test"
+                ]
+                assert (await remote.aresolve_model(thread)) == status.model_metadata
+                result = await remote.aresolve_model(
+                    thread, "custom:test", purpose="auxiliary"
+                )
+                assert result.model_name == "test"
+                assert not remote._workspaces
+                assert not build.done()
+        finally:
+            build.cancel()
+            await asyncio.gather(build, return_exceptions=True)
+    assert status.model_environment is None
+
+
+async def test_model_snapshot_requires_matching_runtime(tmp_path: Path) -> None:
+    """A matching cwd alone cannot authorize another runtime's environment."""
+    from deepagents_code import server_graph
+    from deepagents_code._server_config import ServerConfig
+    from deepagents_code.launch_status import LaunchStatus
+
+    config = ServerConfig(cwd=str(tmp_path), model="custom:old")
+    binding = await server_graph._default_workspace_binding(config)
+    assert binding is not None
+    status = LaunchStatus(
+        runtime_key=server_graph._runtime_cache_key(binding),
+        model_environment={"MODEL_VERSION": "old"},
+    )
+    status.publish_model(ModelMetadata("old", "custom"), deferred_failures=True)
+    assert "MODEL_VERSION" not in json.dumps(status.snapshot())
+    current = ServerConfig(cwd=str(tmp_path), model="custom:new")
+    with (
+        patch.object(server_graph, "LAUNCH_STATUS", status),
+        patch.object(
+            server_graph, "_resolve_bound_workspace_config", return_value=current
+        ),
+        patch.object(
+            server_graph,
+            "_workspace_runtime",
+            side_effect=RuntimeBuildError("not ready"),
+        ),
+        pytest.raises(RuntimeBuildError, match="not ready"),
+    ):
+        await server_graph.workspace_models(binding)
+
+
 async def test_startup_metadata_works_despite_thread_workspace_conflicts() -> None:
     import httpx
 
@@ -244,7 +359,7 @@ async def test_server_resolution_failures_are_contained(
             AsyncMock(return_value=SimpleNamespace(cwd="/workspace")),
         ),
         patch(
-            "deepagents_code.server_graph._workspace_runtime",
+            "deepagents_code.server_graph.workspace_models",
             AsyncMock(side_effect=error),
         ),
     ):

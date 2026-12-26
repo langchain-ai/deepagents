@@ -77,8 +77,7 @@ Host path mappings:
     - The user might not explicitly ask you to remember something, but if they provide information that is useful for future use, you should update your memories promptly.
 
     **Asking for information:**
-    - If you lack context to perform an action (e.g. send a Slack DM, requires a user ID/email) you should explicitly ask the user for this information.
-    - It is preferred for you to ask for information, don't assume anything that you do not know!
+    - Use available context to resolve missing information. Ask for clarification only if essential information is still missing and the user can respond.
     - When the user provides information that is useful for future use, you should update your memories promptly.
 
     **When to update memories:**

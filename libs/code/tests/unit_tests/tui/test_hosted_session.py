@@ -1,0 +1,889 @@
+"""Tests for what the app does for a thread a hosting service runs."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from deepagents_code.tui.hosted_session import HostedSession
+
+import pytest
+from textual.content import Content
+from textual.screen import ModalScreen
+from textual.widgets import Input
+
+from deepagents_code.app import (
+    DeepAgentsApp,
+    TextualSessionState,
+    _ThreadHistoryPayload,
+)
+from deepagents_code.client.hosted_agent import (
+    HostedAgent,
+    HostedError,
+    HostedThread,
+)
+from deepagents_code.event_bus import ExternalEvent
+from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+from deepagents_code.tui.widgets.messages import AppMessage, ErrorMessage
+from deepagents_code.tui.widgets.startup_tip import StartupTip
+
+
+class _TurnStartedElsewhere:
+    """An event source that reports one turn another client started, when told to."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._sink: Callable[[ExternalEvent], Awaitable[None]] | None = None
+
+    async def start(self, sink: Callable[[ExternalEvent], Awaitable[None]]) -> None:
+        self._sink = sink
+
+    async def serve_forever(self) -> None:
+        await self.started.wait()
+        assert self._sink is not None
+        await self._sink(
+            ExternalEvent(
+                kind="prompt",
+                payload="asked elsewhere",
+                source="test",
+                correlation_id="run-1",
+            )
+        )
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        self._sink = None
+
+
+class _Hosted(HostedAgent):
+    """A hosted agent that cannot switch models."""
+
+    def __init__(self, *, sent: bool = True) -> None:
+        self.elsewhere = _TurnStartedElsewhere()
+        self.sent = sent
+        """Whether the thread's first message has reached the service."""
+        self.detached = False
+        """Whether the app said it is closing."""
+        self.asked_to_stop = 0
+        """How many times the app said the person asked for a turn to stop."""
+        self.shows: list[str | None] = []
+        """What the app said each turn was for, oldest first."""
+        self.sent_from: str | None = None
+        """Where the agent says a turn started elsewhere was sent from."""
+
+    def detach(self) -> None:
+        self.detached = True
+
+    def next_turn_shows(self, event: str | None) -> str | None:
+        self.shows.append(event)
+        return self.sent_from if event else None
+
+    def stop_asked(self) -> None:
+        self.asked_to_stop += 1
+
+    @property
+    def label(self) -> str:
+        return "Elsewhere"
+
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        del thread_id
+        return HostedThread(
+            title="Fix the flaky test",
+            repository="org/repo",
+            branch="fix-flaky-test",
+            model="openai:gpt-5",
+            effort="medium",
+            cost_usd=0.42,
+        )
+
+    async def thread_url(self, thread_id: str) -> str | None:
+        return f"https://elsewhere.test/{thread_id}" if self.sent else None
+
+    def service_thread(self, thread_id: str | None) -> str | None:
+        # The service issues its own ID once the first message reaches it.
+        return f"elsewhere-{thread_id}" if self.sent and thread_id else None
+
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        return "Not in this thread." if (value, mode) == ("/model", "command") else None
+
+    def external_events(self) -> _TurnStartedElsewhere:
+        return self.elsewhere
+
+
+class _HostedTakesNames(_Hosted):
+    """A hosted agent whose service lets a person rename its threads."""
+
+    renames_threads = True
+
+    def __init__(self, *, refuses: Exception | None = None, sent: bool = True) -> None:
+        super().__init__(sent=sent)
+        self.refuses = refuses
+        self.renamed: list[tuple[str, str]] = []
+
+    async def rename(self, thread_id: str, title: str) -> None:
+        if self.refuses is not None:
+            raise self.refuses
+        self.renamed.append((thread_id, title))
+
+
+def _hosted_app(agent: _Hosted) -> DeepAgentsApp:
+    # The app takes whatever `run_textual_app` hands it, which is typed loosely;
+    # its own annotation names only the graph type.
+    return DeepAgentsApp(agent=cast("Any", agent))
+
+
+def _session(app: DeepAgentsApp) -> HostedSession:
+    """The app's session with the hosted agent it was given."""
+    session = app._hosted_session()
+    assert session is not None
+    return session
+
+
+async def _run_command(
+    app: DeepAgentsApp, command: str, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Run a command on thread `t1` and return what the app said."""
+    mount_message = AsyncMock()
+    monkeypatch.setattr(app, "_mount_message", mount_message)
+    app._session_state = TextualSessionState(thread_id="t1")
+    await app._handle_command(command)
+    said = mount_message.await_args_list[-1].args[0]
+    assert isinstance(said, AppMessage)
+    return str(said._content)
+
+
+class TestHostedAgent:
+    """An agent dcode's own server does not run sets its own limits."""
+
+    async def test_an_input_the_agent_cannot_honor_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        mount_message = AsyncMock()
+        handle_command = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mount_message)
+        monkeypatch.setattr(app, "_handle_command", handle_command)
+
+        await app._process_message("/model", "command")
+        await app._process_message("/help", "command")
+
+        refusal = mount_message.await_args_list[-1].args[0]
+        assert isinstance(refusal, AppMessage)
+        assert str(refusal._content) == "Not in this thread."
+        handle_command.assert_awaited_once_with("/help")
+
+    async def test_the_status_bar_shows_where_the_service_runs_the_thread(
+        self,
+    ) -> None:
+        from deepagents_code.tui.widgets.status import (
+            BranchLabel,
+            CwdLabel,
+            ModelLabel,
+        )
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            # This machine's model is not the one running the thread.
+            app._sync_status_model()
+            await _session(app).show_thread()
+            await pilot.pause()
+
+            model = app.query_one("#model-display", ModelLabel)
+            assert (model.provider, model.model, model.effort) == (
+                "openai",
+                "gpt-5",
+                "medium",
+            )
+            assert app.query_one("#cwd-display", CwdLabel).path == "org/repo"
+            # The service's own count, not this machine's estimate.
+            assert app._status_bar is not None
+            assert app._status_bar.cost_usd == pytest.approx(0.42)
+            assert app.query_one("#branch-display", BranchLabel).branch == (
+                "fix-flaky-test"
+            )
+
+    async def test_a_turn_that_ends_as_the_app_closes_asks_the_service_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        asked = AsyncMock(return_value=None)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for task in list(_session(app)._tasks):
+                await task
+            monkeypatch.setattr(agent, "describe", asked)
+
+            # A turn cut short by closing still ends, with nowhere left to
+            # show what its thread runs with.
+            app._exiting = True
+            _session(app).refresh_thread()
+            await pilot.pause()
+
+            assert not _session(app)._tasks
+            asked.assert_not_awaited()
+            app._exiting = False
+
+    async def test_closing_the_app_tells_the_service_before_the_turn_is_cancelled(
+        self,
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert not agent.detached
+
+            app.exit()
+
+            assert agent.detached
+
+    @pytest.mark.parametrize(
+        ("action", "asked"),
+        [
+            ("action_interrupt", 1),
+            ("action_quit_or_interrupt", 1),
+            # The app clearing its own stuck work, and closing, cancel the
+            # turn too. Neither is a request to stop the service.
+            ("_force_interrupt_active_work", 0),
+            ("exit", 0),
+        ],
+    )
+    async def test_only_a_person_asking_tells_the_service_to_stop(
+        self, action: str, asked: int
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            getattr(app, action)()
+            await pilot.pause()
+
+            assert agent.asked_to_stop == asked
+            worker.cancel.assert_called()
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_a_hosted_thread_goes_by_the_name_its_service_gave_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        saved = AsyncMock(return_value="A name saved on this machine")
+        monkeypatch.setattr("deepagents_code.sessions.get_thread_name", saved)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+
+            assert app._thread_name == "Fix the flaky test"
+
+            # Nothing saved on this machine replaces the service's name.
+            await app._load_thread_name()
+
+            assert app._thread_name == "Fix the flaky test"
+            saved.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("app", "named"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    def test_only_a_thread_on_this_machine_is_named_by_a_model_here(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        named: bool,
+    ) -> None:
+        session = app()
+        generation = MagicMock()
+        monkeypatch.setattr(session, "_start_thread_name_generation", generation)
+        # Someone who configured a model for naming threads.
+        configured = SimpleNamespace(auto_rename=True, rename_model="openai:gpt-5")
+        monkeypatch.setattr(
+            "deepagents_code.model_config.load_thread_config", lambda: configured
+        )
+
+        session._maybe_auto_name_thread("t1", None)
+
+        assert generation.called is named
+
+    async def test_the_rename_shortcut_says_the_service_names_its_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        app._lc_thread_id = "t1"
+
+        app.action_edit_thread_name()
+
+        said.assert_called_once_with("Elsewhere names its own threads.", markup=False)
+        opened.assert_not_called()
+
+    async def test_a_thread_is_renamed_in_the_service_that_takes_names(self) -> None:
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+
+            app.action_edit_thread_name()
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, ThreadNameScreen)
+            field = editor.query_one("#thread-name", Input)
+            # The editor starts from the name the service gave the thread.
+            assert field.value == "Fix the flaky test"
+            field.value = "Flaky test, fixed"
+            await pilot.press("enter")
+            for _ in range(10):
+                await pilot.pause()
+
+            assert agent.renamed == [("t1", "Flaky test, fixed")]
+            assert app._thread_name == "Flaky test, fixed"
+
+    @pytest.mark.parametrize("edited", [False, True])
+    async def test_a_title_longer_than_a_name_may_be_can_still_be_edited(
+        self, monkeypatch: pytest.MonkeyPatch, *, edited: bool
+    ) -> None:
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        title = "A title the service gave that is longer than a name may be here"
+        fits = title[:MAX_THREAD_NAME_LENGTH].rstrip()
+        assert fits != title
+        agent = _HostedTakesNames()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(title=title))
+        )
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+
+            app.action_edit_thread_name()
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, ThreadNameScreen)
+            field = editor.query_one("#thread-name", Input)
+            # The editor refuses every keystroke on a value longer than it
+            # holds, so it starts from the part that fits.
+            assert field.value == fits
+            if edited:
+                await pilot.press("backspace", "backspace", "!")
+            await pilot.press("enter")
+            for _ in range(10):
+                await pilot.pause()
+
+            if edited:
+                assert agent.renamed == [("t1", f"{fits[:-2]}!")]
+                assert app._thread_name == f"{fits[:-2]}!"
+            else:
+                # Saving the part that fits untouched is not a rename.
+                assert agent.renamed == []
+                assert app._thread_name == title
+
+    async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames(sent=False)
+        app = _hosted_app(agent)
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        # The service already says where the thread will work, and that is
+        # not the thread existing.
+        unsent = HostedThread(repository="org/repo", started=False)
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=unsent))
+        await _session(app).show_thread()
+
+        app.action_edit_thread_name()
+
+        said.assert_called_once_with("Send a message before naming this thread.")
+        opened.assert_not_called()
+
+    async def test_a_hosted_thread_can_be_named_while_its_first_turn_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The service is only asked what it calls the thread as a turn ends."""
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        said = MagicMock()
+        opened = MagicMock()
+        monkeypatch.setattr(app, "notify", said)
+        monkeypatch.setattr(app, "push_screen", opened)
+        app._lc_thread_id = "t1"
+
+        app.action_edit_thread_name()
+
+        said.assert_not_called()
+        # Nothing to start from yet, so the editor opens empty.
+        editor = opened.call_args.args[0]
+        assert isinstance(editor, ThreadNameScreen)
+        assert editor._name == ""
+
+    async def test_a_name_given_here_outlives_an_older_answer_from_the_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        await _session(app).show_thread()
+        assert app._thread_name == "Fix the flaky test"
+
+        async def answer_late(thread_id: str) -> HostedThread:
+            # The thread is renamed here while the service is still answering
+            # with the title it had before.
+            await app._rename_current_thread("Flaky test, fixed")
+            return HostedThread(title=f"Fix the flaky test ({thread_id})")
+
+        monkeypatch.setattr(agent, "describe", answer_late)
+        await _session(app).show_thread()
+
+        assert app._thread_name == "Flaky test, fixed"
+        # The next answer is newer than the rename, and is believed again.
+        newer = HostedThread(title="Renamed once more, elsewhere")
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=newer))
+        await _session(app).show_thread()
+        assert app._thread_name == "Renamed once more, elsewhere"
+
+    @pytest.mark.parametrize(
+        ("refuses", "said"),
+        [
+            (
+                HostedError("could not rename the thread (HTTP 403)."),
+                "Elsewhere: could",
+            ),
+            (ValueError("an answer nobody expected"), "Could not rename thread."),
+        ],
+    )
+    async def test_a_name_the_service_does_not_take_is_said_and_not_shown(
+        self, monkeypatch: pytest.MonkeyPatch, refuses: Exception, said: str
+    ) -> None:
+        app = _hosted_app(_HostedTakesNames(refuses=refuses))
+        notify = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        app._lc_thread_id = "t1"
+        app._thread_name, app._thread_name_owner = "Fix the flaky test", "t1"
+
+        await app._rename_current_thread("Another name")
+
+        assert notify.call_args.args[0].startswith(said)
+        assert app._thread_name == "Fix the flaky test"
+
+    async def test_the_rename_command_takes_a_name_for_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        notify = MagicMock()
+        generation = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        monkeypatch.setattr(app, "_start_thread_name_generation", generation)
+        app._lc_thread_id = "t1"
+
+        await app._rename_current_thread("Another name")
+        assert agent.renamed == [("t1", "Another name")]
+        assert app._thread_name == "Another name"
+
+        # Without a name there is nothing to send: a model on this machine
+        # never reads a hosted thread to make one up.
+        await app._rename_current_thread("")
+        notify.assert_called_once_with(
+            "Give the thread a name: /rename <name>", markup=False
+        )
+        generation.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("app", "looked_up"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_only_a_session_on_this_machine_looks_up_what_this_machine_has(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        looked_up: bool,
+    ) -> None:
+        """A hosted thread gets no notice about a tool that is missing here."""
+        session = app()
+        lookups = {
+            name: AsyncMock()
+            for name in (
+                "_prewarm_model_caches",
+                "_prewarm_threads_cache",
+                "_check_optional_tools_background",
+            )
+        }
+        for name, lookup in lookups.items():
+            monkeypatch.setattr(session, name, lookup)
+
+        async with session.run_test() as pilot:
+            for _ in range(5):
+                await pilot.pause()
+
+        assert {name: bool(lookup.await_count) for name, lookup in lookups.items()} == (
+            dict.fromkeys(lookups, looked_up)
+        )
+
+    @pytest.mark.parametrize(
+        ("cost", "said"),
+        [
+            (0.42, "Elsewhere says this thread has cost $0.42 so far."),
+            # Written the way the status bar writes it, which is what was clicked.
+            (0.004, "Elsewhere says this thread has cost <$0.01 so far."),
+            (None, "Elsewhere has not said what this thread has cost yet."),
+        ],
+    )
+    async def test_the_cost_of_a_hosted_thread_is_what_its_service_counted(
+        self, monkeypatch: pytest.MonkeyPatch, cost: float | None, said: str
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        notify = MagicMock()
+        breakdown = MagicMock()
+        monkeypatch.setattr(app, "notify", notify)
+        monkeypatch.setattr(
+            "deepagents_code.tui.modals.cost_breakdown.open_cost_breakdown", breakdown
+        )
+        if cost is not None:
+            _session(app).thread = HostedThread(cost_usd=cost)
+
+        await app._handle_command("/cost")
+
+        notify.assert_called_once_with(said, markup=False, timeout=6)
+        # What this machine tallied is not the thread's cost.
+        breakdown.assert_not_called()
+
+    async def test_the_debug_console_describes_the_hosted_thread(self) -> None:
+        from deepagents_code.tui.widgets.debug_console import DebugConsoleScreen
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+
+            fields = {field.label: field for field in app._build_debug_snapshot()}
+            said = {label: field.value for label, field in fields.items()}
+            assert said["Agent"] == "Elsewhere"
+            assert said["Model"] == "openai:gpt-5 medium"
+            assert said["Repository"] == "org/repo"
+            assert said["Branch"] == "fix-flaky-test"
+            assert said["Cost"] == "$0.42"
+            # No link into this machine's LangSmith project, which has no
+            # thread by the service's ID.
+            assert fields["Thread"].thread_id is None
+            # The thread goes by the service's ID, which is what its web app
+            # and logs know, not by the one this app made up for it.
+            assert said["Thread"] == "elsewhere-t1"
+            # Nothing about an agent on this machine, which is not running.
+            local_only = {"CWD", "Approval mode", "Sandbox", "MCP servers", "Tokens"}
+            assert not local_only & said.keys()
+
+            await pilot.press("ctrl+backslash")
+            await pilot.pause()
+            assert isinstance(app.screen, DebugConsoleScreen)
+            # Nor this machine's token breakdown or MCP servers to open.
+            assert not app.screen.query(".debug-console-details")
+
+    async def test_the_debug_console_of_a_new_hosted_thread_says_what_is_known(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted(sent=False)
+        monkeypatch.setattr(agent, "describe", AsyncMock(return_value=HostedThread()))
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+
+            fields = {field.label: field for field in app._build_debug_snapshot()}
+            said = {label: field.value for label, field in fields.items()}
+
+        # No ID to copy until a first message makes the service start a thread.
+        assert (said["Thread"], fields["Thread"].copyable) == ("(not started)", False)
+        # The service picks a model when none was chosen, and has said nothing
+        # yet about a repository or a cost.
+        assert said["Model"] == "(chosen by Elsewhere)"
+        assert not {"Repository", "Branch", "Cost"} & said.keys()
+
+    async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            # Busy, so the prompt queues without starting agent work.
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+
+            assert [message.text for message in app._pending_messages] == [
+                "asked elsewhere"
+            ]
+
+    async def test_only_a_prompt_the_service_announced_is_work_it_already_has(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_process_message", AsyncMock())
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+            app._agent_running = False
+            await app._process_next_from_queue()
+
+            # The same words, typed here afterwards, are a message to send.
+            await app._submit_input("asked elsewhere", "normal")
+
+        assert agent.shows == ["run-1", None]
+
+    async def test_a_prompt_from_elsewhere_says_where_it_was_sent_from(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        agent.sent_from = "Sent from Slack"
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_process_message", AsyncMock())
+            app._agent_running = True
+            agent.elsewhere.started.set()
+            for _ in range(20):
+                await pilot.pause()
+                if app._pending_messages:
+                    break
+            app._agent_running = False
+            await app._process_next_from_queue()
+            await app._submit_input("asked elsewhere", "normal")
+            await pilot.pause()
+            said = [str(note._content) for note in app.query(AppMessage)]
+
+        # Once, for the prompt that arrived, and not for the one typed here.
+        assert said.count("Sent from Slack") == 1
+
+    @pytest.mark.parametrize(
+        ("sent", "said", "link"),
+        [
+            (True, "Resumed thread: Fix the flaky test", "https://elsewhere.test/t1"),
+            # A thread whose page cannot be found is still named.
+            (False, "Resumed thread: Fix the flaky test", None),
+        ],
+    )
+    async def test_a_resumed_hosted_thread_is_named_and_linked_by_its_service(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        sent: bool,
+        said: str,
+        link: str | None,
+    ) -> None:
+        app = _hosted_app(_Hosted(sent=sent))
+        # This machine's LangSmith project has no thread by the service's ID.
+        local_link = MagicMock()
+        monkeypatch.setattr(app, "_schedule_thread_message_link", local_link)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            said_before = MessageData(type=MessageType.USER, content="hello", id="m1")
+            payload = _ThreadHistoryPayload([said_before], 0, "")
+            await app._load_thread_history(thread_id="t1", preloaded_payload=payload)
+            await _session(app).show_thread()
+            await pilot.pause()
+
+            notes = [
+                widget._content
+                for widget in app.query(AppMessage)
+                if "Resumed thread" in str(widget._content)
+            ]
+
+        local_link.assert_not_called()
+        assert [str(note) for note in notes] == [said]
+        note = notes[0]
+        assert isinstance(note, Content)
+        links = {getattr(span.style, "link", None) for span in note.spans}
+        assert links - {None} == ({link} if link else set())
+
+    async def test_a_session_on_this_machine_links_a_resumed_thread_as_before(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = DeepAgentsApp()
+        local_link = MagicMock()
+        monkeypatch.setattr(app, "_schedule_thread_message_link", local_link)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            said_before = MessageData(type=MessageType.USER, content="hello", id="m1")
+            payload = _ThreadHistoryPayload([said_before], 0, "")
+            await app._load_thread_history(thread_id="t1", preloaded_payload=payload)
+
+        local_link.assert_called_once()
+        assert app._hosted_session() is None
+
+    async def test_a_failure_the_service_worded_is_shown_as_it_is(self) -> None:
+        from deepagents_code.client.hosted_agent import HostedError
+
+        said = "Elsewhere could not be reached, so your message was not sent."
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            with patch(
+                "deepagents_code.tui.textual_adapter.execute_task_textual",
+                new_callable=AsyncMock,
+                side_effect=HostedError(said),
+            ):
+                await app._run_agent_task("hello")
+                await pilot.pause()
+
+            shown = [str(error._content) for error in app.query(ErrorMessage)]
+
+        # Not blamed on an agent of this machine's: the sentence stands alone.
+        assert shown == [said]
+
+
+class TestCommandsOfferedInAHostedThread:
+    """The command menu and `/help` only list what the session can do."""
+
+    def test_a_hosted_thread_leaves_out_what_its_service_cannot_do(self) -> None:
+        names = {entry.name for entry in _hosted_app(_Hosted())._command_menu()}
+
+        assert "/help" in names
+        assert "/model" not in names
+
+    def test_a_session_on_this_machine_keeps_its_commands(self) -> None:
+        names = {entry.name for entry in DeepAgentsApp()._command_menu()}
+
+        assert {"/model", "/help"} <= names
+
+    async def test_the_menu_is_narrowed_as_soon_as_a_hosted_thread_opens(
+        self,
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app._chat_input is not None
+            controller = app._chat_input._slash_controller
+            assert controller is not None
+            names = {entry.name for entry in controller._commands}
+
+        assert "/help" in names
+        assert "/model" not in names
+
+    async def test_the_startup_tip_is_one_for_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code._env_vars import HIDE_SPLASH_TIPS
+        from deepagents_code.tui.widgets.startup_tip import _HOSTED_TIPS
+
+        monkeypatch.delenv(HIDE_SPLASH_TIPS, raising=False)
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tip = app.query_one(StartupTip).tip
+
+        assert tip in _HOSTED_TIPS
+
+    @pytest.mark.parametrize(
+        ("app", "listed", "left_out"),
+        [
+            (lambda: _hosted_app(_Hosted()), ("/help",), ("/model", "/skill:<name>")),
+            (DeepAgentsApp, ("/model", "/skill:<name>"), ()),
+        ],
+    )
+    async def test_help_lists_the_same_commands_as_the_menu(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        listed: tuple[str, ...],
+        left_out: tuple[str, ...],
+    ) -> None:
+        said = await _run_command(app(), "/help", monkeypatch)
+        line = said.partition("Commands: ")[2].partition("\n")[0]
+        commands = {command.split(" ")[0] for command in line.split(", ")}
+
+        assert set(listed) <= commands
+        assert not set(left_out) & commands
+
+    @pytest.mark.parametrize(
+        ("app", "explained"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_help_explains_only_the_keys_that_do_something(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        explained: bool,
+    ) -> None:
+        said = await _run_command(app(), "/help", monkeypatch)
+
+        # Approvals, shell commands and the threads saved here are all this
+        # machine's; a hosted thread has none of them.
+        for key in ("Shift+Tab", "@@query", "!command", "!!command"):
+            assert (f"  {key} " in said) is explained
+        assert "  @filename " in said
+
+    async def test_a_hosted_thread_has_no_approval_mode_to_change(self) -> None:
+        from deepagents_code.approval_mode import ApprovalMode
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            before = app._approval_mode
+
+            await pilot.press("shift+tab")
+            await pilot.pause()
+
+            # No notice about a mode that would change nothing was opened.
+            assert not isinstance(app.screen, ModalScreen)
+            assert app._approval_mode is before is ApprovalMode.MANUAL
+            said = [str(note.message) for note in app._notifications]
+            assert said == [
+                (
+                    "Elsewhere decides what its agent may do, so there is no "
+                    "approval mode to change in this thread."
+                )
+            ]
+
+    @pytest.mark.parametrize(
+        ("app", "completes"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_only_a_session_on_this_machine_refers_to_threads_saved_here(
+        self, app: Callable[[], DeepAgentsApp], *, completes: bool
+    ) -> None:
+        session = app()
+        async with session.run_test() as pilot:
+            await pilot.pause()
+            assert session._chat_input is not None
+
+            assert (session._chat_input._thread_controller is not None) is completes

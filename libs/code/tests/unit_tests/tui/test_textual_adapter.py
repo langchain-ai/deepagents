@@ -694,6 +694,82 @@ class TestInterruptCleanup:
         agent.acancel_active_runs.assert_awaited_once()
         agent.aupdate_state.assert_awaited_once()
 
+    async def test_a_hosting_service_that_was_not_told_to_stop_is_said(self) -> None:
+        """The turn was just shown as interrupted, and the service works on."""
+        from deepagents_code.client.hosted_agent import HostedError
+        from deepagents_code.tui.widgets.messages import ErrorMessage
+
+        agent = SimpleNamespace(
+            acancel_active_runs=AsyncMock(
+                side_effect=HostedError("Elsewhere could not be told to stop.")
+            ),
+            aupdate_state=AsyncMock(),
+        )
+        mount_message = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=mount_message,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=AsyncMock(),
+            set_active_message=MagicMock(),
+        )
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        said = [
+            str(call.args[0]._content)
+            for call in mount_message.await_args_list
+            if isinstance(call.args[0], ErrorMessage)
+        ]
+        assert said == ["Elsewhere could not be told to stop."]
+        # The rest of the cleanup still runs.
+        agent.aupdate_state.assert_awaited_once()
+
+    @pytest.mark.parametrize("hosted", [True, False])
+    async def test_a_hosting_services_state_is_not_read_back_on_interrupt(
+        self, hosted: bool
+    ) -> None:
+        """The service keeps its own record and takes no state write."""
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Elsewhere(HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        agent: Any = _Elsewhere() if hosted else SimpleNamespace()
+        agent.aget_state = AsyncMock(return_value=None)
+        agent.aupdate_state = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=AsyncMock(),
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=AsyncMock(),
+            set_active_message=MagicMock(),
+        )
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        assert agent.aget_state.await_count == (0 if hosted else 1)
+
     async def test_remote_run_cancel_value_error_propagates(self) -> None:
         """A `ValueError` (missing `thread_id`) propagates instead of warning.
 

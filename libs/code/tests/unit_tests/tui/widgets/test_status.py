@@ -780,19 +780,35 @@ class TestConnectionIndicator:
             indicator = pilot.app.query_one("#connection-indicator", Static)
             assert "Resuming" in str(indicator.render())
 
-    async def test_mcp_progress_shows_until_every_server_settles(self) -> None:
-        """Background MCP discovery shows `MCP n/m`, then clears."""
+    async def test_activity_shows_muted_until_cleared_and_yields_to_busy(self) -> None:
+        """Background activity stays muted, yields to busy/connection, and clears."""
         async with StatusBarApp().run_test() as pilot:
             bar = pilot.app.query_one("#status-bar", StatusBar)
             indicator = pilot.app.query_one("#connection-indicator", Static)
 
-            bar.set_mcp_progress(2, 5)
+            bar.set_activity("Loading tools")
             await pilot.pause()
-            assert "MCP 2/5" in str(indicator.render())
+            assert "Loading tools" in str(indicator.render())
+            assert not indicator.has_class("warning")
 
-            bar.set_mcp_progress(5, 5)
+            bar.set_busy("Switching model")
             await pilot.pause()
-            assert "MCP" not in str(indicator.render())
+            assert "Loading tools" not in str(indicator.render())
+
+            bar.set_busy("")
+            await pilot.pause()
+            assert "Loading tools" in str(indicator.render())
+
+            bar.set_connection("reconnecting")
+            await pilot.pause()
+            assert "Reconnecting" in str(indicator.render())
+            assert indicator.has_class("warning")
+
+            bar.set_connection("")
+            bar.set_activity("")
+            await pilot.pause()
+            assert str(indicator.render()) == ""
+            assert not indicator.has_class("warning")
 
 
 class TestBusyIndicator:

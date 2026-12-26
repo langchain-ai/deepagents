@@ -656,6 +656,10 @@ class StatusBar(Vertical):
     StatusBar .status-connection {
         width: auto;
         padding: 0 1 0 0;
+        color: $text-muted;
+    }
+
+    StatusBar .status-connection.warning {
         color: $warning;
         text-style: bold;
     }
@@ -766,8 +770,7 @@ class StatusBar(Vertical):
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
-        self._mcp_settled = 0
-        self._mcp_total = 0
+        self._activity_message = ""
         self.context_limit: int | None = None
         self.cache_input_tokens = 0
         self.cache_read_tokens = 0
@@ -993,24 +996,16 @@ class StatusBar(Vertical):
         self._render_connection()
 
     def _spinner_active(self) -> bool:
-        """Whether any indicator (connection or busy) needs the shared spinner.
+        """Whether any indicator (connection, busy, or activity) needs the spinner.
 
         Returns:
-            `True` when a connection state or a busy message is active.
+            `True` when a connection state, busy message, or activity is active.
         """
         return (
             bool(self.connection_state)
             or bool(self._busy_message)
-            or self._mcp_pending()
+            or bool(self._activity_message)
         )
-
-    def _mcp_pending(self) -> bool:
-        """Whether MCP servers are still connecting in the background.
-
-        Returns:
-            `True` while some of the reported servers have not settled.
-        """
-        return 0 <= self._mcp_settled < self._mcp_total
 
     def _sync_spinner(self) -> None:
         """Start or stop the shared spinner to match connection/busy state."""
@@ -1045,7 +1040,7 @@ class StatusBar(Vertical):
         self._render_busy()
 
     def _render_connection(self) -> None:
-        """Render the combined connection + queued-count indicator text."""
+        """Render the combined connection, activity, and queued-count indicator."""
         try:
             widget = self.query_one("#connection-indicator", Static)
         except NoMatches:
@@ -1058,18 +1053,16 @@ class StatusBar(Vertical):
             parts.append(f"{self._spinner.current_frame()} Resuming")
         elif self.connection_state == "connecting":
             parts.append(f"{self._spinner.current_frame()} Connecting")
-        if not self.connection_state and self._mcp_pending():
-            parts.append(
-                f"{self._spinner.current_frame()} MCP "
-                f"{self._mcp_settled}/{self._mcp_total}"
-            )
+        elif not self._busy_message and self._activity_message:
+            parts.append(f"{self._spinner.current_frame()} {self._activity_message}")
         if self.queued_count > 0:
             label = "message" if self.queued_count == 1 else "messages"
             parts.append(f"{self.queued_count} {label} queued")
         separator = f" {get_glyphs().bullet} "
         text = separator.join(parts)
+        widget.set_class(self.connection_state == "reconnecting", "warning")
         widget.display = bool(text)
-        widget.update(text)
+        widget.update(Content(text))
 
     def _render_busy(self) -> None:
         """Render the animated busy indicator into the status-message slot."""
@@ -1097,6 +1090,7 @@ class StatusBar(Vertical):
         """
         self._busy_message = message
         self._sync_spinner()
+        self._render_connection()
         if message:
             self._render_busy()
         else:
@@ -1117,15 +1111,18 @@ class StatusBar(Vertical):
             raise ValueError(msg)
         self.connection_state = state
 
-    def set_mcp_progress(self, settled: int, total: int) -> None:
-        """Show how many MCP servers have finished connecting.
+    def set_activity(self, message: str) -> None:
+        """Show or clear a general background activity indicator.
+
+        Rendered in the muted activity slot with the shared spinner when no
+        higher-priority connection or busy state is active.
 
         Args:
-            settled: Servers whose discovery has finished.
-            total: Servers being discovered; `0` hides the indicator.
+            message: Activity text to display, or empty string to clear.
         """
-        self._mcp_total = max(total, 0)
-        self._mcp_settled = min(max(settled, 0), self._mcp_total)
+        if message == self._activity_message:
+            return
+        self._activity_message = message
         self._sync_spinner()
         self._render_connection()
 

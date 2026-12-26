@@ -469,6 +469,50 @@ class TestMcpToolLine:
             widget.set_connected(0, mcp_loading=False)
         assert "mcp:" not in widget._build_banner().plain
 
+    @pytest.mark.parametrize(
+        ("charset", "expected"),
+        [("ascii", "loading... (2/5)"), ("unicode", "loading… (2/5)")],
+    )
+    def test_mcp_progress_renders_in_loading_row_without_growing_banner(
+        self, monkeypatch: pytest.MonkeyPatch, charset: str, expected: str
+    ) -> None:
+        """Server progress renders inline on the loading row and clears cleanly."""
+        monkeypatch.setenv(UI_CHARSET_MODE, charset)
+        widget = _make_banner()
+        reset_glyphs_cache()
+        widget.set_mcp_loading(True)
+        loading = widget._build_banner().plain
+        with patch.object(widget, "update"):
+            widget.set_mcp_progress(2, 5)
+        progress = widget._build_banner().plain
+        assert f"mcp:       {expected}" in progress
+        assert progress.count("\n") == loading.count("\n")
+        with patch.object(widget, "update"):
+            widget.set_mcp_progress(5, 5)
+        assert "(5/5)" not in widget._build_banner().plain
+        assert "mcp:       loading" in widget._build_banner().plain
+        with patch.object(widget, "update"):
+            widget.set_mcp_loading(False)
+        assert "mcp:" not in widget._build_banner().plain
+
+    async def test_clicking_loading_row_opens_mcp_viewer(self) -> None:
+        """Clicking the MCP loading progress opens `/mcp`."""
+        opened: list[bool] = []
+
+        class _ViewerApp(_BannerApp):
+            def action_open_mcp_viewer(self) -> None:
+                opened.append(True)
+
+        banner = _make_banner(show_model=False)
+        banner.set_mcp_loading(True)
+        banner.set_mcp_progress(2, 5)
+        app = _ViewerApp(banner)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            await pilot.click(banner, offset=_click_offset(banner, "(2/5)"))
+            await pilot.pause()
+            assert opened == [True]
+
 
 class TestMcpWarnings:
     """Tests for MCP server warning lines."""

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from datetime import datetime
 
     from deepagents_code.event_bus import EventSource
@@ -86,6 +87,54 @@ class HostedThreadEntry:
     """Whether the agent is working in the thread right now."""
 
 
+@dataclass(frozen=True)
+class HostedModel:
+    """A model a hosting service offers to run a thread with."""
+
+    model: str
+    """The model as the service names it, such as `provider:model`."""
+
+    label: str
+    """What the service calls the model."""
+
+    efforts: tuple[str, ...] = ()
+    """Reasoning efforts the model can run with, lowest first."""
+
+    default_effort: str = ""
+    """The effort the service suggests for the model."""
+
+    context_window: int | None = None
+    """How many tokens the model holds in its context, when the service says."""
+
+    profile: Mapping[str, str | int | bool | None] = field(default_factory=dict)
+    """What else the service says the model can do, by the names a model
+    profile gives its fields, such as `image_inputs`. What the service leaves
+    out is read from the profile its provider publishes, when one is known."""
+
+
+@dataclass(frozen=True)
+class HostedModelChoice:
+    """The models a hosting service offers, and what the next message runs with."""
+
+    models: tuple[HostedModel, ...]
+    """The models a person can choose from."""
+
+    model: str = ""
+    """The model the next message runs with, as the service names it."""
+
+    effort: str = ""
+    """The reasoning effort the next message runs with."""
+
+    def running(self) -> HostedModel | None:
+        """Find the offered model the next message runs with.
+
+        Returns:
+            The model, or `None` when the thread runs with one the service no
+                longer offers.
+        """
+        return next((model for model in self.models if model.model == self.model), None)
+
+
 class HostedAgent(ABC):
     """An agent hosted by a service other than dcode's own server, such as Robin.
 
@@ -128,6 +177,31 @@ class HostedAgent(ABC):
         Args:
             thread_id: A thread ID as the app knows it.
             title: The thread's new name.
+        """
+
+    async def model_choice(self, thread_id: str) -> HostedModelChoice | None:  # noqa: PLR6301 - subclasses ask their service
+        """Ask the service which models a person can run a thread with.
+
+        A `HostedError` says why the service could not say.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The models on offer and the one in effect, or `None` when the
+                service picks the model itself.
+        """
+        del thread_id
+        return None
+
+    def choose_model(self, model: str, effort: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Run the thread's next message with another model or effort.
+
+        Only called with a model and an effort `model_choice` offered.
+
+        Args:
+            model: The model, as the service names it.
+            effort: The reasoning effort.
         """
 
     def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice

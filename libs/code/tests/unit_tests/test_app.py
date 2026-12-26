@@ -17390,6 +17390,7 @@ class TestSlashCommandBypass:
             "/offload",
             "/compact",
             "/remember",
+            "/robin",
             "/skill-creator",
             # Server and package changes.
             "/reload",

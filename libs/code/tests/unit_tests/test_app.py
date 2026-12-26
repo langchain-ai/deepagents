@@ -15844,11 +15844,17 @@ class TestContextDoctorSlashCommand:
                 ),
             ):
                 await app._handle_command("/context-doctor")
-        return str(mount.await_args_list[-1].args[0]._content)
+        message = mount.await_args_list[-1].args[0]
+        assert message._is_markdown
+        return str(message._content)
 
     @staticmethod
     def _row(report: str, prefix: str) -> str:
-        return next(line for line in report.splitlines() if line.startswith(prefix))
+        return next(
+            line.removeprefix("| ")
+            for line in report.splitlines()
+            if line.startswith(f"| {prefix}")
+        )
 
     async def test_reports_nested_startup_instructions(self, tmp_path: Path) -> None:
         """Count the ancestor and launch directory rules in the memory row."""

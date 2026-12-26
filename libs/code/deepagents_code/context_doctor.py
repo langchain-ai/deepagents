@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import math
 import re
-import textwrap
 from collections import defaultdict
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import TYPE_CHECKING
 
+from deepagents_code._markdown import escape_markdown, markdown_table
+from deepagents_code.command_registry import CONTEXT_DOCTOR
 from deepagents_code.config import get_glyphs
 
 if TYPE_CHECKING:
@@ -518,21 +519,11 @@ def _advice(row: ContextDoctorRow, share: str) -> str:
     return f"{largest} Trim skills or disable an MCP server to shrink the rest."
 
 
-def render_context_doctor_report(
-    report: ContextDoctorReport, width: int | None = None
-) -> str:
-    """Render a plain-text report.
-
-    Components are sorted largest first, each with its share of the injected
-    total, and the footer names the largest one.
-
-    Args:
-        report: The audit to render.
-        width: Columns available; long details wrap under the detail column.
-            `None` keeps each detail on one line.
+def render_context_doctor_report(report: ContextDoctorReport) -> str:
+    """Render ranked context usage.
 
     Returns:
-        Text safe for display without markup parsing.
+        A Markdown table followed by advice.
     """
     unit = "tokens" if report.tokenized else "estimated tokens"
     approx = "" if report.tokenized else "~"
@@ -580,47 +571,24 @@ def render_context_doctor_report(
                 (delta_label, f"{remainder:+,}", "", ""),
             ]
         )
-    label_width = max(len(label) for label, *_ in rows)
-    value_width = max(11, *(len(value) for _, value, _, _ in rows))
-    share_width = 4
-    detail_indent = " " * (label_width + 2 + value_width + 1 + share_width + 2)
-    # Keep at least 20 columns for details so a narrow pane still reads.
-    detail_width = max(20, (width or 0) - len(detail_indent))
-    lines = [f"Fresh-session context audit ({unit})", ""]
-    for label, value, share, detail in rows:
-        line = f"{label:<{label_width}}  {value:>{value_width}} {share:>{share_width}}"
-        if detail and width is None:
-            lines.append(f"{line}  {detail}")
-        elif detail:
-            wrapped = textwrap.wrap(detail, detail_width, break_on_hyphens=False)
-            lines.append(f"{line}  {wrapped[0]}")
-            lines.extend(f"{detail_indent}{part}" for part in wrapped[1:])
-        else:
-            lines.append(line.rstrip())
     largest = ranked[0] if ranked and ranked[0].tokens else None
-    footer_start = len(lines)
-    lines.extend(
-        [
-            "",
-            (
-                "Section counts use the provider's tokenizer; the provider also "
-                "counts message framing."
-                if report.tokenized
-                else "Approximate: section counts use about four characters per token."
-            ),
-        ]
+    advice = (
+        _advice(largest, _share(largest.tokens, total))
+        if largest is not None
+        else "Trim skills or disable an MCP server to shrink the context."
     )
-    if largest is not None:
-        lines.append(_advice(largest, _share(largest.tokens, total)))
-    else:
-        lines.append("Trim skills or disable an MCP server to shrink the context.")
-    lines.append("Run /context-doctor again after a change to compare.")
-    if width is not None:
-        # The table wraps its own details; wrap only the prose footer here.
-        footer = [
-            part
-            for line in lines[footer_start:]
-            for part in (textwrap.wrap(line, width, subsequent_indent="  ") or [""])
-        ]
-        lines = [*lines[:footer_start], *footer]
-    return "\n".join(lines)
+    blocks = [
+        f"**Fresh-session context audit ({unit})**",
+        markdown_table(("Component", "Tokens", "Share", "Details"), rows),
+    ]
+    if not report.tokenized:
+        blocks.append(
+            "Approximate: section counts use about four characters per token."
+        )
+    blocks.extend(
+        (
+            escape_markdown(advice),
+            f"Run `{CONTEXT_DOCTOR.name}` again after a change to compare.",
+        )
+    )
+    return "\n\n".join(blocks)

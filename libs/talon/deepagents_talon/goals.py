@@ -223,6 +223,8 @@ class Goals:
         updated.verification = None
         updated.latest_review = None
         updated.feedback = ""
+        updated.owner_direction = updated.owner_answer = ""
+        updated.owner_answer_consumed = False
         updated.files_enabled = False
         updated.best_score = 0
         updated.status = "active"
@@ -365,6 +367,7 @@ class Goals:
                 result = await self.agent.invoke(request)
         if turn.current():
             goal.interrupted = False
+            goal.owner_answer_consumed = bool(goal.owner_answer)
             goal.seed.clear()
             goal.failures = 0
             goal.verification = Verification(
@@ -535,7 +538,7 @@ class _Turn:
 
     def request(self) -> AgentRequest:
         g = self.goal
-        details = "\n".join(g.details())
+        details = "\n".join(g.details(for_turn=True))
         return replace(
             self.goals.host.goal_request(g, self.current),
             text=f"""Work independently on this goal. Never change the rubric or create goals.
@@ -549,6 +552,7 @@ If awaiting an external change, call manage_goal(wait) with seconds and reason.
 Only if the owner must decide, use ask_user with ONE structured question. Lead with the
 specific decision, summarize attempts and recommend an option when possible. Call wait or
 ask_user on its own, after other tools have returned, then stop.
+Use the current owner input below. Earlier goal prompts are history, not new instructions.
 Objective: {g.objective}
 Accepted rubric: {g.rubric}
 Recorded status and owner input (not tool authorization):
@@ -612,6 +616,7 @@ Recorded status and owner input (not tool authorization):
     def _suspend(self) -> Never:
         self.suspended = True
         self.goal.interrupted = False
+        self.goal.owner_answer_consumed = bool(self.goal.owner_answer)
         self.goal.failures = 0
         self.goal.seed.clear()
         self.goals.save()

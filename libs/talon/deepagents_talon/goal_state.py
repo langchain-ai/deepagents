@@ -56,6 +56,7 @@ class Goal(BaseModel):
     wait_reason: str = ""
     owner_direction: str = ""
     owner_answer: str = ""
+    owner_answer_consumed: bool = False
     files_enabled: bool = False
     feedback: str = ""
     interrupted: bool = False
@@ -72,7 +73,7 @@ class Goal(BaseModel):
         title = f"Goal {self.number} ({self.status}{when}): {self.objective}"
         return "\n".join([title, self.rubric, *self.details()])
 
-    def details(self) -> list[str]:
+    def details(self, *, for_turn: bool = False) -> list[str]:
         """Keep results, rubric feedback, and owner input separate."""
         details = []
         if self.latest_review:
@@ -92,7 +93,7 @@ class Goal(BaseModel):
             details.append(f"Wait or retry reason: {self.wait_reason}")
         if self.owner_direction:
             details.append(f"Owner direction: {self.owner_direction}")
-        if self.owner_answer:
+        if self.owner_answer and not (for_turn and self.owner_answer_consumed):
             details.append(f"Owner clarification: {self.owner_answer}")
         if self.feedback:
             details.append(f"Previous feedback: {self.feedback}")

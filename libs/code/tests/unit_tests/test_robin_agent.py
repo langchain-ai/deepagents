@@ -1727,6 +1727,18 @@ async def test_opening_a_thread_mid_run_shows_that_run_once_as_a_live_turn() -> 
         ),
         ({"origin": "slack"}, "(Robin was started from Slack)"),
         ({"origin": "dashboard"}, "(Robin was started from its web app)"),
+        (
+            {"origin": "dashboard", "dashboard_client": "web"},
+            "(Robin was started from its web app)",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "desktop"},
+            "(Robin was started from its desktop app)",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "other"},
+            "(Robin was started from outside this terminal)",
+        ),
         # What Robin falls back to when it cannot tell says nothing more.
         ({"origin": "automation"}, "(Robin was started from outside this terminal)"),
         ({"origin": ["slack"]}, "(Robin was started from outside this terminal)"),
@@ -1756,9 +1768,26 @@ async def test_a_run_nobody_typed_is_still_shown(
     [
         ({"origin": "slack"}, "Do the thing", "Sent from Slack"),
         ({"origin": "dashboard"}, "Do the thing", "Sent from Robin's web app"),
+        (
+            {"origin": "dashboard", "dashboard_client": "web"},
+            "Do the thing",
+            "Sent from Robin's web app",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "desktop"},
+            "Do the thing",
+            "Sent from Robin's desktop app",
+        ),
+        # Non-browser dashboard clients without a dcode mark are not the web app.
+        ({"origin": "dashboard", "dashboard_client": "other"}, "Do the thing", None),
+        ({"origin": "dashboard", "dashboard_client": "acp"}, "Do the thing", None),
         # Another dcode session reaches Robin the way its web app does.
         (
-            {"origin": "dashboard", "dcode_client": "another-session"},
+            {
+                "origin": "dashboard",
+                "dashboard_client": "other",
+                "dcode_client": "another-session",
+            },
             "Do the thing",
             "Sent from another terminal",
         ),

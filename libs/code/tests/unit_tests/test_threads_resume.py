@@ -33,8 +33,10 @@ def _make_app() -> DeepAgentsApp:
 class TestHandleThreadsCommand:
     """`/threads` dispatch: bare opens the selector, `-r` resumes in place."""
 
-    @pytest.mark.parametrize("command", ["/resume", "/resume -r abc123"])
-    async def test_resume_alias_dispatches_threads(self, command: str) -> None:
+    @pytest.mark.parametrize("name", ["/resume", "/threads"])
+    @pytest.mark.parametrize("suffix", ["", " -r abc123"])
+    async def test_resume_and_alias_dispatch(self, name: str, suffix: str) -> None:
+        command = name + suffix
         app = _make_app()
         handler = AsyncMock()
         with patch.object(app, "_handle_threads_command", handler):
@@ -53,7 +55,7 @@ class TestHandleThreadsCommand:
         app._show_thread_selector.assert_not_awaited()  # ty: ignore
         app._resume_thread.assert_not_awaited()  # ty: ignore
         message = app._mount_message.await_args.args[0]  # ty: ignore
-        assert "Usage: /threads" in str(message._content)
+        assert "Usage: /resume" in str(message._content)
 
     async def test_too_many_args_shows_usage(self) -> None:
         app = _make_app()

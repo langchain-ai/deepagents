@@ -1049,9 +1049,10 @@ class TestSummarizationModelCommand:
 
         return captured, capture_init
 
+    @pytest.mark.parametrize("name", ["/compact", "/offload"])
     @pytest.mark.parametrize("word", ["clear", "--clear", "reset", "CLEAR"])
     async def test_every_clearing_spelling_effort_accepts_works_here(
-        self, word: str
+        self, name: str, word: str
     ) -> None:
         """`/effort` takes all of these, so the habit has to transfer.
 
@@ -1064,13 +1065,13 @@ class TestSummarizationModelCommand:
         with patch(
             "deepagents_code.app.DeepAgentsApp._resolve_auxiliary_model"
         ) as create_model:
-            await app._handle_command(f"/offload model {word}")
+            await app._handle_command(f"{name} model {word}")
 
         create_model.assert_not_called()
         assert app._summarization_model_override == INHERIT_SUMMARIZATION_MODEL
 
     @pytest.mark.parametrize(
-        "command", ["/offload model", "/offload  model", "/offload\tMODEL"]
+        "command", ["/compact model", "/offload  model", "/offload\tMODEL"]
     )
     async def test_no_argument_opens_selector_without_changing_override(
         self, command: str

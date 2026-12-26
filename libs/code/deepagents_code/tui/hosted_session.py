@@ -16,6 +16,7 @@ from textual.content import Content
 from textual.style import Style as TStyle
 
 from deepagents_code._session_stats import format_cost
+from deepagents_code.command_registry import RESUME_THREAD
 from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
@@ -101,8 +102,8 @@ class HostedSession:
         """
         if command.split()[1:]:
             output = (
-                f"In a {self.agent.label} thread, /threads takes no arguments. It "
-                f"lists your {self.agent.label} threads to choose from."
+                f"In a {self.agent.label} thread, {RESUME_THREAD.name} takes no "
+                f"arguments. It lists your {self.agent.label} threads to choose from."
             )
             await self._app._show_command_output(command, output)
             return

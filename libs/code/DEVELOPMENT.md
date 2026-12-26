@@ -124,7 +124,7 @@ A server keeps the first workspace's tracing configuration for its lifetime. Wor
 ## Idle context compaction
 
 Idle compaction is disabled by default. When enabled, the interactive client
-automatically uses the existing `/offload` operation for contexts at or above
+automatically uses the existing `/compact` operation for contexts at or above
 the configured token threshold during the final 20% of a known prompt-cache
 retention window, capped at 120 seconds (60 seconds for a 5-minute window). This keeps the same thread and archives older
 messages; it does not create a handoff thread. The configured offload model is

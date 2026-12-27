@@ -392,6 +392,8 @@ class WelcomeBanner(Static):
             thread_id: The new thread ID, or `None` for an unstarted hosted
                 thread.
         """
+        if self._cli_thread_id == thread_id:
+            return
         self._cli_thread_id = thread_id
         if self._show_thread_id:
             self.update(self._build_banner())

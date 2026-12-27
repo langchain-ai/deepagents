@@ -460,11 +460,7 @@ class HostedSession:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
             # Nor is the last thread's model the measure of this one's context.
             self._app._status_bar.set_context_limit(None)
-        self._app._update_welcome_banner(
-            shown,
-            missing_message="Welcome banner not found during hosted thread switch (%s)",
-            warn_if_missing=False,
-        )
+        self.sync_welcome_banner(shown)
         self.refresh_thread()
 
     async def learn_where_thread_works(self) -> None:
@@ -631,6 +627,15 @@ class HostedSession:
                     AppMessage(f"Thread renamed: {name} (F2 to edit)")
                 )
 
+    def sync_welcome_banner(self, thread_id: str | None = None) -> None:
+        """Sync the welcome banner thread ID with the hosting service's ID."""
+        target = self._app._lc_thread_id if thread_id is None else thread_id
+        self._app._update_welcome_banner(
+            target,
+            missing_message="Welcome banner not found during hosted thread sync (%s)",
+            warn_if_missing=False,
+        )
+
     def refresh_thread(self, *, turn_ended: bool = False) -> None:
         """Start showing where a hosted thread runs, without waiting for it.
 
@@ -645,6 +650,7 @@ class HostedSession:
             # A turn cut short by the app closing still ends, with nothing
             # left to show its thread in.
             return
+        self.sync_welcome_banner()
         from deepagents_code.app import _log_task_exception
 
         def start(lookup: Coroutine[None, None, None]) -> asyncio.Task[None]:
@@ -739,11 +745,7 @@ class HostedSession:
         self._app._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
-        self._app._update_welcome_banner(
-            asked,
-            missing_message="Welcome banner not found during hosted thread sync (%s)",
-            warn_if_missing=False,
-        )
+        self.sync_welcome_banner(asked)
         # Publish the description before awaiting a notification: the active
         # thread can change while the notification is being mounted.
         await self._note_pull_request(asked, thread, turn_ended=turn_ended)

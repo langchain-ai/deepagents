@@ -472,8 +472,9 @@ class TestHostedAgent:
                 assert agent.renamed == []
                 assert app._thread_name == title
 
+    @pytest.mark.parametrize("command", [None, "/rename", "/rename Another name"])
     async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, command: str | None
     ) -> None:
         agent = _HostedTakesNames(sent=False)
         app = _hosted_app(agent)
@@ -489,10 +490,14 @@ class TestHostedAgent:
         monkeypatch.setattr(agent, "describe", AsyncMock(return_value=unsent))
         await _session(app).show_thread()
 
-        app.action_edit_thread_name()
+        if command is None:
+            app.action_edit_thread_name()
+        else:
+            await app._handle_command(command)
 
         said.assert_called_once_with("Send a message before naming this thread.")
         opened.assert_not_called()
+        assert agent.renamed == []
 
     async def test_a_hosted_thread_can_be_named_while_its_first_turn_runs(
         self, monkeypatch: pytest.MonkeyPatch

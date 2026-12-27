@@ -37,7 +37,13 @@ _UNSAFE_URL = re.compile(
     r"|/devtools/(?:browser|page)/[^\s<>\])]+",
     re.IGNORECASE,
 )
-_OBSERVED_URL = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+_OBSERVED_URL = re.compile(r"https?://[^\s<>\x22\x27`]+", re.IGNORECASE)
+_LABELED_VALUE = re.compile(
+    r"\b(?:[\w-]*(?:token|password|secret|api[-_ ]?key|session(?:id)?|signature)|cookie|bearer)"
+    r"[\x22\x27]?(?:\s*[:=]\s*|\s+)[\x22\x27]?([^\s\x22\x27<>;&,]+)",
+    re.IGNORECASE,
+)
+_OPAQUE_VALUE = re.compile(r"[A-Za-z0-9_+/-]{16,}(?:\.[A-Za-z0-9_+/-]+)*=*")
 _MODEL_FAILURE = "Private browser inference did not complete."
 
 
@@ -150,11 +156,14 @@ def _safe_response(response: ModelResponse, literal: str) -> ModelResponse | Non
     message = response.result[0]
     if not isinstance(message, AIMessage) or message.invalid_tool_calls:
         return None
-    fragments = sorted(
-        {literal, *literal.splitlines(), *_OBSERVED_URL.findall(literal)} - {""},
-        key=len,
-        reverse=True,
-    )
+    parts = {literal, *literal.splitlines(), *_OBSERVED_URL.findall(literal)}
+    for value in _LABELED_VALUE.findall(literal):
+        parts.add(value)
+        if "=" in value:
+            parts.add(value.partition("=")[2])
+    parts.update(_OPAQUE_VALUE.findall(literal))
+    parts.update(part.rstrip(".,;:!?)]}") for part in tuple(parts))
+    fragments = sorted(parts - {""}, key=len, reverse=True)
     text = _UNSAFE_URL.sub("[private URL omitted]", message.text)
     for part in fragments:
         text = text.replace(part, "[private observation omitted]")

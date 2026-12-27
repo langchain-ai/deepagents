@@ -94,11 +94,15 @@ collection stops a profile after its last eligible window closes.
 A successful browser read yields a status receipt to the conversation and a
 one-use observation to the next model call. Talon does not save or restore the
 observation, even if inference fails, times out, or is cancelled. The private
-call bypasses Talon model tracing and caching. Conclusions can be retained. Talon filters exact
-echoes, including observed HTTP and HTTPS links, and recognized private URLs, but
-this is not a guarantee against paraphrased text or image transcription. The
-active model still receives the observation; these Talon controls do not govern
-provider-side retention.
+call bypasses Talon model tracing and caching. The active model still
+receives the observation; Talon does not control provider-side retention.
+
+Summaries and follow-up tool calls are allowed. Talon tries to redact exact
+lines, links, labeled credentials and long token-like strings from replies and
+rejects tool calls containing those fragments. This is **best effort**, not a
+confidentiality boundary. Short or unlabeled values, transformed text and
+transcribed images can still reach chat or tools. Do not browse pages whose
+contents must never reach those destinations.
 
 Default browser telemetry records provider, tool, duration, and outcome. To
 include fixed gate phases at DEBUG level, the operator must launch Talon with

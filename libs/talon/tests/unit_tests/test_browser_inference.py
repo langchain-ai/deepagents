@@ -45,10 +45,28 @@ _SCOPE = {"talon_history_channel": "terminal", "talon_history_chat": "synthetic-
 _CONFIG = {"configurable": {"thread_id": "chat"}}
 
 
-@pytest.mark.parametrize("prefix", ["", "Download: "])
-def test_observed_https_links_stay_out_of_chat_and_tool_calls(prefix):
-    link = "https://example.invalid/file?token=synthetic"
-    observation = f"Details\n{prefix}{link}\nEnd"
+@pytest.mark.parametrize(
+    ("template", "link"),
+    [
+        *(
+            (template, "https://example.invalid/file?token=synthetic")
+            for template in (
+                "{}",
+                "Download: {}",
+                "Download: {}.",
+                "({})",
+                'href="{}"',
+                '"{}",',
+            )
+        ),
+        ("API key: {} for this account", "short-value"),
+        ("Cookie: session={} other", "sample-value"),
+        ("Details bearer {} end", "example-value"),
+        ("Details {} end", "synthetic_long_value_123"),
+    ],
+)
+def test_observed_values_stay_out_of_chat_and_tool_calls(template, link):
+    observation = f"Details\n{template.format(link)}\nEnd"
     reply = ModelResponse(result=[AIMessage(content=f"Ready: {link}")])
     safe = _safe_response(reply, observation)
     assert safe.result[0].text == "Ready: [private observation omitted]"

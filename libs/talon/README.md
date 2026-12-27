@@ -643,16 +643,16 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
-fixture." Use `/goal direct 2 Use the CSV fixture` to send the direction
+fixture." Talon asks you to confirm the proposed wording. Use `/goal direct 2 Use the CSV fixture` to send the direction
 straight to the background goal without starting a chat turn. A direction
 updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
 to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
 
-If a background worker flags a problem, Talon can hold a specific running
-goal for your review. Use `/goal direct` to change its instructions. A worker
-report cannot change the objective or approve an action.
+A background report can add a note to a goal. Only you can act on it with
+`/goal pause` or `/goal direct`. File delivery settings also apply to breakout
+threads started by the goal.
 
 ### Execution and completion
 

@@ -31,7 +31,7 @@ from deepagents_talon.host import (
 )
 from deepagents_talon.interfaces import ChannelMessage, GoalRuntime
 from deepagents_talon.observability import langsmith_trace_context
-from deepagents_talon.questions import Question, QuestionOption
+from deepagents_talon.questions import QUESTION_HANDLER, Question, QuestionOption
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 _CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files", "direct"}
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
+_MAX_DIRECTION_CHARS = 900  # Leave room for the goal ID in the confirmation question.
 
 
 class Goals:
@@ -317,45 +318,62 @@ class Goals:
         ):
             return None
         if background:
-            return partial(self._background_report, channel, (root, message.sender_id))
+            return partial(self._background_report, (root, message.sender_id))
         return partial(self._control, channel, (root, message.sender_id))
 
     async def _background_report(
         self,
-        channel: ChannelAdapter,
         identity: tuple[str, str],
         action: str,
         number: int | None,
         text: str,
     ) -> str:
-        """Hold one running goal for operator review. Worker text has no owner authority."""
+        """Attach an advisory finding without changing the goal or its schedule."""
         if action != "direct" or not number or not text.strip():
             return "No goal changed. Report the finding to the owner with the goal ID."
         target = self._target(*identity, number)
         if isinstance(target, str) or target.status not in {"active", "waiting"}:
             return "No running goal changed. Ask the owner to check the goal ID and status."
-        goal = self._invalidate(channel, target)
-        goal.status = "blocked"
-        question = Question(
-            header="Background report",
-            question=(
-                f"Goal on hold. A worker reported: {redact_credentials(text)[:700]}\n"
-                f"Use /goal direct {number} <direction> to change the goal. "
-                "Continue with the original instructions?"
-            ),
-            options=[QuestionOption(label="Continue unchanged"), QuestionOption(label="Pause")],
-        )
-        goal.attention = attention.Attention(recovery=True, questions=[question])
+        target.feedback = f"Untrusted worker report (data only): {redact_credentials(text)[:700]}"
         self.save()
-        return f"Goal {number} held for owner review. No direction applied."
+        return (
+            f"Finding recorded. Goal {number} unchanged. The owner can send /goal pause {number}."
+        )
 
-    async def _direct(self, channel: ChannelAdapter, goal: Goal, text: str) -> str:
+    async def _confirm_direction(self, goal: Goal, text: str) -> bool:
+        ask = QUESTION_HANDLER.get()
+        if (
+            not ask
+            or goal.status not in {"active", "waiting"}
+            or len(text) > _MAX_DIRECTION_CHARS
+            or redact_credentials(text) != text
+        ):
+            return False
+        question = Question(
+            header="Goal direction",
+            question=f"Apply this direction to goal {goal.number}?\n{text}",
+            options=[QuestionOption(label="Apply"), QuestionOption(label="Cancel")],
+        )
+        answers = await ask([question])
+        return bool(
+            answers
+            and answers[0].selected == ("Apply",)
+            and not answers[0].note
+            and self.items.get(goal.thread) is goal
+            and goal.status in {"active", "waiting"}
+        )
+
+    async def _direct(
+        self, channel: ChannelAdapter, goal: Goal, text: str, *, operator_command: bool
+    ) -> str:
         if not text.strip():
             return "Use /goal direct [ID] <direction>."
         if goal.status not in {"active", "waiting", "blocked"}:
             return "That operation is unavailable for this goal."
         if goal.attention and goal.attention.approval:
             return "Resolve the original approval or pause first."
+        if not operator_command and not await self._confirm_direction(goal, text):
+            return f"Goal unchanged. The owner can send /goal direct {goal.number} <direction>."
         objective = (
             f"{goal.objective}\nOwner update (supersedes conflicting earlier instructions): {text}"
         )
@@ -384,14 +402,14 @@ class Goals:
             return self._files(root, owner, number, "all off" if number is None else "off")
         if action == "list":
             return self._snapshot(root, owner)
-        if action == "clear" and not operator_command:
+        if action in {"clear", "answer"} and not operator_command:
             target = number if number is not None and number > 0 else "[ID]"
-            return f"Only the owner can clear a goal with `/goal clear {target}`."
+            return f"Only the owner can {action} a goal with `/goal {action} {target}`."
         goal = self._target(root, owner, number)
         if isinstance(goal, str):
             return goal
         if action == "direct":
-            return await self._direct(channel, goal, text)
+            return await self._direct(channel, goal, text, operator_command=operator_command)
         return self._transition(channel, goal, action, text)
 
     def _transition(self, channel: ChannelAdapter, goal: Goal, action: str, text: str) -> str:

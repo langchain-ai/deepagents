@@ -148,7 +148,7 @@ def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
 
 @tool
 async def manage_goal(
-    action: Literal["list", "direct", "answer", "pause", "resume", "clear", "stop_files", "wait"],
+    action: Literal["list", "direct", "pause", "resume", "clear", "stop_files", "wait"],
     goal_id: int | None = None,
     text: str = "",
     seconds: int | None = None,
@@ -160,26 +160,26 @@ async def manage_goal(
     Check the source for live status; never infer completion from the list.
     When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
     for a standing preference covering all their goals here, even if also saving it in memory.
-    Clearing requires the owner to send /goal clear [ID] directly.
+    Only the owner can send /goal answer or /goal clear.
     For an explicit direction to a background goal, call direct and report its result.
-    On background delivery, direct with an explicit ID only holds work for owner review.
-    In chat, direct updates the objective and criteria. The goal is the only worker.
+    On background delivery, direct with an explicit ID only records an advisory note.
+    In chat, direct asks the owner to confirm the change. The goal is the only worker.
     Do not execute, delegate, or repeat its work from chat.
     Ask which goal if ambiguous. Never forward unrelated chat or infer approval.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, direct, answer, stop_files, pause or resume. During goal
+        action: In chat: list, direct, stop_files, pause or resume. During goal
             work: wait for an external change.
         goal_id: Conversation-local number. Omit for wait or a unique target.
-        text: Owner direction, clarification answer or wait reason.
+        text: Owner direction, worker finding or wait reason.
         seconds: Positive delay for wait only. Talon resumes automatically.
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
         return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
-    if action in {"direct", "answer", "wait"} and not text.strip():
+    if action in {"direct", "wait"} and not text.strip():
         return f"Provide text for {action}."
     if action == "wait":
         if seconds is None or seconds <= 0:

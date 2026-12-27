@@ -16,7 +16,7 @@ from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
-from deepagents_talon.questions import Question, QuestionOption
+from deepagents_talon.questions import QUESTION_HANDLER, Answer, Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, StubBackground, _config
 
@@ -125,13 +125,18 @@ class Script(BlockingAgent):
 
 @pytest.fixture
 async def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Script]:
+    async def confirm(questions: Sequence[Question]) -> tuple[Answer, ...]:
+        assert questions[0].header == "Goal direction"
+        return (Answer(selected=("Apply",)),)
+
     agent = Script(tmp_path)
     monkeypatch.setattr(goals, "time", lambda: agent.now)
     monkeypatch.setattr(goals, "criteria", agent.criteria)
     monkeypatch.setattr(goals, "grade", agent.grade)
     await agent.open_host()
     try:
-        yield agent
+        with QUESTION_HANDLER.set(confirm):
+            yield agent
     finally:
         await agent.host.stop()
 
@@ -910,8 +915,10 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     await script.send("For goal 1 use csv-v2")
     answer = await script.next_turn()
     if answer.request.metadata.get("trigger") != "goal":
-        await answer.act("answer", "csv-v2", 1)
-        answer.finish("Answered")
+        assert "/goal answer 1" in await answer.act("answer", "csv-v2", 1)
+        assert script.statuses()[1] == "blocked"
+        answer.finish("Reply to the question")
+        await script.send("/goal answer 1 csv-v2")
         answer = await script.next_turn()
     assert answer.request.conversation_id == export.request.conversation_id
     assert "csv-v2" in answer.request.text
@@ -944,7 +951,7 @@ async def test_stalled_answer_regrades_saved_work_before_running_again(
     assert script.turns.empty()
 
 
-async def test_background_finding_only_holds_the_named_goal(script: Script) -> None:
+async def test_background_finding_advises_only_the_named_goal(script: Script) -> None:
     background = StubBackground()
     script.background = background
     await script.send("/goal Export")
@@ -962,15 +969,36 @@ async def test_background_finding_only_holds_the_named_goal(script: Script) -> N
     assert "No goal changed" in await follow.act("direct", "Stop")
     assert "No running goal" in await follow.act("direct", "Stop", 2)
     receipt = await follow.act("direct", "Export is unsafe", 1)
-    assert "held for owner review" in receipt
-    follow.finish(receipt)
-    await _until(lambda: any("Export is unsafe" in msg for _, msg in script.channel.sent))
-    assert work.result.cancelled()
-    assert not other.result.done()
+    assert "Goal 1 unchanged" in receipt
     assert "No goal changed" in await follow.act("resume", "", 1)
-    await script.send("/goal answer 1 1")
+    follow.finish(receipt)
+    assert not work.result.done()
+    assert not other.result.done()
+    assert "Export is unsafe" in await script.send("/goal list")
+    assert "Export is unsafe" not in await script.send("/goal list", owner="bob")
+    await work.act("wait", "60 Check export")
+    await script.tick(60)
     resumed = await script.next_turn()
-    assert "Export is unsafe" not in resumed.request.text
+    assert "Untrusted worker report (data only): Export is unsafe" in resumed.request.text
+
+
+async def test_chat_direction_requires_confirmation(script: Script) -> None:
+    await script.send("/goal export")
+    work = await script.next_turn()
+    await script.send("Inspect report")
+    chat = await script.next_turn()
+
+    async def decline(questions: Sequence[Question]) -> tuple[Answer, ...]:
+        assert "goal 1" in questions[0].question
+        assert "Replace the export" in questions[0].question
+        return (Answer(selected=("Cancel",)),)
+
+    with QUESTION_HANDLER.set(decline):
+        reply = await chat.act("direct", "Replace the export", 1)
+    chat.finish(reply)
+    assert "unchanged" in reply
+    assert not work.result.done()
+    assert "Replace the export" not in await script.send("/goal list")
 
 
 async def test_stop_files_revokes_running_goals_for_one_owner(script: Script) -> None:

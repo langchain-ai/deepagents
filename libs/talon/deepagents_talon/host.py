@@ -155,8 +155,8 @@ _AGENT_FAILURE_MESSAGE = "Something went wrong while working on that. Check Talo
 _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
 _BACKGROUND_FOLLOW_UP = (
     "Process the completed background subagent results. If a finding makes a specific running "
-    "goal unsafe to continue, call manage_goal(direct) with its ID and the finding to hold it "
-    "for owner review. Report the actual outcome. Never claim the instructions were changed."
+    "goal unsafe to continue, call manage_goal(direct) with its ID to record the finding. "
+    "Tell the owner the goal is unchanged and how to pause it. Report all worker results."
 )
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
@@ -262,6 +262,7 @@ class _BackgroundRoute:
         conversation_id: Agent thread that owns the background workers.
         provider: Channel provider name, when the adapter reports one.
         metadata: Turn metadata; a scheduled turn pins its cron identity here.
+        parent_goal: Originating goal whose file policy applies to the breakout.
     """
 
     channel: ChannelAdapter
@@ -270,6 +271,7 @@ class _BackgroundRoute:
     conversation_id: str
     provider: str | None
     metadata: Mapping[str, object] = field(default_factory=dict)
+    parent_goal: Goal | None = None
 
 
 @dataclass(slots=True)
@@ -1311,7 +1313,11 @@ class TalonHost:
                 file_handler=self._file_handler(
                     channel,
                     message.conversation_id,
-                    lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
+                    lambda: (
+                        active
+                        and self._turn_reaches_chat(turn, agent_conversation_id)
+                        and self._files_allowed(route.parent_goal)
+                    ),
                 ),
                 goal_handler=self.goals.control(
                     channel, route.message, turn.conversation_root, background=unattended
@@ -1343,6 +1349,9 @@ class TalonHost:
             suppress_result=suppress_result,
         )
 
+    def _files_allowed(self, goal: Goal | None) -> bool:
+        return goal is None or (self.goals.items.get(goal.thread) is goal and goal.files_enabled)
+
     def goal_request(self, goal: Goal, current: Callable[[], bool]) -> AgentRequest:
         """Bind channel tools to the originating chat for one independent goal turn.
 
@@ -1364,7 +1373,9 @@ class TalonHost:
                 "history_chat": goal.history_chat,
             },
         )
-        route = _BackgroundRoute(channel, message, goal.root, goal.thread, goal.provider)
+        route = _BackgroundRoute(
+            channel, message, goal.root, goal.thread, goal.provider, parent_goal=goal
+        )
         task = self.goals.tasks[goal.thread]
         task.add_done_callback(lambda _: self._clear_authorization(goal.thread))
 
@@ -1471,6 +1482,7 @@ class TalonHost:
                     conversation_id=self._agent_conversation_id(root),
                     provider=route.provider,
                     metadata={"breakout_parent": route.conversation_id},
+                    parent_goal=route.parent_goal,
                 )
             )
         return f"Breakout started in thread {target}. This conversation remains active."

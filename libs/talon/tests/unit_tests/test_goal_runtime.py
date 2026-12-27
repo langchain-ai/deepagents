@@ -280,6 +280,17 @@ async def test_goal_breakout_keeps_the_original_slack_operator_and_scope(
         assert child.metadata["tool_approval_operator"] is True
         assert child.metadata["breakout_parent"] == parent.conversation_id
         assert ("C1", "Analysis", None) in gateway.posts
+        assert child.file_handler is not None
+        assert not (await child.file_handler(b"data", "report.csv", None)).success
+        await host.receive_message(
+            channel, ChannelMessage("C1:100.1", "/goal files 1 on", "UOPERATOR")
+        )
+        assert (await child.file_handler(b"data", "report.csv", None)).success
+        await host.receive_message(
+            channel, ChannelMessage("C1:100.1", "/goal files 1 off", "UOPERATOR")
+        )
+        assert not (await child.file_handler(b"data", "report.csv", None)).success
+        assert len(gateway.uploads) == 1
     finally:
         await host.stop()
 
@@ -390,7 +401,7 @@ async def test_chat_direction_prevents_parallel_and_subsequent_writes(
 async def test_background_direction_can_retry_and_report_both_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    report = "Goal 1 is on hold for review. The other export passed."
+    report = "Goal 1 has a warning. The other export passed."
     model = ToolRecorder(
         responses=[
             call("manage_goal", action="direct", text="Stop export"),
@@ -404,7 +415,7 @@ async def test_background_direction_can_retry_and_report_both_workers(
     )
     pending = {"one": "Stop export for goal 1", "two": "The other export passed"}
     monkeypatch.setattr(runtime.background, "results", lambda _: pending)
-    handler = AsyncMock(side_effect=["Specify the goal ID", "Goal 1 held for owner review"])
+    handler = AsyncMock(side_effect=["Specify the goal ID", "Finding recorded. Goal 1 unchanged."])
     request = AgentRequest(
         "chat", "Report the results", metadata={"background_delivery": True}, goal_handler=handler
     )

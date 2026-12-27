@@ -448,6 +448,12 @@ class Goals:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
 
+    @staticmethod
+    def owner_is_operator(channel: ChannelAdapter, goal: Goal) -> bool:
+        """Check the saved owner's identity against the channel's current operators."""
+        message = ChannelMessage(goal.chat, "", goal.owner, metadata={"from_self": goal.from_self})
+        return _is_operator(channel, message)
+
     def _dispatch(self) -> float:
         delay = 60.0
         for goal in self.items.values():
@@ -460,10 +466,7 @@ class Goals:
             if len(self.tasks) >= _MAX_RUNNING:
                 break
             channel = self.channels.get(goal.provider)
-            if not channel or not _is_operator(
-                channel,
-                ChannelMessage(goal.chat, "", goal.owner, metadata={"from_self": goal.from_self}),
-            ):
+            if not channel or not self.owner_is_operator(channel, goal):
                 continue
             remaining = goal.due - time()
             if remaining > 0:

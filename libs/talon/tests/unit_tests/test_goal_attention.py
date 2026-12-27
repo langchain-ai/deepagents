@@ -197,6 +197,27 @@ async def test_owner_queue_survives_restart_with_deferred_question_and_pending_a
         assert "Postgres" in agent.requests[-1].text
 
 
+@pytest.mark.parametrize(
+    ("objective", "prompt"),
+    [("publish report", "send_report"), ("choose storage", "Which database?")],
+)
+async def test_queued_prompt_requires_current_operator_after_restart(
+    tmp_path: Path, chat: Chat, objective: str, prompt: str
+) -> None:
+    async with running(tmp_path, chat) as (host, _):
+        await chat.say("main", "ask me")
+        await until(lambda: bool(chat.prompts("main", "Which format?")))
+        await chat.say("room", f"/goal {objective}")
+        await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
+        assert not chat.prompts("room", prompt)
+
+    chat.config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"bob"})))
+    async with running(tmp_path, chat):
+        await chat.say("other", "/goal select region", "bob")
+        await until(lambda: bool(chat.prompts("other", "Which region?")))
+        assert not chat.prompts("room", prompt)
+
+
 async def test_restart_preserves_queue_order_without_reposting(tmp_path: Path, chat: Chat) -> None:
     async with running(tmp_path, chat) as (host, agent):
         chat.next_message_id = "question"

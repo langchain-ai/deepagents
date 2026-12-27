@@ -6,13 +6,17 @@ A closing fence on a CRLF line must end the block just like on an LF line, so
 comments after the fence are still stripped.
 """
 
+from pathlib import Path
+
 import pytest
+from langchain.agents import create_agent
 from langchain.agents.middleware.types import ModelRequest
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.middleware.memory import MemoryMiddleware
+from tests.unit_tests.chat_model import GenericFakeChatModel
 
 
 def _fake_anthropic() -> ChatAnthropic:
@@ -86,3 +90,21 @@ def test_crlf_comment_between_two_fenced_blocks_is_stripped() -> None:
     assert "after blocks" not in injected
     assert "<!-- first code -->" in injected
     assert "<!-- second code -->" in injected
+
+
+async def test_async_agent_strips_comment_after_crlf_fenced_block(tmp_path: Path) -> None:
+    """Async agent invocation on a CRLF AGENTS.md file strips the comment after the fence."""
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+    memory_path = str(tmp_path / "AGENTS.md")
+    responses = backend.upload_files([(memory_path, _agents_doc("\r\n", "```").encode("utf-8"))])
+    assert responses[0].error is None
+
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    middleware = MemoryMiddleware(backend=backend, sources=[memory_path])
+    agent = create_agent(model=fake_model, middleware=[middleware])
+
+    await agent.ainvoke({"messages": [HumanMessage(content="Hello")]})
+
+    system_text = fake_model.call_history[0]["messages"][0].text
+    assert "AUTHOR_NOTE" not in system_text
+    assert "<!-- inside fence -->" in system_text

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
+from textual.dom import DOMNode
 from textual.geometry import Region
 from textual.widget import Widget
 
@@ -27,6 +28,7 @@ from deepagents_code.tui.widgets.final_markdown._visual import (
 
 if TYPE_CHECKING:
     from rich.style import Style
+    from textual.css.styles import RenderStyles
     from textual.geometry import Size
     from textual.selection import Selection
     from textual.strip import Strip
@@ -37,6 +39,19 @@ if TYPE_CHECKING:
 
 _LAYOUT_CACHE_SIZE = 4
 """Widths kept in the layout cache."""
+
+
+class _MarkdownComponent(DOMNode):
+    """Match a component selector as a child of the reply without mounting it."""
+
+    def __init__(self, reply: FinalMarkdown, name: str) -> None:
+        super().__init__(classes=name)
+        self.reply = reply
+
+    @property
+    def css_path_nodes(self) -> list[DOMNode]:
+        """The reply's CSS ancestors followed by this component."""
+        return [*self.reply.css_path_nodes, self]
 
 
 @lays_out_once()
@@ -50,7 +65,7 @@ class FinalMarkdown(Widget):
     ends a stream.
     """
 
-    COMPONENT_CLASSES: ClassVar[set[str]] = {
+    _MARKDOWN_COMPONENTS: ClassVar[set[str]] = {
         "em",
         "strong",
         "s",
@@ -146,6 +161,7 @@ class FinalMarkdown(Widget):
         self._stream: StreamSource | None = None
         self._stream_layouts: dict[int, StreamLayout] = {}
         self._strips = RowStrips(self, self.rows_for)
+        self._used_component_styles = False
 
     @property
     def source(self) -> str:
@@ -318,10 +334,40 @@ class FinalMarkdown(Widget):
             )
         return self._md_theme
 
+    def get_component_styles(self, *names: str) -> RenderStyles:
+        """Resolve Markdown styles only when a row uses them.
+
+        Textual normally applies every `COMPONENT_CLASSES` selector to every
+        reply on each theme change. `get_visual_style` caches the result of
+        this lookup until the next style update.
+
+        Args:
+            names: Component classes in order of precedence.
+
+        Returns:
+            The combined styles for the requested components.
+        """
+        styles = super().get_component_styles()
+        for name in names:
+            if name in self._MARKDOWN_COMPONENTS:
+                component = _MarkdownComponent(self, name)
+                self.app.stylesheet.apply(component)
+                self._used_component_styles = True
+                resolved = component.styles
+            else:
+                resolved = super().get_component_styles(name)
+            styles.base.merge(resolved.base)
+            styles.inline.merge(resolved.inline)
+        return styles
+
     def notify_style_update(self) -> None:
         """Invalidate strips and keep heights when the theme only changes colors."""
         super().notify_style_update()
         self._strips.clear()
+        # A component color can change even if the reply's foreground didn't.
+        if self._used_component_styles:
+            self._used_component_styles = False
+            self.refresh()
         if self._md_theme is None or not self.is_attached:
             return
         app = self.app

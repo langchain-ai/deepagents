@@ -284,7 +284,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.57"
+version = "0.7.58"
 source = { editable = "../../libs/deepagents" }
 dependencies = [
     { name = "bracex" },

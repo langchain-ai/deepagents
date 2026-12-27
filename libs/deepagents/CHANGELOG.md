@@ -14,6 +14,11 @@
 
 * **sdk:** defer OpenAI, Bedrock, and Fireworks prompt-caching middleware imports ([#8979](https://github.com/langchain-ai/deepagents/issues/8979)) ([7fc187e](https://github.com/langchain-ai/deepagents/commit/7fc187e3a4f1c88225b56a8e7c0479342ddfde8c))
 
+### Dependencies
+
+- Added `bracex` `>=3.2.3`
+- `wcmatch`: `>=11.0,<12.0` → `>=13.0`
+
 ## [0.7.57](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.56...deepagents==0.7.57) (2026-12-26)
 
 ### Bug Fixes

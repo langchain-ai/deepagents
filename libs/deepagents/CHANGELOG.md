@@ -4,15 +4,13 @@
 
 ## [0.7.58](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.57...deepagents==0.7.58) (2026-12-27)
 
-
 ### Bug Fixes
 
-* **sdk:** upgrade wcmatch to address CVE-2026-141598 ([#8840](https://github.com/langchain-ai/deepagents/issues/8840)) ([cc13ede](https://github.com/langchain-ai/deepagents/commit/cc13ede696302d7b92e85e5a5933179f38263a6d))
-
+- Upgraded wcmatch in the SDK to address CVE-2026-141598 ([#8840](https://github.com/langchain-ai/deepagents/pull/8840)).
 
 ### Performance Improvements
 
-* **sdk:** defer OpenAI, Bedrock, and Fireworks prompt-caching middleware imports ([#8979](https://github.com/langchain-ai/deepagents/issues/8979)) ([7fc187e](https://github.com/langchain-ai/deepagents/commit/7fc187e3a4f1c88225b56a8e7c0479342ddfde8c))
+- Deferred SDK imports for OpenAI, Bedrock, and Fireworks prompt-caching middleware ([#8979](https://github.com/langchain-ai/deepagents/pull/8979)).
 
 ### Dependencies
 

@@ -24372,16 +24372,18 @@ class DeepAgentsApp(App):
         _, end = store.get_visible_range()
         # Background messages leave the scroll offset alone. Dropping the
         # rows there would leave the reader looking at the top spacer.
-        # For a larger gap, mount only the resume window before the new
-        # message, then fill any blank space after layout.
-        tail = None
         if jump_to_tail and store.total_count - end > store.INITIAL_WINDOW_SIZE:
             tail = store.get_tail_window(
                 min(store.INITIAL_WINDOW_SIZE, store.WINDOW_SIZE)
             )
-        if tail is None:
-            # A live row outside the compact tail may still fit the full window.
-            tail = store.get_tail_window(store.WINDOW_SIZE)
+            if tail:
+                # Don't lay out the old window and the new tail together.
+                with self.batch_update():
+                    return await self._replace_transcript_window(
+                        messages_container, self._viewport_tail(tail), jump_to_tail=True
+                    )
+        # A live row outside the compact tail may still fit the full window.
+        tail = store.get_tail_window(store.WINDOW_SIZE)
         if tail is None:
             while self._message_store.has_messages_below:
                 before = self._message_store.get_visible_range()[1]
@@ -24390,6 +24392,41 @@ class DeepAgentsApp(App):
                     return False
             return True
 
+        return await self._replace_transcript_window(
+            messages_container, tail, jump_to_tail=jump_to_tail
+        )
+
+    def _viewport_tail(self, tail: list[MessageData]) -> list[MessageData]:
+        """Estimate how much history to restore before painting the prompt.
+
+        Returns:
+            The suffix expected to fill the viewport, or the full tail if
+            trimming it would drop a live message.
+        """
+        chat = self.query_one("#chat", VerticalScroll)
+        remaining = chat.scrollable_content_region.height
+        store = self._message_store
+        for index in range(len(tail) - 1, -1, -1):
+            remaining -= store.estimate_height(tail[index])
+            if remaining <= 0:
+                if any(store.is_protected(row.id) for row in tail[:index]):
+                    return tail
+                return tail[index:]
+        return tail
+
+    async def _replace_transcript_window(
+        self,
+        messages_container: Container,
+        tail: list[MessageData],
+        *,
+        jump_to_tail: bool,
+    ) -> bool:
+        """Mount the requested tail before removing obsolete rows.
+
+        Returns:
+            Whether the requested window was installed.
+        """
+        store = self._message_store
         generation = self._transcript_generation
         mounted_ids = {
             child.id

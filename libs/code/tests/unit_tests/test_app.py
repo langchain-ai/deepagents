@@ -12979,6 +12979,46 @@ class TestMessageTimestampFooters:
                 row.id for row in store.get_visible_messages()
             ]
 
+    @pytest.mark.parametrize("protect", [False, True])
+    async def test_submit_restores_viewport_before_filling_overestimated_tail(
+        self, monkeypatch: pytest.MonkeyPatch, protect: bool
+    ) -> None:
+        """A tall last row can cover the viewport, but cannot displace a live row."""
+        from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+
+        app = DeepAgentsApp()
+        store = app._message_store
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause()
+            chat = app.query_one("#chat", _ChatScroll)
+            await app._mount_message(UserMessage("earlier"))
+            chat.release_anchor()
+            chat.scroll_home(animate=False)
+            for index in range(80):
+                row = MessageData(
+                    type=MessageType.USER, content=f"m{index}", id=f"r{index}"
+                )
+                store.append(row)
+                store.mark_pruned_below([row.id])
+            if protect:
+                store.protect_message("r78")
+            # The last row used to wrap across a full screen. It now fits on one line.
+            store.set_height_hint("r79", chat.size.height)
+            monkeypatch.setattr(app, "_send_to_agent", AsyncMock())
+            with app.batch_update():
+                await app._handle_user_message("new")
+                assert app.query_one("#r79", UserMessage)
+                if protect:
+                    assert app.query_one("#r78", UserMessage)
+                else:
+                    assert store.visible_count == 2
+                chat.anchor()
+            await pilot.pause()
+            assert app.query_one("#r78", UserMessage).region.overlaps(chat.region)
+            assert [widget.id for widget in app.query(UserMessage)] == [
+                row.id for row in store.get_visible_messages()
+            ]
+
     async def test_mount_message_waits_for_inflight_hydration(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

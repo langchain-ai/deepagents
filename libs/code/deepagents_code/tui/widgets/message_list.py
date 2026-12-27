@@ -9,7 +9,8 @@ from textual.containers import Container
 from deepagents_code.tui.widgets._layout_once import lays_out_once
 
 if TYPE_CHECKING:
-    from textual.layout import Layout
+    from textual.geometry import Size
+    from textual.layout import DockArrangeResult, Layout
     from textual.widget import Widget
 
 type _RowMark = tuple[Widget, int | None]
@@ -48,6 +49,26 @@ class MessageList(Container):
     """Rows that the last arrangement placed, in order."""
 
     @override
+    def arrange(self, size: Size, optimal: bool = False) -> DockArrangeResult:
+        """Reuse the row placements computed to measure the transcript.
+
+        `StreamLayout.get_content_height` arranges the rows at height zero.
+        The compositor then asks for the same rows at the measured height.
+        Transcript rows wrap to the width and grow with their content, so the
+        height doesn't change their placement. Use the same cache key for both.
+
+        Args:
+            size: Available space for the rows.
+            optimal: Whether to avoid expanding fractional units.
+
+        Returns:
+            The positions and sizes of the transcript rows.
+        """
+        if self.layout.name == "stream":
+            size = size.with_height(0)
+        return super().arrange(size, optimal=optimal)
+
+    @override
     def pre_layout(self, layout: Layout) -> None:
         """Lay out every row unless the kept row placements are current.
 
@@ -82,12 +103,13 @@ def _placements_current(
         changed: Rows that the screen recorded as asking for layout.
 
     Returns:
-        `True` when the same rows are displayed in the same order and every
-            row outside `changed` has asked for no layout since it was placed.
+        `True` when the previously placed rows still form a prefix and every
+            old row outside `changed` has asked for no layout since it was placed.
     """
-    if placed is None or len(rows) != len(placed):
+    if placed is None or len(rows) < len(placed):
         return False
-    for (row, count), (old_row, old_count) in zip(rows, placed, strict=True):
+    # Rows appended after the last placement cannot move the rows above them.
+    for (row, count), (old_row, old_count) in zip(rows, placed, strict=False):
         if row is not old_row:
             return False
         if row not in changed and (count is None or count != old_count):

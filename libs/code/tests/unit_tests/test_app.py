@@ -33577,6 +33577,32 @@ assertion vacuous.
 class TestColdCacheWarningFlow:
     """Tests for advisory cold prompt-cache dispatch gating."""
 
+    async def test_slow_cache_check_does_not_block_paint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A slow cache check lets the composer repaint before dispatch resumes."""
+        app = DeepAgentsApp()
+        painted = asyncio.Event()
+        process = AsyncMock()
+
+        async def wait_for_paint(_message: QueuedMessage) -> None:
+            app.screen.screen_layout_refresh_signal.subscribe(
+                app, lambda _: painted.set(), immediate=True
+            )
+            app.screen.refresh(layout=True)
+            await asyncio.wait_for(painted.wait(), timeout=2)
+            process.assert_not_awaited()
+
+        monkeypatch.setattr(
+            "deepagents_code.app._load_cache_prompt_mode", lambda: "send"
+        )
+        monkeypatch.setattr(app, "_cold_cache_warning_for", wait_for_paint)
+        monkeypatch.setattr(app, "_process_message", process)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._dispatch_queued_message(QueuedMessage("continue", "normal"))
+            process.assert_awaited_once_with("continue", "normal")
+
     async def test_configured_params_warm_turn_stays_quiet(self) -> None:
         """A configured retention with no session override is not a change.
 

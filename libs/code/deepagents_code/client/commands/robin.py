@@ -449,7 +449,7 @@ async def _chat(
     Args:
         chat: What to open.
         http: The client shared with sign-in.
-        connection: Pending access check for a new chat.
+        connection: Pending check of a remembered sign-in.
         pages: Cached `(pages_url,)` from startup discovery, if fetched.
 
     Returns:
@@ -573,7 +573,7 @@ def _not_connected(request: httpx.Request) -> httpx.Request:
 async def _open_cached(
     chat: _Chat, http: httpx.AsyncClient, session: LangSmithSession
 ) -> tuple[str, ...] | None:
-    """Overlap the access check with imports and, for new chats, typing.
+    """Overlap the access check with imports and typing.
 
     Returns:
         Relaunch arguments if the person switched sessions.
@@ -582,7 +582,7 @@ async def _open_cached(
     connection = asyncio.create_task(_check_cached_access(http, chat.backend, session))
     try:
         await asyncio.to_thread(_preload_ui)
-        if chat.thread or connection.done():
+        if connection.done():
             await connection
             return await _chat(chat, http)
         return await _chat(chat, http, connection=connection)

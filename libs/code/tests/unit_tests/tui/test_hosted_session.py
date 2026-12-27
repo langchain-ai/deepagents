@@ -885,6 +885,45 @@ class TestHostedAgent:
             assert not app.query(QueuedUserMessage)
             process.assert_awaited_once_with("hi", "normal")
 
+    async def test_resume_queues_input_until_access_and_history_are_ready(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connected = asyncio.Event()
+        loading = asyncio.Event()
+        restored = asyncio.Event()
+        sent = asyncio.Event()
+
+        async def connect() -> None:
+            await connected.wait()
+
+        async def load_history(**_kwargs: object) -> None:
+            loading.set()
+            await restored.wait()
+
+        agent = _Hosted()
+        agent.pending_connection = asyncio.create_task(connect())
+        app = DeepAgentsApp(
+            agent=cast("Any", agent), thread_id="t1", resume_thread="t1"
+        )
+        process = AsyncMock(side_effect=lambda *_: sent.set())
+        monkeypatch.setattr(app, "_process_message", process)
+        monkeypatch.setattr(app, "_load_thread_history", load_history)
+
+        async with app.run_test() as pilot:
+            await pilot.press("h", "i", "enter")
+            await pilot.pause()
+            assert app._status_bar is not None
+            assert app._status_bar.connection_state == "resuming"
+            assert not loading.is_set()
+            connected.set()
+            await asyncio.wait_for(loading.wait(), timeout=5)
+            assert app._status_bar.connection_state == "resuming"
+            process.assert_not_awaited()
+            restored.set()
+            await asyncio.wait_for(sent.wait(), timeout=5)
+            assert app._status_bar.connection_state == ""
+            process.assert_awaited_once_with("hi", "normal")
+
     @pytest.mark.parametrize("command", ["/q", "/quit"])
     async def test_quit_does_not_wait_for_sign_in(
         self, command: str, monkeypatch: pytest.MonkeyPatch

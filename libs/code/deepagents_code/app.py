@@ -11913,7 +11913,7 @@ class DeepAgentsApp(App):
             )
 
     async def _fill_history_viewport(self) -> None:
-        """Hydrate a compact resumed tail until it fills the viewport.
+        """Hydrate a compact tail until it fills the viewport.
 
         The top spacer reserves rows for archived history, so a short tail can
         scroll yet still show blank spacer rows above it at the end of the
@@ -24343,9 +24343,21 @@ class DeepAgentsApp(App):
         Returns:
             Whether the mounted window reached the store tail.
         """
-        if not self._message_store.has_messages_below:
+        store = self._message_store
+        if not store.has_messages_below:
             return True
-        tail = self._message_store.get_tail_window(self._message_store.WINDOW_SIZE)
+        _, end = store.get_visible_range()
+        # Keep overlapping rows when the gap fits in the resume window.
+        # For a larger gap, mount only the resume window before the new
+        # message, then fill any blank space after layout.
+        tail = None
+        if store.total_count - end > store.INITIAL_WINDOW_SIZE:
+            tail = store.get_tail_window(
+                min(store.INITIAL_WINDOW_SIZE, store.WINDOW_SIZE)
+            )
+        if tail is None:
+            # A live row outside the compact tail may still fit the full window.
+            tail = store.get_tail_window(store.WINDOW_SIZE)
         if tail is None:
             while self._message_store.has_messages_below:
                 before = self._message_store.get_visible_range()[1]
@@ -24388,9 +24400,7 @@ class DeepAgentsApp(App):
         if generation != self._transcript_generation:
             return False
 
-        moved = self._message_store.move_visible_window_to_tail(
-            self._message_store.WINDOW_SIZE
-        )
+        moved = store.move_visible_window_to_tail(len(tail))
         if moved is None:
             hydrated_nodes = [
                 node
@@ -24406,6 +24416,8 @@ class DeepAgentsApp(App):
         self._schedule_message_height_measurements([data.id for data in moved])
         self._sync_transcript_spacers(messages_container)
         await self._regroup_completed_tools()
+        if len(moved) < store.WINDOW_SIZE:
+            self._call_after_layout(self._fill_history_viewport)
         return True
 
     async def _prune_messages(

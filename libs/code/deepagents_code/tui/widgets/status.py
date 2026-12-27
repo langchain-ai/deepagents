@@ -653,6 +653,10 @@ class StatusBar(Vertical):
         color: $background;
     }
 
+    StatusBar .status-auto-approve.hosted:hover {
+        text-style: underline;
+    }
+
     StatusBar .status-connection {
         width: auto;
         padding: 0 1 0 0;
@@ -931,7 +935,11 @@ class StatusBar(Vertical):
             return
         indicator.remove_class("manual", "auto", "yolo")
         if self._hosted:
-            indicator.update(self._hosted)
+            indicator.update(
+                Content.styled(
+                    self._hosted, Style.from_meta({"@click": "app.open_hosted_thread"})
+                )
+            )
             indicator.add_class("hosted")
             return
         mode = new_value if new_value in {"manual", "auto", "yolo"} else "manual"

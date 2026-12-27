@@ -1302,6 +1302,25 @@ class TestOpenHostedThread:
         browser.assert_called_once_with("https://elsewhere.test/t1")
         assert said == "Opened in the browser: https://elsewhere.test/t1"
 
+    @pytest.mark.parametrize("sent", [True, False], ids=["started", "unsent"])
+    async def test_clicking_the_status_badge_opens_the_current_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch, *, sent: bool
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        app = DeepAgentsApp(agent=cast("Any", _Hosted(sent=sent)), thread_id="t1")
+        async with app.run_test(size=(100, 24)) as pilot:
+            await pilot.click("#auto-approve-indicator", offset=(1, 0))
+            await pilot.pause()
+            if sent:
+                browser.assert_called_once_with("https://elsewhere.test/t1")
+            else:
+                browser.assert_not_called()
+                assert any(
+                    "Send a message first." in str(message._content)
+                    for message in app.query(AppMessage)
+                )
+
     @pytest.mark.parametrize(
         ("on_a_mac", "installed", "said"),
         [

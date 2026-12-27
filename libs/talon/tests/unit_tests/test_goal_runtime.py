@@ -21,6 +21,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.goal_grading import Verdict, criteria, grade
+from deepagents_talon.goal_tools import GoalHandoff
 from deepagents_talon.goals import GoalSuspendedError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMedia, ChannelMessage, SendResult
@@ -358,9 +359,8 @@ async def test_chat_direction_prevents_parallel_and_subsequent_writes(
     direct = call("manage_goal", action="direct", goal_id=1, text="Use the approved receipt")
     batch = AIMessage(content="", tool_calls=[*direct.tool_calls, *call("write_report").tool_calls])
     direct.tool_calls = [{**direct.tool_calls[0], "id": "direct-alone"}]
-    model = ToolRecorder(
-        responses=[batch, direct, call("write_report"), AIMessage("Wrote from chat")]
-    )
+    reply = "Goal updated. The other report is ready."
+    model = ToolRecorder(responses=[batch, direct, call("write_report"), AIMessage(reply)])
     monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
     runtime = DeepAgentRuntime(
         model="test:goal",
@@ -374,13 +374,46 @@ async def test_chat_direction_prevents_parallel_and_subsequent_writes(
     async def direct_goal(action: str, number: int | None, text: str) -> str:
         assert (action, number, text) == ("direct", 1, "Use the approved receipt")
         effects.append("goal updated")
-        return "Goal updated"
+        return GoalHandoff("Goal updated")
 
     await runtime.start()
     try:
-        request = AgentRequest("chat", "Direct goal 1", goal_handler=direct_goal)
-        assert (await runtime.invoke(request)).text == "Goal updated"
+        request = AgentRequest(
+            "chat", "Direct goal 1 and summarize the other report", goal_handler=direct_goal
+        )
+        assert (await runtime.invoke(request)).text == reply
         assert effects == ["goal updated"]
+    finally:
+        await runtime.stop()
+
+
+async def test_background_direction_can_retry_and_report_both_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = "Goal 1 is on hold for review. The other export passed."
+    model = ToolRecorder(
+        responses=[
+            call("manage_goal", action="direct", text="Stop export"),
+            call("manage_goal", action="direct", goal_id=1, text="Stop export"),
+            AIMessage(report),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:goal", assistant_dir=tmp_path, env={}, include_web_tools=False
+    )
+    pending = {"one": "Stop export for goal 1", "two": "The other export passed"}
+    monkeypatch.setattr(runtime.background, "results", lambda _: pending)
+    handler = AsyncMock(side_effect=["Specify the goal ID", "Goal 1 held for owner review"])
+    request = AgentRequest(
+        "chat", "Report the results", metadata={"background_delivery": True}, goal_handler=handler
+    )
+    await runtime.start()
+    try:
+        result = await runtime.invoke(request)
+        assert result.text == report
+        assert set(result.background_results) == set(pending)
+        handler.assert_awaited_with("direct", 1, "Stop export")
     finally:
         await runtime.stop()
 

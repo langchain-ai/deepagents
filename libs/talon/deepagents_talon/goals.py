@@ -20,7 +20,7 @@ from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
-from deepagents_talon.goal_tools import GoalSuspendedError
+from deepagents_talon.goal_tools import GoalHandoff, GoalSuspendedError
 from deepagents_talon.host import (
     _CANCEL_TIMEOUT_SECONDS,
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
@@ -273,7 +273,7 @@ class Goals:
         goal.best_score = 0
         goal.status = "active"
         self.save()
-        return redact_credentials(goal.summary())
+        return GoalHandoff(redact_credentials(goal.summary()))
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
         # Replacement invalidates even a grading coroutine that swallows cancellation.

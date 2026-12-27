@@ -29,7 +29,7 @@ _EXECUTION: ContextVar[bool] = ContextVar("talon_goal_execution", default=False)
 class _GoalChat:
     """Track handoff and snapshot use across tool steps in one chat turn."""
 
-    handoff: str = ""
+    handoff: bool = False
     listed: bool = False
     checked: bool = False
     prompted: bool = False
@@ -48,6 +48,12 @@ _LOCAL_TOOLS = {
     "glob",
     "grep",
 }
+
+
+class GoalHandoff(str):
+    """Receipt for work transferred to a goal after a successful amendment."""
+
+    __slots__ = ()
 
 
 class GoalSuspendedError(GraphBubbleUp):
@@ -71,10 +77,10 @@ class GoalSuspensionMiddleware(AgentMiddleware):
     async def awrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse | AIMessage:
-        """End the chat turn with the host receipt and label snapshot-only answers."""
+        """Let chat report all results after handoff without starting another writer."""
         chat = _CHAT.get()
         if chat and chat.handoff:
-            return AIMessage(chat.handoff)
+            return await handler(request.override(tools=[]))
         response = await handler(request)
         if not chat or not chat.listed or chat.checked or not _final(response):
             return response
@@ -98,6 +104,13 @@ class GoalSuspensionMiddleware(AgentMiddleware):
         """Apply goal-specific rules to mixed tool batches."""
         call = request.tool_call
         chat = _CHAT.get()
+        if chat and chat.handoff:
+            return ToolMessage(
+                "The goal owns this work. Report the results without calling more tools.",
+                name=call["name"],
+                tool_call_id=call["id"] or "",
+                status="error",
+            )
         if _EXECUTION.get() or _HANDLER.get() is not None:
             batch = next(
                 (m for m in reversed(request.state["messages"]) if isinstance(m, AIMessage)), None
@@ -175,7 +188,7 @@ async def manage_goal(
     result = await handler(action, goal_id, text)
     if chat := _CHAT.get():
         if action == "direct":
-            chat.handoff = result
+            chat.handoff = isinstance(result, GoalHandoff)
         elif action == "list":
             chat.listed = True
     return result

@@ -1920,6 +1920,36 @@ class TestExecuteTaskTextualStreamCompletion:
 class TestExecuteTaskTextualTurnMarkers:
     """End-to-end: turn markers advance and reach the stream config metadata."""
 
+    async def test_hosted_turn_keeps_thread_and_turn_ids_without_local_trace_data(
+        self,
+    ) -> None:
+        from deepagents_code.app import TextualSessionState
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Hosted(_SequencedAgent, HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        session = TextualSessionState(thread_id="thread-1")
+        agent = _Hosted([[]])
+        adapter = TextualUIAdapter(
+            mount_message=_mock_mount,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+        )
+        await execute_task_textual(
+            user_input="hello",
+            agent=agent,
+            assistant_id="assistant",
+            session_state=session,
+            adapter=adapter,
+        )
+
+        assert agent.configs == [{"configurable": {"thread_id": "thread-1"}}]
+        assert agent.contexts[0]["turn_id"]
+        assert session.turn_number == 1
+
     async def test_turn_markers_flow_into_stream_config_and_advance(self) -> None:
         """A real session state advances turn markers into each turn's config.
 

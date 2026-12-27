@@ -1987,27 +1987,27 @@ async def execute_task_textual(
         turn_id, turn_number = advance_turn()
     else:
         turn_id, turn_number = None, None
-    # `build_stream_config` does blocking git filesystem reads and may shell out
-    # to `git`; offload it so the Textual event loop stays responsive. Advancing
-    # the turn markers above is pure/cheap and stays on the loop.
-    #
-    # `auto_approve` is sampled once here, at turn start, so it labels the trace
-    # with the mode the turn began in. A mid-turn Shift+Tab toggle still changes
-    # execution behavior (via `context`) but does not relabel this turn's trace.
-    config = await asyncio.to_thread(
-        build_stream_config,
-        thread_id,
-        assistant_id,
-        sandbox_type=sandbox_type,
-        turn_id=turn_id,
-        turn_number=turn_number,
-        auto_approve=bool(session_state.auto_approve),
-        skill_name=skill_name,
-    )
-
     from deepagents_code.client.hosted_agent import HostedAgent
 
     hosted = isinstance(agent, HostedAgent)
+    if hosted:
+        # Robin traces runs on the service. Its adapter needs the thread ID
+        # for streaming and cancellation, not this checkout's git or SDK metadata.
+        config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+    else:
+        # Git lookups can block. Sample auto-approve before leaving the loop so
+        # a mid-turn Shift+Tab toggle does not relabel this turn's trace.
+        config = await asyncio.to_thread(
+            build_stream_config,
+            thread_id,
+            assistant_id,
+            sandbox_type=sandbox_type,
+            turn_id=turn_id,
+            turn_number=turn_number,
+            auto_approve=bool(session_state.auto_approve),
+            skill_name=skill_name,
+        )
+
     captured_input_tokens = 0
     captured_output_tokens = 0
     recorded_usage_requests: dict[

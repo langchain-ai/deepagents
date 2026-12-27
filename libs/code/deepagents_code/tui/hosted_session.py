@@ -458,6 +458,7 @@ class HostedSession:
         self._app._update_terminal_title()
         if self._app._status_bar is not None:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
+            self._app._status_bar.set_model(provider="", model="")
             # Nor is the last thread's model the measure of this one's context.
             self._app._status_bar.set_context_limit(None)
         self.sync_welcome_banner(shown)
@@ -738,8 +739,14 @@ class HostedSession:
         provider, named, model = thread.model.partition(":")
         if not named:
             provider, model = "", thread.model
+        resolved = " ".join(
+            filter(None, (thread.resolved_model, thread.resolved_effort))
+        )
         self._app._status_bar.set_model(
-            provider=provider, model=model, effort=thread.effort
+            provider=provider,
+            model=model,
+            effort=thread.effort,
+            auto_detail=resolved if thread.resolved_model else "",
         )
         self._app._status_bar.set_context_limit(thread.context_window)
         self._app._status_bar.set_hosted_thread(

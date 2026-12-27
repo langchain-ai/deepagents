@@ -133,6 +133,7 @@ class ModelLabel(Widget):
     provider: reactive[str] = reactive("", layout=True)
     model: reactive[str] = reactive("", layout=True)
     effort: reactive[str] = reactive("", layout=True)
+    auto_detail: reactive[str] = reactive("", layout=True)
     _hovered_target: reactive[PickerTarget | None] = reactive(None)
     """Target under the pointer, or `None` when there is none."""
 
@@ -299,6 +300,10 @@ class ModelLabel(Widget):
         self._hovered_target = None
         self.styles.pointer = "default"
 
+    def _auto_label(self) -> str:
+        """Return the Auto label with its resolved model and effort."""
+        return f"{self.model} ({self.auto_detail})"
+
     def get_content_width(self, container: Size, viewport: Size) -> int:  # noqa: ARG002
         """Return the intrinsic width so `width: auto` works.
 
@@ -311,6 +316,8 @@ class ModelLabel(Widget):
         """
         if not self.model:
             return 0
+        if self.auto_detail:
+            return Content(self._auto_label()).cell_length
         model = self._clean_model()
         full = f"{self.provider}:{model}" if self.provider else model
         return len(self._with_effort(full))
@@ -326,6 +333,10 @@ class ModelLabel(Widget):
         width = self.content_size.width
         if not self.model or width <= 0:
             return ""
+        if self.auto_detail:
+            auto_label = self._auto_label()
+            if Content(auto_label).cell_length <= width:
+                return self._clickable_content(auto_label)
         model = self._clean_model()
         full = f"{self.provider}:{model}" if self.provider else model
         full_with_effort = self._with_effort(full)
@@ -1563,7 +1574,14 @@ class StatusBar(Vertical):
         self._tokens_pending = True
         self._refresh_metrics()
 
-    def set_model(self, *, provider: str, model: str, effort: str = "") -> None:
+    def set_model(
+        self,
+        *,
+        provider: str,
+        model: str,
+        effort: str = "",
+        auto_detail: str = "",
+    ) -> None:
         """Update the model display text.
 
         Args:
@@ -1571,8 +1589,11 @@ class StatusBar(Vertical):
             model: Model name (e.g., `'claude-sonnet-4-5'`).
             effort: Reasoning effort label to display (per-session override or
                 provider default), or empty when none applies.
+            auto_detail: The resolved model and effort shown next to Auto.
         """
         label = self.query_one("#model-display", ModelLabel)
         label.provider = provider
         label.model = model
         label.effort = effort
+        label.auto_detail = auto_detail
+        label.tooltip = Content(f"Auto picked {auto_detail}") if auto_detail else None

@@ -225,6 +225,35 @@ class TestHostedAgent:
                 "fix-flaky-test"
             )
 
+    async def test_auto_shows_the_last_routed_model_in_parentheses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.status import ModelLabel
+
+        agent = _Hosted()
+        describe = AsyncMock(return_value=HostedThread(model="Auto"))
+        monkeypatch.setattr(agent, "describe", describe)
+        app = _hosted_app(agent)
+        async with app.run_test(size=(100, 24)) as pilot:
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+            await pilot.pause()
+            label = app.query_one("#model-display", ModelLabel)
+            assert str(label.render()) == "Auto"
+            assert label.tooltip is None
+
+            describe.return_value = HostedThread(
+                model="Auto", resolved_model="example:fast", resolved_effort="medium"
+            )
+            _session(app).refresh_thread(turn_ended=True)
+            await pilot.pause()
+            assert str(label.render()) == "Auto (example:fast medium)"
+            assert str(label.tooltip) == "Auto picked example:fast medium"
+
+            describe.return_value = HostedThread(model="example:pinned", effort="high")
+            await _session(app).show_thread()
+            assert label.tooltip is None
+
     async def test_a_turn_that_ends_as_the_app_closes_asks_the_service_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

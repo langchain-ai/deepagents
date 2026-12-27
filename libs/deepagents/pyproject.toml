@@ -20,7 +20,6 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "bracex>=3.2.3",
     "langchain>=1.7.1,<2.0.0",
     "langchain-core>=1.9.7,<2.0.0",
     "langchain-anthropic>=1.9.3,<2.0.0",
@@ -29,6 +28,7 @@ dependencies = [
     "langsmith>=0.18.3",
     "packaging>=23.2",
     "wcmatch>=13.0",
+    "bracex>=3.2.3",
 ]
 
 [project.optional-dependencies]

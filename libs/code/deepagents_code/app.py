@@ -7953,7 +7953,14 @@ class DeepAgentsApp(App):
         from deepagents_code.tui.textual_adapter import TextualUIAdapter  # noqa: F401
         from deepagents_code.update_check import is_update_check_enabled  # noqa: F401
 
-        if not hosted:
+        if hosted:
+            # Import the modules HooksManager.create needs while Robin checks
+            # access. Reading hook settings and running hooks still wait for it.
+            from deepagents_code.hooks.runtime import HooksRuntime  # noqa: F401
+            from deepagents_code.plugins.adapters.hooks import (
+                discover_plugin_hook_sources,  # noqa: F401
+            )
+        else:
             from deepagents_code.hooks import dispatch_hook  # noqa: F401
             from deepagents_code.model_config import ModelSpec  # noqa: F401
 

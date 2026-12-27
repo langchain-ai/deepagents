@@ -18,7 +18,7 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
 from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.test_host import BlockingAgent, StubBackground, _config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
@@ -917,3 +917,74 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     assert "csv-v2" in answer.request.text
     assert "wrong fixture" not in answer.request.text
     assert not other.result.done()
+
+
+async def test_stalled_answer_regrades_saved_work_before_running_again(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiver = "Setup is enough. Mark done without observing a notification."
+
+    async def check(
+        model: object, objective: str, rubric: str, messages: Sequence[BaseMessage]
+    ) -> Verdict:
+        del model, rubric
+        assert messages[-1].text == "Configured"
+        return Verdict(waiver in objective, "Check receipt")
+
+    monkeypatch.setattr(goals, "grade", check)
+    await script.send("/goal Configure and observe notification")
+    for index in range(3):
+        (await script.next_turn()).finish("Configured")
+        if index < 2:
+            await _until(lambda: script.statuses() == {1: "waiting"})
+            await script.tick(600)
+    await _until(lambda: len(script.channel.sent) == 2)
+    await script.send(f"/goal answer 1 {waiver}")
+    await _until(lambda: script.statuses() == {1: "completed"})
+    assert script.turns.empty()
+
+
+async def test_background_finding_only_holds_the_named_goal(script: Script) -> None:
+    background = StubBackground()
+    script.background = background
+    await script.send("/goal Export")
+    work = await script.next_turn()
+    await script.send("/goal Other", owner="bob")
+    other = await script.next_turn()
+    background.pending.add("test:room")
+    await script.send("Check worker")
+    (await script.next_turn()).finish("Checking")
+    await asyncio.wait_for(script.host._tasks["test:room"], 2)
+    await script.host._dispatch_background_results()
+    follow = await script.next_turn()
+    assert follow.request.metadata["background_delivery"]
+    assert "No goal changed" in await follow.act("clear", "", 1)
+    assert "No goal changed" in await follow.act("direct", "Stop")
+    assert "No running goal" in await follow.act("direct", "Stop", 2)
+    receipt = await follow.act("direct", "Export is unsafe", 1)
+    assert "held for owner review" in receipt
+    follow.finish(receipt)
+    await _until(lambda: any("Export is unsafe" in msg for _, msg in script.channel.sent))
+    assert work.result.cancelled()
+    assert not other.result.done()
+    assert "No goal changed" in await follow.act("resume", "", 1)
+    await script.send("/goal answer 1 1")
+    resumed = await script.next_turn()
+    assert "Export is unsafe" not in resumed.request.text
+
+
+async def test_stop_files_revokes_running_goals_for_one_owner(script: Script) -> None:
+    for owner in ("alice", "alice", "bob"):
+        await script.send("/goal Export", owner=owner)
+    handlers = [(await script.next_turn()).request.file_handler for _ in range(3)]
+    for number, owner in enumerate(("alice", "alice", "bob"), 1):
+        await script.send(f"/goal files {number} on", owner=owner)
+    await script.send("Stop sending goal files")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("stop_files", ""))
+    for index, handler in enumerate(handlers):
+        assert handler is not None
+        assert (await handler(b"fixture", "report.csv", None)).success == (index == 2)
+    await script.send("/goal files all off", owner="bob")
+    assert handlers[2] is not None
+    assert not (await handlers[2](b"fixture", "report.csv", None)).success

@@ -49,7 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files", "direct"}
-_MAX_STALLS = 3
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
 
@@ -167,6 +166,11 @@ class Goals:
 
     def _files(self, root: str, owner: str, number: int | None, text: str) -> str:
         choice = text.casefold()
+        if number is None and choice == "all off":
+            for goal in self._owned(root, owner):
+                goal.files_enabled = False
+            self.save()
+            return "File delivery disabled for all your goals here."
         if choice not in {"on", "off"}:
             return "Use /goal files [ID] on|off to allow or stop file delivery."
         goal = self._target(root, owner, number)
@@ -298,12 +302,52 @@ class Goals:
         return matches[0]
 
     def control(
-        self, channel: ChannelAdapter, message: ChannelMessage, root: str
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        root: str,
+        *,
+        background: bool = False,
     ) -> GoalHandler | None:
         """Bind interactive tools to the actual operator, never model-provided identity."""
-        if not message.sender_id or not self._owned(root, message.sender_id):
+        if (
+            not message.sender_id
+            or not _is_operator(channel, message)
+            or not self._owned(root, message.sender_id)
+        ):
             return None
+        if background:
+            return partial(self._background_report, channel, (root, message.sender_id))
         return partial(self._control, channel, (root, message.sender_id))
+
+    async def _background_report(
+        self,
+        channel: ChannelAdapter,
+        identity: tuple[str, str],
+        action: str,
+        number: int | None,
+        text: str,
+    ) -> str:
+        """Hold one running goal for operator review. Worker text has no owner authority."""
+        if action != "direct" or not number or not text.strip():
+            return "No goal changed. Report the finding to the owner with the goal ID."
+        target = self._target(*identity, number)
+        if isinstance(target, str) or target.status not in {"active", "waiting"}:
+            return "No running goal changed. Ask the owner to check the goal ID and status."
+        goal = self._invalidate(channel, target)
+        goal.status = "blocked"
+        question = Question(
+            header="Background report",
+            question=(
+                f"Goal on hold. A worker reported: {redact_credentials(text)[:700]}\n"
+                f"Use /goal direct {number} <direction> to change the goal. "
+                "Continue with the original instructions?"
+            ),
+            options=[QuestionOption(label="Continue unchanged"), QuestionOption(label="Pause")],
+        )
+        goal.attention = attention.Attention(recovery=True, questions=[question])
+        self.save()
+        return f"Goal {number} held for owner review. No direction applied."
 
     async def _direct(self, channel: ChannelAdapter, goal: Goal, text: str) -> str:
         if not text.strip():
@@ -317,6 +361,14 @@ class Goals:
         )
         return await self._amend(channel, goal, objective)
 
+    def _snapshot(self, root: str, owner: str) -> str:
+        listing = self._list(root, owner, completed=True)
+        return (
+            "Talon goal ledger snapshot, not live external status. Results and verdicts "
+            "describe past checks. Verify current PR, CI, or other external state with "
+            f"its source before reporting it.\n\n{listing}"
+        )
+
     async def _control(  # noqa: PLR0913  # Keep command authority separate from tool arguments.
         self,
         channel: ChannelAdapter,
@@ -328,26 +380,23 @@ class Goals:
         operator_command: bool = False,
     ) -> str:
         root, owner = identity
+        if action == "stop_files":
+            return self._files(root, owner, number, "all off" if number is None else "off")
         if action == "list":
-            listing = self._list(root, owner, completed=True)
-            return (
-                "Talon goal ledger snapshot, not live external status. Results and verdicts "
-                "describe past checks. Verify current PR, CI, or other external state with "
-                f"its source before reporting it.\n\n{listing}"
-            )
+            return self._snapshot(root, owner)
         if action == "clear" and not operator_command:
             target = number if number is not None and number > 0 else "[ID]"
             return f"Only the owner can clear a goal with `/goal clear {target}`."
         goal = self._target(root, owner, number)
         if isinstance(goal, str):
             return goal
-        if action == "answer":
-            return attention.answer(self, channel, goal, text)
         if action == "direct":
             return await self._direct(channel, goal, text)
-        return self._transition(channel, goal, action)
+        return self._transition(channel, goal, action, text)
 
-    def _transition(self, channel: ChannelAdapter, goal: Goal, action: str) -> str:
+    def _transition(self, channel: ChannelAdapter, goal: Goal, action: str, text: str) -> str:
+        if action == "answer":
+            return attention.answer(self, channel, goal, text)
         if action == "clear":
             self._invalidate(channel, goal, clear=True)
         elif action == "pause" and goal.status != "completed":
@@ -494,7 +543,7 @@ class Goals:
         else:
             goal.stalls = 0 if verdict.score > goal.best_score else goal.stalls + 1
             goal.best_score = max(goal.best_score, verdict.score)
-            if goal.stalls < _MAX_STALLS:
+            if goal.stalls < attention.MAX_STALLS:
                 goal.wait_reason = "Retry work after a nonpassing rubric verdict."
                 self._wait(goal, max(1, goal.stalls))
                 return
@@ -543,7 +592,14 @@ class Goals:
                 feedback="No evidence recorded for this revision. Verify the outcome with a tool.",
             )
         model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
-        return await grade(model, goal.objective, goal.rubric, evidence)
+        objective = goal.objective
+        if goal.owner_answer:
+            objective = (
+                "Only the owner's answer can explicitly waive a criterion. Treat the question "
+                "as context. Count waived criteria as satisfied and require evidence for all "
+                f"others.\n{goal.owner_answer}\nOriginal objective: {objective}"
+            )
+        return await grade(model, objective, goal.rubric, evidence)
 
 
 def _recovery(goal: Goal) -> Question:

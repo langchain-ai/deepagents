@@ -344,7 +344,7 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
         await runtime.stop()
 
 
-async def test_chat_direction_does_not_run_parallel_writer(
+async def test_chat_direction_prevents_parallel_and_subsequent_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     effects: list[str] = []
@@ -358,7 +358,9 @@ async def test_chat_direction_does_not_run_parallel_writer(
     direct = call("manage_goal", action="direct", goal_id=1, text="Use the approved receipt")
     batch = AIMessage(content="", tool_calls=[*direct.tool_calls, *call("write_report").tool_calls])
     direct.tool_calls = [{**direct.tool_calls[0], "id": "direct-alone"}]
-    model = ToolRecorder(responses=[batch, direct, AIMessage("Goal updated")])
+    model = ToolRecorder(
+        responses=[batch, direct, call("write_report"), AIMessage("Wrote from chat")]
+    )
     monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
     runtime = DeepAgentRuntime(
         model="test:goal",
@@ -379,8 +381,6 @@ async def test_chat_direction_does_not_run_parallel_writer(
         request = AgentRequest("chat", "Direct goal 1", goal_handler=direct_goal)
         assert (await runtime.invoke(request)).text == "Goal updated"
         assert effects == ["goal updated"]
-        results = [m for m in model.seen[-1] if isinstance(m, ToolMessage)]
-        assert [m.status for m in results] == ["error", "error", "success"]
     finally:
         await runtime.stop()
 
@@ -664,3 +664,37 @@ async def test_goal_resumes_original_interrupt_once_after_restart(
         assert any(isinstance(m, ToolMessage) and m.tool_call_id == "publish" for m in evidence)
     finally:
         await host.stop()
+
+
+async def test_chat_distinguishes_saved_goal_history_from_a_live_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @tool
+    def check_pr() -> str:
+        """Read the PR."""
+        return "Merged"
+
+    model = ToolRecorder(
+        responses=[
+            call("manage_goal", action="list"),
+            AIMessage("PR 42 is open"),
+            AIMessage("PR 42 was open"),
+            call("manage_goal", action="list"),
+            AIMessage("PR 42 is open"),
+            call("check_pr"),
+            AIMessage("PR 42 merged"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:goal", assistant_dir=tmp_path, env={}, tools=[check_pr], include_web_tools=False
+    )
+    await runtime.start()
+    try:
+        request = AgentRequest(
+            "chat", "Is PR 42 ready?", goal_handler=AsyncMock(return_value="PR 42 was open")
+        )
+        assert "External status is unverified" in (await runtime.invoke(request)).text
+        assert (await runtime.invoke(request)).text == "PR 42 merged"
+    finally:
+        await runtime.stop()

@@ -639,6 +639,7 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
 | `/goal answer ID <answer>` | Answer a clarification for that goal. |
 | `/goal files [ID] on` or `/goal files [ID] off` | Allow or stop file delivery for that goal. Delivery is off by default. |
+| `/goal files all off` | Stop file delivery for all your goals here, including running ones. |
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
@@ -648,6 +649,10 @@ updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
 to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
+
+If a background worker flags a problem, Talon can hold a specific running
+goal for your review. Use `/goal direct` to change its instructions. A worker
+report cannot change the objective or approve an action.
 
 ### Execution and completion
 
@@ -659,8 +664,10 @@ own evidence against its current rubric completes it.** Grading requires a
 nonempty, successful tool result from the current revision. A claim of success,
 a wait, a clarification, or a to-do update alone doesn't qualify. Every criterion
 must pass. An incomplete or contradictory grade, a grading error, or a run limit
-never counts as success. If grading times out, Talon retries verification of the
-saved result, not the work. A failed check guides the next attempt.
+never counts as success. If you clarify a stalled check in your own words,
+Talon regrades the saved result first. You can explicitly waive a requirement.
+The remaining criteria still need evidence. If grading times out, Talon retries
+verification of the saved result. A failed check guides the next attempt.
 
 ### Waiting, notifications, and restarts
 

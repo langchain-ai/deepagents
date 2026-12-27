@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     )
 
 
+MAX_STALLS = 3
+
+
 class Attention(BaseModel):
     """One queued request, including delivery and structured question progress."""
 
@@ -274,12 +277,21 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
             item.index, item.answers = session.index, session.answers
             goals.save()
             return step.message
-        if item.recovery and not _retry_selected(session, step.status, text):
+        if item.recovery:
+            # Never forward a background report as an owner instruction.
+            retry = _retry_selected(session, step.status, text)
             retire(goal, channel)
-            goal.status = "paused"
             goal.failures = 0
+            goal.status = "active" if retry else "paused"
             goals.save()
-            return f"Goal {goal.number} paused."
+            return f"Goal {goal.number} {'continuing' if retry else 'paused'}."
+        if (
+            step.status == "submitted"
+            and goal.stalls >= MAX_STALLS
+            and goal.latest_review
+            and session.result[0].other
+        ):
+            goal.verification = goal.latest_review
         text = (
             format_answers(session.questions, session.result)
             if step.status == "submitted"

@@ -153,7 +153,11 @@ _AGENT_FAILURE_MESSAGE = "Something went wrong while working on that. Check Talo
 # hangs in any one subagent: the ticker runs due jobs one at a time, so an unbounded run
 # silences every other job.
 _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
-_BACKGROUND_FOLLOW_UP = "Process the completed background subagent results."
+_BACKGROUND_FOLLOW_UP = (
+    "Process the completed background subagent results. If a finding makes a specific running "
+    "goal unsafe to continue, call manage_goal(direct) with its ID and the finding to hold it "
+    "for owner review. Report the actual outcome. Never claim the instructions were changed."
+)
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
 _IDLE_COMPACT_SECONDS = 3300.0
@@ -1309,9 +1313,9 @@ class TalonHost:
                     message.conversation_id,
                     lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
                 ),
-                goal_handler=self.goals.control(channel, route.message, turn.conversation_root)
-                if operator
-                else None,
+                goal_handler=self.goals.control(
+                    channel, route.message, turn.conversation_root, background=unattended
+                ),
                 model=turn.model,
                 effort=turn.effort,
             )

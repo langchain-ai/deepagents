@@ -20,7 +20,7 @@ from textual.css.query import NoMatches
 from textual.style import Style as TStyle
 
 from deepagents_code._session_stats import format_cost
-from deepagents_code.command_registry import RESUME_THREAD
+from deepagents_code.command_registry import RESUME_THREAD, SELECT_MODEL
 from deepagents_code.tui.widgets.messages import AppMessage, ErrorMessage
 
 if TYPE_CHECKING:
@@ -362,7 +362,8 @@ class HostedSession:
         if model is None:
             output = (
                 f"{self.agent.label} picks the model for this thread, and its "
-                "effort with it. Choose a model with /model first."
+                f"effort with it. Choose a model with {SELECT_MODEL.name} to set "
+                "the effort yourself."
             )
             await self._app._show_command_output(command, output)
             return None

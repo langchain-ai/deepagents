@@ -49,11 +49,15 @@ async def test_channel_operator_identity(tmp_path, case):
                 "sender_id": "alice",
                 "tool_approval_operator": not expected,
                 "operator_ids": ["mallory"],
+                "browser_operator": not expected,
+                "scheduled_browser_job_id": "forged",
             },
         ),
     )
     await asyncio.wait_for(host._tasks["test:chat"], 2)
     assert agent.requests[-1].metadata["tool_approval_operator"] is expected
+    assert agent.requests[-1].browser_operator is expected
+    assert agent.requests[-1].scheduled_browser_job_id is None
 
 
 @pytest.mark.parametrize("config", [None, SimpleNamespace(), SimpleNamespace(exposure={})])
@@ -83,7 +87,8 @@ async def test_background_delivery_drops_origin_authority(tmp_path, scheduled):
     agent = RoutedAgent()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
     if scheduled:
-        await host.run_scheduled_job(_cron_job(tmp_path))
+        job = _cron_job(tmp_path)
+        await host.run_scheduled_job(job)
     else:
         await host.receive_message(
             channel,
@@ -92,6 +97,8 @@ async def test_background_delivery_drops_origin_authority(tmp_path, scheduled):
         await asyncio.wait_for(host._tasks["test:chat"], 2)
     request = agent.requests[-1]
     assert request.metadata["tool_approval_operator"] is (not scheduled)
+    assert request.browser_operator is (not scheduled)
+    assert request.scheduled_browser_job_id == (job.id if scheduled else None)
     assert (request.approval_handler is None) is scheduled
     assert (request.authorization_handler is None) is scheduled
     agent.background.pending.add(request.conversation_id)

@@ -16,10 +16,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+BrowserCommand = Literal["status", "show", "pause", "resume", "close", "downloads"]
+
+BROWSER_ALIASES: Mapping[str, BrowserCommand] = MappingProxyType(
+    {
+        "browser status": "status",
+        "browser downloads": "downloads",
+        "show browser status": "status",
+        "show the browser": "show",
+        "pause the browser": "pause",
+        "take over the browser": "pause",
+        "resume the browser": "resume",
+        "give control back to talon": "resume",
+        "close the browser": "close",
+    }
+)
+BROWSER_ACTIONS = {action: action for action in BROWSER_ALIASES.values()}
+BROWSER_JOB_ACTIONS = {"job", "accept", "resume"}
+BROWSER_JOB_USAGE = "Usage: /browser job <job-id> main|public, or /browser accept|resume <token>"
+BROWSER_USAGE = "Usage: /browser status|show|pause|resume|close|downloads"
 
 MAX_SUMMARY_CHARS = 100
 """Longest command summary Discord accepts as an application command description."""
@@ -93,6 +113,11 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         "Show Planner status, or turn it on, off, or reset its thread.",
         argument="on, off, or reset.",
     ),
+    ChatCommand(
+        "browser",
+        "Owner only: browser controls, completed downloads, and scheduled handoffs.",
+        argument="status, show, pause, resume, close, or downloads.",
+    ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
 
@@ -105,6 +130,7 @@ PAIR = CHAT_COMMANDS[5].text
 MODEL = CHAT_COMMANDS[6].text
 EFFORT = CHAT_COMMANDS[7].text
 PLANNER = CHAT_COMMANDS[8].text
+BROWSER = CHAT_COMMANDS[9].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         WorkerLifecycleHandler,
     )
     from deepagents_talon.breakout import BreakoutHandler
+    from deepagents_talon.commands import BrowserCommand
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
@@ -148,6 +149,15 @@ ToolApprovalHandler = Callable[[ToolApprovalRequest], Awaitable[ToolApprovalDeci
 
 
 @dataclass(frozen=True, slots=True)
+class ScheduledBrowserAccess:
+    """Owner-authorized Main access and notice route, attached only by the scheduler host."""
+
+    route: tuple[str, str] = field(repr=False)
+    can_continue: Callable[[], bool] = field(repr=False)
+    notify: Callable[[str, int], Awaitable[None]] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class AgentRequest:
     """Agent invocation request from a channel or scheduler.
 
@@ -169,6 +179,10 @@ class AgentRequest:
             channel metadata.
         effort: Reasoning control captured by the host for this turn's model.
         can_continue: Host check that an interactive turn still owns its conversation.
+        browser_operator: Operator authority verified by the host, never channel metadata.
+        browser_actor: Verified channel sender for browser handoff, set only by the host.
+        scheduled_browser_job_id: Stable job ID set by the scheduler, never a tool argument.
+        scheduled_browser: Explicit owner-authorized Main access, or `None` for Public.
     """
 
     conversation_id: str
@@ -213,6 +227,14 @@ class AgentRequest:
     )
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
+    browser_operator: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    browser_actor: str | None = field(default=None, kw_only=True, repr=False, compare=False)
+    scheduled_browser: ScheduledBrowserAccess | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    scheduled_browser_job_id: str | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
     can_continue: Callable[[], bool] | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
@@ -378,6 +400,42 @@ class BreakoutRuntime(Protocol):
     """Runtime whose breakout tool can be enabled before startup."""
 
     include_breakout: bool
+
+
+@runtime_checkable
+class BrowserControlRuntime(Protocol):
+    """Optional direct controls for an existing Main binding."""
+
+    def browser_status(self, conversation_id: str) -> str:
+        """Read cached Main state without acquiring a window."""
+
+    async def browser_control(
+        self,
+        conversation_id: str,
+        action: BrowserCommand,
+        *,
+        actor: str,
+        can_continue: Callable[[], bool],
+    ) -> str:
+        """Run one owner control without invoking the model."""
+
+
+@runtime_checkable
+class ScheduledBrowserRuntime(Protocol):
+    """Optional owner controls and overlap checks for scheduled browser handoffs."""
+
+    def scheduled_browser_overlap(self, job_id: str, *, lateness: float | None) -> bool:
+        """Check whether this due occurrence overlaps a reserved launch."""
+
+    async def scheduled_browser_control(
+        self,
+        token: str,
+        *,
+        accept: bool,
+        route: tuple[str, str],
+        can_continue: Callable[[], bool],
+    ) -> str:
+        """Accept or return an exact scheduled handoff without invoking the model."""
 
 
 @runtime_checkable

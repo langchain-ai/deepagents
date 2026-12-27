@@ -43,7 +43,7 @@ class PersistentCronScheduler:
         now: Clock override for deterministic tests.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         store: CronJobStore,
@@ -51,6 +51,7 @@ class PersistentCronScheduler:
         deliver_result: DeliverCronResult,
         tick_seconds: float = DEFAULT_TICK_SECONDS,
         now: NowFactory | None = None,
+        skip_overlap: Callable[[CronJob, datetime], bool] | None = None,
     ) -> None:
         """Initialize the scheduler without starting the ticker."""
         if tick_seconds <= 0:
@@ -61,6 +62,7 @@ class PersistentCronScheduler:
         self.deliver_result = deliver_result
         self.tick_seconds = tick_seconds
         self.now = now or (lambda: datetime.now(UTC))
+        self.skip_overlap = skip_overlap
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
         with _TICK_LOCKS_GUARD:
@@ -167,6 +169,11 @@ class PersistentCronScheduler:
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
         """Offer due wakes without acknowledging them at enqueue time."""
+        if self.skip_overlap is not None:
+            dispatch_time = max(now, self.now())
+            if self.skip_overlap(job, dispatch_time):
+                self.store.skip_overlapping_run(job, now=dispatch_time)
+                return
         claimed = self.store.advance_next_run(
             job.id, now=self.now() if job.recoverable_one_shot else now
         )

@@ -453,6 +453,37 @@ async def test_stream_follows_theme_and_width_changes() -> None:
             assert _cells(app, stream) == _cells(app, finished), text
 
 
+async def test_component_styles_follow_the_reply_and_theme() -> None:
+    """An ancestor selector colors only its own reply, even after a theme switch."""
+    from textual.color import Color
+
+    class StyledReplies(App[None]):
+        CSS = ".marked FinalMarkdown > .strong { color: $primary; }"
+
+        def compose(self) -> ComposeResult:
+            with Vertical(classes="marked"):
+                yield FinalMarkdown("**marked**")
+            yield FinalMarkdown("**plain**")
+
+    app = StyledReplies()
+    async with app.run_test() as pilot:
+        marked, plain = app.query(FinalMarkdown)
+        for theme in ("textual-dark", "textual-light", "ansi-dark"):
+            app.theme = theme
+            await pilot.pause()
+            styled = _cells(app, marked)[0][0].style
+            normal = _cells(app, plain)[0][0].style
+            assert styled is not None
+            assert styled.bold
+            assert normal is not None
+            assert normal.bold
+            assert (
+                styled.color
+                == Color.parse(app.get_css_variables()["primary"]).rich_color
+            )
+            assert normal.color != styled.color
+
+
 async def test_theme_with_new_accents_repaints_kept_rows() -> None:
     """A theme that changes only accent colors draws the rows again."""
     app = _StreamApp()

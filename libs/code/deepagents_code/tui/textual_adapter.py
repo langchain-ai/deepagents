@@ -4596,12 +4596,47 @@ async def _handle_interrupt_cleanup(
     """
     from langchain_core.messages import HumanMessage, add_notification_metadata
 
+    from deepagents_code.client.hosted_agent import HostedAgent
+
     # Clear active message immediately so it won't block pruning.
     # If we don't do this, the store still thinks it's active and protects
     # from pruning, which breaks get_messages_to_prune(), potentially
     # blocking all future pruning.
     if adapter._set_active_message:
         adapter._set_active_message(None)
+
+    if isinstance(agent, HostedAgent) and agent.detached:
+        # The app is closing and leaving the hosted run going in the cloud.
+        # Still let the agent drop any local stream-setup task, emit terminal
+        # hooks for any pending tool rows (so `tool.use` pairs close cleanly),
+        # and clear tracked widgets so `execute_task_textual`'s `finally` block
+        # neither collapses live reasoning cards nor marks ongoing tools
+        # errored — without mounting "Interrupted by user" or flipping tools to
+        # Rejected.
+        if assistant_message_by_namespace is not None:
+            assistant_message_by_namespace.clear()
+        if reasoning_message_by_namespace is not None:
+            reasoning_message_by_namespace.clear()
+        cancel_active_runs = getattr(agent, "acancel_active_runs", None)
+        if cancel_active_runs is not None:
+            try:
+                await cancel_active_runs(config)
+            except ValueError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Failed to detach active hosted runs for thread %s",
+                    config.get("configurable", {}).get("thread_id"),
+                    exc_info=True,
+                )
+        if adapter._current_tool_messages:
+            _dispatch_terminal_tool_result_hooks(
+                adapter._current_tool_messages,
+                "App detached while hosted run continues",
+            )
+            adapter._current_tool_messages.clear()
+        turn_stats.wall_time_seconds = time.monotonic() - start_time
+        return
 
     # Hide spinner (may still show "Offloading" if interrupted mid-offload)
     if adapter._set_spinner:

@@ -249,8 +249,11 @@ def _validate_oauth_client_config(
     if not isinstance(oauth, dict):
         msg = f"{prefix} must be a dictionary"
         raise TypeError(msg)
-    if oauth.keys() - {"client_id", "client_secret"} or "client_id" not in oauth:
-        msg = f"{prefix} requires client_id and supports only an optional client_secret"
+    if "client_id" not in oauth:
+        msg = f"{prefix} requires client_id"
+        raise ValueError(msg)
+    if oauth.keys() - {"client_id", "client_secret", "callback_url"}:
+        msg = f"{prefix} supports only client_id, client_secret, and callback_url"
         raise ValueError(msg)
     for name, value in oauth.items():
         if (
@@ -262,6 +265,8 @@ def _validate_oauth_client_config(
                 f"{prefix}.{name} must be a non-empty string without control characters"
             )
             raise ValueError(msg)
+        if name == "callback_url":
+            _validate_callback_url(value, prefix=prefix)
     if server_config.get("auth") != "oauth":
         msg = f"{prefix} requires auth: oauth"
         raise ValueError(msg)
@@ -269,4 +274,27 @@ def _validate_oauth_client_config(
     host = urlparse(url).hostname if isinstance(url, str) else None
     if host == "api.githubcopilot.com":
         msg = f"{prefix} is not supported for GitHub, which signs in with its own app"
+        raise ValueError(msg)
+    if "callback_url" in oauth and isinstance(url, str):
+        from deepagents_code.mcp_providers.slack import _is_slack_mcp_url
+
+        if _is_slack_mcp_url(url):
+            msg = f"{prefix}.callback_url is not supported for Slack"
+            raise ValueError(msg)
+
+
+def _validate_callback_url(url: str, *, prefix: str) -> None:
+    """Accept only redirects the local OAuth listener can serve.
+
+    Raises:
+        ValueError: If the URL is not a supported loopback callback.
+    """
+    match = re.fullmatch(
+        r"http://(?:localhost|127\.0\.0\.1):([1-9][0-9]{0,4})/callback", url
+    )
+    if not match or int(match[1]) not in range(1024, 65536):
+        msg = (
+            f"{prefix}.callback_url must be http://localhost:<port>/callback or "
+            "http://127.0.0.1:<port>/callback with a port from 1024 to 65535"
+        )
         raise ValueError(msg)

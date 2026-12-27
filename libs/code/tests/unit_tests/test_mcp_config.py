@@ -85,6 +85,7 @@ class TestResolveMcpServerEnv:
             {"client_id": "app", "client_secret": ""},
             {"client_id": "app", "client_secret": "private\nvalue"},
             {"client_id": "app", "unknown": "private-value"},
+            {"client_id": "app", "callback_url": "http://localhost:8765/callback"},
         ],
     )
     def test_rejects_invalid_slack_credentials(self, oauth: object) -> None:
@@ -99,6 +100,29 @@ class TestResolveMcpServerEnv:
                 },
             )
         assert "private" not in str(error.value)
+
+    @pytest.mark.parametrize(
+        "callback_url",
+        [
+            "http://example.com:8765/callback",
+            "http://localhost/callback",
+            "http://localhost:0/callback",
+            "http://localhost:65536/callback",
+            "http://127.0.0.1:8765/other",
+            "http://localhost:8765/callback?private=value",
+        ],
+    )
+    def test_rejects_unsupported_callback(self, callback_url: str) -> None:
+        with pytest.raises(ValueError, match="callback_url") as error:
+            resolve_mcp_server_env(
+                "server",
+                {
+                    "url": "https://example.com/mcp",
+                    "auth": "oauth",
+                    "oauth": {"client_id": "app", "callback_url": callback_url},
+                },
+            )
+        assert callback_url not in str(error.value)
 
     def test_rejects_client_without_oauth_auth(self) -> None:
         """A client ID only applies to servers configured for OAuth."""

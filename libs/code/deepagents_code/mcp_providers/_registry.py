@@ -43,10 +43,7 @@ def resolve_provider(
     for provider in _REGISTRY:
         if provider.matches(server_url):
             if oauth and isinstance(provider, (SlackProvider, GenericProvider)):
-                return type(provider)(
-                    client_id=oauth["client_id"],
-                    client_secret=oauth.get("client_secret"),
-                )
+                return type(provider)(**oauth)
             return provider
     msg = f"No MCP OAuth provider matched {server_url!r}"
     raise RuntimeError(msg)

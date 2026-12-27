@@ -10,6 +10,7 @@ from textual.content import Content, Span
 from textual.style import Style
 
 if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
     from markdown_it.token import Token
 
 LISTS = frozenset({"bullet_list", "ordered_list"})
@@ -93,15 +94,24 @@ def _add_image(token: Token, add: Any) -> None:  # noqa: ANN401  # local closure
         add(child.content)
 
 
-def parse(source: str) -> list[Node]:
-    """Parse markdown into the block tree Textual's `Markdown` would mount.
+def make_parser(*, literal_html: bool) -> MarkdownIt:
+    """Create a parser shared by full and incremental rendering.
 
     Returns:
-        Top-level blocks. HTML blocks are dropped, as `Markdown` drops them.
+        A GFM parser configured to keep HTML syntax as text if requested.
     """
     from markdown_it import MarkdownIt
 
-    return build(MarkdownIt("gfm-like").parse(source))
+    return MarkdownIt("gfm-like", {"html": not literal_html})
+
+
+def parse(source: str, *, literal_html: bool = False) -> list[Node]:
+    """Parse Markdown for the terminal renderer.
+
+    Returns:
+        The top-level blocks.
+    """
+    return build(make_parser(literal_html=literal_html).parse(source))
 
 
 def build(tokens: list[Token]) -> list[Node]:

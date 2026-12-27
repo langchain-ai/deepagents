@@ -4791,23 +4791,49 @@ class _ReasoningApp(App[None]):
         yield ReasoningMessage(id="reasoning")
 
 
-async def test_reasoning_message_renders_provider_text_as_plain_content() -> None:
+async def test_reasoning_message_renders_streamed_markdown() -> None:
     app = _ReasoningApp()
 
     async with app.run_test() as pilot:
         message = app.query_one("#reasoning", ReasoningMessage)
-        await message.append_content("[bold]not markup[/bold]")
+        body = message.query_one("#reasoning-body", FinalMarkdown)
+        await message.append_content("### Checklist\n\n- **Required**")
         await pilot.pause()
+        assert body.display is True
+        assert "Checklist" in body.selectable_text
+        assert "**Required**" not in body.selectable_text
+        assert "Required" in body.selectable_text
 
-        assert str(message.query_one("#reasoning-body", Static).content) == (
-            "[bold]not markup[/bold]"
-        )
-        assert message._expanded is True
+        await message.append_content("\n- Run `--dry-run` [bold]first[/bold]")
+        await message.stop_stream()
+        await pilot.pause()
+        assert body.display is False
+
+        await pilot.click("#reasoning-hint")
+        await pilot.pause()
+        assert body.display is True
+        assert "Run --dry-run [bold]first[/bold]" in body.selectable_text
+        assert "`--dry-run`" not in body.selectable_text
+
+
+async def test_reasoning_keeps_tag_like_text_during_and_after_streaming() -> None:
+    app = _ReasoningApp()
+    source = "Use **Vec<String>**.\n\n<example>\nKeep this text.\n</example>"
+
+    async with app.run_test() as pilot:
+        message = app.query_one("#reasoning", ReasoningMessage)
+        body = message.query_one("#reasoning-body", FinalMarkdown)
+        await message.append_content(source)
+        await pilot.pause()
+        for text in ("Use Vec<String>.", "<example> Keep this text. </example>"):
+            assert text in body.selectable_text
 
         await message.stop_stream()
         await pilot.pause()
-        assert message._expanded is False
-        assert message.query_one("#reasoning-body", Static).display is False
+        await pilot.click("#reasoning-hint")
+        await pilot.pause()
+        for text in ("Use Vec<String>.", "<example> Keep this text. </example>"):
+            assert text in body.selectable_text
 
 
 class _RecordingReasoningApp(App[None]):

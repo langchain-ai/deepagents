@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from deepagents_code.tui.widgets.final_markdown._layout import Layout
-from deepagents_code.tui.widgets.final_markdown._parse import build
+from deepagents_code.tui.widgets.final_markdown._parse import build, make_parser
 from deepagents_code.tui.widgets.final_markdown._rows import Block, stack_block
 
 if TYPE_CHECKING:
@@ -33,9 +33,7 @@ class StreamSource:
     list. Parse the whole source when the stream ends.
     """
 
-    def __init__(self) -> None:
-        from markdown_it import MarkdownIt
-
+    def __init__(self, *, literal_html: bool = False) -> None:
         self.text = ""
         self.stable: list[Node] = []
         """Top-level blocks that later appends do not parse again."""
@@ -43,7 +41,7 @@ class StreamSource:
         """Blocks of the text after the stable blocks."""
         self.version = 0
         """Number of appends, so a layout knows when the blocks changed."""
-        self._parser = MarkdownIt("gfm-like")
+        self._parser = make_parser(literal_html=literal_html)
         self._live_start = 0
 
     def append(self, text: str) -> None:

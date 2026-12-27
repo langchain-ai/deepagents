@@ -142,7 +142,8 @@ async def test_overflow_read_preview_does_not_keep_stale_cursor(*, asynchronous:
     else:
         _, [clipped] = _clip_overflow_tail([call, page], backend, **options)
     assert "continue with offset=" not in clipped.text
-    assert "Repeat the original read_file call by itself with the same arguments" in clipped.text
+    assert "same starting point with a smaller limit" in clipped.text
+    assert "If one line is still too large, use grep" in clipped.text
     assert source[17:1017] in clipped.text
     assert reader.invoke({**args, "runtime": runtime}).text == page.text
 

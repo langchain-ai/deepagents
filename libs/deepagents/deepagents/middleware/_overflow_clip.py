@@ -90,8 +90,8 @@ def _slice_read_file_tm(msg: ToolMessage, original_path: str) -> ToolMessage:
     notice = (
         f"\n\n[Output was truncated due to context window size limits. "
         f"The full content is at {original_path}. "
-        f"Repeat the original read_file call by itself with the same arguments before continuing. "
-        f"Use read_file with offset and limit parameters to retrieve specific portions.]"
+        f"Use read_file with offset and limit to retry from the same starting point with a smaller limit. "
+        f"If one line is still too large, use grep to find specific text or execute, if available, to extract a bounded portion.]"
     )
     return msg.model_copy(update={"content": "\n".join(lines) + notice})
 

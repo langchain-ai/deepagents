@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,9 +41,13 @@ def path() -> Path:
     Returns:
         The path, whether or not the file exists.
     """
-    from deepagents_code.model_config import DEFAULT_STATE_DIR
+    if (model_config := sys.modules.get("deepagents_code.model_config")) is not None:
+        state_dir = model_config.DEFAULT_STATE_DIR
+    else:
+        from deepagents_code._paths import PATHS
 
-    return DEFAULT_STATE_DIR / "robin.json"
+        state_dir = PATHS.profile.state_dir
+    return state_dir / "robin.json"
 
 
 @dataclass
@@ -183,8 +188,21 @@ def forget(api: str) -> None:
     if not path().exists():
         return
     contents = _read()
-    contents.sessions.pop(api, None)
+    if contents.sessions.pop(api, None) is None:
+        return
     _write(contents)
+
+
+def shared_issuer(api: str) -> str | None:
+    """Return the LangSmith issuer the person agreed to share with `api`.
+
+    Args:
+        api: The deployment's dashboard API URL.
+
+    Returns:
+        The agreed LangSmith API URL, or `None` when none is remembered.
+    """
+    return _read().shared.get(api)
 
 
 def shares_langsmith(api: str, issuer: str) -> bool:

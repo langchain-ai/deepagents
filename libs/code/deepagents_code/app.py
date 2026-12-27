@@ -5645,6 +5645,9 @@ class DeepAgentsApp(App):
                 defer_cache_warmers=True,
                 # Only this machine's own agent can read the threads saved here.
                 thread_references=self._hosted_agent() is None,
+                slash_commands=(
+                    self._command_menu() if self._hosted_agent() is not None else None
+                ),
                 id="input-area",
             )
 
@@ -5706,9 +5709,9 @@ class DeepAgentsApp(App):
         self._chat_input.set_cursor_blink(blink=self._cursor_blink_enabled)
         self._apply_vim_mode()
 
-        # Apply any skill commands discovered before the widget was mounted,
-        # and leave out what a hosted thread cannot do.
-        if self._discovered_skills or self._hosted_agent() is not None:
+        # Apply any skill commands discovered before the widget was mounted.
+        # Hosted agents already passed their filtered command menu in compose().
+        if self._discovered_skills:
             self._chat_input.update_slash_commands(self._command_menu())
 
         self._status_bar.set_approval_mode(self._approval_mode.value)
@@ -5748,8 +5751,7 @@ class DeepAgentsApp(App):
         self._start_ripgrep_lookup()
         self.call_after_refresh(self._start_background_workers)
         self.call_after_refresh(self._post_paint_init)
-
-        self._maybe_start_external_event_source()
+        self.call_after_refresh(self._maybe_start_external_event_source)
 
         # Non-essential advisory: defer past first paint so it never delays
         # the initial frame.
@@ -6048,18 +6050,25 @@ class DeepAgentsApp(App):
         # from `_find_and_load_unlocked`.
         import html.entities  # noqa: F401
 
+        hosted = self._hosted_agent() is not None
+        prewarm = (
+            asyncio.to_thread(self._prewarm_deferred_imports, hosted=True)
+            if hosted
+            else asyncio.to_thread(self._prewarm_deferred_imports)
+        )
         self._prewarm_worker = self.run_worker(
-            asyncio.to_thread(self._prewarm_deferred_imports),
+            prewarm,
             exclusive=True,
             group="startup-import-prewarm",
         )
         if self._server_kwargs is not None and not self._server_startup_deferred:
             self._start_server_worker()
-        self.run_worker(
-            self._install_deferred_langsmith_redaction(),
-            group="startup-langsmith-redaction",
-        )
-        self._startup_task = asyncio.create_task(self._refresh_git_branch())
+        if not hosted:
+            self.run_worker(
+                self._install_deferred_langsmith_redaction(),
+                group="startup-langsmith-redaction",
+            )
+            self._startup_task = asyncio.create_task(self._refresh_git_branch())
         # The chat input leaves its completion warmers to the app, so that they
         # start here, after the first frame, and not on mount.
         if self._chat_input is not None:
@@ -6220,12 +6229,14 @@ class DeepAgentsApp(App):
         # Fire-and-forget workers — none of these block the event loop.
 
         # Discover skills first so /skill: autocomplete is ready as early
-        # as possible. The heavy filesystem scan runs in a thread.
-        self.run_worker(
-            self._discover_startup_skills(),
-            exclusive=True,
-            group="startup-skill-discovery",
-        )
+        # as possible. The heavy filesystem scan runs in a thread. Hosted
+        # threads run remotely and do not expose local `/skill:` commands.
+        if self._hosted_agent() is None:
+            self.run_worker(
+                self._discover_startup_skills(),
+                exclusive=True,
+                group="startup-skill-discovery",
+            )
 
         self.run_worker(
             self._init_session_state_after_spawn, exclusive=True, group="session-init"
@@ -7878,7 +7889,7 @@ class DeepAgentsApp(App):
             )
 
     @staticmethod
-    def _prewarm_deferred_imports() -> None:
+    def _prewarm_deferred_imports(*, hosted: bool = False) -> None:
         """Background-load modules deferred from the startup path.
 
         Populates `sys.modules` so the first user-triggered inline import
@@ -7897,7 +7908,7 @@ class DeepAgentsApp(App):
         the time the user actually triggers the import.
         """
         try:
-            DeepAgentsApp._load_deferred_modules()
+            DeepAgentsApp._load_deferred_modules(hosted=hosted)
         except Exception:
             logger.warning(
                 "Import prewarm failed; deferred modules will cold-load on first use",
@@ -7905,7 +7916,7 @@ class DeepAgentsApp(App):
             )
 
     @staticmethod
-    def _load_deferred_modules() -> None:
+    def _load_deferred_modules(*, hosted: bool = False) -> None:
         """Import the modules prewarmed by `_prewarm_deferred_imports`.
 
         Split out so the prewarm worker entry point can wrap the entire
@@ -7920,10 +7931,12 @@ class DeepAgentsApp(App):
         )
         from deepagents_code.command_registry import ALWAYS_IMMEDIATE  # noqa: F401
         from deepagents_code.config import credentials  # noqa: F401
-        from deepagents_code.hooks import dispatch_hook  # noqa: F401
-        from deepagents_code.model_config import ModelSpec  # noqa: F401
         from deepagents_code.tui.textual_adapter import TextualUIAdapter  # noqa: F401
         from deepagents_code.update_check import is_update_check_enabled  # noqa: F401
+
+        if not hosted:
+            from deepagents_code.hooks import dispatch_hook  # noqa: F401
+            from deepagents_code.model_config import ModelSpec  # noqa: F401
 
         try:
             # Heavy third-party deps deferred from textual_adapter /
@@ -7935,12 +7948,16 @@ class DeepAgentsApp(App):
             # (always-present) modules still warm rather than aborting the
             # whole sequence.
             with _DEEPAGENTS_IMPORT_LOCK:
-                from deepagents.backends import DEFAULT_EXECUTE_TIMEOUT  # noqa: F401
-                from langchain.agents.middleware.human_in_the_loop import (  # noqa: F401
-                    ApproveDecision,
-                )
                 from langchain_core.messages import AIMessage  # noqa: F401
-                from langgraph.types import Command  # noqa: F401
+
+                if not hosted:
+                    from deepagents.backends import (  # noqa: F401
+                        DEFAULT_EXECUTE_TIMEOUT,
+                    )
+                    from langchain.agents.middleware.human_in_the_loop import (  # noqa: F401
+                        ApproveDecision,
+                    )
+                    from langgraph.types import Command  # noqa: F401
         except Exception:
             logger.warning("Could not prewarm third-party imports", exc_info=True)
 
@@ -7960,9 +7977,6 @@ class DeepAgentsApp(App):
         # Widgets deferred from app.py module level.
         from deepagents_code.tui.widgets.approval import ApprovalMenu  # noqa: F401
         from deepagents_code.tui.widgets.ask_user import AskUserMenu  # noqa: F401
-        from deepagents_code.tui.widgets.launch_init import (
-            LaunchNameScreen,  # noqa: F401
-        )
         from deepagents_code.tui.widgets.model_selector import (
             ModelSelectorScreen,  # noqa: F401
         )
@@ -7970,6 +7984,11 @@ class DeepAgentsApp(App):
             DeleteThreadConfirmScreen,
             ThreadSelectorScreen,
         )
+
+        if not hosted:
+            from deepagents_code.tui.widgets.launch_init import (
+                LaunchNameScreen,  # noqa: F401
+            )
 
     async def _prewarm_threads_cache(self) -> None:  # noqa: PLR6301  # Worker hook kept as instance method
         """Prewarm thread selector cache without blocking app startup."""
@@ -13543,10 +13562,14 @@ class DeepAgentsApp(App):
         self._startup_sequence_running = True
         initial_submitted = False
         try:
-            # Startup submissions need the adapter, which `_post_paint_init`
-            # builds in a worker that may not have run yet.
-            await self._await_prewarm_imports()
-            self._ensure_ui_adapter()
+            hosted_session = self._hosted_session()
+            # Local sessions wait for the prewarm thread before touching modules
+            # it imports. Hosted sessions load history and thread metadata over
+            # the network first so `markdown_it`/`pygments` warm-up does not
+            # stall transcript hydration or status-bar updates.
+            if hosted_session is None:
+                await self._await_prewarm_imports()
+                self._ensure_ui_adapter()
             if self._session_state is None:
                 # Initialize inline rather than waiting on the session-init worker:
                 # under Textual's worker scheduling an in-flight worker may not
@@ -13591,9 +13614,12 @@ class DeepAgentsApp(App):
                 # is already restored. Also fires when `should_load_history` is
                 # false, since nothing is being restored on that path either.
                 self._startup_history_ready.set()
-                if (session := self._hosted_session()) is not None:
-                    session.refresh_thread()
+                if hosted_session is not None:
+                    hosted_session.refresh_thread()
                 self._clear_resume_indicator()
+            if hosted_session is not None:
+                await self._await_prewarm_imports()
+                self._ensure_ui_adapter()
             if not should_load_history and self._has_initial_submission():
                 try:
                     await self._adopt_resumed_model_if_needed(

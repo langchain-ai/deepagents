@@ -181,12 +181,21 @@ def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | No
 
 def issuer_from(response: httpx.Response) -> str | None:
     """Return the LangSmith issuer from Robin's public deployment information."""
+    return environment_from(response)[0]
+
+
+def environment_from(response: httpx.Response) -> tuple[str | None, str | None]:
+    """Return `(issuer, pages_url)` from Robin's public deployment information."""
     try:
         payload = response.raise_for_status().json()
     except httpx.HTTPError, ValueError:
-        return None
-    named = payload.get("langsmith_sign_in") if isinstance(payload, dict) else None
-    return _https_url(named.get("issuer")) if isinstance(named, dict) else None
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    named = payload.get("langsmith_sign_in")
+    issuer = _https_url(named.get("issuer")) if isinstance(named, dict) else None
+    pages = _https_url(payload.get("dashboard_link_base_url"))
+    return issuer, pages
 
 
 class SignInAuth(httpx.Auth):
@@ -390,10 +399,15 @@ def person_text(text: str) -> str | None:
 class RobinClient:
     """Create, read, and stream Robin threads without dcode workspace binding."""
 
-    def __init__(self, http: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        pages: tuple[str | None] | None = None,
+    ) -> None:
         """Use an authenticated HTTP client for Robin's dashboard API."""
         self._http = http
-        self._pages: tuple[str | None] | None = None
+        self._pages: tuple[str | None] | None = pages
         """Where the deployment said its pages live, once it has answered."""
         self._options: tuple[float, dict[str, object]] | None = None
 
@@ -403,6 +417,12 @@ class RobinClient:
         from langgraph_sdk.client import LangGraphClient
 
         return LangGraphClient(self._http)
+
+    async def ensure_sdk(self) -> LangGraphClient:
+        """Return `sdk`, offloading the cold `langgraph_sdk` import off-loop."""
+        if "sdk" in self.__dict__:
+            return self.sdk
+        return await asyncio.to_thread(lambda: self.sdk)
 
     @property
     def host(self) -> str:

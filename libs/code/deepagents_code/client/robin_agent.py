@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 import httpx
 
 from deepagents_code._constants import USER_PROMPT_METADATA_KEY
-from deepagents_code.client import robin_terminal
 from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedModel,
@@ -521,6 +520,8 @@ class RobinAgent(HostedAgent):
         if thread is None:
             msg = "has no sandbox for this thread yet. Send a message first."
             raise RobinError(msg)
+        from deepagents_code.client import robin_terminal
+
         terminal = robin_terminal.terminal_from(await self._client.terminal(thread))
         return await robin_terminal.run(terminal, command, origin=self._client.origin)
 
@@ -703,6 +704,8 @@ class RobinAgent(HostedAgent):
         if mode in {"shell", "shell_incognito"}:
             # These run in Robin's sandbox. What its terminal would not take
             # is turned down here, before anything is asked of Robin.
+            from deepagents_code.client import robin_terminal
+
             if find_spec("websockets") is None:
                 return f"Robin {robin_terminal.needs_extra()}"
             prefix = "!!" if mode == "shell_incognito" else "!"
@@ -1102,7 +1105,8 @@ class RobinAgent(HostedAgent):
             runs: What was made of the thread's runs so far.
         """
         async with self._accounting:
-            latest = await _in_time(self._client.sdk.runs.list(thread, limit=_RECENT))
+            sdk = await self._client.ensure_sdk()
+            latest = await _in_time(sdk.runs.list(thread, limit=_RECENT))
             history = not runs.listed
             runs.listed = True
             for run in reversed(latest):
@@ -1319,12 +1323,13 @@ class RobinAgent(HostedAgent):
         Returns:
             The thread's state, or `None` for a thread Robin does not have yet.
         """
-        from langgraph.types import StateSnapshot
-        from langgraph_sdk.errors import NotFoundError
-
         thread = self._threads.get(_require_thread_id(config))
         if thread is None:
             return None
+        sdk = await self._client.ensure_sdk()
+        from langgraph.types import StateSnapshot
+        from langgraph_sdk.errors import NotFoundError
+
         runs = self._runs_of(thread)
         try:
             if self._follows:
@@ -1334,7 +1339,7 @@ class RobinAgent(HostedAgent):
                 # miss the answer of a run that ended in between, which
                 # nothing would then show.
                 await self._account(thread, runs)
-            state = await _in_time(self._client.sdk.threads.get_state(thread))
+            state = await _in_time(sdk.threads.get_state(thread))
         except NotFoundError:
             return None
         saved = state.get("values")

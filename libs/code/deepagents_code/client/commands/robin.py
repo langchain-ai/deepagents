@@ -22,7 +22,7 @@ from deepagents_code.client.robin import (
     SignInAuth,
     SignInLostError,
     dashboard_api,
-    issuer_from,
+    environment_from,
     langsmith_issuer,
     no_cookies,
     shown_host,
@@ -261,19 +261,60 @@ def _reason(response: httpx.Response) -> str:
     return f" It says: {detail[:200]}"
 
 
-def _authenticate(runner: asyncio.Runner, http: httpx.AsyncClient, api: str) -> None:
+def _authenticate(
+    runner: asyncio.Runner, http: httpx.AsyncClient, api: str
+) -> tuple[str | None] | None:
     """Authenticate the same client that will serve the chat.
 
     Reject cookies during discovery and access checks. Robin prefers a cookie
     to a LangSmith sign-in, so only enable cookies for a Robin session.
+
+    Returns:
+        `(pages_url,)` when `desktop/environments` was fetched, else `None`.
     """
+    from deepagents_code.integrations import langsmith_sign_in
+
+    cached_issuer = robin_session.shared_issuer(api)
+    cached_session = (
+        langsmith_sign_in.find_session(cached_issuer)
+        if cached_issuer is not None
+        else None
+    )
+    cached_refusal: httpx.Response | None = None
+    if cached_session is not None:
+        with _access_auth(cached_session) as auth:
+            response = runner.run(http.get("me", auth=auth))
+        if response.is_success:
+            http.auth = auth
+            with contextlib.suppress(OSError):
+                robin_session.forget(api)
+            return None
+        if response.status_code not in {
+            httpx.codes.UNAUTHORIZED,
+            httpx.codes.FORBIDDEN,
+        }:
+            response.raise_for_status()
+        # A 401/403 could mean the deployment changed its LangSmith issuer or
+        # auth mode; re-discover before refusing or re-prompting.
+        cached_refusal = response
+
+    pages: tuple[str | None] | None = None
     try:
-        issuer = issuer_from(runner.run(http.get("desktop/environments")))
+        env_response = runner.run(http.get("desktop/environments"))
+        issuer, pages_url = environment_from(env_response)
+        if env_response.is_success:
+            pages = (pages_url,)
     except httpx.HTTPError:
         issuer = None
     if issuer is None:
         http.cookies = {_COOKIE: _session(runner, http, api)}
-        return
+        return pages
+    if (
+        cached_refusal is not None
+        and cached_session is not None
+        and issuer == cached_issuer
+    ):
+        _require_access(cached_refusal, cached_session)
     _check_may_share(api, issuer)
     session = runner.run(_langsmith_session(issuer))
     with _access_auth(session) as auth:
@@ -283,6 +324,7 @@ def _authenticate(runner: asyncio.Runner, http: httpx.AsyncClient, api: str) -> 
     # The LangSmith sign-in replaces a session remembered before it existed.
     with contextlib.suppress(OSError):
         robin_session.forget(api)
+    return pages
 
 
 def _session(runner: asyncio.Runner, http: httpx.AsyncClient, api: str) -> str:
@@ -386,12 +428,18 @@ class _Chat:
     """Setup of the session on this machine the person came from."""
 
 
-async def _chat(chat: _Chat, http: httpx.AsyncClient) -> tuple[str, ...] | None:
+async def _chat(
+    chat: _Chat,
+    http: httpx.AsyncClient,
+    *,
+    pages: tuple[str | None] | None = None,
+) -> tuple[str, ...] | None:
     """Open dcode's app on a Robin thread, then say where the thread lives.
 
     Args:
         chat: What to open.
         http: The authenticated client used for sign-in.
+        pages: Cached `(pages_url,)` from startup discovery, if fetched.
 
     Returns:
         Arguments to start dcode with next when the person asked to move to
@@ -400,13 +448,14 @@ async def _chat(chat: _Chat, http: httpx.AsyncClient) -> tuple[str, ...] | None:
     Raises:
         RobinError: The app stopped with an error.
     """
+    from uuid_utils import uuid7
+
     from deepagents_code._invocation import invoked_name
     from deepagents_code.app import TextualAppError, run_textual_app
     from deepagents_code.client.robin_agent import RobinAgent
     from deepagents_code.client.robin_switch import leave_arguments
-    from deepagents_code.sessions import generate_thread_id
 
-    client = RobinClient(http)
+    client = RobinClient(http, pages=pages)
     agent = RobinAgent(
         client,
         thread=chat.thread,
@@ -416,7 +465,7 @@ async def _chat(chat: _Chat, http: httpx.AsyncClient) -> tuple[str, ...] | None:
     try:
         result = await run_textual_app(
             agent=agent,
-            thread_id=chat.thread or generate_thread_id(),
+            thread_id=chat.thread or str(uuid7()),
             resume_thread=chat.thread,
             title="Robin",
         )
@@ -489,6 +538,12 @@ def _browser_client(api: str) -> httpx.Client:
     )
 
 
+def _preload_ui() -> None:
+    """Import the TUI and Robin agent adapter while sign-in runs."""
+    import_module("deepagents_code.app")
+    import deepagents_code.client.robin_agent  # noqa: F401
+
+
 def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
     """Sign in to a deployment and run the chat, or sign out of it.
 
@@ -516,13 +571,13 @@ def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
         )
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
-                app = pool.submit(import_module, "deepagents_code.app")
-                _authenticate(runner, http, api)
+                app = pool.submit(_preload_ui)
+                pages = _authenticate(runner, http, api)
                 app.result()
             with contextlib.suppress(OSError):
                 robin_session.remember_recent(chat.backend)
             http.timeout = httpx.Timeout(15, read=300)
-            return runner.run(_chat(chat, http))
+            return runner.run(_chat(chat, http, pages=pages))
         finally:
             runner.run(http.aclose())
 

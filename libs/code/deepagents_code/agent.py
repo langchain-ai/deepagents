@@ -810,6 +810,8 @@ def _create_rubric_grader_tools(
             glob: str | None = None,
             output_mode: str = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> object:
             """Search working-directory file contents to verify criteria.
 
@@ -843,6 +845,7 @@ def _create_rubric_grader_tools(
                     glob=glob,
                     output_mode=output_mode,
                     max_count=clamped.get("max_count"),
+                    ignore_case=ignore_case,
                 ),
             )
 

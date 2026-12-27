@@ -93,20 +93,22 @@ _TASK_INSTRUCTIONS = """
 Delegate a bounded task. Weigh parallelism, complexity, and context size
 alongside what each tool could disclose or change. Workers start without
 parent history or skills. Make the task description self-contained with the
-necessary context, constraints, and evidence to return. Before dispatch,
-obtain missing inputs from authorized sources. Include exact identifiers
-accepted by the Worker's lookup tools and verify it can read referenced
-artifacts with its attached tools. If it cannot, include the minimum necessary
-data directly. For comparisons, include baseline and current data or the
-exact identities of the changed items.
+necessary context, constraints, and evidence to return.
 
 Before dispatch or retry, gather missing inputs from authorized sources.
 Pass full identifiers accepted by the attached tools (e.g. thread and run IDs),
-never display prefixes or guesses. Include the exact query, dates or finding
-text needed. Verify the Worker can read each artifact with its attached tools.
+never display prefixes or guesses. Include any required lookup scope, such as
+workspace ID with issue IDs. Include the exact query, dates or finding text
+needed. Verify the Worker can read each artifact with its attached tools.
 Otherwise inline the smallest permitted excerpt. For comparisons provide both
 baseline and current data, or the exact changed identities. Counts alone
-cannot identify changes. If inputs are still missing, pause that task and flag the gap.
+cannot identify changes.
+
+When access depends on authorization, include only the non-secret authorization
+context already valid for the exact action and target (e.g. read-only checks on
+one PR, not repository-wide access). Never pass credentials or infer, grant, or
+extend permissions. If inputs or authorization are missing, pause that task
+and flag the gap.
 
 If private context could leak into a public lookup, prefer a fresh Worker
 with only a non-sensitive question and the lookup tools it needs. If no

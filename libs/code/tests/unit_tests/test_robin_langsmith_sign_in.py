@@ -694,9 +694,13 @@ def test_only_a_browser_sign_in_is_handed_out(profile_file: Path) -> None:
     assert "key-1" not in str(refused.value)
 
 
+@pytest.mark.parametrize("thread", [None, "11111111-1111-4111-8111-111111111111"])
 @pytest.mark.parametrize("quit_early", [False, True])
 def test_cached_access_does_not_block_the_prompt(
-    monkeypatch: pytest.MonkeyPatch, profile_file: Path, quit_early: bool
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+    quit_early: bool,
+    thread: str | None,
 ) -> None:
     _signed_in(profile_file, default=(_LANGSMITH, "tok"))
     robin_session.share_langsmith(_API, _LANGSMITH)
@@ -724,7 +728,7 @@ def test_cached_access_does_not_block_the_prompt(
     monkeypatch.setattr(deployment, "_answer", delayed)
     if quit_early:
         monkeypatch.setattr(dcode_app, "run_textual_app", quit_app)
-    assert _run() == 0
+    assert robin_command.run_robin_command(_ORIGIN, thread=thread, repo=None) == 0
     assert cancelled.is_set() is quit_early
     assert deployment.chats == (0 if quit_early else 1)
     assert len(deployment.requests) == (0 if quit_early else 3)

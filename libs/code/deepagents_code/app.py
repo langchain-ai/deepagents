@@ -4920,16 +4920,9 @@ class DeepAgentsApp(App):
         Keeps the "Resuming" spinner up after `_connecting` clears, so the label
         tracks transcript restoration rather than server readiness.
 
-        Armed only in `on_deep_agents_app_server_ready`, by latching `_resuming`
-        before `_sync_status_connection` consumes it. Cleared in
-        `on_deep_agents_app_server_start_failed` and in both `finally` blocks of
-        `_run_session_start_sequence`. `_sync_status_connection` only reads it,
-        so every clear must call that method to repaint; use
-        `_clear_resume_indicator` rather than clearing the flag directly.
-
-        Only armed when the initial connect started a background server: with a
-        pre-built agent or `--defer-server-start` there is no `ServerReady`, so
-        `-r` shows no restore progress.
+        Both local and hosted connections copy `_resuming` here before
+        `_sync_status_connection` clears it. `_run_session_start_sequence`
+        clears the indicator after history loads or startup fails.
         """
 
         self._server_startup_error: str | None = None
@@ -6341,6 +6334,7 @@ class DeepAgentsApp(App):
             self.exit()
             return
         self._pending_hosted_connection = None
+        self._restoring_resumed_history = self._resuming
         self._connecting = False
         self._connection_ready_event.set()
         self._sync_status_connection()
@@ -21602,6 +21596,9 @@ class DeepAgentsApp(App):
             hosted is not None and hosted.service_thread(thread_id) is None
         ):
             self.notify("Send a message before naming this thread.")
+            return
+        if self._pending_hosted_connection is not None:
+            self.notify("Wait for access before renaming this thread.")
             return
         name = self._thread_name if named else ""
         # A hosting service's title can be longer than a name may be here. The

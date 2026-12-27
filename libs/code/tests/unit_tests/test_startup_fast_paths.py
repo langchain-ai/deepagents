@@ -89,6 +89,22 @@ def test_new_robin_chat_defers_run_dependencies() -> None:
     )
 
 
+def test_robin_prewarm_does_not_import_the_deepagents_sdk() -> None:
+    """Hosted prewarm must not race transcript restore's cold SDK import."""
+    code = """
+        import sys
+
+        from deepagents_code.app import DeepAgentsApp
+
+        DeepAgentsApp._load_deferred_modules(hosted=True)
+        assert "deepagents_code.tui.textual_adapter" in sys.modules
+        assert "deepagents" not in sys.modules
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
 def test_asking_whether_robin_is_on_loads_none_of_robin(tmp_path: Path) -> None:
     """Every session asks, for its command menu, and nearly none of them use Robin."""
     code = """

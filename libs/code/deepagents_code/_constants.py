@@ -99,6 +99,13 @@ transcript and a thread's initial prompt. Shared here so the single producer
 (`textual_adapter`) and its consumers (`app`, `sessions`) agree on one literal.
 """
 
+FORKED_CONTEXT_KEY: Final[str] = "_deepagents_forked_context"
+"""State key the SDK sets on a forked subagent's initial state.
+
+Keep this here so the TUI can import output-truncation helpers without loading
+local context middleware and racing transcript restore's SDK import.
+"""
+
 LOCAL_CONTEXT_MESSAGE_SOURCE: Final[str] = "local_context"
 """Source for model-only local-context refresh messages."""
 

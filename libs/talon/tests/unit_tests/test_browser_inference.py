@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 from deepagents.backends import FilesystemBackend
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelResponse
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -25,7 +25,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langsmith import traceable, tracing_context
 
 from deepagents_talon.browser_config import load_browser_config
-from deepagents_talon.browser_inference import BrowserInferenceError
+from deepagents_talon.browser_inference import BrowserInferenceError, _safe_response
 from deepagents_talon.browser_sessions import BrowserSessionManager
 from deepagents_talon.browser_tools import BROWSER_INVOCATION
 from deepagents_talon.history.archive import StoreConversationArchive
@@ -43,6 +43,17 @@ _VIEWER = f"ws://{_CONNECTION}{_VIEWER_PATH}"
 _CONCLUSION = f"The item is available. See {_URL}."
 _SCOPE = {"talon_history_channel": "terminal", "talon_history_chat": "synthetic-t10"}
 _CONFIG = {"configurable": {"thread_id": "chat"}}
+
+
+@pytest.mark.parametrize("prefix", ["", "Download: "])
+def test_observed_https_links_stay_out_of_chat_and_tool_calls(prefix):
+    link = "https://example.invalid/file?token=synthetic"
+    observation = f"Details\n{prefix}{link}\nEnd"
+    reply = ModelResponse(result=[AIMessage(content=f"Ready: {link}")])
+    safe = _safe_response(reply, observation)
+    assert safe.result[0].text == "Ready: [private observation omitted]"
+    action = ModelResponse(result=[turn(call("fetch", url=link))])
+    assert _safe_response(action, observation) is None
 
 
 @traceable(name="t10_downstream_model_transport")

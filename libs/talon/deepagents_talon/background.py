@@ -248,7 +248,9 @@ class BackgroundJobInfo:
     tools: tuple[str, ...] | None = None
 
 
-BackgroundCompletionHandler = Callable[[BackgroundJobInfo], None]
+WORKER_APPROVAL: contextvars.ContextVar[ToolApprovalHandler | None] = contextvars.ContextVar(
+    "talon_worker_approval", default=None
+)
 
 WorkerLifecycleKind = Literal[
     "started",
@@ -279,6 +281,9 @@ class WorkerLifecycleEvent:
 
 
 WorkerLifecycleHandler = Callable[[WorkerLifecycleEvent], None]
+WORKER_LIFECYCLE: contextvars.ContextVar[WorkerLifecycleHandler | None] = contextvars.ContextVar(
+    "talon_worker_lifecycle", default=None
+)
 
 
 def _format_approval_task_summary(description: str | None) -> str | None:
@@ -349,7 +354,6 @@ class BackgroundSubagents(AgentMiddleware):
         inline_timeout: float = _INLINE_TIMEOUT_SECONDS,
         *,
         max_running: int = _MAX_RUNNING,
-        pool_scope: str = "shared across all conversations",
         task_timeout: float | None = None,
     ) -> None:
         """Keep task handles and results in memory only.
@@ -357,7 +361,6 @@ class BackgroundSubagents(AgentMiddleware):
         Args:
             inline_timeout: Seconds a scheduled run may spend in one delegation.
             max_running: Background worker limit shared across configured copies of this pool.
-            pool_scope: Human-readable pool ownership note included in model instructions.
             task_timeout: Optional execution timeout override in seconds (paused while
                 awaiting tool approval); defaults to `_TASK_TIMEOUT_SECONDS`.
         """
@@ -365,14 +368,9 @@ class BackgroundSubagents(AgentMiddleware):
         if task_timeout is not None:
             _validate_positive("task_timeout", task_timeout)
         self._max_running = max_running
-        self._pool_scope = pool_scope
         self._task_timeout = task_timeout
         self._jobs: dict[str, _Job] = {}
         self._lock = asyncio.Lock()
-        # Shared mutable holders so shallow copies from `configured()` observe handler updates.
-        self._on_complete_box: list[BackgroundCompletionHandler | None] = [None]
-        self._approval_handler_box: list[ToolApprovalHandler | None] = [None]
-        self._lifecycle_handler_box: list[WorkerLifecycleHandler | None] = [None]
         # Built here rather than per configured copy: `configured` shallow-copies this
         # middleware, so one ceiling covers every graph sharing these workers.
         self._inline_slots = asyncio.Semaphore(_MAX_INLINE_RUNNING)
@@ -508,36 +506,8 @@ class BackgroundSubagents(AgentMiddleware):
         }
         return middleware
 
-    def set_completion_handler(self, handler: BackgroundCompletionHandler | None) -> None:
-        """Register or clear a callback invoked when a background job finishes or fails.
-
-        When set, completed non-cancelled jobs are marked notified and handed
-        immediately to `handler` instead of waiting for `results()` polling.
-
-        Args:
-            handler: Callback receiving a `BackgroundJobInfo` snapshot, or `None`.
-        """
-        self._on_complete_box[0] = handler
-
-    def set_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
-        """Register or clear a callback that surfaces Worker tool approvals to the Owner.
-
-        Args:
-            handler: Async callback resolving a `ToolApprovalRequest`, or `None` to keep
-                non-interactive subagent behavior.
-        """
-        self._approval_handler_box[0] = handler
-
-    def set_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
-        """Register or clear a callback invoked on Worker lifecycle transitions.
-
-        Args:
-            handler: Callback receiving `WorkerLifecycleEvent`, or `None`.
-        """
-        self._lifecycle_handler_box[0] = handler
-
     def _emit_lifecycle(self, event: WorkerLifecycleEvent) -> None:
-        handler = self._lifecycle_handler_box[0]
+        handler = WORKER_LIFECYCLE.get()
         if handler is None:
             return
         try:
@@ -601,7 +571,7 @@ class BackgroundSubagents(AgentMiddleware):
         if not scheduled:
             instructions += (
                 f" You can run at most {self._max_running} background subagents concurrently, "
-                f"{self._pool_scope}. "
+                "shared across all conversations. "
                 "Batch or stagger additional work as results arrive; excess launches are refused."
             )
         hidden = HIDDEN_ASYNC_TOOLS | _SCHEDULED_HIDDEN_TOOLS if scheduled else HIDDEN_ASYNC_TOOLS
@@ -793,7 +763,7 @@ class BackgroundSubagents(AgentMiddleware):
         task_id: str,
         timeout: asyncio.Timeout,
     ) -> SubagentApprovalContext | None:
-        handler = self._approval_handler_box[0]
+        handler = WORKER_APPROVAL.get()
         if handler is None:
             return None
         source_label = f"Planner Worker `{job.name}` ({task_id})"
@@ -883,13 +853,6 @@ class BackgroundSubagents(AgentMiddleware):
                     goal=job.goal,
                 )
             )
-            handler = self._on_complete_box[0]
-            if handler is not None and not job.cancelled and job.result is not None:
-                job.notified, job.notified_at = True, time.monotonic()
-                try:
-                    handler(job.to_info(task_id, status="finished"))
-                except Exception:
-                    logger.exception("Background completion handler failed for %s", task_id)
 
     async def _run_remote(self, request: ToolCallRequest) -> str:
         spec = self._remote[request.tool_call["args"]["subagent_type"]]
@@ -938,6 +901,22 @@ class BackgroundSubagents(AgentMiddleware):
             and job.result is not None
             and not job.cancelled
             and not job.notified
+        }
+
+    def consumed_worker_results(self, owner: str) -> dict[str, str]:
+        """Return raw, unacknowledged Worker results seen by the current turn."""
+        consumed = _CONSUMED_RESULTS.get()
+        if consumed is None or consumed[0] != owner:
+            return {}
+        return {
+            key: job.result
+            for key in consumed[1]
+            if (job := self._jobs.get(key)) is not None
+            and job.owner == owner
+            and not job.external
+            and not job.cancelled
+            and not job.notified
+            and job.result is not None
         }
 
     def deliver(self, owner: str, name: str, text: str) -> bool:

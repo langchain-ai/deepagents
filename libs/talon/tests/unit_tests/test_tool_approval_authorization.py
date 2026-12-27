@@ -87,6 +87,10 @@ async def test_background_delivery_drops_origin_authority(tmp_path, scheduled):
     else:
         await host.receive_message(
             channel,
+            ChannelMessage("chat", "/planner on", sender_id="alice", metadata={"is_dm": True}),
+        )
+        await host.receive_message(
+            channel,
             ChannelMessage("chat", "delegate", sender_id="alice", metadata={"from_self": True}),
         )
         await asyncio.wait_for(host._tasks["test:chat"], 2)
@@ -105,6 +109,7 @@ async def test_background_delivery_drops_origin_authority(tmp_path, scheduled):
     await asyncio.wait_for(host._tasks[request.conversation_id], 2)
     delivered = agent.requests[-1]
     assert delivered.metadata["background_delivery"] is True
+    assert delivered.planning is not None
     assert delivered.metadata["tool_approval_operator"] is False
     assert delivered.approval_handler is None
     assert delivered.authorization_handler is None

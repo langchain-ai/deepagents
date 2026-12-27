@@ -36,9 +36,9 @@ from deepagents_talon.model_selection import (
     discover_models,
 )
 from deepagents_talon.planner import (
-    PLANNER_HOME_CHECK,
-    PlannerGoalsMiddleware,
+    ACTIVE_PLANNING,
     PlannerHomeMiddleware,
+    PlanningContext,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from deepagents_talon.subagents import prepare_subagents
@@ -727,8 +727,7 @@ async def test_summary_instructions_stay_last_with_planner_goals(
     goals.parent.mkdir()
     goals.write_text("- Ship planner\n", encoding="utf-8")
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
-    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
-    planner = planner_type(backend=backend, goals_path=str(goals))
+    planner = PlannerHomeMiddleware(backend=backend, goals_path=str(goals))
     sent: list[tuple[ModelRequest[Any], RunnableConfig]] = []
 
     async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
@@ -739,11 +738,8 @@ async def test_summary_instructions_stay_last_with_planner_goals(
     async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
         return await planner.awrap_model_call(seen, model)
 
-    token = PLANNER_HOME_CHECK.set(lambda: True)
-    try:
+    with ACTIVE_PLANNING.set(PlanningContext(lambda: True, scheduled=not home)):
         response = await middleware.awrap_model_call(request, handler)
-    finally:
-        PLANNER_HOME_CHECK.reset(token)
 
     (fork, summary_config), (main, main_config) = sent
     assert TAG_NOSTREAM in summary_config["tags"]
@@ -919,7 +915,11 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
         await runtime.start()
         try:
             await runtime.invoke(AgentRequest("chat", "Hello"))
-            await runtime.invoke_planner(AgentRequest("planner", "Wake"))
+            await runtime.invoke(
+                AgentRequest(
+                    "planner", "Wake", planning=PlanningContext(lambda: True, scheduled=True)
+                )
+            )
         finally:
             await runtime.stop()
 
@@ -933,7 +933,7 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
         assert "Host local time" in json.dumps(payload["messages"])
         assert payload["system"][-1]["cache_control"] == payload["cache_control"]
     assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
-    assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
+    assert usage.roles == ["worker", "worker", "worker", "main", "main"]
     details = usage.usage_metadata["test-model"]["input_token_details"]
     assert details["cache_creation"] == 20
     assert details["cache_read"] == 60

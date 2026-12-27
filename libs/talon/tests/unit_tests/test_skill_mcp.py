@@ -24,6 +24,7 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_SKILL_ONLY_METADATA_KEY, talon_mcp_middleware
+from deepagents_talon.planner import PlanningContext
 from deepagents_talon.runtime import DeepAgentRuntime
 
 if TYPE_CHECKING:
@@ -660,14 +661,16 @@ async def test_worker_catalog_uses_only_attached_tools(
     second = ToolRecorder(responses=responses)
     parent = ToolRecorder(
         responses=[
-            call("task", subagent_type="first", description="Use only built-ins"),
+            call(
+                "task", subagent_type="first", description="Use only built-ins", tools=["read_file"]
+            ),
             call(
                 "task",
                 subagent_type="second",
                 description="Use the attached tool",
-                tools=["worker_records"],
+                tools=["read_file", "worker_records"],
             ),
-            AIMessage(content="finished"),
+            AIMessage(content='{"update":"finished"}' if planner else "finished"),
         ]
     )
     parent.responses[1].tool_calls[0]["id"] = "second-task"
@@ -696,9 +699,14 @@ async def test_worker_catalog_uses_only_attached_tools(
     )
     await runtime.start()
     try:
-        invoke = runtime.invoke_planner if planner else runtime.invoke
-        pool = runtime.planner_background if planner else runtime.background
-        assert (await invoke(AgentRequest("chat", "delegate"))).text == "finished"
+        pool = runtime.background
+        assert (
+            await runtime.invoke(
+                AgentRequest(
+                    "chat", "delegate", planning=PlanningContext(lambda: True, scheduled=planner)
+                )
+            )
+        ).text == "finished"
         for job in pool._jobs.values():
             await job.worker
     finally:

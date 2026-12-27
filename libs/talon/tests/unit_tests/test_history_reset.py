@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -99,6 +100,13 @@ def test_reset_keeps_planner_history_unless_target_is_home(config: TalonConfig) 
     assert planner.home is not None
     assert planner.in_flight_workers == ()
     assert planner.pending_planner_approval_tools == ()
+
+
+def test_home_reset_clears_earlier_planner_history(config: TalonConfig) -> None:
+    planner = load_planner_state(config.planner_state_path)
+    save_planner_state(config.planner_state_path, replace(planner, home_generation=2))
+    assert _reset(config, "DHOME") == 0
+    assert asyncio.run(_sessions(config))["planner"] == []
 
 
 def test_reset_requires_the_exact_target(config: TalonConfig) -> None:

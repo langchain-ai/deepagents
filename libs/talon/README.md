@@ -651,6 +651,37 @@ Replace `web: true` with explicit entries in `tools` for persistent access to
 Workers share the runtime and may share credentials. Prompt guidance cannot
 enforce isolation or guarantee that a lookup reaches only public destinations.
 
+## Planning in Home
+
+Run `/planner on` as an operator in a private DM to make it Home. Tell the Main
+Agent the goal, permitted actions, limits, and when to check. Update or pause the
+goal in the same DM. Use `/planner` to see scheduled checks, active Workers, and
+decisions that need your input.
+
+The Main Agent maintains `planner/GOALS.md` and detailed notes in `planner/`.
+It uses `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` for checks
+at least five minutes apart. A `claimed_at` value marks the current occurrence.
+Only a later occurrence provides follow-up coverage. Ordinary cron jobs remain
+separate and cannot manage goals.
+
+Each check runs on a private thread. It can update notes, read Home history,
+manage wakes, and delegate execution to fresh local Workers with explicit tools.
+Workers share the background limit set by `DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS`.
+Tool attachments grant no approval. Answer gated requests on the original
+approval prompt in Home. Material updates wait for the active chat turn to finish.
+Checks with unchanged evidence can end silently.
+
+- `/planner off` cancels planning work and pauses active wakes. Turning planning
+  back on leaves individually paused wakes paused.
+- `/planner reset` starts a new planning thread and keeps goal files and history.
+- Running `/planner on` in another DM archives the previous goal directory under
+  `planner-archive-<id>/`, retires its wakes, and binds a fresh workspace and
+  planning history to the new Home. Recreate only the checks you want there.
+- After upgrading from the dedicated Planner, run `/planner reset` to start
+  without old handoff instructions. Review existing wakes and verify interrupted
+  actions before rescheduling. Talon retries a confirmed pre-dispatch model
+  failure at most twice, 15 minutes apart. An unknown outcome stops the job.
+
 ## Background Subagents
 
 At startup, Talon loads local Workers from `agents/<name>/AGENTS.md` and remote
@@ -667,11 +698,11 @@ raises an error, Talon keeps the previous definitions. Running tasks keep their
 original configuration.
 
 The Main Agent can work directly or delegate based on complexity, parallelism,
-and context size. The Planner delegates execution. Both use `task`, which defaults
+and context size. It delegates through `task`, which defaults
 to a general-purpose `worker` with no tools unless you configure one by that name.
 
-Both parents consider what data could leave and what actions a source could
-influence. When researching a private ticket, they prefer to give a fresh Worker
+The Main Agent considers what data could leave and what actions a source could
+influence. When researching a private ticket, it prefers to give a fresh Worker
 only a sanitized public question and the tools needed to answer it. A Worker can
 check release notes and install the exact version you requested in one task.
 If a source would determine the action or destination, the parent reviews the
@@ -679,9 +710,10 @@ evidence first and handles the action separately. Gated actions still require
 approval in the Home Conversation.
 
 Local Workers start with fresh context and the Main Agent's base instructions.
-Include relevant context in `description`. Use `tools: [fetch_url]` in a custom
-agent's frontmatter for persistent attachments. Pass `tools` to `task` for one
-invocation. Both parents can search selectable tools or use known names directly.
+Include the approved tool or CLI, action, target, and limits in `description`.
+For interactive work use `tools: [fetch_url]` in a custom agent's frontmatter
+for persistent attachments. Pass `tools` to `task` for one invocation. Planning
+checks attach only the tools listed for that invocation.
 
 ```python
 get_agent_tools(query="search")

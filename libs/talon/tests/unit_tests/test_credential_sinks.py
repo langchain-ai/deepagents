@@ -8,7 +8,7 @@ import pytest
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.host import TalonHost, _send_question_message
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
-from deepagents_talon.planner import PLANNER_TURN_ACTIVE
+from deepagents_talon.planner import ACTIVE_PLANNING, PlanningContext
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.sandbox import sandbox_backend
 from tests.conftest import RecordingChannel
@@ -134,13 +134,13 @@ async def test_sandbox_planner_guard_preserves_workspace_access_check(tmp_path: 
     path = tmp_path / "planner" / "goals.md"
     assert (await backend.awrite(str(path), "goals")).error
     assert not path.exists()
-    token = PLANNER_TURN_ACTIVE.set(True)
+    token = ACTIVE_PLANNING.set(PlanningContext(lambda: True))
     try:
         assert (await backend.awrite(str(path), "goals")).error is None
         assert (await backend.aedit(str(path), "goals", _TOKEN)).error
         assert path.read_text(encoding="utf-8") == "goals"
     finally:
-        PLANNER_TURN_ACTIVE.reset(token)
+        ACTIVE_PLANNING.reset(token)
 
 
 async def test_host_redacts_progress_and_final_reply(tmp_path: Path) -> None:

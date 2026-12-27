@@ -23091,6 +23091,12 @@ class DeepAgentsApp(App):
         )
         return data, transcript_messages
 
+    @staticmethod
+    def _load_resume_state_with_import_lock() -> None:
+        """Load checkpoint helpers without racing SDK imports in skill discovery."""
+        with _DEEPAGENTS_IMPORT_LOCK:
+            from deepagents_code import resume_state  # noqa: F401
+
     async def _fetch_thread_history_data(self, thread_id: str) -> _ThreadHistoryPayload:
         """Fetch and convert stored messages for a thread.
 
@@ -23114,6 +23120,10 @@ class DeepAgentsApp(App):
         model_spec = raw_spec if isinstance(raw_spec, str) else ""
         raw_params = state_values.get("_model_params")
         model_params = dict(raw_params) if isinstance(raw_params, dict) else None
+        # Even a new /robin chat passes through here with an empty checkpoint.
+        # Load resume_state before the metadata helpers import it inline. Skill
+        # discovery can hold the import lock, so wait for it off the UI thread.
+        await asyncio.to_thread(self._load_resume_state_with_import_lock)
         if _warn_discarded_goal_channels(state_values):
             self.notify(
                 "Some saved goal/rubric state was corrupted and was not restored.",

@@ -19,7 +19,7 @@ import uuid
 import webbrowser
 from collections import deque
 from collections.abc import Awaitable, Mapping
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
@@ -15077,6 +15077,24 @@ class DeepAgentsApp(App):
                 markup=False,
             )
 
+    @contextmanager
+    def _batch_prompt_clear(self) -> Iterator[None]:
+        """Give the prompt one frame to catch up with the cleared composer.
+
+        Hiding the draft buttons requests a full layout. If it runs while the
+        cache check yields to a thread, we lay out the transcript twice and
+        show an empty composer before the prompt appears. Don't hold the UI
+        for a slow check or while waiting for the user to answer a warning.
+        """
+        with ExitStack() as batch:
+            # Textual wakes the app but not its screens when a batch ends.
+            for screen in self.screen_stack:
+                batch.callback(screen.check_idle)
+            batch.enter_context(self.batch_update())
+            timer = asyncio.get_running_loop().call_later(1 / 60, batch.close)
+            batch.callback(timer.cancel)
+            yield
+
     async def _dispatch_queued_message(self, message: QueuedMessage) -> None:
         """Dispatch one queue-head message, interposing a cache prompt if needed.
 
@@ -15121,7 +15139,8 @@ class DeepAgentsApp(App):
             else:
                 self._restore_cold_cache_draft(message.text)
             return
-        warning = await self._cold_cache_warning_for(message)
+        with self._batch_prompt_clear():
+            warning = await self._cold_cache_warning_for(message)
         if warning is None:
             await self._process_message(message.text, message.mode)
             return

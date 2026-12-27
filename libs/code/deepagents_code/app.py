@@ -22434,6 +22434,11 @@ class DeepAgentsApp(App):
                 ),
                 turn_stats=turn_stats,
             )
+            if self._exiting and self._hosted_agent() is not None:
+                # App teardown detached this hosted turn: skip post-turn tool
+                # group closing/compaction and checkpoint reads so ongoing
+                # cloud widgets stay untouched while the TUI closes.
+                return
             turn_completed = True
             if (
                 self._ui_adapter.stream_completed
@@ -22583,6 +22588,7 @@ class DeepAgentsApp(App):
                 # Merged counts can newly make the total partial; an
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
+            detaching_hosted = self._exiting and self._hosted_agent() is not None
             # Settle the display on the committed total. Only a completed turn
             # is read back: a cancelled run does not store the step it was in,
             # and the streamed totals already seen are closer to what was
@@ -22590,7 +22596,7 @@ class DeepAgentsApp(App):
             if turn_completed and self._lc_thread_id is not None:
                 await self._sync_session_cost_from_checkpoint()
                 await self._refresh_cache_timing()
-            elif turn_stats.request_count > 0:
+            elif not detaching_hosted and turn_stats.request_count > 0:
                 # An interrupted turn never reads the checkpoint back (its
                 # last step is not stored), but the model *was* reached,
                 # and the checkpoint read is the only other thing that advances
@@ -22598,16 +22604,19 @@ class DeepAgentsApp(App):
                 # very next send report "no record of when this thread last
                 # reached the model" seconds after a turn that plainly did.
                 await self._stamp_cache_identity_locally()
-            # Finalize any subagent rows left "running" — an interrupt cancels
-            # the worker before the bridge emits terminal events (a cancel is a
-            # BaseException, which the bridge's `except Exception` skips), so the
-            # panel would otherwise spin forever. No-op when nothing's running.
-            subagent_panel = self._get_subagent_panel()
-            if subagent_panel is not None:
-                subagent_panel.finalize_running()
-            # Collapse the open tool group so an interrupted turn doesn't leave a
-            # summary spinning "Running…" forever (synchronous, cancel-safe).
-            self._close_active_tool_group()
+            if not detaching_hosted:
+                # Finalize any subagent rows left "running" — an interrupt
+                # cancels the worker before the bridge emits terminal events (a
+                # cancel is a BaseException, which the bridge's `except
+                # Exception` skips), so the panel would otherwise spin forever.
+                # No-op when nothing's running.
+                subagent_panel = self._get_subagent_panel()
+                if subagent_panel is not None:
+                    subagent_panel.finalize_running()
+                # Collapse the open tool group so an interrupted turn doesn't
+                # leave a summary spinning "Running…" forever (synchronous,
+                # cancel-safe).
+                self._close_active_tool_group()
             # Only a turn that finished streaming can authorize completion: an
             # abort may have left the checkpoint's grade write incomplete, so a
             # grade observed on such a turn is dropped by yielding `None` here.
@@ -22811,6 +22820,11 @@ class DeepAgentsApp(App):
         self._active_user_message = None
         self._active_turn_visible_output_started = False
         self._cache_reconciliation_pending = False
+        if self._exiting and self._hosted_agent() is not None:
+            self._agent_reconciling = False
+            self._agent_quiescent.set()
+            self._agent_status.set_working(False)
+            return
         queued_result: _GoalApplicationResult | None = None
         queued_objective: str | None = None
         try:
@@ -26174,6 +26188,13 @@ class DeepAgentsApp(App):
         self._cancel_hook_status_reveal_timer()
         self._discard_queue()
 
+        # Mark exiting and detach any hosted session before cancelling the
+        # agent worker so cancellation handlers see teardown state immediately.
+        self._exiting = True
+        session = self._hosted_session()
+        if session is not None:
+            session.close()
+
         if self._shell_running and self._shell_worker:
             self._shell_worker.cancel()
         if self._agent_running and self._agent_worker:
@@ -26231,9 +26252,6 @@ class DeepAgentsApp(App):
                 exc_info=True,
             )
         restore_iterm_cursor_guide()
-        self._exiting = True
-        if (session := self._hosted_session()) is not None:
-            session.close()
         self._cancel_launch_status_watch()
         modal_command_tasks = self._cancel_modal_command_tasks()
 
@@ -26249,8 +26267,14 @@ class DeepAgentsApp(App):
         # independent resources and run concurrently. `session.end` overlaps
         # everything, dispatched off-loop from the start of teardown.
         agent_worker = self._agent_worker if self._agent_running else None
+        # Hosted agents run in a cloud service and do not cancel remote runs or
+        # persist interrupt state through a local server on exit, so there is
+        # no reason to hold the TUI open with a shutdown toast while their
+        # cancelled stream unwinds.
         should_wait_for_agent = (
-            agent_worker is not None and not agent_worker.is_finished
+            session is None
+            and agent_worker is not None
+            and not agent_worker.is_finished
         )
         should_drain_hooks = has_pending_hooks()
         restart_tasks = {task for task in self._server_restart_tasks if not task.done()}

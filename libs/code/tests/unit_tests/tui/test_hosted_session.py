@@ -281,13 +281,108 @@ class TestHostedAgent:
     ) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)
+        detached_on_cancel: list[bool] = []
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.cancel.side_effect = lambda: detached_on_cancel.append(agent.detached)
         async with app.run_test() as pilot:
             await pilot.pause()
+            app._agent_running = True
+            app._agent_worker = worker
             assert not agent.detached
 
             app.exit()
 
             assert agent.detached
+            assert detached_on_cancel == [True]
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_closing_during_active_turn_does_not_wait_or_show_shutdown_toast(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exiting a hosted session closes immediately without holding the TUI open."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        notified = MagicMock()
+        monkeypatch.setattr(app, "notify", notified)
+        monkeypatch.setattr("deepagents_code.hooks._load_hooks", list)
+        monkeypatch.setattr("deepagents_code.hooks.has_pending_hooks", lambda: False)
+
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.wait = AsyncMock()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            app.exit()
+
+            # Textual sets `_exit` synchronously when `super().exit()` runs
+            # without being deferred behind `_graceful_exit()`.
+            assert app._exit
+            notified.assert_not_called()
+            worker.wait.assert_not_awaited()
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_exiting_hosted_turn_skips_widget_termination_in_task_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unwinding an active hosted turn during exit must not cancel widgets."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        execute_called = False
+
+        async def _detached_execute(
+            *_args: object, turn_stats: object = None, **_kwargs: object
+        ) -> object:
+            nonlocal execute_called
+            execute_called = True
+            await asyncio.sleep(0)
+            # Mirrors real `Ctrl+D`: `exit()` marks `_exiting` and cancels the
+            # worker while `execute_task_textual` is streaming; the adapter
+            # catches `CancelledError` and returns `turn_stats`.
+            app._exiting = True
+            agent.detach()
+            return turn_stats
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.textual_adapter.execute_task_textual",
+            _detached_execute,
+        )
+        finalize_running = MagicMock()
+        fake_panel = SimpleNamespace(
+            prepare_turn=MagicMock(),
+            finalize_running=finalize_running,
+        )
+        monkeypatch.setattr(app, "_get_subagent_panel", lambda: fake_panel)
+        close_tool_group = MagicMock()
+        monkeypatch.setattr(app, "_close_active_tool_group", close_tool_group)
+        regroup_tools = AsyncMock()
+        monkeypatch.setattr(app, "_regroup_completed_tools", regroup_tools)
+        compact_groups = AsyncMock()
+        monkeypatch.setattr(app, "_compact_finished_tool_groups", compact_groups)
+        set_spinner = AsyncMock()
+        monkeypatch.setattr(app, "_set_spinner", set_spinner)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent_running = True
+
+            await app._run_agent_task("hi")
+
+            assert execute_called
+            finalize_running.assert_not_called()
+            close_tool_group.assert_not_called()
+            regroup_tools.assert_not_awaited()
+            compact_groups.assert_not_awaited()
+            set_spinner.assert_not_awaited()
+            assert not app._agent_running
+            assert not app._agent_reconciling
+            assert app._agent_quiescent.is_set()
+            app._exiting = False
 
     @pytest.mark.parametrize(
         ("action", "asked"),

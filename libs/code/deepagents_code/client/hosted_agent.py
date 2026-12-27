@@ -294,7 +294,10 @@ class HostedAgent(ABC):
         thread's other clients still show it.
         """
 
-    def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+    detached: bool = False
+    """Whether the app is closing and leaving the service's work running."""
+
+    def detach(self) -> None:
         """Stop treating the end of a turn as a request to stop the service.
 
         The app calls this when it is closing. Closing cancels the turn in
@@ -302,6 +305,7 @@ class HostedAgent(ABC):
         to the thread, which its other clients still show. Only a person asking
         for it to stop should stop it.
         """
+        self.detached = True
 
     def service_thread(self, thread_id: str | None) -> str | None:  # noqa: PLR6301 - subclasses answer from the threads they created
         """Look up the service's own ID for one of the app's threads.

@@ -770,6 +770,93 @@ class TestInterruptCleanup:
 
         assert agent.aget_state.await_count == (0 if hosted else 1)
 
+    @pytest.mark.parametrize("detached", [True, False])
+    async def test_detaching_hosted_agent_leaves_ongoing_widgets_untouched(
+        self, detached: bool
+    ) -> None:
+        """Exiting a hosted session must not flip running widgets to terminated.
+
+        When the app closes (`agent.detach()`), the cloud run keeps going so
+        ongoing tool rows, reasoning streams, and the spinner stay as they are
+        and no "Interrupted by user" notice is mounted. An explicit Esc/Ctrl+C
+        interrupt (`detached=False`) still marks ongoing tools rejected.
+        """
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Elsewhere(HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        agent: Any = _Elsewhere()
+        if detached:
+            agent.detach()
+        agent.acancel_active_runs = AsyncMock(return_value=None)
+        agent.aget_state = AsyncMock(return_value=None)
+        agent.aupdate_state = AsyncMock()
+
+        mount_message = AsyncMock()
+        set_spinner = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=mount_message,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=set_spinner,
+            set_active_message=MagicMock(),
+        )
+        tool_widget = MagicMock()
+        tool_widget.deferred_success_output = None
+        tool_widget.tool_name = "execute"
+        tool_widget._tool_name = "execute"
+        tool_widget.args = {"command": "pytest"}
+        tool_widget._args = {"command": "pytest"}
+        adapter._current_tool_messages["call-1"] = tool_widget
+
+        assistant_msg = MagicMock()
+        assistant_msg.stop_stream = AsyncMock()
+        reasoning_msg = MagicMock()
+        reasoning_msg.stop_stream = AsyncMock()
+        assistant_by_ns: dict[tuple, Any] = {(): assistant_msg}
+        reasoning_by_ns: dict[tuple, Any] = {(): reasoning_msg}
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            assistant_message_by_namespace=assistant_by_ns,
+            reasoning_message_by_namespace=reasoning_by_ns,
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        # In both modes the agent still gets a chance to drop local stream tasks
+        # (for a detached hosted agent, `acancel_active_runs` leaves the cloud
+        # run alone) and tracked widgets are cleared so the `finally` backstop
+        # does not mark them errored.
+        agent.acancel_active_runs.assert_awaited_once()
+        assert adapter._current_tool_messages == {}
+        assert assistant_by_ns == {}
+        assert reasoning_by_ns == {}
+        agent.aget_state.assert_not_awaited()
+
+        if detached:
+            agent.aupdate_state.assert_not_awaited()
+            mount_message.assert_not_awaited()
+            set_spinner.assert_not_awaited()
+            tool_widget.set_rejected.assert_not_called()
+            tool_widget.set_error.assert_not_called()
+            assistant_msg.stop_stream.assert_not_awaited()
+            reasoning_msg.stop_stream.assert_not_awaited()
+        else:
+            mount_message.assert_awaited_once()
+            set_spinner.assert_awaited_once_with(None)
+            tool_widget.set_rejected.assert_called_once()
+            assistant_msg.stop_stream.assert_awaited_once()
+            reasoning_msg.stop_stream.assert_awaited_once()
+
     async def test_remote_run_cancel_value_error_propagates(self) -> None:
         """A `ValueError` (missing `thread_id`) propagates instead of warning.
 

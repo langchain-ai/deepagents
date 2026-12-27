@@ -312,7 +312,7 @@ class RobinAgent(HostedAgent):
         """When the watch of the thread now under way last had Robin's answer."""
         self._stop_asked = False
         self._in_turn = False
-        self._detached = False
+        self.detached = False
         self._replays: str | None = None
         self._unanswered: _Unanswered | None = None
         self._late_stops: set[asyncio.Task[None]] = set()
@@ -375,7 +375,7 @@ class RobinAgent(HostedAgent):
     @override
     def detach(self) -> None:
         """Leave Robin working when the app closes on a turn in progress."""
-        self._detached = True
+        self.detached = True
 
     @override
     def open_thread(self, thread: str) -> str:
@@ -1457,7 +1457,7 @@ class RobinAgent(HostedAgent):
         thread = self._threads.get(local)
         asked, self._stop_asked = self._stop_asked, False
         unanswered = self._let_go()
-        if thread is None or self._detached or not asked:
+        if thread is None or self.detached or not asked:
             if unanswered is not None:
                 # Nobody asked Robin to stop, so the message stands. Robin
                 # works on whether or not anyone here is listening.

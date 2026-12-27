@@ -121,6 +121,7 @@ class _Robin:
         (_THREAD, Target(_ORIGIN, thread=_THREAD)),
         (_THREAD.upper(), Target(_ORIGIN, thread=_THREAD)),
         (f"{_ORIGIN}/threads/{_THREAD}", Target(_ORIGIN, thread=_THREAD)),
+        (f"smith.example.com/o/ws/agents/{_THREAD}", Target(_ORIGIN, thread=_THREAD)),
         (
             f"https://smith.example.com/o/ws/agents/{_THREAD}",
             Target(_ORIGIN, thread=_THREAD),

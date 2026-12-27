@@ -194,8 +194,8 @@ def _thread(word: str) -> str | None:
         if parts.scheme or parts.netloc or "/" in word:
             parent, _, word = parts.path.rstrip("/").rpartition("/")
             if (
-                parts.scheme != "https"
-                or not parts.hostname
+                parts.scheme not in {"", "https"}
+                or (parts.scheme == "https" and not parts.hostname)
                 or parent.rpartition("/")[2] not in {"agents", "threads"}
             ):
                 return None

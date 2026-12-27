@@ -197,7 +197,7 @@ def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | No
 
     Args:
         http: Client pointed at the trusted Robin dashboard API.
-        reachable: Insist that the deployment answers at all. A sign-in in the
+        reachable: Require valid Robin deployment information. A sign-in in the
             terminal finds out soon enough; a caller about to leave what it is
             doing for this deployment wants to know first.
 
@@ -206,7 +206,7 @@ def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | No
             people sign in through the deployment itself.
 
     Raises:
-        RobinError: `reachable` is set and nothing answered.
+        RobinError: `reachable` is set and the deployment did not answer as Robin.
     """
     try:
         response = http.get("desktop/environments")
@@ -215,7 +215,7 @@ def langsmith_issuer(http: httpx.Client, *, reachable: bool = False) -> str | No
             msg = f"Could not reach Robin at {http.base_url.host}."
             raise RobinError(msg) from exc
         return None
-    return issuer_from(response)
+    return environment_from(response, required=reachable)[0]
 
 
 def issuer_from(response: httpx.Response) -> str | None:
@@ -223,16 +223,31 @@ def issuer_from(response: httpx.Response) -> str | None:
     return environment_from(response)[0]
 
 
-def environment_from(response: httpx.Response) -> tuple[str | None, str | None]:
-    """Return `(issuer, pages_url)` from Robin's public deployment information."""
+def environment_from(
+    response: httpx.Response, *, required: bool = False
+) -> tuple[str | None, str | None]:
+    """Return `(issuer, pages_url)` from Robin's deployment information.
+
+    Raises:
+        RobinError: `required` is set and the response is not Robin discovery.
+    """
+    msg = "That URL did not return Robin deployment information."
     try:
         payload = response.raise_for_status().json()
-    except httpx.HTTPError, ValueError:
+    except (httpx.HTTPError, ValueError) as exc:
+        if required:
+            raise RobinError(msg) from exc
         return None, None
     if not isinstance(payload, dict):
+        if required:
+            raise RobinError(msg)
         return None, None
     named = payload.get("langsmith_sign_in")
     issuer = _https_url(named.get("issuer")) if isinstance(named, dict) else None
+    if required and (
+        "langsmith_sign_in" not in payload or (named is not None and issuer is None)
+    ):
+        raise RobinError(msg)
     pages = _https_url(payload.get("dashboard_link_base_url"))
     return issuer, pages
 

@@ -663,6 +663,13 @@ class RobinAgent(HostedAgent):
         model, effort = (
             _chosen_display(chosen) if chosen is not None else _summary_display(summary)
         )
+        resolved_model = (
+            window_model
+            if chosen is None
+            and summary.get("modelSelection") == "auto"
+            and window_model not in {"Default", "Auto"}
+            else ""
+        )
         windows = catalog.result() if window_model else {}
         # Robin names a thread's model with or without its provider.
         bare = window_model.partition(":")[2] or window_model
@@ -673,6 +680,8 @@ class RobinAgent(HostedAgent):
             branch=_named(summary, "branch"),
             model=model,
             effort=effort,
+            resolved_model=resolved_model,
+            resolved_effort=_named(summary, "effort") if resolved_model else "",
             context_window=windows.get(window_model) or windows.get(bare),
             cost_usd=cost,
             cost_estimated=estimated,

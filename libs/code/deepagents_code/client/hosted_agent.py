@@ -67,6 +67,12 @@ class HostedThread:
     cost_estimated: bool = False
     """Whether the total still includes an estimate from the service."""
 
+    resolved_model: str = ""
+    """Model the service last picked for a thread on Auto, when known."""
+
+    resolved_effort: str = ""
+    """Reasoning effort the service picked for that model."""
+
 
 @dataclass(frozen=True)
 class HostedThreadEntry:

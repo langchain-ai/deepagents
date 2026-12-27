@@ -2446,14 +2446,24 @@ async def test_a_thread_robin_picks_the_model_for_names_none(
 
 
 @pytest.mark.parametrize(
-    ("summary", "expected_window"),
+    ("summary", "expected_window", "expected_resolution"),
     [
-        ({"model": "Default", "effort": None, "modelSelection": "auto"}, None),
-        ({"model": "b:fast", "effort": "medium", "modelSelection": "auto"}, 128_000),
+        (
+            {"model": "Default", "effort": None, "modelSelection": "auto"},
+            None,
+            ("", ""),
+        ),
+        (
+            {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
+            128_000,
+            ("b:fast", "medium"),
+        ),
     ],
 )
 async def test_a_thread_on_auto_is_described_as_auto(
-    summary: dict[str, Any], expected_window: int | None
+    summary: dict[str, Any],
+    expected_window: int | None,
+    expected_resolution: tuple[str, str],
 ) -> None:
     robin = _Robin()
     robin.options["models"][1]["context_window"] = 128_000
@@ -2463,6 +2473,7 @@ async def test_a_thread_on_auto_is_described_as_auto(
 
     assert described is not None
     assert (described.model, described.effort) == ("Auto", "")
+    assert (described.resolved_model, described.resolved_effort) == expected_resolution
     assert described.context_window == expected_window
 
 
@@ -2488,6 +2499,7 @@ async def test_switching_to_auto_goes_to_robin_with_the_next_message_only() -> N
 
     assert described is not None
     assert (described.model, described.effort) == ("Auto", "")
+    assert not described.resolved_model
     assert choice is not None
     assert choice.auto is True
     assert (choice.model, choice.effort) == ("", "")

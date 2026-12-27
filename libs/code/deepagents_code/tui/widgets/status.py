@@ -1563,7 +1563,14 @@ class StatusBar(Vertical):
         self._tokens_pending = True
         self._refresh_metrics()
 
-    def set_model(self, *, provider: str, model: str, effort: str = "") -> None:
+    def set_model(
+        self,
+        *,
+        provider: str,
+        model: str,
+        effort: str = "",
+        tooltip: Content | None = None,
+    ) -> None:
         """Update the model display text.
 
         Args:
@@ -1571,8 +1578,10 @@ class StatusBar(Vertical):
             model: Model name (e.g., `'claude-sonnet-4-5'`).
             effort: Reasoning effort label to display (per-session override or
                 provider default), or empty when none applies.
+            tooltip: Optional detail shown when hovering the model label.
         """
         label = self.query_one("#model-display", ModelLabel)
         label.provider = provider
         label.model = model
         label.effort = effort
+        label.tooltip = tooltip

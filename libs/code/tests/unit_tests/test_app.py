@@ -17773,6 +17773,7 @@ class TestSlashCommandBypass:
             "/copy",
             "/context",
             "/context-doctor",
+            "/recap",
             "/tokens",
             "/extensions",
             "/tools",

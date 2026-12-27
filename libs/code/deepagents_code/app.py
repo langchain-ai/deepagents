@@ -108,6 +108,7 @@ from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.command_registry import (
     COMPACT_CONTEXT,
     CONTEXT_DOCTOR,
+    RECAP,
     RESUME_THREAD,
     resolve_slash_command,
 )
@@ -5035,6 +5036,9 @@ class DeepAgentsApp(App):
 
         self._message_store = MessageStore()
         """Message virtualization store."""
+
+        self._agent_turn_generation = 0
+        """Invalidates recaps when a new agent turn starts."""
 
         self._transcript_generation = 0
         """Invalidates hydration/pruning work when the transcript is cleared."""
@@ -18726,6 +18730,7 @@ class DeepAgentsApp(App):
             unsaved_objective=unsaved_objective,
             unsaved_criteria=unsaved_criteria,
         )
+        self._agent_turn_generation += 1
         await self._send_to_agent(
             cast("str", continuation.content),
             message_kwargs={
@@ -19606,6 +19611,12 @@ class DeepAgentsApp(App):
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
+        elif definition is RECAP and len(command_parts) == 1:
+            self.run_worker(
+                self._handle_recap(self._lc_thread_id, self._agent_turn_generation),
+                group="recap",
+                exclusive=True,
+            )
         elif cmd == "/agents":
             await self._show_agent_selector()
         elif cmd == "/auto" or cmd.startswith("/auto "):
@@ -20108,6 +20119,7 @@ class DeepAgentsApp(App):
         envelope = build_skill_invocation_envelope(normalized_name, args)
         row = SkillMessage(skill_name=normalized_name, args=args)
         self._pending_skill_row = row
+        self._agent_turn_generation += 1
         await self._mount_message(row)
         await self._send_to_agent(
             envelope.prompt,
@@ -20711,6 +20723,57 @@ class DeepAgentsApp(App):
         skill_name, args = parse_skill_command(command)
         await self._invoke_skill(skill_name, args, command=command)
 
+    def _recap_is_current(self, thread_id: str | None, turn_generation: int) -> bool:
+        return (
+            thread_id == self._lc_thread_id
+            and not self._thread_switching
+            and turn_generation == self._agent_turn_generation
+        )
+
+    async def _handle_recap(self, thread_id: str | None, turn_generation: int) -> None:
+        """Show a tool-free recap without adding a turn to the conversation."""
+        if not self._recap_is_current(thread_id, turn_generation):
+            return
+        remote = self._remote_agent()
+        if remote is None or not thread_id:
+            self.notify(f"Connect to a dcode session before running {RECAP.name}.")
+            return
+        has_messages = await self._has_conversation_messages()
+        if not self._recap_is_current(thread_id, turn_generation):
+            return
+        if not has_messages:
+            self.notify(f"Send a message before running {RECAP.name}.")
+            return
+        await self._generate_recap(remote, thread_id, turn_generation)
+
+    async def _generate_recap(
+        self, remote: RemoteAgent, thread_id: str, turn_generation: int
+    ) -> None:
+        from deepagents_code.recap import RECAP_PROMPT, limit_recap
+
+        config = {"configurable": {"thread_id": thread_id}}
+        try:
+            text = await remote.abtw(RECAP_PROMPT, config=config)
+        except Exception:
+            logger.warning("Session recap failed", exc_info=True)
+            if self._recap_is_current(thread_id, turn_generation):
+                self.notify(
+                    "Could not generate a session recap. Try again.", severity="warning"
+                )
+            return
+        if thread_id != self._lc_thread_id:
+            return
+        cost = remote.get_cached_session_cost(config)
+        if cost is not None:
+            self._set_session_cost(
+                cost["total"], breakdown=cost["breakdown"], preserve_provisional=True
+            )
+        async with self._transcript_mutation_lock:
+            if self._recap_is_current(thread_id, turn_generation):
+                await self._mount_message_unlocked(
+                    AppMessage(Content.styled(limit_recap(text), "dim italic"))
+                )
+
     async def _has_conversation_messages(self) -> bool:
         """Check whether the current thread has at least one human message.
 
@@ -21147,6 +21210,7 @@ class DeepAgentsApp(App):
         user_message = UserMessage(
             message, media_snapshot=media_snapshot, detect_mode=False
         )
+        self._agent_turn_generation += 1
         await self._mount_message(user_message, jump_to_tail=True)
         self._active_user_message = user_message
         # Toast only on submit when the transcript will collapse the body —

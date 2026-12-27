@@ -46,6 +46,29 @@ class TestSessionStats:
 class TestRecordMessageUsage:
     """Client-side accounting for usage arriving on the message stream."""
 
+    @pytest.mark.parametrize("tier", ["priority", "flex"])
+    def test_cache_totals_include_openai_service_tier_usage(self, tier: str) -> None:
+        stats = SessionStats()
+        record_message_usage(
+            stats,
+            AIMessageChunk(
+                content="",
+                usage_metadata={
+                    "input_tokens": 1_000,
+                    "output_tokens": 100,
+                    "total_tokens": 1_100,
+                    "input_token_details": {
+                        f"{tier}_cache_read": 700,
+                        f"{tier}_cache_creation": 200,
+                    },
+                },
+            ),
+        )
+
+        assert stats.input_tokens == 1_000
+        assert stats.cache_read_tokens == 700
+        assert stats.cache_write_tokens == 200
+
     @pytest.mark.parametrize("run_first", [False, True])
     @pytest.mark.parametrize("attempt_scope", [None, "attempt-1"])
     def test_message_id_matching_another_run_id_stays_distinct(

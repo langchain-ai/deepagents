@@ -28572,9 +28572,11 @@ class DeepAgentsApp(App):
         def handle_result(result: str | None) -> None:
             """Handle the theme selector result."""
             if result is not None:
-                self.theme = result
-                self.sync_terminal_background()
-                self.refresh_css(animate=False)
+                # Textual refreshes CSS when the theme changes. Enter may
+                # confirm a preview that's already applied.
+                if self.theme != result:
+                    self.theme = result
+                    self.sync_terminal_background()
 
                 async def _persist() -> None:
                     try:

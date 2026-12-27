@@ -11,7 +11,6 @@ import contextvars
 import json
 import logging
 import os
-import re
 import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
@@ -89,6 +88,7 @@ from deepagents_talon.goal_tools import (
     goal_scope,
     manage_goal,
 )
+from deepagents_talon.goal_verification import named_files
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
@@ -115,6 +115,7 @@ from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
+    MCP_TOOL_METADATA_KEY,
     DeferredMCPMiddleware,
     DeferredMCPTurn,
     TalonMCPMiddleware,
@@ -465,7 +466,10 @@ class DeepAgentRuntime:
         max_continuations: Retained for API compatibility.
         env: Environment values for model, path, and backend settings.
             `DEEPAGENTS_TALON_VERBOSITY` selects silent (1, default), sparse (2), or
-            unrestricted (3) interim updates. `DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS`
+            unrestricted (3) interim updates. `DEEPAGENTS_TALON_GOAL_GRADER_MCP_TOOLS`
+            opts private goal rechecks into a comma-separated list of exact, server-prefixed
+            read-only MCP tool names. No MCP tools are available to graders by default.
+            `DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS`
             sets the default per-call output cap for local Workers (16,384 tokens).
             Defaults to `os.environ`.
         sandbox_working_dir: Working directory inside a remote sandbox `backend`.
@@ -897,18 +901,27 @@ class DeepAgentRuntime:
         Returns:
             A scoped reader, or no tools when access is unavailable.
         """
-        paths = [
-            validate_path(path)
-            for word in objective.split()
-            if re.fullmatch(r"[\w./-]+\.[a-zA-Z]\w*", path := word.rstrip(".,;:").strip("`'\""))
-        ]
+        return self._goal_reader(named_files(objective))
+
+    def _goal_read_policy(self) -> ApprovalSnapshot | None:
         home = self.assistant_dir or TalonConfig.from_env(self.env).home
-        if not paths or self.middleware or (home / "hooks.json").exists():
+        if self.middleware or (home / "hooks.json").exists():
+            return None
+        try:
+            return self.approval_store.read()
+        except OSError, ValueError:
+            return None
+
+    def _goal_reader(self, files: Sequence[str]) -> Sequence[BaseTool]:
+        if (
+            not files
+            or not (policy := self._goal_read_policy())
+            or "read_file" in policy.interrupt_on
+        ):
             return ()
         try:
-            if "read_file" in self.approval_store.read().interrupt_on:
-                return ()
-        except OSError, ValueError:
+            paths = [validate_path(path) for path in files]
+        except ValueError:
             return ()
         backend = self.backend
         if self._uses_default_backend and isinstance(backend, CompositeBackend):
@@ -926,6 +939,31 @@ class DeepAgentRuntime:
                 FilesystemPermission(operations=["read"], paths=["/**"], mode="deny"),
             ],
         ).tools
+
+    async def goal_verification_tools(self, *, files: Sequence[str]) -> Sequence[BaseTool]:
+        """Resolve owner-named files and operator-approved MCP reads for a private goal.
+
+        Args:
+            files: Literal file references from the current private owner command.
+
+        Returns:
+            Read-only tools allowed without hooks, skill activation or approval.
+        """
+        tools = list(self._goal_reader(files))
+        names = self.env.get("DEEPAGENTS_TALON_GOAL_GRADER_MCP_TOOLS", "")
+        if not names:
+            return tools
+        await self._refresh_runtime_tools()
+        if self._mcp_reload_failed or not (policy := self._goal_read_policy()):
+            return tools
+        allowed = {name.strip() for name in names.split(",")} - policy.interrupt_on.keys()
+        allowed.difference_update({"read_file", "search_goal_evidence", "GraderResponse"})
+        tools.extend(
+            item
+            for item in self.tools
+            if isinstance(item, BaseTool) and item.name in allowed and _grader_read(item)
+        )
+        return tools
 
     def goal_model(self, model: str | None, effort: str | None) -> BaseChatModel:
         """Resolve a tool-free model for rubric drafting and grading off the event loop.
@@ -2145,6 +2183,17 @@ def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | N
     if request.metadata.get("trigger") == "cron" or request.metadata.get("background_delivery"):
         return None
     return request.question_handler
+
+
+def _grader_read(item: BaseTool) -> bool:
+    metadata = item.metadata or {}
+    if metadata.get(MCP_TOOL_METADATA_KEY) is not True or metadata.get(MCP_SKILL_ONLY_METADATA_KEY):
+        return False
+    match metadata:
+        case {"mcp": {"tool": {"annotations": {"read_only_hint": True} as hints}}}:
+            return hints.get("destructive_hint", False) is False
+        case _:
+            return False
 
 
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:

@@ -744,7 +744,7 @@ class StatusBar(Vertical):
     cwd: reactive[str] = reactive("", init=False)
     branch: reactive[str] = reactive("", init=False)
     tokens: reactive[int] = reactive(0, init=False)
-    cost_usd: reactive[float] = reactive(0.0, init=False)
+    cost_usd: reactive[float | None] = reactive(0.0, init=False)
     rubric_label: reactive[str] = reactive("", init=False)
 
     def __init__(
@@ -768,6 +768,8 @@ class StatusBar(Vertical):
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
         self._hosted = hosted
+        if hosted:
+            self.set_reactive(StatusBar.cost_usd, None)
         # A hosted thread works in the service's copy of a repository, so this
         # machine's directory and branch stay hidden; `set_hosted_thread` shows
         # the service's once they are known.
@@ -1214,6 +1216,8 @@ class StatusBar(Vertical):
     _has_token_count: bool = False
     """Whether the status bar has displayed a real token count this session."""
 
+    _cost_estimated: bool = False
+
     _cost_partial: bool = False
     """Whether the displayed cost omits usage that could not be priced."""
 
@@ -1230,7 +1234,7 @@ class StatusBar(Vertical):
         """Update the combined token and cost display when tokens change."""
         self._render_tokens(new_value, approximate=self._approximate)
 
-    def watch_cost_usd(self, _new_value: float) -> None:
+    def watch_cost_usd(self, _new_value: float | None) -> None:
         """Update the combined token and cost display when cost changes."""
         self._render_tokens(self.tokens, approximate=self._approximate)
 
@@ -1380,7 +1384,8 @@ class StatusBar(Vertical):
         Returns:
             Formatted cost.
         """
-        return format_cost(self.cost_usd)
+        cost = self.cost_usd
+        return "" if cost is None else format_cost(cost, estimated=self._cost_estimated)
 
     def _cost_segment(self) -> Content:
         """Build the clickable cost span, flagged when the total is partial.
@@ -1522,15 +1527,19 @@ class StatusBar(Vertical):
             self._cache_timer = self.set_interval(1.0, self._tick_cache_timer)
         self._refresh_metrics()
 
-    def set_cost(self, cost_usd: float, *, partial: bool = False) -> None:
+    def set_cost(
+        self, cost_usd: float | None, *, partial: bool = False, estimated: bool = False
+    ) -> None:
         """Set the cumulative thread cost shown beside context tokens.
 
         Args:
-            cost_usd: Cumulative estimated cost in US dollars.
+            cost_usd: Cumulative cost in US dollars, or `None` if unknown.
+            estimated: Whether the amount includes an estimate from the service.
             partial: Whether the total omits usage that could not be priced.
                 The footer then shows a warning marker, so a sub-cent or zero
                 total is not read as the full thread cost.
         """
+        self._cost_estimated = estimated
         self._cost_partial = partial
         if self.cost_usd == cost_usd:
             self._refresh_metrics()

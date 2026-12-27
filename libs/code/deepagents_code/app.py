@@ -18,7 +18,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -1242,7 +1242,6 @@ def _format_mcp_server_changes(
 if TYPE_CHECKING:
     from collections.abc import (
         AsyncIterator,
-        Awaitable,
         Callable,
         Coroutine,
         Iterator,
@@ -5016,6 +5015,9 @@ class DeepAgentsApp(App):
 
         self._transcript_generation = 0
         """Invalidates hydration/pruning work when the transcript is cleared."""
+
+        self._post_batch_callbacks: list[Callable[[], Awaitable[object] | object]] = []
+        """Post-layout callbacks held until the outermost `batch_update` exits."""
 
         self._transcript_mutation_lock = asyncio.Lock()
         """Serializes message-store and transcript DOM reconciliation."""
@@ -10288,8 +10290,10 @@ class DeepAgentsApp(App):
             # A hosting service pays for its own model calls and keeps the
             # count. Nothing this machine tallies is part of that.
             thread = session.thread
-            cost = thread.cost_usd if thread is not None else None
-            self._status_bar.set_cost(cost or 0.0)
+            self._status_bar.set_cost(
+                thread.cost_usd if thread is not None else None,
+                estimated=thread is not None and thread.cost_estimated,
+            )
             return
         if self._status_bar:
             self._status_bar.set_cost(
@@ -11760,6 +11764,59 @@ class DeepAgentsApp(App):
         elif direction == "below":
             self._check_hydration_below_needed()
 
+    @override
+    def _end_batch(self) -> None:
+        """End a batch update and queue deferred post-layout callbacks."""
+        super()._end_batch()
+        if not self._batch_count and self._post_batch_callbacks:
+            callbacks = self._post_batch_callbacks[:]
+            self._post_batch_callbacks.clear()
+            for callback in callbacks:
+                self._schedule_after_layout_refresh(callback)
+
+    def _call_after_layout(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        """Run `callback` after a settled layout pass, never mid-batch.
+
+        Textual's `Screen._on_idle` flushes `call_after_refresh` callbacks
+        without running layout while `self._batch_count > 0`, so callers that
+        depend on post-layout geometry (scroll bounds, row heights, viewport
+        fill) would otherwise read stale pre-layout sizes whenever a
+        `batch_update` is open or opens before the idle pass runs.
+        """
+        if self._batch_count > 0:
+            self._post_batch_callbacks.append(callback)
+            return
+        self._schedule_after_layout_refresh(callback)
+
+    def _schedule_after_layout_refresh(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        async def _run() -> None:
+            if self._batch_count > 0:
+                self._post_batch_callbacks.append(callback)
+                return
+            result = callback()
+            if isinstance(result, Awaitable):
+                await result
+
+        self.call_after_refresh(_run)
+
+    def _schedule_chat_scroll_end(self) -> None:
+        """Scroll `#chat` to the bottom once layout has settled."""
+        generation = self._transcript_generation
+        self._call_after_layout(functools.partial(self._scroll_chat_to_end, generation))
+
+    def _scroll_chat_to_end(self, generation: int) -> None:
+        """Land `#chat` at its settled bottom for `generation`."""
+        if generation != self._transcript_generation:
+            return
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#chat", VerticalScroll).scroll_end(
+                animate=False, immediate=True
+            )
+
     async def _fill_history_viewport(self) -> None:
         """Hydrate a compact resumed tail until it fills the viewport.
 
@@ -11784,7 +11841,7 @@ class DeepAgentsApp(App):
         if await self._hydrate_messages(
             "above", count=self._message_store.HYDRATE_BUFFER
         ):
-            self.call_after_refresh(self._fill_history_viewport)
+            self._call_after_layout(self._fill_history_viewport)
 
     def _check_hydration_needed(self) -> None:
         """Prefetch older messages near the mounted-window boundary."""
@@ -11989,7 +12046,7 @@ class DeepAgentsApp(App):
         self._sync_transcript_spacers(messages_container)
         self._schedule_transcript_prune("below" if above else "above")
         if keep_at_bottom:
-            chat.scroll_end(animate=False)
+            self._schedule_chat_scroll_end()
         else:
             chat.scroll_y = old_scroll_y
         await self._regroup_completed_tools()
@@ -12204,7 +12261,9 @@ class DeepAgentsApp(App):
     def _schedule_message_height_measurements(self, message_ids: list[str]) -> None:
         """Measure a mounted batch in one post-layout spacer update."""
         if message_ids:
-            self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
+            self._call_after_layout(
+                functools.partial(self._measure_message_heights, tuple(message_ids))
+            )
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
         """Cache mounted row heights and update virtual spacers once.
@@ -23604,7 +23663,7 @@ class DeepAgentsApp(App):
         # A compact tail may not scroll, so no Scrolled event will start
         # hydration. Fill only until the transcript is tall enough to
         # scroll, checking the settled layout after each batch.
-        self.call_after_refresh(self._fill_history_viewport)
+        self._call_after_layout(self._fill_history_viewport)
         return True
 
     async def _paint_history_rows(
@@ -23663,16 +23722,13 @@ class DeepAgentsApp(App):
             # LangSmith project has no thread by that ID to link to.
             # `HostedSession.show_thread` names the thread once the service has.
             session.resumed_note = (history_thread_id, thread_msg_widget)
-        # 10. Scroll once to bottom after history loads. Leave `immediate`
-        # at its default: `scroll_end()` defers via `call_after_refresh` so
-        # `max_scroll_y` is read once layout has settled. With
-        # `immediate=True` it reads bounds computed before the just-mounted
-        # history is laid out and strands the view short of the newest
-        # message. Validated against Textual 8.2.8; guarded by
+        # 10. Scroll once to bottom after history loads. Defer until after a
+        # real layout pass outside any `batch_update` so `max_scroll_y` reflects
+        # the mounted history (Textual flushes raw `call_after_refresh` without
+        # layout while a batch is open, which strands `_resume_owned_thread` at
+        # `scroll_y == 0`). Validated against Textual 8.2.8; guarded by
         # `TestResumeScrollPosition`.
-        with suppress(NoMatches):
-            chat = self.query_one("#chat", VerticalScroll)
-            chat.scroll_end(animate=False)
+        self._schedule_chat_scroll_end()
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -29504,12 +29560,15 @@ class DeepAgentsApp(App):
             # The service pays for its model calls and keeps the count, so
             # there is no breakdown on this machine to open.
             service = session.agent.label
-            cost = session.thread.cost_usd if session.thread is not None else None
+            thread = session.thread
+            cost = thread.cost_usd if thread is not None else None
+            estimated = thread is not None and thread.cost_estimated
             # Written as the status bar writes it, which is what was clicked.
             said = (
                 f"{service} has not said what this thread has cost yet."
                 if cost is None
-                else f"{service} says this thread has cost {format_cost(cost)} so far."
+                else f"{service} says this thread has cost "
+                f"{format_cost(cost, estimated=estimated)} so far."
             )
             self.notify(said, markup=False, timeout=6)
             return
@@ -34531,8 +34590,7 @@ class DeepAgentsApp(App):
             # The spinner mounts at the end of the outgoing transcript, which a
             # resumed thread does not follow, so it would load off-screen and the
             # old conversation would look frozen until the clear.
-            with suppress(NoMatches, ScreenStackError):
-                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
+            self._schedule_chat_scroll_end()
             # The policy reads the threads saved on this machine, which a
             # hosted thread is not one of: its service says what may be opened.
             hosted = self._hosted_agent() is not None

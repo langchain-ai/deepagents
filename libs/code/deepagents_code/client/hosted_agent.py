@@ -63,6 +63,9 @@ class HostedThread:
     pull_request: str = ""
     """What to call that pull request, such as `#123`."""
 
+    cost_estimated: bool = False
+    """Whether the total still includes an estimate from the service."""
+
 
 @dataclass(frozen=True)
 class HostedThreadEntry:

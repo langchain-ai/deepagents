@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from textual.app import ScreenStackError
+from textual.containers import VerticalScroll
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.style import Style as TStyle
 
 from deepagents_code._session_stats import format_cost
@@ -772,9 +776,15 @@ class HostedSession:
         named = Content.assemble(
             ("Resumed thread: ", note), (thread.title or asked, linked)
         )
+        at_end = False
+        with suppress(NoMatches, ScreenStackError):
+            chat = self._app.query_one("#chat", VerticalScroll)
+            at_end = chat.scroll_y >= chat.max_scroll_y
         # Keep serialized content in sync with the rendered content.
         widget._content = named
         widget.update(named)
+        if at_end:
+            self._app._schedule_chat_scroll_end()
 
     def _settle_new_thread(self, asked: str) -> None:
         """Settle that a thread the service does not have yet has no pull request.
@@ -940,7 +950,9 @@ class HostedSession:
                 ("Trace", thread.trace_url),
                 (
                     "Cost",
-                    "" if thread.cost_usd is None else format_cost(thread.cost_usd),
+                    ""
+                    if thread.cost_usd is None
+                    else format_cost(thread.cost_usd, estimated=thread.cost_estimated),
                 ),
             )
             if value

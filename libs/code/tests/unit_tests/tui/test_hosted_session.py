@@ -225,7 +225,7 @@ class TestHostedAgent:
                 "fix-flaky-test"
             )
 
-    async def test_auto_shows_the_last_routed_model_on_hover(
+    async def test_auto_shows_the_last_routed_model_in_parentheses(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from deepagents_code.tui.widgets.status import ModelLabel
@@ -247,7 +247,7 @@ class TestHostedAgent:
             )
             _session(app).refresh_thread(turn_ended=True)
             await pilot.pause()
-            assert str(label.render()) == "Auto"
+            assert str(label.render()) == "Auto (example:fast medium)"
             assert str(label.tooltip) == "Auto picked example:fast medium"
 
             describe.return_value = HostedThread(model="example:pinned", effort="high")

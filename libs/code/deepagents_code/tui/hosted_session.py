@@ -746,9 +746,7 @@ class HostedSession:
             provider=provider,
             model=model,
             effort=thread.effort,
-            tooltip=Content(f"Auto picked {resolved}")
-            if thread.resolved_model
-            else None,
+            auto_detail=resolved if thread.resolved_model else "",
         )
         self._app._status_bar.set_context_limit(thread.context_window)
         self._app._status_bar.set_hosted_thread(

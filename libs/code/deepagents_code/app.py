@@ -21597,6 +21597,9 @@ class DeepAgentsApp(App):
         ):
             self.notify("Send a message before naming this thread.")
             return
+        if self._pending_hosted_connection is not None:
+            self.notify("Wait for access before renaming this thread.")
+            return
         name = self._thread_name if named else ""
         # A hosting service's title can be longer than a name may be here. The
         # editor would refuse every keystroke on one, so it starts from the

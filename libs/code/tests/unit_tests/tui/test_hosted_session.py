@@ -348,6 +348,34 @@ class TestHostedAgent:
         said.assert_called_once_with("Elsewhere names its own threads.", markup=False)
         opened.assert_not_called()
 
+    async def test_f2_waits_for_access_to_a_resumed_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.modals.thread_name import ThreadNameScreen
+
+        connected = asyncio.Event()
+
+        async def connect() -> None:
+            await connected.wait()
+
+        async with asyncio.TaskGroup() as tasks:
+            agent = _HostedTakesNames()
+            agent.pending_connection = tasks.create_task(connect())
+            app = DeepAgentsApp(
+                agent=cast("Any", agent), thread_id="t1", resume_thread="t1"
+            )
+            async with app.run_test() as pilot:
+                said = MagicMock()
+                monkeypatch.setattr(app, "notify", said)
+                await pilot.press("f2")
+                assert not isinstance(app.screen, ThreadNameScreen)
+                said.assert_any_call("Wait for access before renaming this thread.")
+
+                connected.set()
+                await asyncio.wait_for(app._connection_ready_event.wait(), timeout=5)
+                await pilot.press("f2")
+                assert isinstance(app.screen, ThreadNameScreen)
+
     async def test_a_thread_is_renamed_in_the_service_that_takes_names(self) -> None:
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 

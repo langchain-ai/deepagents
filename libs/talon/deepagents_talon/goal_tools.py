@@ -160,7 +160,7 @@ async def manage_goal(
     Check the source for live status; never infer completion from the list.
     When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
     for a standing preference covering all their goals here, even if also saving it in memory.
-    Only the owner can send /goal answer or /goal clear.
+    Only the owner can send /goal pause, /goal resume, /goal answer or /goal clear.
     For an explicit direction to a background goal, call direct and report its result.
     On background delivery, direct with an explicit ID only records an advisory note.
     In chat, direct asks the owner to confirm the change. The goal is the only worker.
@@ -170,7 +170,7 @@ async def manage_goal(
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, direct, stop_files, pause or resume. During goal
+        action: In chat: list, direct or stop_files. During goal
             work: wait for an external change.
         goal_id: Conversation-local number. Omit for wait or a unique target.
         text: Owner direction, worker finding or wait reason.

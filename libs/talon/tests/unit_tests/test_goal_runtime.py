@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
-from langsmith import configure
+from langsmith import configure, tracing_context
 
 from deepagents_talon.authorization import (
     AuthorizationBinding,
@@ -56,7 +56,8 @@ async def test_goal_draft_and_grade_do_not_inherit_global_tracing(
     )
     await asyncio.to_thread(configure, enabled=True, project_name="synthetic-global-project")
     try:
-        rubric = await criteria(model, "Check export", [])
+        with tracing_context(enabled=True, client=client):
+            rubric = await criteria(model, "Check export", [])
         verdict = await grade(
             model, "Check export", rubric, [ToolMessage("Export verified", tool_call_id="check")]
         )

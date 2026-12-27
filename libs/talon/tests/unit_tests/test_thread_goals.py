@@ -880,6 +880,23 @@ async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
     assert not script.statuses()
 
 
+async def test_pause_and_resume_require_owner_commands(script: Script) -> None:
+    await script.send("/goal Check export")
+    running = await script.next_turn()
+    await script.send("Check the status")
+    chat = await script.next_turn()
+    assert "/goal pause 1" in await chat.act("pause", "", 1)
+    assert not running.result.done()
+    chat.finish("Running")
+    await script.send("/goal pause 1")
+    await script.send("Check again")
+    chat = await script.next_turn()
+    assert "/goal resume 1" in await chat.act("resume", "", 1)
+    assert script.statuses() == {1: "paused"}
+    chat.finish("Paused")
+    assert "active" in await script.send("/goal resume 1")
+
+
 async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
     await script.send("/goal export")
     export = await script.next_turn()

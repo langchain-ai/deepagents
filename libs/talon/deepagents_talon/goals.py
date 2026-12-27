@@ -402,7 +402,7 @@ class Goals:
             return self._files(root, owner, number, "all off" if number is None else "off")
         if action == "list":
             return self._snapshot(root, owner)
-        if action in {"clear", "answer"} and not operator_command:
+        if action in {"clear", "answer", "pause", "resume"} and not operator_command:
             target = number if number is not None and number > 0 else "[ID]"
             return f"Only the owner can {action} a goal with `/goal {action} {target}`."
         goal = self._target(root, owner, number)

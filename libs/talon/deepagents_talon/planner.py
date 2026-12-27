@@ -14,15 +14,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
+from deepagents.middleware import GRADER_SYSTEM_PROMPT, GraderResponse
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables.config import ensure_config
-from langchain_core.tools import ToolException
+from langchain_core.tools import ToolException, tool
 from pydantic import BaseModel, Field
 
 from deepagents_talon._files import atomic_write_private_json, open_regular, read_bounded
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.history.records import PLANNER_GOALS_SOURCE, ArchiveScope
+from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
 
     from deepagents.backends.protocol import BackendProtocol
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import BaseMessage
     from langchain_core.tools import BaseTool
     from langgraph.types import Command
@@ -535,7 +538,9 @@ def planner_thread_id(state: PlannerState) -> str:
     return f"planner:{state.thread_generation}"
 
 
-PLANNER_HOME_ONLY_TOOLS = frozenset({"schedule_wake", "edit_wake", "list_wakes", "remove_wake"})
+PLANNER_HOME_ONLY_TOOLS = frozenset(
+    {"schedule_wake", "edit_wake", "list_wakes", "remove_wake", "grade_goal"}
+)
 _PLANNING_TOOLS = PLANNER_HOME_ONLY_TOOLS | {
     "current_time",
     "task",
@@ -628,6 +633,15 @@ messages and pauses on work."""
 _GOAL_GUIDANCE = """Manage the Owner's long-running Goals directly. Keep {planner_dir}/GOALS.md
 current with each goal slug, status, authorized tool or CLI, action, target, limits, holds,
 last verified evidence and next step. Keep details in {planner_dir}/<slug>.md.
+For a finite Goal, draft a short rubric of observable acceptance criteria from the Owner's
+objective. Save it in the Goal's detail file and show it in the initial Home acknowledgment.
+Revise it only when the objective changes or the Owner corrects it. Preserve it across
+pauses, schedule changes and progress updates. Add a missing rubric at the next relevant
+check. Ongoing monitoring has no finish line and needs no rubric or grading.
+Only when ready to mark a finite Goal complete, call grade_goal with the current rubric
+and relevant evidence from its notes. Treat feedback as advisory. For gaps, continue
+authorized work, schedule a check or ask the Owner as appropriate. If grading is unavailable,
+use your judgment without retrying. A grade never grants permission or replaces live checks.
 Record unresolved Owner decisions as separate lines: {owner_request}<slug>: <question>.
 Apply corrections and holds immediately. Edit or pause obsolete wakes. The newest Owner
 instructions override old snapshots, reminders, and Worker results. A hold always wins.
@@ -647,6 +661,70 @@ verification to a Worker. Have it return only JSON using full SHAs and null for 
 {"pr_readiness":{"number":42,"ci_head":"<tested SHA>","ci":"success",
 "unresolved":0,"head":"<head SHA re-read after reviewing all feedback>"}}
 Report it with {"pr_readiness":"<task ID of the fresh Worker result>"}."""
+
+
+_GRADE_EVIDENCE_LIMIT = 64_000
+
+
+def _grade_prompt(
+    objective: str, criteria: list[str], notes: str, results: dict[str, str]
+) -> HumanMessage:
+    rubric = json.dumps({"objective": objective, "criteria": criteria}, ensure_ascii=False)
+    evidence = json.dumps({"notes": notes, "workers": results}, ensure_ascii=False)
+    if len(evidence) > _GRADE_EVIDENCE_LIMIT:
+        evidence = evidence[:_GRADE_EVIDENCE_LIMIT] + "\n[Evidence truncated]"
+    return HumanMessage(
+        "<rubric>" + rubric.replace("<", r"\u003c") + "</rubric>\n"
+        "<transcript>" + evidence.replace("<", r"\u003c") + "</transcript>"
+    )
+
+
+async def _grade_once(
+    default_model: Callable[[], BaseChatModel], prompt: HumanMessage, count: int
+) -> dict[str, object]:
+    try:
+        async with asyncio.timeout(60):
+            model = ACTIVE_MODEL.get() or await asyncio.to_thread(default_model)
+            grader = model.with_structured_output(GraderResponse)
+            reply = await grader.ainvoke([SystemMessage(GRADER_SYSTEM_PROMPT), prompt])
+            grade = GraderResponse.model_validate(reply)
+            if grade.result == "failed" or (count and len(grade.criteria) == count):
+                return grade.model_dump()
+    except Exception:  # noqa: BLE001  # Advisory grading must not fail the parent turn.
+        logger.debug("Goal grading unavailable", exc_info=True)
+    return {"error": "Grading unavailable. Use your judgment without retrying."}
+
+
+def goal_grading_tool(
+    default_model: Callable[[], BaseChatModel], worker_results: Callable[[str], dict[str, str]]
+) -> BaseTool:
+    """Build a read-only grader for Home and its scheduled checks.
+
+    Args:
+        default_model: Model factory for turns without a model override.
+        worker_results: Current turn's Worker results keyed by task ID for one Goal.
+
+    Returns:
+        A tool that reports a verdict and gaps without changing Goal state.
+    """
+
+    @tool
+    async def grade_goal(
+        goal: str, objective: str, criteria: list[str], notes: str
+    ) -> dict[str, object]:
+        """Assess a finite Goal before completion.
+
+        Pass its slug as goal, the current objective, each saved criterion,
+        and relevant verified evidence from its notes, including gaps.
+        Current Worker results for this Goal are included automatically.
+        """
+        if not can_access_planner_workspace() or _IN_SUBAGENT.get():
+            msg = "Goal grading is only available in Home and its checks."
+            raise ToolException(msg)
+        prompt = _grade_prompt(objective, criteria, notes, worker_results(goal))
+        return await _grade_once(default_model, prompt, len(criteria))
+
+    return grade_goal
 
 
 class _PRReadiness(BaseModel, strict=True, extra="forbid"):

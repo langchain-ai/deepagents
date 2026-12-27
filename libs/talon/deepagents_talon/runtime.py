@@ -139,6 +139,7 @@ from deepagents_talon.planner import (
     PlannerHomeMiddleware,
     can_access_planner_workspace,
     current_planner_history_scope,
+    goal_grading_tool,
     is_goal_check,
     planning_update,
 )
@@ -616,6 +617,7 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
+        tools.append(goal_grading_tool(default_model, self.background.goal_worker_results))
         summarization = SelectedModelSummarization(default_model, self.backend, deferred=deferred)
         self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [

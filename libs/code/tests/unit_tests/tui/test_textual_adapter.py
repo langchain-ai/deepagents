@@ -4229,6 +4229,7 @@ class TestExecuteTaskTextualHITLShellSuppression:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             for tid, tool_msg in adapter._current_tool_messages.items():
+                assert isinstance(tool_msg, ToolCallMessage)
                 snapshots[tid] = (
                     bool(tool_msg.display),
                     tool_msg._awaiting_approval,
@@ -4552,6 +4553,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             task_row = adapter._current_tool_messages["task-1"]
+            assert isinstance(task_row, ToolCallMessage)
             snapshot["status"] = task_row._status
             snapshot["start_time"] = task_row._start_time
             future: asyncio.Future[object] = asyncio.Future()
@@ -4602,14 +4604,12 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             _assistant_id: str | None,
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
-            snapshot["task-1"] = (
-                adapter._current_tool_messages["task-1"]._status,
-                adapter._current_tool_messages["task-1"]._start_time,
-            )
-            snapshot["task-2"] = (
-                adapter._current_tool_messages["task-2"]._status,
-                adapter._current_tool_messages["task-2"]._start_time,
-            )
+            first = adapter._current_tool_messages["task-1"]
+            second = adapter._current_tool_messages["task-2"]
+            assert isinstance(first, ToolCallMessage)
+            assert isinstance(second, ToolCallMessage)
+            snapshot["task-1"] = (first._status, first._start_time)
+            snapshot["task-2"] = (second._status, second._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "approve"})
             return future
@@ -4663,6 +4663,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             row = adapter._current_tool_messages["exec-1"]
+            assert isinstance(row, ToolCallMessage)
             snapshot["status"] = row._status
             snapshot["start_time"] = row._start_time
             future: asyncio.Future[object] = asyncio.Future()
@@ -4747,6 +4748,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             await asyncio.sleep(0)
             for tool_id in ("exec-1", "read-1"):
                 row = adapter._current_tool_messages[tool_id]
+                assert isinstance(row, ToolCallMessage)
                 snapshot[tool_id] = (row._status, row._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "approve"})
@@ -4831,6 +4833,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             await asyncio.sleep(0)
             for tool_id in ("exec-1", "task-1"):
                 row = adapter._current_tool_messages[tool_id]
+                assert isinstance(row, ToolCallMessage)
                 snapshot[tool_id] = (row._status, row._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "reject", "message": "use another command"})
@@ -4939,6 +4942,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             task_row = adapter._current_tool_messages["task-1"]
+            assert isinstance(task_row, ToolCallMessage)
             # The task must still be running (not paused) here; pin a far-past
             # start so a preserved timer produces a large, checkable duration.
             assert task_row._status == "running"

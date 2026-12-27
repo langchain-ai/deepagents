@@ -400,6 +400,7 @@ _SERVER_OUTPUT_MESSAGE_TYPES: frozenset[MessageType] = frozenset(
         MessageType.REASONING,
         MessageType.TOOL,
         MessageType.TOOL_GROUP,
+        MessageType.ROBIN_REPLY,
         MessageType.SKILL,
     }
 )
@@ -1355,6 +1356,7 @@ if TYPE_CHECKING:
         NotificationSuppressRequested,
     )
     from deepagents_code.tui.widgets.restart_prompt import RestartChoice
+    from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
     from deepagents_code.tui.widgets.update_progress import UpdateProgressScreen
 
 _LAUNCH_INIT_CONNECTION_TIMEOUT_SECONDS = 60.0
@@ -2624,7 +2626,8 @@ class _ThreadHistoryPayload:
         if self.session_cost_usd > 0 or self.context_tokens > 0:
             return True
         if any(
-            message.type in {MessageType.ASSISTANT, MessageType.TOOL}
+            message.type
+            in {MessageType.ASSISTANT, MessageType.TOOL, MessageType.ROBIN_REPLY}
             for message in self.messages
         ):
             return True
@@ -19608,7 +19611,7 @@ class DeepAgentsApp(App):
             streaming_pending = False
             for message in reversed(self._message_store.get_all_messages()):
                 if (
-                    message.type != MessageType.ASSISTANT
+                    message.type not in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                     or message.assistant_local_only
                 ):
                     continue
@@ -22015,7 +22018,7 @@ class DeepAgentsApp(App):
             # Seed resumed history once. Live interrupted rows are finalized for
             # display too, so subsequent turns must use actual stream completion.
             self._thread_response_completed[title_thread_id] = any(
-                item.type == MessageType.ASSISTANT
+                item.type in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                 and not item.assistant_local_only
                 and not item.is_streaming
                 and item.content.strip()
@@ -22747,7 +22750,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _convert_messages_to_data(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> list[MessageData]:
         """Convert LangChain messages into lightweight `MessageData` objects.
 
@@ -22758,14 +22761,18 @@ class DeepAgentsApp(App):
         Args:
             messages: LangChain message objects from a thread checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Ordered list of `MessageData` ready for `MessageStore.bulk_load`.
         """
         from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+        from deepagents_code.client.robin_replies import extract_robin_reply
         from deepagents_code.file_ops import compute_unified_diff, format_display_path
         from deepagents_code.skills.invocation import pinned_skill_parts
+        from deepagents_code.tool_display import format_tool_message_content
 
         result: list[MessageData] = []
         # Maps tool_call_id -> index into result list
@@ -22861,13 +22868,23 @@ class DeepAgentsApp(App):
                     tc_id = tc.get("id")
                     name = tc.get("name", "unknown")
                     args = tc.get("args", {})
-                    data = MessageData(
-                        type=MessageType.TOOL,
-                        content="",
-                        tool_name=name,
-                        tool_args=args,
-                        tool_status=ToolStatus.PENDING,
-                    )
+                    reply_spec = extract_robin_reply(name, args) if robin else None
+                    if reply_spec is not None:
+                        data = MessageData(
+                            type=MessageType.ROBIN_REPLY,
+                            content=reply_spec.body,
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
+                    else:
+                        data = MessageData(
+                            type=MessageType.TOOL,
+                            content="",
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
                     result.append(data)
                     if tc_id:
                         pending_tool_indices[tc_id] = len(result) - 1
@@ -22881,9 +22898,13 @@ class DeepAgentsApp(App):
                     data = result[idx]
                     status = getattr(msg, "status", "success")
                     content = (
-                        msg.content
-                        if isinstance(msg.content, str)
-                        else str(msg.content)
+                        format_tool_message_content(msg.content)
+                        if data.type == MessageType.ROBIN_REPLY
+                        else (
+                            msg.content
+                            if isinstance(msg.content, str)
+                            else str(msg.content)
+                        )
                     )
                     if status == "success":
                         data.tool_status = ToolStatus.SUCCESS
@@ -23008,7 +23029,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _prepare_thread_history_messages(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> tuple[list[MessageData], tuple[BaseMessage, ...]]:
         """Deserialize and project checkpoint messages for a resumed thread.
 
@@ -23018,6 +23039,8 @@ class DeepAgentsApp(App):
         Args:
             messages: Serialized or deserialized messages from the checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Render data and validated messages for hook transcript projection.
@@ -23032,7 +23055,7 @@ class DeepAgentsApp(App):
         from langchain_core.messages import BaseMessage
 
         data = DeepAgentsApp._convert_messages_to_data(
-            messages, show_reasoning=show_reasoning
+            messages, show_reasoning=show_reasoning, robin=robin
         )
         transcript_messages = tuple(
             message for message in messages if isinstance(message, BaseMessage)
@@ -23100,6 +23123,7 @@ class DeepAgentsApp(App):
             self._prepare_thread_history_messages,
             messages,
             show_reasoning=self._show_reasoning,
+            robin=self._hosted_agent() is not None,
         )
         return replace(
             payload,
@@ -23367,6 +23391,7 @@ class DeepAgentsApp(App):
                 self._prepare_thread_history_messages,
                 stored,
                 show_reasoning=self._show_reasoning,
+                robin=self._hosted_agent() is not None,
             )
             if not rows or thread_id != self._lc_thread_id or self._exiting:
                 return
@@ -24094,6 +24119,7 @@ class DeepAgentsApp(App):
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount one message while transcript mutation is serialized.
@@ -24110,6 +24136,7 @@ class DeepAgentsApp(App):
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount a message widget to the messages area.
@@ -24745,7 +24772,9 @@ class DeepAgentsApp(App):
             is_streaming=False,
         )
 
-    def _sync_tool_message_state(self, widget: ToolCallMessage) -> None:
+    def _sync_tool_message_state(
+        self, widget: ToolCallMessage | RobinReplyMessage
+    ) -> None:
         """Sync mutable tool widget state back to `MessageStore`."""
         if not widget.id:
             return

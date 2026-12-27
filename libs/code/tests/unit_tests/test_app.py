@@ -12923,6 +12923,62 @@ class TestMessageTimestampFooters:
                 with pytest.raises(NoMatches):
                     app.query_one(f"#{message_id}", UserMessage)
 
+    @pytest.mark.parametrize(
+        ("gap", "protect", "notice"),
+        [(80, False, False), (80, True, False), (2, False, False), (80, False, True)],
+    )
+    async def test_append_from_scrollback(
+        self, monkeypatch: pytest.MonkeyPatch, gap: int, protect: bool, notice: bool
+    ) -> None:
+        """Only a distant jump with no live rows can discard the mounted window."""
+        from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+
+        app = DeepAgentsApp()
+        store = app._message_store
+        monkeypatch.setattr(store, "INITIAL_WINDOW_SIZE", 2)
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause()
+            original = UserMessage("earlier", id="earlier")
+            await app._mount_message(original)
+            if protect:
+                store.protect_message("earlier")
+            # Model scrollback with the newer messages in the store but not mounted.
+            for index in range(gap):
+                row = MessageData(type=MessageType.USER, content=f"m{index}")
+                store.append(row)
+                store.mark_pruned_below([row.id])
+
+            if notice:
+                chat = app.query_one("#chat", _ChatScroll)
+                chat.release_anchor()
+                chat.scroll_home(animate=False)
+                await app._mount_message(AppMessage("background notice"))
+                await pilot.pause()
+                assert original.is_attached
+                assert original.region.overlaps(chat.region)
+                return
+
+            # Observe the initial tail before post-layout viewport fill can run.
+            monkeypatch.setattr(app, "_send_to_agent", AsyncMock())
+            with app.batch_update():
+                await app._handle_user_message("new")
+                assert not store.has_messages_below
+                assert app._active_user_message is not None
+                assert app._active_user_message.is_attached
+                if protect or gap == 2:
+                    assert original.is_attached
+                    assert store.visible_count == gap + 2
+                    return
+
+                assert not original.is_attached
+                assert store.visible_count == 3
+                app.query_one("#chat", _ChatScroll).anchor()
+            await pilot.pause()
+            assert 3 < store.visible_count < store.total_count
+            assert [widget.id for widget in app.query(UserMessage)] == [
+                row.id for row in store.get_visible_messages()
+            ]
+
     async def test_mount_message_waits_for_inflight_hydration(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

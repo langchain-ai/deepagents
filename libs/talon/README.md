@@ -605,8 +605,7 @@ Shell commands and other tools can still change those files.
 Tools and approvals still work. Files, media, offloaded content, hook logs and tool actions
 can persist. Chat platforms, model providers and external services may retain data. Scheduled
 jobs save their instructions and run independently. Private turns cannot open breakout
-threads. A private Home Conversation disables Planner handoffs and holds queued Planner
-replies until privacy is off.
+threads.
 
 ## MCP Tools
 

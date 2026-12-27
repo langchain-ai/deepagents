@@ -21,7 +21,6 @@ from types import FrameType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
-from langsmith import get_current_run_tree, get_tracing_context
 from langsmith.utils import tracing_is_enabled
 
 from deepagents_talon import commands as chat_commands
@@ -1714,9 +1713,6 @@ class TalonHost:
             return "Could not start a fresh conversation. Privacy is unchanged."
         self._forget_idle_conversation(current)
         self._conversation_resets, self._privacy = resets, privacy
-        home = self._planner_state.home
-        if home is not None and home.conversation_root == root:
-            self._start_planner_delivery_drain()
         return _NEW_CONVERSATION_MESSAGE if private is None else self._privacy_status(root)
 
     async def _cancel_conversation(

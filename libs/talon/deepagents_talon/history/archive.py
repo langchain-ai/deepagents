@@ -71,6 +71,7 @@ ACTIVE_ARCHIVE_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.
 _MAX_PAGE_SIZE = 20
 _MAX_SCAN = 500
 _MAX_SEARCH_PAGES = 32
+_PLANNER_PREFIX = '<planner_goals path="'
 
 
 def _compatible_scope(stored: ArchiveScope, requested: ArchiveScope) -> bool:
@@ -100,6 +101,8 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
         }:
             continue
         source = message.additional_kwargs.get("talon_history_source", "user")
+        if source == "planner_goals":
+            continue
         text = message.text
         if isinstance(message, AIMessage) and message.tool_calls:
             text += "\nTool calls: " + json.dumps(message.tool_calls, ensure_ascii=False)
@@ -415,6 +418,19 @@ class StoreConversationArchive:
             or owner["session_id"] != entry["session_id"]
         ):
             return None
+        if entry["role"] == "human" and not record.get("indexable"):
+            # Legacy chunks lost the source tag. Only part zero holds the full snapshot.
+            if entry["part"]:
+                first = await self.records.get(str(entry["cursor"] - entry["part"]))
+                if (
+                    not first
+                    or not first.get("search_text")
+                    or first.get("message") != record.get("message")
+                ):
+                    return None
+                record = first
+            if str(record["search_text"]).startswith(_PLANNER_PREFIX):
+                return None
         return entry
 
     async def text_entries(  # noqa: PLR0913  # Preserve existing arguments when adding filters.
@@ -624,6 +640,21 @@ class StoreConversationArchive:
             # Without a full page, the chain only stops short when the budget ran out.
             return hits, number(last, "previous_scope")
 
+    async def _summary(self, record: Record, scope: ArchiveScope) -> ConversationSummary:
+        preview = str(record["preview"])
+        if preview.startswith(_PLANNER_PREFIX):
+            first = await self.records.get(str(number(record, "tail")))
+            if not first or not await self.visible(first, scope):
+                preview = ""
+        return ConversationSummary(
+            cursor=number(record, "cursor"),
+            session_id=str(record["session_id"]),
+            started_at=str(record["started_at"]),
+            updated_at=str(record["updated_at"]),
+            message_count=number(record, "message_count"),
+            preview=preview,
+        )
+
     async def conversations(
         self,
         scope: ArchiveScope,
@@ -672,22 +703,7 @@ class StoreConversationArchive:
                             str(record["started_at"]), str(record["updated_at"]), since, until
                         )
                     ):
-                        results.append(
-                            cast(
-                                "ConversationSummary",
-                                {
-                                    key: record[key]
-                                    for key in (
-                                        "cursor",
-                                        "session_id",
-                                        "started_at",
-                                        "updated_at",
-                                        "message_count",
-                                        "preview",
-                                    )
-                                },
-                            )
-                        )
+                        results.append(await self._summary(record, scope))
                         if len(results) == limit:
                             break
             except ScanLimitError as error:

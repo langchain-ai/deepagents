@@ -646,7 +646,16 @@ async def test_wait_review_keeps_current_dependency_check_after_other_queries(
             call("manage_goal", action="wait", seconds=60, text="Check build"),
             call("inspect_job", job="preflight"),
             call("inspect_job", job="build", token=secret),
-            *(call("inspect_job", job=f"aux-{i}") for i in range(8)),
+            # Only the first and last auxiliary observations need a fixed position.
+            call("inspect_job", job="aux-0"),
+            AIMessage(
+                "",
+                tool_calls=[
+                    {"name": "inspect_job", "args": {"job": f"aux-{i}"}, "id": str(i)}
+                    for i in range(1, 7)
+                ],
+            ),
+            call("inspect_job", job="aux-7"),
             call("manage_goal", action="wait", seconds=60, text="Check build"),
             call(
                 "WaitReview",

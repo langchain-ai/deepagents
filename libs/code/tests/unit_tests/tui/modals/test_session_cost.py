@@ -16,7 +16,7 @@ async def test_warning_copy_and_click_persistence() -> None:
         body = str(screen.query_one(".session-cost-warning-body", Static).render())
         assert "$5.25" in body
         assert "$5.00" in body
-        assert "/offload" in body
+        assert "/compact" in body
         assert "/clear" in body
 
         await pilot.click(".session-cost-warning-body")

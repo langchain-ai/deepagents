@@ -47,6 +47,7 @@ from langchain.agents.middleware.types import (
 from langchain_core.messages import HumanMessage, add_notification_metadata
 
 from deepagents_code._constants import (
+    FORKED_CONTEXT_KEY,
     LOCAL_CONTEXT_MESSAGE_SOURCE,
     SYSTEM_MESSAGE_PREFIX,
 )
@@ -77,12 +78,6 @@ _MCP_ERROR_DETAIL_LIMIT = 200
 
 _TRACING_PROJECT_NAME_LIMIT = 200
 """Max characters of a LangSmith project name surfaced in the system prompt."""
-
-_FORKED_CONTEXT_KEY = "_deepagents_forked_context"
-"""State key the SDK sets on a forked subagent's initial state.
-
-Mirrors `deepagents.middleware.subagents._FORKED_CONTEXT_KEY`.
-"""
 
 _SNAPSHOT_CACHE_SIZE = 32
 """Max threads whose parent snapshot is kept for forked subagents."""
@@ -181,9 +176,10 @@ def _build_mcp_context(servers: list[MCPServerInfo]) -> str:
                 lines.append(
                     f"- **{server.name}** ({server.transport}): "
                     f"NEEDS LOGIN — <error>{detail}</error>. "
-                    "This integration requires authentication before its "
-                    "tools are available; tell the user and suggest running "
-                    "`/mcp` to log in."
+                    "Tell the user to run "
+                    f"`/mcp login {server.name}` in the interactive session, "
+                    "then choose Reconnect after signing in to load its tools. "
+                    "Do not attempt the login through a shell tool."
                 )
             elif server.status == "disabled":
                 lines.append(
@@ -906,7 +902,7 @@ class LocalContextMiddleware(AgentMiddleware):
     ) -> None:
         """Record the parent agent's snapshot for forks on the same thread."""
         thread_id = _thread_id(runtime)
-        if not context or thread_id is None or state.get(_FORKED_CONTEXT_KEY):
+        if not context or thread_id is None or state.get(FORKED_CONTEXT_KEY):
             return
         with self._snapshots_lock:
             self._snapshots[thread_id] = context
@@ -924,7 +920,7 @@ class LocalContextMiddleware(AgentMiddleware):
         parent's prompt cache.
         """
         thread_id = _thread_id(runtime)
-        if thread_id is None or not state.get(_FORKED_CONTEXT_KEY):
+        if thread_id is None or not state.get(FORKED_CONTEXT_KEY):
             return None
         with self._snapshots_lock:
             return self._snapshots.get(thread_id)

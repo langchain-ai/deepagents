@@ -60,7 +60,9 @@ def format_auth_indicator(status: ProviderAuthStatus, glyphs: Glyphs) -> str:
 
     Used by `/model`, where the indicator is plain text shown next to the
     provider name. Returns an empty string for `CONFIGURED` providers, which
-    need no indicator.
+    need no indicator, and for a provider that needs no key and whose detail
+    is empty: a hosting service runs its models with credentials of its own,
+    and there is nothing to say of them on this machine.
 
     Args:
         status: Provider auth/readiness status.
@@ -77,7 +79,7 @@ def format_auth_indicator(status: ProviderAuthStatus, glyphs: Glyphs) -> str:
         case ProviderAuthState.MISSING:
             return f"{glyphs.warning} missing credentials"
         case ProviderAuthState.NOT_REQUIRED:
-            return status.detail or "no API key required"
+            return "no API key required" if status.detail is None else status.detail
         case ProviderAuthState.IMPLICIT:
             return status.detail or "implicit auth"
         case ProviderAuthState.MANAGED:

@@ -40,6 +40,7 @@ from deepagents_code._cli_context import (
     INHERIT_SUMMARIZATION_MODEL,
     CLIContextSchema,
 )
+from deepagents_code.command_registry import COMPACT_CONTEXT
 from deepagents_code.cost_tracking import CostState
 from deepagents_code.goal_state_notice import anchor_summarization_event
 from deepagents_code.hooks.models.domain import (
@@ -343,8 +344,9 @@ class _LazySummaryModel:
                     logger.warning(
                         "Could not build the summarization model %r; compaction "
                         "summaries use the main agent model instead. Run "
-                        "`/offload model clear` to stop trying it.",
+                        "`%s model clear` to stop trying it.",
                         self._model_spec,
+                        COMPACT_CONTEXT.name,
                         exc_info=True,
                     )
                 return
@@ -383,8 +385,9 @@ class _LazySummaryModel:
                 logger.warning(
                     "The summarization model %r failed to generate a summary; "
                     "compaction summaries use the main agent model instead. Run "
-                    "`/offload model clear` to stop trying it.",
+                    "`%s model clear` to stop trying it.",
                     self._model_spec,
+                    COMPACT_CONTEXT.name,
                     exc_info=exc,
                 )
 

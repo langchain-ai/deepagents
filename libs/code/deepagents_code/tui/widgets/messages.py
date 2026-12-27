@@ -1477,8 +1477,11 @@ class AssistantMessage(_StreamedTextParts, Vertical):
     _STREAM_FLUSH_MAX_INTERVAL: ClassVar[float] = 1.0
     """Upper bound in seconds on the render-cost-scaled flush interval."""
 
+    # FinalMarkdown is the only child and always fills the width. Stream layout
+    # skips solving for its 1fr width in every old reply when a prompt arrives.
     DEFAULT_CSS = """
     AssistantMessage {
+        layout: stream;
         height: auto;
         padding: 0 1;
         margin: 0 0 1 0;

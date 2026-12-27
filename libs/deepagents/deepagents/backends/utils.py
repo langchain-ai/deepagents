@@ -252,9 +252,9 @@ GrepMatch = _GrepMatch
 def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
     """Compile a grep include-glob into a matcher with ripgrep-like semantics.
 
-    Provides one shared include-glob behavior for every backend so the same
-    `grep(..., glob=...)` call closely mirrors ripgrep for common include
-    patterns, whether or not ripgrep is installed:
+    Defines matching for backend `glob()` and for `grep(..., glob=...)` when
+    filtering in Python. The native ripgrep path applies its own include filter,
+    which can differ for leading dots and ignore files:
 
     - Patterns without a `/` match the basename at any depth.
 
@@ -273,11 +273,9 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
     into dot-directories. A bare pattern is therefore *broader* than its `**/`
     form: `*.yml` matches `.github/workflows/ci.yml`, while `**/*.yml` does not.
 
-    The segment does not have to start with `.` to match such a name, though.
-    A leading `*` may match nothing, and whatever follows it can then match the
-    dot: `*.env` matches `.env` as well as `prod.env`, and `*.venv/pyvenv.cfg`
-    matches `.venv/pyvenv.cfg`. The `*` itself still cannot take the dot, so
-    `*.py` does not match `.hidden.py`.
+    To match a leading dot, start the pattern segment with a literal dot.
+    For example, `*.env` matches `prod.env`, but use `.env` or `.*env` to
+    match `.env`.
 
     Exclusion/negation patterns (a leading `!`) are not supported: the `!` is
     treated literally rather than inverting the match, so results for such
@@ -348,11 +346,10 @@ def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
     at any depth, dot-directories included. Otherwise directory names are only
     ever matched by the text before the pattern's last `/`: brace expansion
     keeps that text in order, so it cannot move anything across that `/`.
-    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`
-    (possibly escaped, or after a `*` that matched nothing) or from a `?`/`[...]`
-    following such a `*`, and `**` never crosses a dot-directory. A backslash
-    is either an escape or, on Windows, a second separator, so any pattern
-    containing one is treated as a "maybe".
+    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`,
+    and `**` never crosses a dot-directory. A backslash is either an escape or,
+    on Windows, a second separator, so any pattern containing one is treated as
+    a "maybe".
 
     This must stay in step with the flags `compile_grep_include_glob` passes to
     `wcmatch`; enabling `DOTMATCH` or `EXTGLOB` there would invalidate it.

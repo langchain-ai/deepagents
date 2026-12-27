@@ -53,3 +53,32 @@ async def test_startup_workers_wait_for_first_refresh(
         redaction.assert_awaited_once_with()
         branch.assert_awaited_once_with()
         threads.assert_awaited_once()
+
+
+async def test_hosted_external_events_wait_for_first_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hosted agent's event stream starts after the initial frame paints."""
+    from unit_tests.tui.test_hosted_session import _Hosted, _hosted_app
+
+    hosted = _Hosted()
+    started = MagicMock(side_effect=hosted.external_events)
+    monkeypatch.setattr(hosted, "external_events", started)
+    app = _hosted_app(hosted)
+    monkeypatch.setattr(app, "_prewarm_deferred_imports", MagicMock())
+    monkeypatch.setattr(app, "_post_paint_init", AsyncMock())
+    mount = DeepAgentsApp.on_mount
+    called_before_refresh: list[int] = []
+
+    def before_workers() -> None:
+        called_before_refresh.append(started.call_count)
+
+    async def mount_with_probe(self: DeepAgentsApp) -> None:
+        self.call_after_refresh(before_workers)
+        await mount(self)
+
+    monkeypatch.setattr(DeepAgentsApp, "on_mount", mount_with_probe)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert called_before_refresh == [0]
+        assert started.call_count == 1

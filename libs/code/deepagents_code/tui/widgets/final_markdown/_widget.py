@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
+from textual.dom import DOMNode
 from textual.geometry import Region
 from textual.widget import Widget
 
@@ -26,6 +28,8 @@ from deepagents_code.tui.widgets.final_markdown._visual import (
 
 if TYPE_CHECKING:
     from rich.style import Style
+    from textual.css.styles import RenderStyles
+    from textual.geometry import Size
     from textual.selection import Selection
     from textual.strip import Strip
     from textual.visual import Visual
@@ -35,6 +39,19 @@ if TYPE_CHECKING:
 
 _LAYOUT_CACHE_SIZE = 4
 """Widths kept in the layout cache."""
+
+
+class _MarkdownComponent(DOMNode):
+    """Match a component selector as a child of the reply without mounting it."""
+
+    def __init__(self, reply: FinalMarkdown, name: str) -> None:
+        super().__init__(classes=name)
+        self.reply = reply
+
+    @property
+    def css_path_nodes(self) -> list[DOMNode]:
+        """The reply's CSS ancestors followed by this component."""
+        return [*self.reply.css_path_nodes, self]
 
 
 @lays_out_once()
@@ -48,7 +65,7 @@ class FinalMarkdown(Widget):
     ends a stream.
     """
 
-    COMPONENT_CLASSES: ClassVar[set[str]] = {
+    _MARKDOWN_COMPONENTS: ClassVar[set[str]] = {
         "em",
         "strong",
         "s",
@@ -138,11 +155,13 @@ class FinalMarkdown(Widget):
         super().__init__(id=id, classes=classes)
         self._source = source
         self._blocks_cache: list[Node] | None = None
-        self._layouts: dict[int, list[Row]] = {}
+        self._layouts: dict[int, list[Row] | int] = {}
+        """Rows or, after a palette change, just their height, by width."""
         self._md_theme: Theme | None = None
         self._stream: StreamSource | None = None
         self._stream_layouts: dict[int, StreamLayout] = {}
         self._strips = RowStrips(self, self.rows_for)
+        self._used_component_styles = False
 
     @property
     def source(self) -> str:
@@ -222,7 +241,8 @@ class FinalMarkdown(Widget):
     def _rows_on_screen(self, width: int) -> list[Row] | None:
         """Return the rows laid out at `width`, or `None` if there are none."""
         if self._stream is None:
-            return self._layouts.get(width)
+            rows = self._layouts.get(width)
+            return rows if isinstance(rows, list) else None
         entry = self._stream_layouts.get(width)
         return None if entry is None else entry.rows
 
@@ -247,6 +267,22 @@ class FinalMarkdown(Widget):
         """
         return MarkdownVisual(self, self.rows_for)
 
+    def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
+        """Measure unchanged geometry without rebuilding stale themed rows.
+
+        Args:
+            container: Size of the parent widget.
+            viewport: Size of the viewport.
+            width: Available width in cells.
+
+        Returns:
+            The number of rows the reply takes at `width`.
+        """
+        cached = self._layouts.get(width)
+        if width and isinstance(cached, int):
+            return cached
+        return super().get_content_height(container, viewport, width)
+
     def rows_for(self, width: int) -> list[Row]:
         """Return the reply's rows at `width`, cached per width.
 
@@ -265,10 +301,10 @@ class FinalMarkdown(Widget):
                 self._stream_layouts[width] = entry
             return entry.update(self._stream)
         rows = self._layouts.get(width)
-        if rows is None:
+        if not isinstance(rows, list):
             if self._blocks_cache is None:
                 self._blocks_cache = parse(self._source)
-            if len(self._layouts) >= _LAYOUT_CACHE_SIZE:
+            if rows is None and len(self._layouts) >= _LAYOUT_CACHE_SIZE:
                 self._layouts.clear()
             rows = layout(self._blocks_cache, max(width, 1), self._current_theme())
             self._layouts[width] = rows
@@ -298,22 +334,60 @@ class FinalMarkdown(Widget):
             )
         return self._md_theme
 
-    def notify_style_update(self) -> None:
-        """Re-layout when a theme change alters fence highlighting or spacing.
+    def get_component_styles(self, *names: str) -> RenderStyles:
+        """Resolve Markdown styles only when a row uses them.
 
-        Any style change can alter how a row draws, so the kept strips go.
+        Textual normally applies every `COMPONENT_CLASSES` selector to every
+        reply on each theme change. `get_visual_style` caches the result of
+        this lookup until the next style update.
+
+        Args:
+            names: Component classes in order of precedence.
+
+        Returns:
+            The combined styles for the requested components.
         """
+        styles = super().get_component_styles()
+        for name in names:
+            if name in self._MARKDOWN_COMPONENTS:
+                component = _MarkdownComponent(self, name)
+                self.app.stylesheet.apply(component)
+                self._used_component_styles = True
+                resolved = component.styles
+            else:
+                resolved = super().get_component_styles(name)
+            styles.base.merge(resolved.base)
+            styles.inline.merge(resolved.inline)
+        return styles
+
+    def notify_style_update(self) -> None:
+        """Invalidate strips and keep heights when the theme only changes colors."""
         super().notify_style_update()
         self._strips.clear()
+        # A component color can change even if the reply's foreground didn't.
+        if self._used_component_styles:
+            self._used_component_styles = False
+            self.refresh()
         if self._md_theme is None or not self.is_attached:
             return
         app = self.app
         current = (app.native_ansi_color, app.current_theme.dark)
-        if (self._md_theme.ansi, self._md_theme.dark) != current:
+        if (self._md_theme.ansi, self._md_theme.dark) == current:
+            return
+        if self._md_theme.ansi != current[0] or self._stream is not None:
             self._md_theme = None
             self._layouts.clear()
             self._stream_layouts.clear()
             self.refresh(layout=True)
+        else:
+            # ANSI changes fence padding and margins; light/dark alone only
+            # changes colors. Rebuild these rows only when they are needed.
+            self._md_theme = replace(self._md_theme, dark=current[1])
+            self._layouts = {
+                width: len(rows) if isinstance(rows, list) else rows
+                for width, rows in self._layouts.items()
+            }
+            self.refresh()
 
     @property
     def selectable_text(self) -> str:

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from rich.markup import escape as escape_markup
 
+from deepagents_code._invocation import invoked_name
 from deepagents_code.config import (
     AWS_CREDENTIAL_ENV_SOURCES,
     AWS_REGION_ENV_SOURCES,
@@ -306,7 +307,7 @@ class _LangSmithProvider(SandboxProvider):
                 "No LangSmith sandbox credentials found. Set "
                 "LANGSMITH_API_KEY, LANGCHAIN_API_KEY, or LANGSMITH_SANDBOX_API_KEY "
                 "(or the DEEPAGENTS_CODE_-prefixed equivalents), or run "
-                "`langsmith auth login`."
+                f"`{invoked_name()} auth login`."
             )
             raise ValueError(msg)
         self._langsmith_client = Client(

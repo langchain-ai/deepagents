@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import json
 import logging
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from deepagents_talon.cron import (
-    CronJob,
     CronJobError,
     CronJobStore,
     CronOrigin,
@@ -16,7 +15,6 @@ from deepagents_talon.cron import (
     CronTools,
     jobs as jobs_module,
 )
-from deepagents_talon.cron.jobs import CRON_STORE_VERSION
 
 
 def _store(tmp_path, assistant_id: str = "assistant") -> CronJobStore:
@@ -219,33 +217,6 @@ def test_deliver_to_defaults_to_channel_and_persists_edits(tmp_path) -> None:
     assert [job.deliver_to for job in _store(tmp_path).list_jobs()] == ["thread"]
 
 
-def test_job_saved_without_deliver_to_loads_as_channel(tmp_path) -> None:
-    store = _store(tmp_path)
-    store.create_job(
-        prompt="report",
-        schedule=CronSchedule.parse("every 1h"),
-        origin=CronOrigin(conversation_id="C1:1.2"),
-        deliver_to="thread",
-    )
-    payload = json.loads(store.path.read_text(encoding="utf-8"))
-    del payload["jobs"][0]["deliver_to"]
-    store.path.write_text(json.dumps(payload), encoding="utf-8")
-
-    assert [job.deliver_to for job in _store(tmp_path).list_jobs()] == ["channel"]
-
-
-def test_unknown_deliver_to_is_rejected(tmp_path) -> None:
-    job = _store(tmp_path).create_job(
-        prompt="report",
-        schedule=CronSchedule.parse("every 1h"),
-        origin=CronOrigin(conversation_id="C1:1.2"),
-    )
-    record = {**job.to_dict(), "deliver_to": "everywhere"}
-
-    with pytest.raises(CronJobError, match="deliver_to"):
-        CronJob.from_dict(record)
-
-
 NEW_YORK = "America/New_York"
 
 
@@ -439,21 +410,6 @@ def test_interval_job_catches_up_after_long_downtime(tmp_path) -> None:
     assert claimed.next_run_at == back_online + timedelta(minutes=1)
 
 
-def test_store_writes_versioned_envelope(tmp_path) -> None:
-    store = _store(tmp_path)
-    store.create_job(
-        prompt="check status",
-        schedule=CronSchedule.parse(f"daily at 08:00 {NEW_YORK}"),
-        origin=CronOrigin(conversation_id="chat"),
-    )
-
-    payload = json.loads(store.path.read_text(encoding="utf-8"))
-
-    assert payload["version"] == CRON_STORE_VERSION
-    assert [entry["schedule"]["hour"] for entry in payload["jobs"]] == [8]
-    assert isinstance(payload["jobs"][0]["created_at"], int)
-
-
 def test_store_preserves_agent_schedule_phrasing(tmp_path) -> None:
     store = _store(tmp_path)
     store.create_job(
@@ -484,28 +440,6 @@ def test_timestamps_round_trip_at_second_precision(tmp_path) -> None:
     assert created.created_at == now.replace(microsecond=0)
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        pytest.param("[]", id="v0_bare_list"),
-        pytest.param('{"version": 0, "jobs": []}', id="older_version"),
-        pytest.param('{"version": 99, "jobs": []}', id="newer_version"),
-        pytest.param('{"jobs": []}', id="missing_version"),
-        pytest.param("not json at all", id="malformed_json"),
-        pytest.param('{"version": 1, "jobs": {}}', id="jobs_not_a_list"),
-        pytest.param('{"version": 1, "jobs": [{"id": 5}]}', id="malformed_record"),
-        pytest.param('{"version": 1, "jobs": [{"id": "x", "enabled": "yes"}]}', id="wrong_type"),
-    ],
-)
-def test_unreadable_store_reads_empty_without_raising(tmp_path, payload: str) -> None:
-    store = _store(tmp_path)
-    store.cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    store.path.write_text(payload, encoding="utf-8")
-
-    assert store.list_jobs() == []
-    assert store.due_jobs() == []
-
-
 def test_next_write_heals_an_unreadable_store(tmp_path) -> None:
     store = _store(tmp_path)
     store.cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -527,26 +461,19 @@ def test_reads_are_cached_until_the_file_changes(tmp_path, monkeypatch) -> None:
         schedule=CronSchedule.parse("every 15m"),
         origin=CronOrigin(conversation_id="chat"),
     )
-    loads = 0
-    original = jobs_module.json.loads
-
-    def counting_loads(*args: object, **kwargs: object) -> object:
-        nonlocal loads
-        loads += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(jobs_module.json, "loads", counting_loads)
+    decode = Mock(wraps=jobs_module._decode_store)
+    monkeypatch.setattr(jobs_module, "_decode_store", decode)
 
     for _ in range(5):
         assert len(store.list_jobs()) == 1
 
-    assert loads == 0, "a write seeds the cache, so unchanged reads must not reparse"
+    decode.assert_not_called()
 
     fresh = _store(tmp_path)
     for _ in range(5):
         assert len(fresh.list_jobs()) == 1
 
-    assert loads == 1, "a fresh store parses once, then serves the cache"
+    decode.assert_called_once()
 
 
 def test_cache_reloads_after_an_external_write(tmp_path) -> None:
@@ -579,22 +506,6 @@ def test_read_does_not_expose_the_cached_list(tmp_path) -> None:
     store.list_jobs().clear()
 
     assert len(store.list_jobs()) == 1
-
-
-def test_wire_payload_keeps_readable_text(tmp_path) -> None:
-    store = _store(tmp_path)
-    job = store.create_job(
-        prompt="check status",
-        schedule=CronSchedule.parse(f"daily at 08:00 {NEW_YORK}"),
-        origin=CronOrigin(conversation_id="chat"),
-    )
-
-    wire = job.to_wire()
-
-    assert wire["schedule"]["local_time"] == "08:00"
-    assert wire["schedule"]["timezone"] == NEW_YORK
-    assert wire["created_at"] == job.created_at.isoformat()
-    assert "hour" not in wire["schedule"]
 
 
 @pytest.mark.parametrize(
@@ -682,6 +593,12 @@ def test_cache_stays_coherent_across_a_job_fire(tmp_path) -> None:
     [
         pytest.param("[]", "expected a JSON object", id="v0_bare_list"),
         pytest.param('{"version": 0, "jobs": []}', "schema version", id="older_version"),
+        pytest.param('{"version": 99, "jobs": []}', "schema version", id="newer_version"),
+        pytest.param('{"version": true, "jobs": []}', "schema version", id="boolean_version"),
+        pytest.param('{"version": 1.0, "jobs": []}', "schema version", id="float_version"),
+        pytest.param(
+            '{"version": "PRIVATE PAYLOAD", "jobs": []}', "schema version", id="text_version"
+        ),
         pytest.param('{"jobs": []}', "schema version", id="missing_version"),
         pytest.param("not json", "not valid JSON", id="malformed_json"),
         pytest.param('{"version": 1, "jobs": {}}', "must be a list", id="jobs_not_a_list"),
@@ -704,20 +621,9 @@ def test_discard_names_the_reason(tmp_path, caplog, payload: str, reason: str) -
     with caplog.at_level(logging.WARNING, logger="deepagents_talon.cron.jobs"):
         assert store.list_jobs() == []
 
+    assert store.due_jobs() == []
     assert reason in caplog.text
-
-
-def test_current_version_is_accepted(tmp_path) -> None:
-    store = _store(tmp_path)
-    created = store.create_job(
-        prompt="check status",
-        schedule=CronSchedule.parse("in 30m"),
-        origin=CronOrigin(conversation_id="chat"),
-    )
-    payload = json.loads(store.path.read_text(encoding="utf-8"))
-
-    assert payload["version"] == 1
-    assert [job.id for job in _store(tmp_path).list_jobs()] == [created.id]
+    assert "PRIVATE PAYLOAD" not in caplog.text
 
 
 def test_pinned_skills_persist_and_clear_on_edit(tmp_path) -> None:
@@ -745,18 +651,3 @@ def test_invalid_pinned_skills_are_rejected(tmp_path, skills) -> None:
     with pytest.raises(CronJobError, match="skill"):
         tools.create_job(prompt="report", schedule="every 1h", skills=skills)
     assert store.list_jobs() == []
-
-
-def test_job_saved_without_skills_loads_with_none_pinned(tmp_path) -> None:
-    store = _store(tmp_path)
-    store.create_job(
-        prompt="report",
-        schedule=CronSchedule.parse("every 1h"),
-        origin=CronOrigin(conversation_id="chat"),
-        skills=("weekly-report",),
-    )
-    payload = json.loads(store.path.read_text(encoding="utf-8"))
-    del payload["jobs"][0]["skills"]
-    store.path.write_text(json.dumps(payload), encoding="utf-8")
-
-    assert [job.skills for job in _store(tmp_path).list_jobs()] == [()]

@@ -1160,6 +1160,17 @@ def _is_related(old_tokens: list[str], new_tokens: list[str]) -> bool:
     )
 
 
+def _merge_whitespace_gaps(text: str, ranges: list[_Range]) -> list[_Range]:
+    """Return ranges with whitespace-only gaps between adjacent spans merged."""
+    merged: list[_Range] = []
+    for start, end in ranges:
+        if merged and not text[merged[-1][1] : start].strip():
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _emphasis_ranges(old: str, new: str) -> tuple[list[_Range], list[_Range]]:
     """Return changed ranges within a related removed/added pair."""
     if not old or not new or max(len(old), len(new)) > _MAX_EMPHASIS_LEN:
@@ -1173,14 +1184,19 @@ def _emphasis_ranges(old: str, new: str) -> tuple[list[_Range], list[_Range]]:
     new_offsets = [0, *accumulate(len(token) for token in new_tokens)]
     old_ranges: list[_Range] = []
     new_ranges: list[_Range] = []
+    has_shared_word = False
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
+            if any(token.strip() for token in old_tokens[i1:i2]):
+                has_shared_word = True
             continue
         if i2 > i1:
             old_ranges.append((old_offsets[i1], old_offsets[i2]))
         if j2 > j1:
             new_ranges.append((new_offsets[j1], new_offsets[j2]))
-    # No total-coverage bail-out is needed: `_is_related` has already found
-    # shared word tokens, so `get_opcodes` always yields at least one `equal`
-    # block and the ranges can never span the whole line on both sides.
-    return old_ranges, new_ranges
+    if not has_shared_word:
+        return [], []
+    return (
+        _merge_whitespace_gaps(old, old_ranges),
+        _merge_whitespace_gaps(new, new_ranges),
+    )

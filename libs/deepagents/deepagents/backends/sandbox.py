@@ -166,30 +166,14 @@ def _normalize_classes(pat):
     return out
 
 
-def _dot_segment(name, seg):
-    # No DOTMATCH: a wildcard never consumes a leading dot. A leading '*' may
-    # still match nothing, which leaves the rest of the segment free to match
-    # the dot, so '*.env' matches '.env' and '*?d' matches '.d' -- as in wcmatch.
-    # Returns the pattern to test, or None when the segment cannot match.
-    if not name.startswith('.') or seg.startswith('.'):
-        return seg
-    rest = seg.lstrip('*')
-    if rest == seg or not rest:
-        return None
-    return rest
+def _segment_matches(name, seg):
+    # fnmatchcase alone would match '.env' with '*.env'. Like wcmatch without
+    # DOTMATCH, require the pattern to start with a literal dot instead.
+    return (not name.startswith('.') or seg.startswith('.')) and fnmatch.fnmatchcase(name, seg)
 
 
 def _basename_match(name, candidates):
-    for candidate in candidates:
-        candidate = _dot_segment(name, candidate)
-        if candidate is None:
-            continue
-        # fnmatchcase, not fnmatch: fnmatch applies os.path.normcase, which would
-        # make matching case-insensitive on a non-POSIX host. wcmatch is always
-        # case-sensitive here.
-        if fnmatch.fnmatchcase(name, candidate):
-            return True
-    return False
+    return any(_segment_matches(name, candidate) for candidate in candidates)
 
 
 def _parts_match(rel_parts, pat_parts):
@@ -227,8 +211,7 @@ def _parts_match(rel_parts, pat_parts):
             if ri >= len(rel_parts):
                 return False
             name = rel_parts[ri]
-            seg = _dot_segment(name, pat_parts[pi])
-            if seg is None or not fnmatch.fnmatchcase(name, seg):
+            if not _segment_matches(name, pat_parts[pi]):
                 return False
             ri += 1
             pi += 1
@@ -244,9 +227,9 @@ def _path_match(rel, candidates):
         segments = relative_candidate.split('/')
         # Drop empty segments so 'a//b.py' matches 'a/b.py', as wcmatch does.
         pat_parts = [seg for seg in segments if seg]
-        # A trailing slash means directory-only, and only regular files are
-        # emitted -- except after '**', which absorbs it.
-        if len(segments) > 1 and segments[-1] == '' and (not pat_parts or pat_parts[-1] != '**'):
+        # A trailing slash means directory-only, even after '**'. This tool
+        # only returns files.
+        if segments[-1] == '':
             continue
         if _parts_match(rel_parts, pat_parts):
             return True

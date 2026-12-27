@@ -59,7 +59,12 @@ from deepagents_talon.claude_sessions import (
     ClaudeSessions,
     enabled as claude_sessions_enabled,
 )
-from deepagents_talon.clock import current_time
+from deepagents_talon.clock import (
+    TalonContentMiddleware,
+    bind_turn_time,
+    current_time,
+    turn_time_metadata,
+)
 from deepagents_talon.codex_sessions import (
     SEND_TOOL as CODEX_SEND_TOOL,
     CodexSessions,
@@ -151,6 +156,7 @@ from deepagents_talon.planner import (
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
     _MAIN_ONLY_TOOLS,
+    _OUTPUT_LIMIT_FIELDS,
     Attachment,
     LocalSubAgent,
     TaskTools,
@@ -187,6 +193,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONTINUATIONS = 3
 CONTEXT_SIZE_ENV_KEY = "DEEPAGENTS_TALON_CONTEXT_SIZE"
+WORKER_MAX_OUTPUT_TOKENS_ENV_KEY = "DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS"
 RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
 MAX_BACKGROUND_TASKS_ENV_KEY = "DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS"
@@ -454,7 +461,9 @@ class DeepAgentRuntime:
         max_continuations: Retained for API compatibility.
         env: Environment values for model, path, and backend settings.
             `DEEPAGENTS_TALON_VERBOSITY` selects silent (1, default), sparse (2), or
-            unrestricted (3) interim updates. Defaults to `os.environ`.
+            unrestricted (3) interim updates. `DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS`
+            sets the default per-call output cap for local Workers (16,384 tokens).
+            Defaults to `os.environ`.
         sandbox_working_dir: Working directory inside a remote sandbox `backend`.
             When set, the system prompt tells the agent its tools run there.
     """
@@ -734,10 +743,10 @@ class DeepAgentRuntime:
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )
         )
-        middleware.append(_CronModelBoundary())
+        middleware.extend([TalonContentMiddleware(), _CronModelBoundary()])
         graph = create_deep_agent(
             model=model,
-            tools=tools,
+            tools=[*tools, deferred.listing] if deferred else tools,
             system_prompt=diagnostics.system_prompt,
             subagents=resolved or None,
             backend=self.backend,
@@ -750,7 +759,7 @@ class DeepAgentRuntime:
             graph,
             task_tools,
             attachments,
-            excluded_tools=frozenset(item.name for item in deferred.tools)
+            excluded_tools=frozenset(item.name for item in deferred.discovery)
             if deferred
             else frozenset(),
         )
@@ -833,10 +842,13 @@ class DeepAgentRuntime:
         definitions = self._resolved_subagents if subagents is None else subagents
         resolved = [spec.copy() for spec in definitions]
         local_subagents: list[LocalSubAgent] = []
+        limit = _positive_int_from_env(self.env, WORKER_MAX_OUTPUT_TOKENS_ENV_KEY)
         for spec in resolved:
             if "runnable" in spec or "graph_id" in spec:
                 continue
             local = cast("LocalSubAgent", spec)
+            if limit is not None:
+                local["worker_max_output_tokens"] = limit
             local["system_prompt"] = "\n\n".join(filter(None, [base, local.get("system_prompt")]))
             if isinstance(local.get("model"), str):
                 local["model"] = _resolve_model_from_env(
@@ -901,6 +913,7 @@ class DeepAgentRuntime:
                 ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
             )
         )
+        middleware.append(TalonContentMiddleware())
         return middleware
 
     def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
@@ -1379,6 +1392,7 @@ class DeepAgentRuntime:
         )
         with (
             DEFERRED_MCP_TURN.set(DeferredMCPTurn() if self._defer_mcp and not planner else None),
+            bind_turn_time(),
             self._invocation_graph.set(graph),
             PLANNER_TURN_ACTIVE.set(planner),
             ACTIVE_APPROVALS.set(snapshot),
@@ -1646,7 +1660,7 @@ class DeepAgentRuntime:
             spec, self.env, context_size=_positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         )
         if isinstance(resolved, str):
-            return init_chat_model(resolved, **apply_provider_profile(resolved))
+            return _init_runtime_model(resolved, apply_provider_profile(resolved))
         return resolved
 
     def _activity_callback(self, request: AgentRequest) -> AgentActivityCallback | None:
@@ -1663,7 +1677,7 @@ class DeepAgentRuntime:
     ) -> dict[str, bool | InterruptOnConfig]:
         policy = snapshot.interrupt_on
         if deferred is not None:
-            for item in deferred.tools:
+            for item in deferred.discovery:
                 policy.pop(item.name, None)
         if approve_mcp_batch:
             policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}
@@ -1776,7 +1790,10 @@ class DeepAgentRuntime:
                     "role": "user",
                     "content": content,
                     "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
+                    "additional_kwargs": {
+                        "talon_history_source": opener_source or "internal",
+                        **(turn_time_metadata() if opener_source else {}),
+                    },
                 },
             ]
         }
@@ -2335,6 +2352,18 @@ def _is_scrubbed_backend_env_key(key: str) -> bool:
     )
 
 
+def _init_runtime_model(spec: str, options: Mapping[str, Any]) -> BaseChatModel:
+    model = init_chat_model(spec, **options)
+    # Providers such as Anthropic inject profile defaults before Pydantic records
+    # explicit fields. Only constructor options should override the Worker cap.
+    fields = getattr(model, "model_fields_set", set())
+    for name in fields.intersection(_OUTPUT_LIMIT_FIELDS):
+        field = type(model).model_fields.get(name)
+        if field and name not in options and field.alias not in options:
+            fields.discard(name)
+    return model
+
+
 def _resolve_model_from_env(
     model: str,
     env: Mapping[str, str],
@@ -2354,7 +2383,7 @@ def _resolve_model_from_env(
     elif base_url:
         init_kwargs["base_url"] = base_url
 
-    resolved = init_chat_model(model, **init_kwargs)
+    resolved = _init_runtime_model(model, init_kwargs)
     if context_size is not None:
         _apply_context_size(resolved, context_size)
     return resolved

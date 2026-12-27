@@ -1,0 +1,31 @@
+LangSmithAccountScreen {
+    align: center middle;
+}
+
+LangSmithAccountScreen > Vertical {
+    width: 76;
+    max-width: 90%;
+    height: auto;
+    background: $surface;
+    border: solid $primary;
+    padding: 1 2;
+}
+
+LangSmithAccountScreen .langsmith-account-title {
+    text-style: bold;
+    color: $primary;
+    text-align: center;
+    margin-bottom: 1;
+}
+
+LangSmithAccountScreen .langsmith-account-line {
+    height: auto;
+    margin-bottom: 1;
+}
+
+LangSmithAccountScreen .langsmith-account-help {
+    height: auto;
+    color: $text-muted;
+    text-style: italic;
+    text-align: center;
+}

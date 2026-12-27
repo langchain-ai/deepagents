@@ -3105,8 +3105,13 @@ class TestLoopbackHandlers:
         finally:
             server.close()
 
+    @pytest.mark.parametrize("fixed_callback", [False, True])
     async def test_loopback_callback_returns_code_and_state(
-        self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        socket_enabled: object,
+        unused_tcp_port: int,
+        fixed_callback: bool,
     ) -> None:
         """A browser callback to the loopback URI completes the handler."""
         import httpx
@@ -3116,14 +3121,19 @@ class TestLoopbackHandlers:
         del socket_enabled
         monkeypatch.setattr("webbrowser.get", lambda *_a, **_kw: object())
         monkeypatch.setattr("webbrowser.open", lambda _url: True)
+        callback_url = f"http://127.0.0.1:{unused_tcp_port}/callback"
+        oauth = {"client_id": "app", "callback_url": callback_url}
         provider = build_oauth_provider(
             server_name="notion",
             server_url="https://mcp.notion.com/mcp",
             storage=FileTokenStorage("notion"),
+            oauth=oauth if fixed_callback else None,
         )
         metadata = provider.context.client_metadata
         assert metadata.redirect_uris is not None
         redirect_uri = str(metadata.redirect_uris[0])
+        if fixed_callback:
+            assert redirect_uri == callback_url
         redirect_handler = provider.context.redirect_handler
         callback_handler = provider.context.callback_handler
         assert redirect_handler is not None
@@ -4400,7 +4410,11 @@ class TestLogin:
         assert await other.get_tokens() is None
         ui.show_success.assert_awaited_once()
 
-    async def test_preregistered_client_login(self) -> None:
+    @pytest.mark.parametrize(
+        "callback_url",
+        [None, "http://127.0.0.1:8765/callback", "http://localhost:8765/callback"],
+    )
+    async def test_preregistered_client_login(self, callback_url: str | None) -> None:
         """A configured client skips registration and keeps its loopback port."""
         from deepagents_code.mcp_auth import login
         from deepagents_code.mcp_oauth_ui import OAuthInteraction
@@ -4419,11 +4433,14 @@ class TestLogin:
             assert info.redirect_uris == provider.context.client_metadata.redirect_uris
             redirects.append(str(info.redirect_uris[0]))
 
+        oauth = {"client_id": "lsc_app"}
+        if callback_url:
+            oauth["callback_url"] = callback_url
         config = {
             "type": "http",
             "url": "https://homebase.example.com/mcp",
             "auth": "oauth",
-            "oauth": {"client_id": "lsc_app"},
+            "oauth": oauth,
         }
         ui = AsyncMock(spec=OAuthInteraction)
         with (
@@ -4436,7 +4453,7 @@ class TestLogin:
             for _ in range(2):
                 await login(server_name="homebase", server_config=config, ui=ui)
 
-        assert redirects == ["http://localhost:60001/callback"] * 2
+        assert redirects == [callback_url or "http://localhost:60001/callback"] * 2
 
     async def test_slack_preseed_is_idempotent(self) -> None:
         """Preseeding Slack client info a second time reads rather than writes."""

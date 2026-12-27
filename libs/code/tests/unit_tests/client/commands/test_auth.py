@@ -1001,3 +1001,337 @@ def test_subprocess_from_env_unset_fails(tmp_path: Path) -> None:
     )
     assert result.returncode == 1
     assert "NOPE_NOT_SET is not set or is empty" in result.stderr
+
+
+def _signed_in(api_url: str = "https://eu.api.smith.langchain.com") -> None:
+    """Leave a browser sign-in in the LangSmith profile file."""
+    from deepagents_code.integrations import langsmith_sign_in
+
+    langsmith_sign_in.profile_path().write_text(
+        json.dumps(
+            {
+                "current_profile": "default",
+                "profiles": {
+                    "default": {
+                        "api_url": api_url,
+                        "oauth": {"refresh_token": "refresh-secret"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.usefixtures("fake_home")
+class TestLangSmithSignIn:
+    """`auth login` and `auth logout` sign in to LangSmith through the browser."""
+
+    @pytest.fixture(autouse=True)
+    def _own_profile_file(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Give each test its own profile file, never the developer's real one."""
+        monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(tmp_path / "langsmith.json"))
+        monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
+
+    @staticmethod
+    def _sign_in_as(
+        monkeypatch: pytest.MonkeyPatch, outcome: object
+    ) -> list[dict[str, object]]:
+        """Replace the browser flow with `outcome`, recording how it was asked."""
+        from deepagents_code.integrations import langsmith_sign_in
+
+        asked: list[dict[str, object]] = []
+
+        async def _sign_in(**kwargs: object) -> object:  # noqa: RUF029  # stands in for a coroutine
+            asked.append(kwargs)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(langsmith_sign_in, "sign_in", _sign_in)
+        return asked
+
+    def test_login_signs_in_and_says_where(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        asked = self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://api.smith.langchain.com"),
+        )
+
+        code = run_auth_command(_ns(auth_command="login"))
+
+        assert code == 0
+        assert asked == [{"api_url": None, "open_browser": True}]
+        out = capsys.readouterr().out
+        assert "Signed in to LangSmith (api.smith.langchain.com)." in out
+        assert "Tracing is on" in out
+        assert "DEEPAGENTS_CODE_LANGSMITH_TRACING=false" in out
+        assert auth_store.uses_sign_in("langsmith")
+
+    def test_login_leaves_a_stored_api_key_in_charge(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        auth_store.set_stored_key("langsmith", "lsv2_kept")
+        self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://api.smith.langchain.com"),
+        )
+
+        code = run_auth_command(_ns(auth_command="login"))
+
+        assert code == 0
+        assert auth_store.get_stored_key("langsmith") == "lsv2_kept"
+        out = capsys.readouterr().out
+        assert "still traces with the stored LangSmith API key" in out
+        assert "lsv2_kept" not in out
+
+    def test_a_failed_login_does_not_turn_tracing_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+
+        self._sign_in_as(monkeypatch, LangSmithSignInError("declined"))
+
+        run_auth_command(_ns(auth_command="login"))
+
+        assert not auth_store.uses_sign_in("langsmith")
+
+    def test_langsmith_may_be_named(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """As every other `auth` command names what it is for."""
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        asked = self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://api.smith.langchain.com"),
+        )
+
+        code = run_auth_command(_ns(auth_command="login", provider="langsmith"))
+
+        assert code == 0
+        assert asked == [{"api_url": None, "open_browser": True}]
+        assert "Signed in to LangSmith" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("command", ["login", "logout"])
+    def test_nothing_else_is_signed_in_to_through_the_browser(
+        self,
+        command: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        asked = self._sign_in_as(monkeypatch, AssertionError("not asked"))
+
+        code = run_auth_command(_ns(auth_command=command, provider="anthropic"))
+
+        assert code == 1
+        assert asked == []
+        assert "auth set anthropic" in capsys.readouterr().err
+
+    def test_login_accepts_a_region_and_no_browser(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
+
+        asked = self._sign_in_as(
+            monkeypatch,
+            LangSmithSession("default", "https://eu.api.smith.langchain.com"),
+        )
+
+        code = run_auth_command(
+            _ns(auth_command="login", base_url="eu", no_browser=True)
+        )
+
+        assert code == 0
+        assert asked == [
+            {"api_url": "https://eu.api.smith.langchain.com", "open_browser": False}
+        ]
+
+    def test_login_reports_a_failed_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+
+        self._sign_in_as(monkeypatch, LangSmithSignInError("The sign-in was declined."))
+
+        code = run_auth_command(_ns(auth_command="login"))
+
+        assert code == 1
+        assert "Error: The sign-in was declined." in capsys.readouterr().err
+
+    def test_login_can_be_interrupted(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._sign_in_as(monkeypatch, KeyboardInterrupt())
+
+        code = run_auth_command(_ns(auth_command="login"))
+
+        assert code == 130
+        assert "cancelled" in capsys.readouterr().err
+
+    def test_logout_ends_the_session(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+
+        async def _unreachable(_profile: object) -> None:
+            """Skip the revoke request; unit tests have no network."""
+
+        monkeypatch.setattr(langsmith_sign_in, "_revoke", _unreachable)
+
+        code = run_auth_command(_ns(auth_command="logout"))
+
+        assert code == 0
+        assert "Signed out of LangSmith." in capsys.readouterr().out
+        assert langsmith_sign_in.get_session() is None
+
+    def test_logout_stops_tracing_with_the_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        async def _unreachable(_profile: object) -> None:
+            """Skip the revoke request; unit tests have no network."""
+
+        monkeypatch.setattr(langsmith_sign_in, "_revoke", _unreachable)
+
+        assert run_auth_command(_ns(auth_command="logout")) == 0
+
+        assert not auth_store.uses_sign_in("langsmith")
+
+    def test_logout_keeps_a_stored_api_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_stored_key("langsmith", "lsv2_kept")
+
+        async def _unreachable(_profile: object) -> None:
+            """Skip the revoke request; unit tests have no network."""
+
+        monkeypatch.setattr(langsmith_sign_in, "_revoke", _unreachable)
+
+        assert run_auth_command(_ns(auth_command="logout")) == 0
+
+        assert auth_store.get_stored_key("langsmith") == "lsv2_kept"
+
+    def test_remove_turns_tracing_off_but_stays_signed_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        code = run_auth_command(_ns(auth_command="remove", provider="langsmith"))
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "Tracing with your langsmith sign-in is off" in out
+        assert "auth logout" in out
+        assert not auth_store.uses_sign_in("langsmith")
+        assert langsmith_sign_in.get_session() is not None
+
+    def test_logout_when_not_signed_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = run_auth_command(_ns(auth_command="logout"))
+
+        assert code == 0
+        assert "Not signed in to LangSmith." in capsys.readouterr().out
+
+    def test_logout_reports_a_profile_file_it_cannot_read(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from deepagents_code.integrations import langsmith_sign_in
+
+        langsmith_sign_in.profile_path().write_text("{ not json", encoding="utf-8")
+
+        code = run_auth_command(_ns(auth_command="logout"))
+
+        assert code == 1
+        assert "Could not read the LangSmith profile file" in capsys.readouterr().err
+
+    def test_status_shows_a_browser_sign_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _signed_in()
+
+        code = run_auth_command(_ns(auth_command="status", provider="langsmith"))
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "signed in: eu.api.smith.langchain.com (tracing off)" in out
+        assert "secret" not in out
+
+    def test_status_says_when_the_sign_in_traces(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _signed_in()
+        auth_store.set_sign_in("langsmith")
+
+        run_auth_command(_ns(auth_command="status", provider="langsmith"))
+
+        assert "(tracing on)" in capsys.readouterr().out
+
+    def test_status_prefers_a_stored_key_over_a_browser_sign_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _signed_in()
+        auth_store.set_stored_key("langsmith", "lsv2_test")
+
+        run_auth_command(_ns(auth_command="status", provider="langsmith"))
+
+        out = capsys.readouterr().out
+        assert "stored" in out
+        assert "signed in" not in out
+
+    def test_status_is_missing_without_a_key_or_sign_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        run_auth_command(_ns(auth_command="status", provider="langsmith"))
+
+        assert "missing" in capsys.readouterr().out
+
+    def test_a_sign_in_does_not_change_other_rows(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _signed_in()
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("DEEPAGENTS_CODE_ANTHROPIC_API_KEY", raising=False)
+
+        run_auth_command(_ns(auth_command="status", provider="anthropic"))
+
+        assert "missing" in capsys.readouterr().out
+
+
+def test_subprocess_login_is_a_real_command(tmp_path: Path) -> None:
+    """The parser accepts `auth login`; an unsafe URL fails before any request."""
+    home = tmp_path / "home"
+    home.mkdir()
+    result = _run_cli(
+        [
+            "auth",
+            "login",
+            "langsmith",
+            "--no-browser",
+            "--base-url",
+            "http://not-secure.example",
+        ],
+        home=home,
+    )
+    assert result.returncode == 1
+    assert "insecure connection" in result.stderr

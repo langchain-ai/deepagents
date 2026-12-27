@@ -229,6 +229,35 @@ class TestCliMainTuiLaunch:
         assert seen == [False]
         assert gc.isenabled()
 
+    @pytest.mark.parametrize(
+        ("argv", "expected_enabled"),
+        [
+            (["robin", "https://robin.example.com"], False),
+            (["robin", "https://robin.example.com", "--sign-out"], True),
+        ],
+        ids=["robin-chat", "robin-sign-out"],
+    )
+    def test_robin_launch_keeps_collector_paused_only_when_opening_tui(
+        self, argv: list[str], expected_enabled: bool
+    ) -> None:
+        seen: list[bool] = []
+        with (
+            patch.object(sys, "argv", ["dcode", *argv]),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._require_managed_config_or_exit"),
+            patch("deepagents_code.main._check_editable_deps", return_value=True),
+            patch(
+                "deepagents_code.client.commands.robin.run_robin_command",
+                side_effect=_collector_probe(seen),
+            ),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            cli_main()
+
+        assert exc_info.value.code == 0
+        assert seen == [expected_enabled]
+        assert gc.isenabled()
+
 
 async def test_app_ends_pause_after_first_refresh(
     monkeypatch: pytest.MonkeyPatch,

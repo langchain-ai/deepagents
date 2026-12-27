@@ -518,9 +518,8 @@ class StoreConversationArchive:
             scanned += 1
             if scanned == _MAX_SCAN and number(record, link):
                 # Ranked retrieval already scores a bounded candidate pool, so a
-                # truncated scan only narrows it. An empty page from entries() or
-                # a short one from conversations() claims completeness, so
-                # truncating there would report "no more results" while records remain.
+                # truncated scan only narrows it. Listing callers handle exhaustion
+                # explicitly so they can distinguish it from an empty final page.
                 if partial:
                     return
                 msg = (
@@ -654,7 +653,7 @@ class StoreConversationArchive:
             until: Only sessions started at or before this aware time.
 
         Raises:
-            ScanLimitError: More than 500 ordering records are needed to complete the page.
+            ScanLimitError: The budget ran out before any match; `resume` continues the scan.
         """
         _bounds(after, limit)
         await self.setup()
@@ -670,32 +669,40 @@ class StoreConversationArchive:
                     msg = "Conversation archive contains an invalid ordering link"
                     raise RuntimeError(msg)
             results: list[ConversationSummary] = []
-            async for _, record in self._retrieval_chain(cursor, "previous_scope"):
-                if (
-                    record.get("kind") == "session"
-                    and record.get("scope") == scope
-                    and record.get("head")
-                    and not record.get("deleting")
-                    and overlaps(str(record["started_at"]), str(record["updated_at"]), since, until)
-                ):
-                    results.append(
-                        cast(
-                            "ConversationSummary",
-                            {
-                                key: record[key]
-                                for key in (
-                                    "cursor",
-                                    "session_id",
-                                    "started_at",
-                                    "updated_at",
-                                    "message_count",
-                                    "preview",
-                                )
-                            },
+            resume = 0
+            try:
+                async for identifier, record in self._retrieval_chain(cursor, "previous_scope"):
+                    if record.get("kind") != "session" or record.get("scope") != scope:
+                        continue
+                    resume = identifier
+                    if (
+                        record.get("head")
+                        and not record.get("deleting")
+                        and overlaps(
+                            str(record["started_at"]), str(record["updated_at"]), since, until
                         )
-                    )
-                    if len(results) == limit:
-                        break
+                    ):
+                        results.append(
+                            cast(
+                                "ConversationSummary",
+                                {
+                                    key: record[key]
+                                    for key in (
+                                        "cursor",
+                                        "session_id",
+                                        "started_at",
+                                        "updated_at",
+                                        "message_count",
+                                        "preview",
+                                    )
+                                },
+                            )
+                        )
+                        if len(results) == limit:
+                            break
+            except ScanLimitError as error:
+                if not results:
+                    raise ScanLimitError(str(error), resume=resume) from error
             return results
 
     async def sessions(self, scope: ArchiveScope) -> list[str]:
@@ -1205,7 +1212,13 @@ async def _list_archive(  # noqa: PLR0913  # Filters mirror the tool arguments.
                 resolved, after=after, limit=limit, since=since, until=until
             )
     except ScanLimitError as error:
-        msg = "Too many sessions to list; use search_conversations with a query instead."
+        if error.resume:
+            msg = (
+                "Scanned the per-call record budget before filling this page; "
+                f"call again with after={error.resume} and the same filters."
+            )
+        else:
+            msg = "Too many sessions to list; use search_conversations with a query instead."
         raise ToolException(msg) from error
 
 
@@ -1314,7 +1327,8 @@ def conversation_tools(
 
         Args:
             source: Archive to list. Keep the same source while paging.
-            after: Last summary cursor to continue listing; initially zero.
+            after: Initially zero. Continue with the last summary cursor or the
+                scan-budget message's `after` value, keeping the same filters.
             limit: Number of sessions to return (1-20). Continue until empty.
             since: Only sessions updated at or after this time, with a timezone offset.
             until: Only sessions started at or before this time, with a timezone offset.

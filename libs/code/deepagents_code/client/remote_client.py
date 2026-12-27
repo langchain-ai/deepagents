@@ -464,7 +464,7 @@ class RemoteAgent:
         from deepagents_code.model_catalog import ModelCatalog
 
         async def discover() -> ModelCatalog:
-            workspace = await self._workspace_for_thread(config)
+            workspace = await self._workspace_for_thread(config, model_only=True)
             thread_id = _require_thread_id(config)
             payload = await self._get_graph().client.http.post(
                 f"/dcode/threads/{thread_id}/models",
@@ -506,7 +506,7 @@ class RemoteAgent:
         from deepagents_code.model_metadata import ModelMetadata
 
         async def resolve() -> ModelMetadata:
-            workspace = await self._workspace_for_thread(config)
+            workspace = await self._workspace_for_thread(config, model_only=True)
             thread_id = _require_thread_id(config)
             try:
                 response = await self._get_graph().client.http.post(
@@ -1214,6 +1214,8 @@ class RemoteAgent:
     async def _workspace_for_thread(
         self,
         config: Mapping[str, Any],
+        *,
+        model_only: bool = False,
     ) -> dict[str, Any]:
         thread_id = _require_thread_id(config)
         workspace = self._workspaces.get(thread_id)
@@ -1222,6 +1224,12 @@ class RemoteAgent:
         if self._workspace_cwd is None:
             msg = "RemoteAgent workspace is not configured."
             raise RuntimeError(msg)
+        if model_only:
+            # Do not cache a model-only binding as a completed run preflight.
+            workspace, _ = await self._request_workspace(
+                config, self._workspace_cwd, model_only=True
+            )
+            return workspace
         return await self.abind_workspace(config, self._workspace_cwd)
 
     async def _request_workspace(
@@ -1229,10 +1237,13 @@ class RemoteAgent:
         config: Mapping[str, Any],
         cwd: str,
         *,
+        model_only: bool = False,
         validate_only: bool = False,
     ) -> tuple[dict[str, Any], list[MCPServerInfo] | None]:
         thread_id = _require_thread_id(config)
         payload: dict[str, Any] = {"cwd": cwd}
+        if model_only:
+            payload["model_only"] = True
         if validate_only:
             payload["validate_only"] = True
         if self._workspace_config is not None:

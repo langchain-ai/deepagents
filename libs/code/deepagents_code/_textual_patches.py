@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts twelve independent best-effort patches over private Textual
+This module hosts thirteen independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -172,6 +172,18 @@ upstream.
     hiding it has to close the gap it leaves. The patch applies only while
     `_check_refresh` itself reads the request flags, clears the ancestor
     caches and posts the message. Remove it when Textual skips these requests.
+
+13. Input thread that cannot keep the process alive. `LinuxDriver` starts its
+    input thread as a non-daemon thread and stops it only in `disable_input`,
+    which the app calls when it shuts down. A process that leaves the event
+    loop without that shutdown therefore waits for the thread forever at
+    interpreter exit. Once the terminal is gone the thread also spins, because
+    each read returns end of file at once: the process stays behind and holds
+    a CPU core. The patch replaces the `Thread` name in the `linux_driver`
+    module namespace with a subclass that always runs as a daemon thread, so
+    interpreter exit does not wait for it. A quit or a suspend still joins the
+    thread in `disable_input`. Remove when Textual's input thread cannot
+    outlive the main thread.
 
 Imported for side effect from `app.py` before any `App()` is created.
 
@@ -1407,3 +1419,50 @@ else:
             _textual_version,
             exc,
         )
+
+
+class _DaemonThread(threading.Thread):
+    """`Thread` that always runs as a daemon thread."""
+
+    def start(self) -> None:
+        """Mark the thread as a daemon thread, then start it."""
+        self.daemon = True
+        super().start()
+
+
+def _require_stock_input_thread(driver: ModuleType) -> None:
+    """Check that `driver` starts its input thread the way the patch needs.
+
+    The patch works only when the driver builds the thread through the
+    `Thread` name of the module.
+
+    Raises:
+        AttributeError: If the module has another shape.
+    """
+    start_names = driver.LinuxDriver.start_application_mode.__code__.co_names
+    if driver.Thread is not threading.Thread or "Thread" not in start_names:
+        msg = "linux_driver does not start the expected input thread"
+        raise AttributeError(msg)
+
+
+if sys.platform != "win32":
+    try:
+        from textual.drivers import linux_driver as _input_thread_driver
+
+        _require_stock_input_thread(_input_thread_driver)
+    except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Textual daemon input-thread patch skipped (textual %s): %s",
+            _textual_version,
+            exc,
+        )
+    else:
+        try:
+            _input_thread_driver.Thread = _DaemonThread  # ty: ignore[invalid-assignment]
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual daemon input-thread patch assignment rejected "
+                "(textual %s): %s",
+                _textual_version,
+                exc,
+            )

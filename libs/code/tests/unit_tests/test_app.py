@@ -422,6 +422,22 @@ class TestStartupSequence:
 
         monkeypatch.setenv(GOAL_AUTO_ACCEPT_CRITERIA, "false")
 
+    @pytest.mark.parametrize("resume", [False, True])
+    async def test_only_resumes_read_history_on_cli_launch(self, resume: bool) -> None:
+        app = DeepAgentsApp(
+            server_kwargs={},
+            thread_id="thread-123",
+            resume_thread="thread-123" if resume else None,
+        )
+        # ServerReady runs after the raw resume argument has been consumed.
+        app._resume_thread_intent = None
+        app._connecting = False
+        app._agent = MagicMock()
+        with patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load:
+            await app._run_session_start_sequence()
+        assert load.await_count == int(resume)
+        assert app._initial_session_started
+
     async def test_session_start_sequence_is_idempotent_across_server_ready(
         self,
     ) -> None:
@@ -531,6 +547,151 @@ class TestStartupSequence:
             await task
             assert app._restoring_resumed_history is False
             assert app._status_bar.connection_state == ""
+
+    @pytest.mark.parametrize("failed", [False, True])
+    async def test_resume_defers_grader_until_goal_is_restored(
+        self, failed: bool
+    ) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t", resume_thread="t")
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fetch(thread_id: str) -> _ThreadHistoryPayload:
+            assert thread_id == "t"
+            started.set()
+            await release.wait()
+            if failed:
+                msg = "checkpoint unavailable"
+                raise RuntimeError(msg)
+            return _ThreadHistoryPayload(
+                [],
+                0,
+                "",
+                goal_objective="ship it",
+                goal_status="active",
+                goal_rubric="tests pass",
+                rubric_model_spec="custom:old",
+                rubric_model_recorded=True,
+            )
+
+        with (
+            patch.object(app, "_fetch_thread_history_data", fetch),
+            patch.object(app, "_mount_message", new_callable=AsyncMock) as messages,
+            patch.object(app, "_aupdate_thread_state", new_callable=AsyncMock) as write,
+            patch.object(
+                app,
+                "_resolve_auxiliary_model",
+                return_value=SimpleNamespace(provider="custom", model_name="new"),
+            ),
+            patch.object(app, "notify"),
+        ):
+            task = asyncio.create_task(app._run_session_start_sequence())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                await app._set_rubric_model("custom:new", source="goal")
+                await app._maybe_drain_deferred()
+                write.assert_not_awaited()
+                assert [action.kind for action in app._deferred_actions] == [
+                    "rubric_model_switch"
+                ]
+            finally:
+                release.set()
+                await task
+            assert not app._deferred_actions
+            if failed:
+                write.assert_not_awaited()
+                assert "Grader model unchanged" in str(
+                    messages.await_args_list[-1].args[0]._content
+                )
+            else:
+                write.assert_awaited_once()
+                update = write.await_args_list[0].args[0]
+                assert update["_goal_objective"] == "ship it"
+                assert update["rubric"] == "tests pass"
+                assert update["_rubric_model_spec"] == "custom:new"
+
+    @pytest.mark.parametrize("failed", [False, True])
+    async def test_resume_status_does_not_report_empty_goal(self, failed: bool) -> None:
+        app = DeepAgentsApp(thread_id="t", resume_thread="t")
+        app._connecting = not failed
+        if failed:
+            app._server_startup_error = "unavailable"
+        expected = "startup failed" if failed else "Still restoring"
+        with (
+            patch.object(app, "_mount_message", new_callable=AsyncMock) as messages,
+            patch.object(app, "_dismiss_startup_tip", new_callable=AsyncMock),
+        ):
+            for command in (
+                "/goal",
+                "/goal show",
+                "/goal status",
+                "/rubric show",
+                "/rubric status",
+                "/criteria show",
+                "/criteria status",
+            ):
+                messages.reset_mock()
+                await app._submit_input(command, "command")
+                assert expected in str(messages.await_args_list[-1].args[0]._content)
+
+    async def test_same_thread_resume_retries_missing_goal_metadata(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t")
+        await app._init_session_state()
+        app._unrestored_goal_thread_id = "t"
+        state = {"_goal_objective": "ship it", "_goal_rubric": "tests pass"}
+        with (
+            patch.object(app, "_offer_thread_cwd_switch", return_value="continue"),
+            patch.object(app, "_set_spinner", new_callable=AsyncMock),
+            patch.object(app, "_mount_message", new_callable=AsyncMock),
+            patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load,
+            patch.object(
+                app, "_get_thread_state_values", side_effect=[OSError(), state]
+            ) as read,
+            patch.object(app, "notify"),
+        ):
+            await app._resume_owned_thread("t")
+            assert "/resume -r t" in (app._resume_goal_state_notice() or "")
+            await app._resume_owned_thread("t")
+            assert app._resume_goal_state_notice() is None
+            assert app._active_goal == "ship it"
+            assert app._active_rubric == "tests pass"
+            # A healthy same-thread resume is still a no-op.
+            await app._resume_owned_thread("t")
+            assert read.await_count == 2
+            load.assert_not_awaited()
+
+    async def test_only_successful_goal_save_clears_failed_resume(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock(), thread_id="t")
+        app._unrestored_goal_thread_id = "t"
+        app._active_goal = "replacement"
+        with (
+            patch.object(app, "_aupdate_thread_state", side_effect=[OSError(), None]),
+            patch.object(app, "notify"),
+        ):
+            assert not await app._persist_goal_rubric_state()
+            assert app._resume_goal_state_notice() is not None
+            assert await app._persist_goal_rubric_state()
+            assert app._resume_goal_state_notice() is None
+
+    async def test_resume_with_prompt_restores_goal_before_submission(self) -> None:
+        app = DeepAgentsApp(
+            agent=MagicMock(), thread_id="t", resume_thread="t", initial_prompt="go"
+        )
+        app._resume_thread_intent = None
+        state = {"_goal_objective": "ship it", "_goal_rubric": "tests pass"}
+        with (
+            patch.object(app, "_get_thread_state_values", return_value=state),
+            patch.object(app, "_load_thread_history", new_callable=AsyncMock) as load,
+            patch.object(
+                app, "_submit_initial_submission", new_callable=AsyncMock
+            ) as submit,
+        ):
+            await app._run_session_start_sequence()
+        load.assert_not_awaited()
+        submit.assert_awaited_once()
+        assert app._active_goal == "ship it"
+        assert app._active_rubric == "tests pass"
+        assert app._resume_goal_state_notice() is None
 
     async def test_update_message_waits_for_resumed_history(self) -> None:
         """A startup update notice mounts below restored transcript history."""
@@ -4354,9 +4515,13 @@ class TestMessageQueue:
             )
             app._pending_messages.append(QueuedMessage("do not lose me", "normal"))
 
-            await app._restore_queue_to_input(
-                "Prompts restored.", empty_notice="No prompts to restore."
+            restart_task = asyncio.create_task(
+                app._restore_queue_to_input(
+                    "Prompts restored.", empty_notice="No prompts to restore."
+                )
             )
+            app._restart_respawn_task = restart_task
+            await restart_task
 
             errors = [str(w._content) for w in app.query(ErrorMessage)]
             assert any("do not lose me" in text for text in errors)
@@ -6489,17 +6654,17 @@ class TestClearCommand:
             app_msgs = list(app.query(AppMessage))
             assert any(
                 str(widget._content)
-                == "Previous thread: old-thread (Resume with /threads -r)"
+                == "Previous thread: old-thread (Resume with /resume -r)"
                 for widget in app_msgs
             )
             assert not any(
-                str(widget._content) == "Resume it with /threads -r"
+                str(widget._content) == "Resume it with /resume -r"
                 for widget in app_msgs
             )
             assert schedule.call_args_list[1].kwargs == {
                 "prefix": "Previous thread",
                 "thread_id": "old-thread",
-                "suffix": " (Resume with /threads -r)",
+                "suffix": " (Resume with /resume -r)",
             }
 
     async def test_clear_hides_thread_ids_without_tracing(self) -> None:
@@ -6533,7 +6698,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Started new thread" in contents
-            assert "Resume previous thread with /threads -r" in contents
+            assert "Resume previous thread with /resume -r" in contents
             assert not any(
                 "old-thread" in text or "new-thread" in text for text in contents
             )
@@ -6561,7 +6726,7 @@ class TestClearCommand:
 
             contents = [str(widget._content) for widget in app.query(AppMessage)]
             assert "Previous thread: old-thread" not in contents
-            assert not any("Resume it with /threads -r" in text for text in contents)
+            assert not any("Resume it with /resume -r" in text for text in contents)
             schedule.assert_called_once()
 
     async def test_clear_omits_previous_thread_without_agent_output(self) -> None:
@@ -6962,6 +7127,252 @@ class TestCacheTiming:
                 )
             )
             assert bar.cache_expires_at == expected_expiry
+
+    async def test_resume_restores_cache_hit_and_accumulates_new_turns(self) -> None:
+        """Restored cache hit rate accumulates new turns without double-counting."""
+        now = datetime(2026, 9, 21, 12, tzinfo=UTC)
+        used_at = now - timedelta(minutes=2)
+        written_at = used_at - timedelta(minutes=1)
+        activity = {
+            "requested_at": used_at.isoformat(),
+            "model_spec": "anthropic:claude-sonnet-4-6",
+            "endpoint": "default",
+            "params": None,
+        }
+        restored_breakdown = {
+            "version": 1,
+            "request_count": 2,
+            "priced_request_count": 2,
+            "input_tokens": 10_000,
+            "cache_read_tokens": 8_000,
+            "cache_creation_tokens": 2_000,
+        }
+        state = {
+            "_last_model_request_at": used_at.isoformat(),
+            "_last_cache_model_spec": activity["model_spec"],
+            "_last_cache_use": activity,
+            "_last_cache_write": {**activity, "requested_at": written_at.isoformat()},
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": restored_breakdown,
+        }
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(180, 24)) as pilot:
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
+            app._lc_thread_id = "resumed-cache-hit"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            with patch(
+                "deepagents_code.tui.widgets.status.datetime", wraps=datetime
+            ) as clock:
+                clock.now.return_value = now
+                await app._load_thread_history(preloaded_payload=payload)
+                await pilot.pause()
+
+                bar = app._status_bar
+                assert bar is not None
+                display = app.query_one("#cache-display")
+                rendered = str(display.render())
+                assert display.visible
+                assert bar.cache_input_tokens == 10_000
+                assert bar.cache_read_tokens == 8_000
+                assert bar.cache_write_tokens == 2_000
+                assert "CH 80%" in rendered
+                assert "8K read / 2K write" in rendered
+                assert "3:00" in rendered
+
+            def execute(
+                *_args: object, turn_stats: SessionStats, **_kwargs: object
+            ) -> None:
+                turn_stats.input_tokens = 10_000
+                turn_stats.cache_read_tokens = 9_500
+                turn_stats.cache_write_tokens = 500
+
+            def sync_checkpoint() -> None:
+                app._set_session_cost(
+                    0.08,
+                    breakdown={
+                        **restored_breakdown,
+                        "request_count": 3,
+                        "priced_request_count": 3,
+                        "input_tokens": 20_000,
+                        "cache_read_tokens": 17_500,
+                        "cache_creation_tokens": 2_500,
+                    },
+                )
+
+            with (
+                patch.object(app, "_ensure_goal_state_notice", return_value=True),
+                patch.object(app, "_cleanup_agent_task", new_callable=AsyncMock),
+                patch(
+                    "deepagents_code.tui.textual_adapter.execute_task_textual",
+                    side_effect=execute,
+                ),
+                patch.object(
+                    app,
+                    "_sync_session_cost_from_checkpoint",
+                    side_effect=sync_checkpoint,
+                ),
+            ):
+                await app._run_agent_task("continue")
+            await pilot.pause()
+
+            assert bar.cache_input_tokens == 20_000
+            assert bar.cache_read_tokens == 17_500
+            assert bar.cache_write_tokens == 2_500
+            rendered_after = str(display.render())
+            assert "CH 88%" in rendered_after
+            assert "17.5K read / 2.5K write" in rendered_after
+
+            app._lc_thread_id = "fresh-thread"
+            await app._load_thread_history(
+                preloaded_payload=_ThreadHistoryPayload([], 0, "")
+            )
+            await pilot.pause()
+            assert not display.visible
+            assert bar.cache_input_tokens == 0
+            assert bar.cache_read_tokens == 0
+            assert bar.cache_write_tokens == 0
+
+    async def test_resume_restores_cache_hit_without_timing(self) -> None:
+        """Restored cache token totals still render when timing channels are absent."""
+        state = {
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": {
+                "version": 1,
+                "request_count": 2,
+                "priced_request_count": 2,
+                "input_tokens": 10_000,
+                "cache_read_tokens": 8_000,
+                "cache_creation_tokens": 0,
+            },
+        }
+        app = DeepAgentsApp()
+        async with app.run_test(size=(180, 24)) as pilot:
+            app._lc_thread_id = "resumed-no-timing"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            display = app.query_one("#cache-display")
+            rendered = str(display.render())
+            assert display.visible
+            assert "CH 80%" in rendered
+            assert "8K read / 0 write" in rendered
+
+    async def test_resume_preserves_uncached_input_for_later_hit_rate(self) -> None:
+        """Uncached restored input stays hidden until cached turns, then counts."""
+        state = {
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": {
+                "version": 1,
+                "request_count": 1,
+                "priced_request_count": 1,
+                "input_tokens": 100_000,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+            },
+        }
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(180, 24)) as pilot:
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
+            app._lc_thread_id = "resumed-uncached-first"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            bar = app._status_bar
+            assert bar is not None
+            display = app.query_one("#cache-display")
+            assert not display.visible
+            assert bar.cache_input_tokens == 0
+
+            def execute(
+                *_args: object, turn_stats: SessionStats, **_kwargs: object
+            ) -> None:
+                turn_stats.input_tokens = 10_000
+                turn_stats.cache_read_tokens = 9_500
+                app._mark_thread_turn_completed()
+
+            with (
+                patch.object(app, "_ensure_goal_state_notice", return_value=True),
+                patch.object(app, "_cleanup_agent_task", new_callable=AsyncMock),
+                patch(
+                    "deepagents_code.tui.textual_adapter.execute_task_textual",
+                    side_effect=execute,
+                ),
+                patch.object(
+                    app, "_sync_session_cost_from_checkpoint", new_callable=AsyncMock
+                ),
+            ):
+                await app._run_agent_task("continue")
+            await pilot.pause()
+
+            assert display.visible
+            assert bar.cache_input_tokens == 110_000
+            assert bar.cache_read_tokens == 9_500
+            assert "CH 9%" in str(display.render())
+
+    @pytest.mark.parametrize(
+        "breakdown",
+        [
+            {
+                "version": 1,
+                "input_tokens": 5_000,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+            },
+            {
+                "version": 2,
+                "input_tokens": 10_000,
+                "cache_read_tokens": 8_000,
+                "cache_creation_tokens": 2_000,
+            },
+            {
+                "version": 1,
+                "input_tokens": 10_000,
+                "cache_read_tokens": True,
+                "cache_creation_tokens": 2_000,
+            },
+            {
+                "version": 1,
+                "input_tokens": 10_000,
+                "cache_read_tokens": -1,
+                "cache_creation_tokens": 2_000,
+            },
+        ],
+    )
+    async def test_resume_ignores_uncached_or_malformed_breakdown(
+        self, breakdown: dict[str, object]
+    ) -> None:
+        """Uncached or malformed breakdowns leave the footer cache segment hidden."""
+        state = {
+            "_session_cost_usd": 0.01,
+            "_session_cost_breakdown": breakdown,
+        }
+        app = DeepAgentsApp()
+        async with app.run_test(size=(180, 24)) as pilot:
+            app._lc_thread_id = "resumed-invalid-breakdown"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            bar = app._status_bar
+            assert bar is not None
+            assert not app.query_one("#cache-display").visible
+            assert bar.cache_input_tokens == 0
+            assert bar.cache_read_tokens == 0
+            assert bar.cache_write_tokens == 0
 
 
 class TestRunAgentTaskMediaTracker:
@@ -12512,6 +12923,62 @@ class TestMessageTimestampFooters:
                 with pytest.raises(NoMatches):
                     app.query_one(f"#{message_id}", UserMessage)
 
+    @pytest.mark.parametrize(
+        ("gap", "protect", "notice"),
+        [(80, False, False), (80, True, False), (2, False, False), (80, False, True)],
+    )
+    async def test_append_from_scrollback(
+        self, monkeypatch: pytest.MonkeyPatch, gap: int, protect: bool, notice: bool
+    ) -> None:
+        """Only a distant jump with no live rows can discard the mounted window."""
+        from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+
+        app = DeepAgentsApp()
+        store = app._message_store
+        monkeypatch.setattr(store, "INITIAL_WINDOW_SIZE", 2)
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause()
+            original = UserMessage("earlier", id="earlier")
+            await app._mount_message(original)
+            if protect:
+                store.protect_message("earlier")
+            # Model scrollback with the newer messages in the store but not mounted.
+            for index in range(gap):
+                row = MessageData(type=MessageType.USER, content=f"m{index}")
+                store.append(row)
+                store.mark_pruned_below([row.id])
+
+            if notice:
+                chat = app.query_one("#chat", _ChatScroll)
+                chat.release_anchor()
+                chat.scroll_home(animate=False)
+                await app._mount_message(AppMessage("background notice"))
+                await pilot.pause()
+                assert original.is_attached
+                assert original.region.overlaps(chat.region)
+                return
+
+            # Observe the initial tail before post-layout viewport fill can run.
+            monkeypatch.setattr(app, "_send_to_agent", AsyncMock())
+            with app.batch_update():
+                await app._handle_user_message("new")
+                assert not store.has_messages_below
+                assert app._active_user_message is not None
+                assert app._active_user_message.is_attached
+                if protect or gap == 2:
+                    assert original.is_attached
+                    assert store.visible_count == gap + 2
+                    return
+
+                assert not original.is_attached
+                assert store.visible_count == 3
+                app.query_one("#chat", _ChatScroll).anchor()
+            await pilot.pause()
+            assert 3 < store.visible_count < store.total_count
+            assert [widget.id for widget in app.query(UserMessage)] == [
+                row.id for row in store.get_visible_messages()
+            ]
+
     async def test_mount_message_waits_for_inflight_hydration(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -13708,9 +14175,13 @@ class TestShellCommandInterrupt:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            with patch(
-                "asyncio.create_subprocess_shell",
-                return_value=mock_proc,
+            with (
+                patch(
+                    "asyncio.create_subprocess_shell",
+                    return_value=mock_proc,
+                ),
+                # The pid is made up and may belong to a real process.
+                patch.object(app, "_kill_shell_process", AsyncMock()),
             ):
                 await app._run_shell_task("echo secret", incognito=True)
                 await pilot.pause()
@@ -13741,9 +14212,13 @@ class TestShellCommandInterrupt:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            with patch(
-                "asyncio.create_subprocess_shell",
-                return_value=mock_proc,
+            with (
+                patch(
+                    "asyncio.create_subprocess_shell",
+                    return_value=mock_proc,
+                ),
+                # The pid is made up and may belong to a real process.
+                patch.object(app, "_kill_shell_process", AsyncMock()),
             ):
                 await app._handle_shell_command("echo secret", incognito=True)
                 worker = app._shell_worker
@@ -15679,11 +16154,42 @@ class TestContextDoctorSlashCommand:
                 ),
             ):
                 await app._handle_command("/context-doctor")
-        return str(mount.await_args_list[-1].args[0]._content)
+        message = mount.await_args_list[-1].args[0]
+        assert message._is_markdown
+        return str(message._content)
 
     @staticmethod
     def _row(report: str, prefix: str) -> str:
-        return next(line for line in report.splitlines() if line.startswith(prefix))
+        return next(
+            line.removeprefix("| ")
+            for line in report.splitlines()
+            if line.startswith(f"| {prefix}")
+        )
+
+    async def test_reports_nested_startup_instructions(self, tmp_path: Path) -> None:
+        """Count the ancestor and launch directory rules in the memory row."""
+        (tmp_path / ".git").mkdir()
+        ancestor = tmp_path / "packages"
+        cwd = ancestor / "api"
+        cwd.mkdir(parents=True)
+        (tmp_path / "AGENTS.md").write_text("Root conventions.")
+        (ancestor / "AGENTS.md").write_text("Package conventions.")
+        (cwd / "CLAUDE.md").write_text("API conventions.")
+        app = DeepAgentsApp(agent=MagicMock(spec=[]), cwd=cwd)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_kwargs = {}
+            with (
+                patch.object(app, "_mount_message", new_callable=AsyncMock) as mount,
+                patch(
+                    "deepagents_code.app.get_user_agent_md_path",
+                    return_value=tmp_path / "missing-user-memory.md",
+                ),
+            ):
+                await app._handle_command("/context-doctor")
+
+        report = str(mount.await_args_list[-1].args[0]._content)
+        assert "AGENTS.md memory (3 files)" in report
 
     async def test_predicts_deferral_before_any_request(self) -> None:
         """A fresh dispatching session is not audited as sending every MCP tool."""
@@ -15700,6 +16206,41 @@ class TestContextDoctorSlashCommand:
 
 class TestFetchThreadHistoryData:
     """Verify _fetch_thread_history_data handles server-mode resume scenarios."""
+
+    async def test_empty_history_waits_for_sdk_import_lock_off_loop(self) -> None:
+        """A new hosted chat waits for skill discovery before reading metadata."""
+        agent = AsyncMock()
+        agent.aget_state.return_value = None
+        app = DeepAgentsApp(agent=agent, thread_id="t-1")
+        loop = asyncio.get_running_loop()
+        ui_thread = threading.get_ident()
+        waiting_for_lock = asyncio.Event()
+        release = threading.Event()
+
+        @contextlib.contextmanager
+        def blocked_import_lock() -> Iterator[None]:
+            assert threading.get_ident() != ui_thread
+            loop.call_soon_threadsafe(waiting_for_lock.set)
+            assert release.wait(timeout=5)
+            yield
+
+        with (
+            patch("deepagents_code.app._DEEPAGENTS_IMPORT_LOCK", blocked_import_lock()),
+            patch(
+                "deepagents_code.app._warn_discarded_goal_channels",
+                wraps=_warn_discarded_goal_channels,
+            ) as check_channels,
+        ):
+            fetch = asyncio.create_task(app._fetch_thread_history_data("t-1"))
+            try:
+                await asyncio.wait_for(waiting_for_lock.wait(), timeout=5)
+                check_channels.assert_not_called()
+            finally:
+                release.set()
+                payload = await fetch
+
+        check_channels.assert_called_once_with({})
+        assert payload.messages == []
 
     async def test_event_loop_progresses_during_message_preparation(self) -> None:
         """The loop keeps running while a long history is prepared.
@@ -15723,11 +16264,11 @@ class TestFetchThreadHistoryData:
         real_prepare = DeepAgentsApp._prepare_thread_history_messages
 
         def blocking_prepare(
-            messages: list[Any], *, show_reasoning: bool = False
+            messages: list[Any], *, show_reasoning: bool = False, robin: bool = False
         ) -> object:
             entered.set()
             release.wait(timeout=5)
-            return real_prepare(messages, show_reasoning=show_reasoning)
+            return real_prepare(messages, show_reasoning=show_reasoning, robin=robin)
 
         async def tick() -> None:
             nonlocal ticks
@@ -17177,6 +17718,52 @@ class TestExitGracefulWorkerHandoff:
 
 class TestSlashCommandBypass:
     """Test that certain slash commands bypass the queue gate."""
+
+    @pytest.mark.parametrize("connecting", [True, False])
+    async def test_only_session_work_queues_during_startup(
+        self, connecting: bool
+    ) -> None:
+        """New UI commands should work before the first turn can run."""
+        from deepagents_code.command_registry import COMMANDS, IMMEDIATE_UI_ARG_FORMS
+
+        # Review new waits here: opening a picker is not the same as applying
+        # its result. Keep the wait on the latter whenever possible.
+        needs_session = {
+            # Thread state, transcript or tool inventory.
+            "/copy",
+            "/context",
+            "/context-doctor",
+            "/tokens",
+            "/extensions",
+            "/tools",
+            # Agent work and thread changes.
+            "/clear",
+            "/offload",
+            "/compact",
+            "/remember",
+            "/robin",
+            "/skill-creator",
+            # Server and package changes.
+            "/reload",
+            "/install",
+            "/uninstall",
+            "/update",
+        }
+        commands = {name for cmd in COMMANDS for name in (cmd.name, *cmd.aliases)}
+        app = DeepAgentsApp()
+        app._connecting = connecting
+        app._startup_sequence_running = not connecting
+        with (
+            patch.object(app, "_process_message", new_callable=AsyncMock) as process,
+            patch.object(app, "_mount_message", new_callable=AsyncMock),
+            patch.object(app, "_dismiss_startup_tip", new_callable=AsyncMock),
+        ):
+            for command in sorted(commands | set(IMMEDIATE_UI_ARG_FORMS)):
+                await app._submit_input(command, "command")
+        assert {message.text for message in app._pending_messages} == needs_session
+        assert {call.args[0] for call in process.await_args_list} == (
+            commands | set(IMMEDIATE_UI_ARG_FORMS)
+        ) - needs_session
 
     async def test_exit_keyword_exits_from_normal_mode(self) -> None:
         """Plain exit quits from normal mode, case-insensitive and whitespace-stripped.
@@ -18946,19 +19533,22 @@ class TestDeferredActions:
             await app._drain_deferred_actions()
             assert executed == ["thread", "second_model"]
 
+    @pytest.mark.parametrize("name", ["/compact", "/offload"])
     @pytest.mark.parametrize(
-        ("command", "expected"),
+        ("suffix", "expected"),
         [
-            ("/offload model", True),
-            ("/offload  model", True),
-            ("/offload\tmodel", True),
-            ("/offload model openai:gpt-5.4-mini", False),
-            ("/offload model clear", False),
-            ("/offload", False),
-            ("/compact", False),
+            (" model", True),
+            ("  model", True),
+            ("\tmodel", True),
+            (" model openai:gpt-5.4-mini", False),
+            (" model clear", False),
+            ("", False),
         ],
     )
-    def test_offload_model_queue_bypass(self, command: str, expected: bool) -> None:
+    def test_compact_model_queue_bypass(
+        self, name: str, suffix: str, expected: bool
+    ) -> None:
+        command = name + suffix
         app = DeepAgentsApp()
         app._agent_running = True
         assert app._can_bypass_queue(command) is expected
@@ -19896,7 +20486,7 @@ class TestRestartServerForAgentSwap:
                 await app._restart_server_for_agent_swap("researcher")
 
         plain = [str(getattr(m, "_content", m)) for m in mounted]
-        assert "Resume previous thread with /threads -r" in plain
+        assert "Resume previous thread with /resume -r" in plain
         assert not any("old-thread" in s for s in plain)
         assert not any("Relaunch with" in s for s in plain)
 
@@ -24872,6 +25462,61 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
+    async def test_mcp_login_worker_reports_wrapped_cancellation(self) -> None:
+        """Escape reports a cancellation even when FastMCP wraps the exception."""
+        from deepagents_code.mcp_login_service import ConfigResolution
+        from deepagents_code.tui.widgets.mcp_login import (
+            MCPLoginCancelledError,
+            MCPLoginScreen,
+        )
+
+        async def login(*, ui: MCPLoginScreen, **_: object) -> None:
+            try:
+                await ui.request_callback_url()
+            except MCPLoginCancelledError as exc:
+                cause = MCPLoginCancelledError(str(exc))
+                cause.__cause__ = ExceptionGroup("MCP transport task failed", [exc])
+                msg = "MCP client connection failed"
+                raise RuntimeError(msg) from cause
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            app._mcp_preload_kwargs = {"mcp_config_path": None}
+            resolution = ConfigResolution(
+                config={
+                    "mcpServers": {
+                        "datadog": {"type": "http", "url": "https://example.com/mcp"},
+                    },
+                },
+                used_paths=(Path("/tmp/mcp.json"),),
+            )
+            with (
+                patch(
+                    "deepagents_code.mcp_login_service.resolve_mcp_config",
+                    return_value=resolution,
+                ),
+                patch("deepagents_code.mcp_auth.login", login),
+                patch.object(
+                    app, "_prompt_mcp_reconnect", new_callable=AsyncMock
+                ) as reconnect,
+            ):
+                task = asyncio.create_task(app._run_mcp_login_worker("datadog"))
+                await pilot.pause()
+                assert app.screen.query_one("#ml-input").display
+                await pilot.press("escape")
+                await asyncio.wait_for(task, timeout=5)
+                await pilot.pause()
+                reconnect.assert_not_awaited()
+
+            assert any(
+                str(w._content) == "MCP login for 'datadog' cancelled."
+                for w in app.query(AppMessage)
+            )
+            assert not any(
+                "MCP login for 'datadog' failed" in str(w._content)
+                for w in app.query(ErrorMessage)
+            )
+
     async def test_mcp_login_worker_does_not_leak_unknown_exception_message(
         self,
     ) -> None:
@@ -24989,13 +25634,11 @@ class TestMCPLoginCommand:
                 for w in app.query(ErrorMessage)
             )
 
-    async def test_mcp_login_success_invokes_reconnect_prompt(self) -> None:
-        """A successful login routes through `_prompt_mcp_reconnect`.
-
-        The worker no longer auto-restarts the LangGraph server: the user
-        is given the choice via a modal so multiple back-to-back logins
-        can be batched into a single reconnect.
-        """
+    @pytest.mark.parametrize("dismiss_dialog", [False, True])
+    async def test_mcp_login_success_invokes_reconnect_prompt(
+        self, *, dismiss_dialog: bool
+    ) -> None:
+        """A successful login offers reconnect even if Esc closed the dialog."""
         from pathlib import Path as _Path
 
         from deepagents_code.mcp_login_service import (
@@ -25026,7 +25669,9 @@ class TestMCPLoginCommand:
             )
 
             async def _ok_login(**_: object) -> None:
-                await asyncio.sleep(0)
+                if dismiss_dialog:
+                    # A browser callback can still succeed after the dialog closes.
+                    await pilot.press("escape")
 
             with (
                 patch(
@@ -26856,7 +27501,6 @@ class TestFormatMcpServerChanges:
     @pytest.mark.parametrize(
         ("status", "error"),
         [
-            ("unauthenticated", "sign in required"),
             ("disabled", "disabled by user"),
             ("awaiting_reconnect", "reconnect required"),
         ],
@@ -26983,22 +27627,43 @@ class TestFormatMcpServerChanges:
             "(still needs attention: notion; use /mcp)."
         )
 
-    def test_qualifies_no_changes_for_a_server_awaiting_login(self) -> None:
-        """The attention qualifier covers logins, not just hard errors."""
+    @pytest.mark.parametrize(
+        ("baseline", "summary", "status"),
+        [
+            ("new", "MCP server changes:", "Added datadog. Sign-in required."),
+            (
+                "unchanged",
+                "MCP server changes: no metadata changes detected.",
+                "Sign-in required: datadog.",
+            ),
+            (
+                "missing",
+                (
+                    "MCP server changes couldn't be determined (no baseline metadata); "
+                    "currently loaded: none."
+                ),
+                "Sign-in required: datadog.",
+            ),
+        ],
+    )
+    def test_reports_sign_in_for_a_server_awaiting_login(
+        self, baseline: str, summary: str, status: str
+    ) -> None:
+        """Report an addition only if the server was absent from the old snapshot."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         servers = [
             MCPServerInfo(
-                name="notion",
-                transport="stdio",
+                name="datadog",
+                transport="http",
                 status="unauthenticated",
                 error="sign in required",
             ),
         ]
+        previous = {"new": [], "unchanged": servers, "missing": None}[baseline]
 
-        assert _format_mcp_server_changes(servers, servers) == (
-            "MCP server changes: no metadata changes detected "
-            "(still needs attention: notion; use /mcp)."
+        assert _format_mcp_server_changes(previous, servers) == (
+            f"{summary}\n  - {status} Run /mcp login datadog, then choose Reconnect."
         )
 
     def test_qualifies_no_changes_for_an_unrepaired_config_error(self) -> None:
@@ -27038,9 +27703,7 @@ class TestFormatMcpServerChanges:
             "  - Still needs attention: github (use /mcp)"
         )
 
-    def test_reports_a_new_unavailable_server_alongside_a_successful_load(
-        self,
-    ) -> None:
+    def test_reports_sign_in_alongside_a_successful_load(self) -> None:
         """The server needing action must not vanish because another loaded."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
@@ -27059,7 +27722,8 @@ class TestFormatMcpServerChanges:
         assert _format_mcp_server_changes(previous, current) == (
             "MCP server changes:\n"
             "  - Loaded: slack\n"
-            "  - Unavailable: github (unauthenticated) (use /mcp for details)"
+            "  - Added github. Sign-in required. Run /mcp login github, "
+            "then choose Reconnect."
         )
 
     def test_reports_a_transport_change_under_an_unchanged_name(self) -> None:
@@ -27184,8 +27848,13 @@ class TestLaunchStatusWatch:
         app = DeepAgentsApp(agent=agent)
         async with app.run_test() as pilot:
             await pilot.pause()
+            from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
             status_bar = MagicMock()
             app._status_bar = status_bar
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            banner_progress = MagicMock(wraps=banner.set_mcp_progress)
+            monkeypatch.setattr(banner, "set_mcp_progress", banner_progress)
             app._mcp_preload_kwargs = {}
             app._agent = agent
             app._mcp_loading = True
@@ -27194,8 +27863,10 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             assert app._mcp_server_info == [server]
-            status_bar.set_mcp_progress.assert_any_call(1, 2)
-            assert status_bar.set_mcp_progress.call_args_list[-1] == call(0, 0)
+            banner_progress.assert_any_call(1, 2)
+            assert banner_progress.call_args_list[-1] == call(0, 0)
+            status_bar.set_activity.assert_any_call("Loading tools")
+            assert status_bar.set_activity.call_args_list[-1] == call("")
 
     async def test_late_runtime_failure_is_shown_without_a_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
@@ -27330,25 +28001,42 @@ class TestLaunchStatusWatch:
             assert not app._mcp_logins_during_loading
 
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            status_bar = app._status_bar
+            assert status_bar is not None
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            assert "(1/2)" in banner._build_banner().plain
+            with patch.object(
+                status_bar, "set_activity", wraps=status_bar.set_activity
+            ) as activity:
+                app.post_message(
+                    app.ServerReady(
+                        agent=MagicMock(), server_proc=None, mcp_server_info=[]
+                    )
+                )
+                await pilot.pause()
 
-            app.post_message(
-                app.ServerReady(agent=MagicMock(), server_proc=None, mcp_server_info=[])
-            )
-            await pilot.pause()
+                activity.assert_any_call("")
+                assert "(1/2)" not in banner._build_banner().plain
 
-            status_bar.set_mcp_progress.assert_any_call(0, 0)
+    async def test_server_start_failure_clears_mcp_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
 
-    async def test_server_start_failure_clears_mcp_loading(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
             await pilot.pause()
-            status_bar = MagicMock()
-            app._status_bar = status_bar
+            assert app._status_bar is not None
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._set_mcp_progress(1, 2)
+            set_activity = MagicMock(wraps=app._status_bar.set_activity)
+            monkeypatch.setattr(app._status_bar, "set_activity", set_activity)
             app._mcp_loading = True
             watch = MagicMock(done=MagicMock(return_value=False))
             app._launch_status_task = watch
@@ -27359,7 +28047,8 @@ class TestLaunchStatusWatch:
 
             assert app._mcp_loading is False
             watch.cancel.assert_called_once()
-            status_bar.set_mcp_progress.assert_called_with(0, 0)
+            set_activity.assert_called_with("")
+            assert "(1/2)" not in banner._build_banner().plain
 
 
 class TestRespawnServer:
@@ -28322,6 +29011,37 @@ class TestChatScrollAnchoring:
             assert chat.is_anchored
             assert chat.scroll_y == chat.max_scroll_y
 
+    @pytest.mark.parametrize("scrolled_up", [False, True])
+    async def test_short_transcript_after_a_long_one_stays_at_the_top(
+        self, *, scrolled_up: bool
+    ) -> None:
+        """Leaving an anchored transcript for a short one keeps the banner on top."""
+        app = _ChatScrollTestApp()
+
+        async with app.run_test() as pilot:
+            chat = app.query_one("#chat", _ChatScroll)
+            long = Static("\n".join(f"line {i}" for i in range(20)))
+            await chat.mount(long)
+            await pilot.pause()
+            chat.anchor()
+            await pilot.pause()
+            assert chat.is_anchored
+            if scrolled_up:
+                chat.scroll_up(animate=False)
+                await pilot.pause()
+
+            # A thread switch: the transcript is replaced by one that fits, and
+            # the history load scrolls to its end once.
+            await long.remove()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.max_scroll_y == 0
+            assert chat.scroll_y == 0
+            assert not chat.is_anchored
+            assert app.query_one("#welcome").region.y == 0
+
 
 class TestThreadSwitchPaint:
     """Thread switches and resumes change the screen in as few frames as possible."""
@@ -28645,6 +29365,60 @@ class TestResumeScrollPosition:
             assert chat.scroll_y == chat.max_scroll_y
             # Resume reaches the bottom via a refresh-deferred scroll after the
             # initial tail load, not bottom-follow (see `DeepAgentsApp.on_mount`).
+            assert not chat.is_anchored
+
+    async def test_in_session_resume_scrolls_to_bottom_after_post_history_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Switching threads in-session must still open scrolled to the bottom.
+
+        `_resume_owned_thread` clears the outgoing transcript to `y=0` and
+        immediately opens another `batch_update` after `_load_thread_history`
+        to swap the loading spinner for the previous-thread hint. Raw
+        `call_after_refresh` callbacks fire without layout while a batch is
+        open, which previously stranded both the scroll and viewport-fill check
+        on pre-layout zero bounds.
+        """
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(
+                    type=MessageType.USER if index % 2 == 0 else MessageType.ASSISTANT,
+                    content=f"message {index}\nline two",
+                    id=f"switch-message-{index}",
+                )
+                for index in range(60)
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        app = DeepAgentsApp(agent=MagicMock())
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=payload)
+        )
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=True)
+        )
+        monkeypatch.setattr(app, "_maybe_compact_after_resume", AsyncMock())
+
+        async with app.run_test(size=(80, 14)) as pilot:
+            await pilot.pause()
+            await app._resume_thread("switched-thread")
+
+            chat = app.query_one("#chat", _ChatScroll)
+            for _ in range(25):
+                await pilot.pause()
+                if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                    break
+
+            assert app._message_store.visible_count == 31
+            assert app._message_store.has_messages_above
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
             assert not chat.is_anchored
 
 
@@ -29685,7 +30459,7 @@ class TestResumeThreadCwdSwitch:
             error = app.query_one(ErrorMessage).render().plain
             assert "Could not resume thread target-thread" in error
             assert reason in error
-            assert "Use /threads to try again" in error
+            assert "Use /resume to try again" in error
             assert ("Server refusal:" in error) is with_diagnostics
             assert ("detailed comparison is unavailable" in error) is with_diagnostics
             assert "Same-agent resume failed for thread target-thread" in caplog.text

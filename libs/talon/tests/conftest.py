@@ -38,6 +38,14 @@ def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("DEEPAGENTS_TALON_DEFER_MCP_TOOLS", raising=False)
 
 
+@pytest.fixture
+def turn_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    stamp = "2026-12-31T12:00:00+00:00"
+    snapshot = {"utc": stamp, "local": stamp, "timezone": "UTC"}
+    monkeypatch.setattr("deepagents_talon.clock.current_time_snapshot", lambda: snapshot)
+    return snapshot
+
+
 class RecordingChannel:
     """Shared test double for channel adapters.
 

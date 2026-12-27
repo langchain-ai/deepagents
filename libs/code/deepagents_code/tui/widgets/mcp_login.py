@@ -182,6 +182,11 @@ class MCPLoginScreen(ModalScreen[LoginOutcome]):
         """
         return self._done
 
+    @property
+    def is_cancelled(self) -> bool:
+        """Whether the user cancelled the login from this modal."""
+        return self._cancelled
+
     def compose(self) -> ComposeResult:
         """Compose the modal body inside a `Vertical` container.
 

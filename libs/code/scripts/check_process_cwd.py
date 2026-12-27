@@ -186,6 +186,9 @@ _ALLOWLIST: dict[CallSite, str] = {
         "tool_display.py", "format_tool_display.abbreviate_path", "Path.cwd", "3aa6f3a0"
     ): "Tool result rendering runs in the client process.",
     CallSite(
+        "tui/widgets/_links.py", "_base_dir", "Path.cwd", "c5238c5c"
+    ): "Link opening runs in the client TUI and prefers `app._cwd`.",
+    CallSite(
         "tui/widgets/autocomplete.py",
         "FuzzyFileController.__init__",
         "Path.cwd",

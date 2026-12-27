@@ -826,7 +826,7 @@ class TestLangSmithProviderAuth:
         monkeypatch.delenv("DEEPAGENTS_CODE_LANGSMITH_SANDBOX_API_KEY", raising=False)
         with (
             patch(f"{_FACTORY}.has_langsmith_profile_credentials", return_value=False),
-            pytest.raises(ValueError, match="langsmith auth login"),
+            pytest.raises(ValueError, match="auth login"),
         ):
             _LangSmithProvider()
 

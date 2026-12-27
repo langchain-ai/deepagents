@@ -17,6 +17,7 @@ from textual.widget import Widget
 from textual.widgets import Static, TextArea
 from textual.widgets.text_area import Selection
 
+from deepagents_code._env_vars import DISABLE_MOUSE_CONTROLS
 from deepagents_code.command_registry import ALWAYS_IMMEDIATE, HIDDEN_COMMANDS
 from deepagents_code.input import MediaTracker
 from deepagents_code.media_utils import create_multimodal_content
@@ -313,6 +314,19 @@ class TestInputActionButtons:
 
         assert "[ X ]" in rendered
         assert "[ COPY ]" in rendered
+
+    async def test_mouse_opt_out_keeps_keyboard_editing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Hide mouse controls without disabling normal keyboard input."""
+        monkeypatch.setenv(DISABLE_MOUSE_CONTROLS, "1")
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            await pilot.press("d", "r", "a", "f", "t")
+            chat_input = app.query_one(ChatInput)
+            assert chat_input.value == "draft"
+            assert not chat_input.query(ChatInputResizeHandle)
+            assert not chat_input.query("#clear-button, #copy-button")
 
 
 class _ImagePasteApp(App[None]):

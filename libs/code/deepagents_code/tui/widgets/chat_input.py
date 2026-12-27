@@ -27,6 +27,7 @@ from textual.strip import Strip
 from textual.widgets import Input, Static, TextArea
 
 from deepagents_code import theme
+from deepagents_code._env_vars import DISABLE_MOUSE_CONTROLS, is_env_truthy
 from deepagents_code.command_registry import (
     ALWAYS_IMMEDIATE,
     HIDDEN_COMMANDS,
@@ -56,6 +57,7 @@ from deepagents_code.tui.widgets._paste_textarea import (
     PasteBurstTextArea,
     _collapse_pastes_enabled,
 )
+from deepagents_code.tui.widgets._vim import VimKeyOutcome, VimMode
 from deepagents_code.tui.widgets.autocomplete import (
     CompletionResult,
     FuzzyFileController,
@@ -680,6 +682,8 @@ class ChatTextArea(PasteBurstTextArea):
         owner = self._chat_input_owner
         if owner is not None and owner._prompt_search_active:
             owner.focus_input()
+            return
+        super().on_focus()
 
     def on_text_area_changed(self) -> None:
         """Highlight the active line whenever the chat input contains a newline."""
@@ -1302,6 +1306,53 @@ class ChatTextArea(PasteBurstTextArea):
             event.stop()
             return
 
+        # While the inline prompt search is open, printable keys feed the
+        # panel's query -- the focused `PromptSearchInput` consumes them and
+        # `ChatInput.on_input_changed` re-filters -- so they must never be
+        # mistaken for paste-burst replay or Vim commands.
+        prompt_search_active = (
+            self._chat_input_owner is not None
+            and self._chat_input_owner._prompt_search_active
+        )
+
+        # Route through Vim when enabled and prompt search does not own keys.
+        if self.vim_enabled and not prompt_search_active:
+            if self._vim.mode != VimMode.INSERT:
+                outcome = self._handle_vim_key(event)
+                if outcome == VimKeyOutcome.CONSUMED:
+                    event.prevent_default()
+                    event.stop()
+                    return
+                if outcome == VimKeyOutcome.HISTORY_PREV:
+                    event.prevent_default()
+                    event.stop()
+                    self.post_message(self.HistoryPrevious(self.text))
+                    return
+                if outcome == VimKeyOutcome.HISTORY_NEXT:
+                    event.prevent_default()
+                    event.stop()
+                    self.post_message(self.HistoryNext())
+                    return
+                if outcome == VimKeyOutcome.SUBMIT:
+                    event.prevent_default()
+                    event.stop()
+                    if (
+                        self._chat_input_owner is not None
+                        and self._chat_input_owner._handle_stale_slash_enter()
+                    ):
+                        return
+                    value = self.text.strip()
+                    if value:
+                        self.post_message(self.Submitted(value))
+                    return
+            elif event.key == "escape" and not self._completion_active:
+                if self._handle_vim_key(event) == VimKeyOutcome.CONSUMED:
+                    event.prevent_default()
+                    event.stop()
+                    return
+            else:
+                self._vim.record_insert_key(event)
+
         # VS Code 1.110 incorrectly sends space as a CSI u escape code
         # (`\x1b[32u`) instead of a plain ` ` character.  Textual parses
         # this as Key(key='space', character=None, is_printable=False), so
@@ -1351,15 +1402,6 @@ class ChatTextArea(PasteBurstTextArea):
         # can defer approval widgets while the user is actively editing.
         if event.is_printable or event.key == "backspace":
             self.post_message(self.Typing())
-
-        # While the inline prompt search is open, printable keys feed the
-        # panel's query -- the focused `PromptSearchInput` consumes them and
-        # `ChatInput.on_input_changed` re-filters -- so they must never be
-        # mistaken for paste-burst replay.
-        prompt_search_active = (
-            self._chat_input_owner is not None
-            and self._chat_input_owner._prompt_search_active
-        )
 
         if not prompt_search_active and await self._absorb_key_into_burst(event, now):
             event.prevent_default()
@@ -1699,6 +1741,7 @@ class ChatTextArea(PasteBurstTextArea):
             self.move_cursor_to_end()
         else:
             self.move_cursor((0, 0))
+        self._vim.on_external_text_loaded()
 
     def move_cursor_to_end(self) -> None:
         """Move the cursor to the end of the current text."""
@@ -1718,6 +1761,7 @@ class ChatTextArea(PasteBurstTextArea):
         # suppressed Changed event would otherwise leave them for an extra frame.
         self._sync_owner_action_buttons("")
         self.move_cursor((0, 0))
+        self._vim.reset_to_insert()
 
     def _sync_owner_action_buttons(self, text: str) -> None:
         """Match the owner's clear/copy buttons to programmatically set text.
@@ -2311,6 +2355,17 @@ class ChatInput(Vertical):
         text-style: underline;
     }
 
+    ChatInput ChatTextArea.vim-insert .text-area--cursor {
+        background: transparent;
+        color: $text;
+        text-style: underline;
+    }
+
+    ChatInput ChatTextArea.vim-normal .text-area--cursor,
+    ChatInput ChatTextArea.vim-visual .text-area--cursor {
+        text-style: reverse;
+    }
+
     ChatInput ChatTextArea:focus {
         border: none;
     }
@@ -2365,6 +2420,8 @@ class ChatInput(Vertical):
         image_tracker: MediaTracker | None = None,
         *,
         defer_cache_warmers: bool = False,
+        thread_references: bool = True,
+        slash_commands: list[CommandEntry] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2378,10 +2435,16 @@ class ChatInput(Vertical):
                 completion cache warmers on mount. The owner starts them with
                 `start_cache_warmers`, so that they can run after the first
                 frame.
+            thread_references: Whether `@@` completes to a thread saved on
+                this machine. Off when the agent cannot read those threads.
+            slash_commands: Initial slash-command entries, overriding the
+                default registry list on mount.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
         self._defer_cache_warmers = defer_cache_warmers
+        self._thread_references = thread_references
+        self._initial_slash_commands = slash_commands
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2493,7 +2556,9 @@ class ChatInput(Vertical):
             yield CompletionPopup(id="completion-popup")
             yield PromptSearchPanel(id="prompt-search-panel")
 
-        yield ChatInputResizeHandle(id="input-resize-handle")
+        mouse_controls = not is_env_truthy(DISABLE_MOUSE_CONTROLS)
+        if mouse_controls:
+            yield ChatInputResizeHandle(id="input-resize-handle")
 
         # Action buttons float on their own z-layer over the top border line so
         # they cost no content row and never overlap the draft text.
@@ -2501,24 +2566,25 @@ class ChatInput(Vertical):
             yield Static(
                 "[ ctrl+r browse threads ]", id="thread-picker-hint", markup=False
             )
-            yield InputActionButton(
-                "[ X ]",
-                "clear",
-                id="clear-button",
-                classes="input-action input-action-clear",
-            )
-            yield InputActionButton(
-                "[ COPY ]",
-                "copy",
-                id="copy-button",
-                classes="input-action input-action-copy",
-            )
+            if mouse_controls:
+                yield InputActionButton(
+                    "[ X ]",
+                    "clear",
+                    id="clear-button",
+                    classes="input-action input-action-clear",
+                )
+                yield InputActionButton(
+                    "[ COPY ]",
+                    "copy",
+                    id="copy-button",
+                    classes="input-action input-action-copy",
+                )
 
     def on_mount(self) -> None:
         """Initialize components after mount."""
         self._input_box = self.query_one("#input-box", ChatInputBox)
-        self._resize_handle = self.query_one(
-            "#input-resize-handle", ChatInputResizeHandle
+        self._resize_handle = next(
+            iter(self.query_children(ChatInputResizeHandle)), None
         )
         self._action_buttons = self.query_one("#input-actions", Horizontal)
         if is_ascii_mode():
@@ -2539,19 +2605,29 @@ class ChatInput(Vertical):
         self._file_controller = FuzzyFileController(
             self._completion_view, cwd=self._cwd
         )
-        self._slash_controller = SlashCommandController(
-            get_slash_commands(), self._completion_view
+        initial_commands = (
+            self._initial_slash_commands
+            if self._initial_slash_commands is not None
+            else get_slash_commands()
         )
-        self._thread_controller = ThreadCompletionController(self._completion_view)
+        self._slash_controller = SlashCommandController(
+            initial_commands, self._completion_view
+        )
+        if self._thread_references:
+            self._thread_controller = ThreadCompletionController(self._completion_view)
         self._completion_manager = MultiCompletionManager(
             [
-                self._slash_controller,
-                self._thread_controller,
-                self._file_controller,
+                controller
+                for controller in (
+                    self._slash_controller,
+                    self._thread_controller,
+                    self._file_controller,
+                )
+                if controller is not None
             ]  # ty: ignore[invalid-argument-type]  # Controller types are compatible at runtime
         )
 
-        self._rebuild_argument_hints(get_slash_commands())
+        self._rebuild_argument_hints(initial_commands)
 
         if not self._defer_cache_warmers:
             self.start_cache_warmers()
@@ -2725,6 +2801,9 @@ class ChatInput(Vertical):
             populate_thread_checkpoint_details,
         )
 
+        if self._thread_controller is None:
+            # Nothing completes to a thread, so none need loading.
+            return
         threads = await list_threads(limit=get_thread_limit())
         await populate_thread_checkpoint_details(
             threads, include_message_count=False, include_initial_prompt=True
@@ -3373,9 +3452,9 @@ class ChatInput(Vertical):
         value = self._replace_submitted_paths_with_images(value)
 
         mode = self.mode
-        if mode == "normal" and not self._is_existing_path_payload(value):
+        if mode == "normal":
             detected = detect_mode_prefix(value)
-            if detected is not None:
+            if detected is not None and not self._is_existing_path_payload(value):
                 _, mode = detected
 
         # Prepend mode prefix so the app layer receives the original trigger
@@ -4457,6 +4536,15 @@ class ChatInput(Vertical):
         """
         if self._text_area is not None:
             self._text_area.cursor_blink = blink
+
+    def set_vim_mode(self, *, enabled: bool) -> None:
+        """Enable or disable Vim keybindings on the chat input.
+
+        Args:
+            enabled: Whether Vim keybindings should be active.
+        """
+        if self._text_area is not None:
+            self._text_area.set_vim_mode(enabled=enabled)
 
     def _notify_app_blur(self) -> None:
         """Tell the text area the terminal window lost OS focus."""

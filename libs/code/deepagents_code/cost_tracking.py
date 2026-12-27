@@ -764,13 +764,11 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
     """Build an `UpdatePrices` that refuses a catalog smaller than the bundled one.
 
     A fetched snapshot wholesale-replaces the bundled catalog rather than
-    merging into it, and genai-prices validates only that the payload is a JSON
-    array of well-formed providers. An empty or half-published upstream file
-    therefore installs cleanly and makes every subsequent `calc_price` raise
-    `LookupError` -- which this module reports as "no published rates for this
-    model" rather than as a broken catalog, so the user watches costs stop
-    accruing with no indication why. Comparing provider counts is a coarse
-    check, but it is the one that catches that failure.
+    merging into it. genai-prices validates the payload shape but does not
+    check whether providers are missing. An empty or half-published catalog
+    can therefore install cleanly and cause `calc_price` to raise `LookupError`
+    for models that were previously priced. The provider count catches that
+    failure without discarding the last good catalog.
 
     Args:
         update_prices_cls: The lazily imported `genai_prices.UpdatePrices`.
@@ -825,7 +823,7 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
             raise ValueError(msg)
 
     return _GuardedUpdatePrices(
-        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v2/data.json",
+        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v3/data.json",
     )
 
 

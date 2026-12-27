@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import sys
+import time
 import traceback
 from enum import Enum
 from pathlib import Path
@@ -91,15 +92,34 @@ class _TrustPromptOutcome(Enum):
 _PROJECT_MCP_PICKER_VISIBLE_ROWS = 8
 
 
-def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
+_REPEAT_SIGNAL_WINDOW = 1.0
+"""Seconds in which another terminating signal counts as the same request.
+
+A process manager often signals both a process and its process group, so one
+request to stop can arrive twice within a millisecond.
+"""
+
+_termination_signal_at: float | None = None
+"""`time.monotonic()` of the last terminating signal that began an unwind."""
+
+
+def _handle_termination_signal(signum: int, _frame: object) -> None:
     """Unwind dcode on a terminating signal so owned resources are cleaned up.
+
+    A repeat within `_REPEAT_SIGNAL_WINDOW` of the signal that began the unwind
+    is ignored. A second `SystemExit` that soon would land while `asyncio.run`
+    cancels its tasks. It escapes that step, and the event loop closes before
+    the app has shut down: Textual's input thread is never stopped, and the
+    terminal is never restored. A later signal still interrupts, so a teardown
+    that hangs can be stopped.
 
     Args:
         signum: Received signal number.
         _frame: Interrupted stack frame, unused.
 
     Raises:
-        SystemExit: Always, using the conventional signal-derived exit code.
+        SystemExit: Using the conventional signal-derived exit code, unless
+            the signal repeats one that just began the unwind.
 
     Note:
         The `SystemExit` is raised at an arbitrary point in the main thread, so
@@ -109,6 +129,14 @@ def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
         `BaseException` like `SystemExit`), and the app's cleanup `finally` block
         re-invokes `stop()` as the exception unwinds, resuming the teardown.
     """
+    global _termination_signal_at  # noqa: PLW0603  # Module-level state requires global statement
+    now = time.monotonic()
+    if (
+        _termination_signal_at is not None
+        and now - _termination_signal_at < _REPEAT_SIGNAL_WINDOW
+    ):
+        return
+    _termination_signal_at = now
     raise SystemExit(128 + signum)
 
 
@@ -274,7 +302,9 @@ def build_version_text() -> str:
     return text
 
 
-def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
+def _restart_current_process(
+    *, restart_path: Path | None = None, arguments: Sequence[str] | None = None
+) -> NoReturn:
     """Replace the current process with a fresh `deepagents_code` invocation.
 
     Propagates `OSError` from `os.execv` when the process cannot be replaced
@@ -286,6 +316,8 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     Args:
         restart_path: The upgraded console-script shim to execute. When omitted,
             re-executes the current interpreter's `deepagents_code` module.
+        arguments: Command-line arguments for the new process. When omitted, it
+            gets the ones this process was started with.
 
     Raises:
         RuntimeError: If process replacement unexpectedly returns.
@@ -293,23 +325,24 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     from deepagents_code._env_vars import INVOKED_AS
     from deepagents_code._invocation import invoked_name
 
+    passed = sys.argv[1:] if arguments is None else list(arguments)
     if restart_path is None:
         executable = sys.executable
-        argv = [executable, "-m", "deepagents_code", *sys.argv[1:]]
+        argv = [executable, "-m", "deepagents_code", *passed]
     else:
         # The PATH winner can be a shim into another uv tool environment.
         # `perform_upgrade` updates uv's configured shim, not necessarily the
         # interpreter that launched this process, so restart through that shim.
         executable = str(restart_path)
-        argv = [executable, *sys.argv[1:]]
+        argv = [executable, *passed]
     # `-m` discards argv[0], so the launch name would be lost across the exec
     # and post-update resume hints would fall back to `dcode`. Hand it to the
     # next generation explicitly.
     os.environ[INVOKED_AS] = invoked_name()
     # Re-exec the trusted current interpreter or uv-managed shim with the
-    # user's own argv verbatim; the only "input" is the command the user
-    # already ran, so S606's concern (untrusted/unsanitized args to a spawned
-    # executable) does not apply.
+    # user's own argv verbatim, or with arguments dcode built itself to move
+    # between sessions. Nothing goes through a shell, so S606's concern
+    # (untrusted/unsanitized args to a spawned executable) does not apply.
     os.execv(executable, argv)  # noqa: S606
     msg = "os.execv returned unexpectedly"
     raise RuntimeError(msg)
@@ -2358,6 +2391,28 @@ def build_parser() -> argparse.ArgumentParser:
         parents=help_parent(_lazy_help("show_help")),
     )
 
+    robin_parser = subparsers.add_parser(
+        "robin", help="Chat with Robin in the cloud (experimental)"
+    )
+    robin_parser.add_argument(
+        "backend",
+        nargs="?",
+        help="Trusted HTTPS Robin deployment URL (default: the one last used)",
+    )
+    # Set by `/robin` inside a session, so `/local` can lead back to it.
+    robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)
+    robin_parser.add_argument("--return-with", help=argparse.SUPPRESS)
+    robin_target = robin_parser.add_mutually_exclusive_group()
+    robin_target.add_argument("--repo", help="GitHub owner/repo for a new thread")
+    robin_target.add_argument(
+        "--thread", help="Resume an existing Robin thread by UUID"
+    )
+    robin_target.add_argument(
+        "--sign-out",
+        action="store_true",
+        help="End the remembered Robin sign-in for this deployment",
+    )
+
     agents_parser = subparsers.add_parser(
         "agents",
         help="Manage agents",
@@ -2691,7 +2746,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="auto_classifier_model",
         metavar="MODEL",
         help="Model the Auto approval classifier reviews actions with "
-        "(e.g. anthropic:claude-sonnet-5-5). Local TUI or ACP only. Defaults to "
+        "(e.g. anthropic:claude-sonnet-5-6). Local TUI or ACP only. Defaults to "
         "DEEPAGENTS_CODE_AUTO_CLASSIFIER_MODEL, then [models].auto_classifier, "
         "then a provider-specific model or the main agent model. A weaker model "
         "weakens Auto's review.",
@@ -3931,11 +3986,43 @@ def _may_open_tui(args: argparse.Namespace) -> bool:
     Returns:
         `False` for ACP mode, `-n`, and launches that start no session.
     """
+    if getattr(args, "command", None) == "robin":
+        return not getattr(args, "sign_out", False)
     return (
         not getattr(args, "acp", False)
         and _is_session_launch(args)
         and not args.non_interactive_message
     )
+
+
+def _read_piped_text(max_bytes: int) -> str | None:
+    """Read piped stdin as text, preferring UTF-8 over the stdin encoding.
+
+    On Windows `sys.stdin` decodes with the ANSI code page (e.g. cp1252), which
+    garbles or rejects the UTF-8 that files and most tools produce. Input that
+    is not valid UTF-8 still uses that encoding, for legacy programs.
+
+    Args:
+        max_bytes: Largest input to accept.
+
+    Returns:
+        The piped text with LF line endings, or `None` when it is too large.
+    """
+    import io
+
+    if not isinstance(sys.stdin, io.TextIOWrapper):
+        # A replaced stdin (e.g. `StringIO`) already holds text.
+        text = sys.stdin.read(max_bytes + 1)
+        return text if len(text) <= max_bytes else None
+
+    data = bytes(sys.stdin.buffer.read(max_bytes + 1))
+    if len(data) > max_bytes:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode(sys.stdin.encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def apply_stdin_pipe(args: argparse.Namespace) -> None:
@@ -4029,7 +4116,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
     max_stdin_bytes = 10 * 1024 * 1024  # 10 MiB
 
     try:
-        stdin_text = sys.stdin.read(max_stdin_bytes + 1)
+        stdin_text = _read_piped_text(max_stdin_bytes)
     except UnicodeDecodeError:
         msg = "Could not read piped input — ensure the input is valid text"
         console.print(f"[bold red]Error:[/bold red] {msg}")
@@ -4043,7 +4130,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    if len(stdin_text) > max_stdin_bytes:
+    if stdin_text is None:
         msg = (
             f"Piped input exceeds {max_stdin_bytes // (1024 * 1024)} MiB limit. "
             "Consider writing the content to a file and referencing it instead."
@@ -4442,7 +4529,9 @@ def prompt_for_dep_floor_mismatch(
         console.print(f"  - {escape(v.describe())}", highlight=False)
     refresh = refresh_command()
     console.print(
-        f"\nRefresh the active environment:\n  {escape(refresh)}", highlight=False
+        f"\nRefresh the active environment:\n  {escape(refresh)}",
+        highlight=False,
+        soft_wrap=True,
     )
     console.print(
         "[yellow]\nRunning stale source against older dependencies can break "
@@ -5599,6 +5688,38 @@ def _skip_final_gc() -> None:
     gc.freeze()
 
 
+def _check_editable_deps(*, interactive: bool) -> bool:
+    """Warn or offer an interactive refresh before starting a session.
+
+    Args:
+        interactive: Whether this launch is intended to open a chat UI.
+
+    Returns:
+        `False` if the user chose to abort; `True` if startup should continue.
+
+    Raises:
+        SystemExit: With code 130 if the user pressed Ctrl+C.
+    """
+    from deepagents_code import _dep_floor_check
+
+    if not interactive or not _trust_picker_has_terminal():
+        _dep_floor_check.warn_if_editable_deps_stale()
+        return True
+
+    outcome = _dep_floor_check.prompt_if_editable_deps_stale()
+    if outcome is _TrustPromptOutcome.INTERRUPTED:
+        raise SystemExit(130)
+    if outcome is _TrustPromptOutcome.CANCELLED:
+        from rich.console import Console
+
+        Console(stderr=True).print(
+            "[dim]Aborted; refresh the environment and relaunch.[/dim]",
+            highlight=False,
+        )
+        return False
+    return True
+
+
 def cli_main() -> None:
     """Entry point for console script.
 
@@ -5689,10 +5810,8 @@ def cli_main() -> None:
         # subcommands only. ACP/root-mode invocations may not define `command`,
         # and should fall through to the later handlers instead of raising here.
         command = getattr(args, "command", None)
-        if command is not None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        if command not in {None, "robin"}:
+            _check_editable_deps(interactive=False)
 
         if command == "config":
             from deepagents_code.client.commands.config import run_config_command
@@ -5721,6 +5840,29 @@ def cli_main() -> None:
         # to see what is wrong. `help` and `completion` read no policy.
         if command != "help":
             _require_managed_config_or_exit()
+
+        if command == "robin":
+            if not _check_editable_deps(interactive=not args.sign_out):
+                return
+
+            from deepagents_code.config import defer_langsmith_secret_redaction
+
+            # Robin runs and traces remotely; deferring keeps `robin_enabled()`
+            # bootstrap from importing `langsmith` before the TUI opens.
+            defer_langsmith_secret_redaction()
+
+            from deepagents_code.client.commands.robin import run_robin_command
+
+            sys.exit(
+                run_robin_command(
+                    args.backend,
+                    thread=args.thread,
+                    repo=args.repo,
+                    sign_out=args.sign_out,
+                    return_to=args.return_to,
+                    return_with=args.return_with,
+                )
+            )
 
         if command == "tools":
             from deepagents_code.client.commands.tools import run_tools_command
@@ -5978,45 +6120,14 @@ def cli_main() -> None:
             # It also gets no first frame to end the collector pause.
             resume_startup_gc()
 
-        # Gate on stale editable-install dependencies. Choose the channel from
-        # the launch mode, not from `sys.stdout.isatty()`: a TTY does not imply
-        # the interactive TUI. This runs after `apply_stdin_pipe` so
-        # `non_interactive_message` is final. An interactive launch that can
-        # actually answer a prompt gets a blocking pre-TUI continue/mute/abort
-        # prompt (printed to stderr before the alternate screen mounts);
-        # headless (`-n`) launches and subcommands print the full warning to
-        # stderr once instead — they have no TUI to prompt in and must never
-        # block. Subcommands are warned earlier, before the `config`/`update`
-        # fast paths exit. (ACP exits above, before this point.)
-        #
-        # `_trust_picker_has_terminal()` is part of the condition because a
-        # piped-stdin interactive launch still mounts the TUI: per
-        # `apply_stdin_pipe`, `cat x | dcode -m ...` and `cat x | dcode
-        # --skill ...` set `initial_prompt`, not `non_interactive_message`.
-        # Prompting there would find no TTY for the picker, read EOF from the
-        # text fallback, and abort the launch outright — with no way to answer
-        # the prompt and mute it. Those launches get the warning instead.
-        interactive_tui = (
-            not getattr(args, "command", None) and not args.non_interactive_message
-        )
-        if interactive_tui and _trust_picker_has_terminal():
-            from deepagents_code._dep_floor_check import prompt_if_editable_deps_stale
-
-            dep_floor_outcome = prompt_if_editable_deps_stale()
-            if dep_floor_outcome is _TrustPromptOutcome.INTERRUPTED:
-                sys.exit(130)
-            if dep_floor_outcome is _TrustPromptOutcome.CANCELLED:
-                from rich.console import Console as _Console
-
-                _Console(stderr=True).print(
-                    "[dim]Aborted; refresh the environment and relaunch.[/dim]",
-                    highlight=False,
-                )
-                return
-        elif command is None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        # Wait for `apply_stdin_pipe` to settle headless mode. Some piped
+        # launches (e.g. `cat x | dcode -m ...`) still open the TUI but cannot
+        # answer the picker, so `_check_editable_deps` warns instead.
+        # Subcommands were checked earlier; ACP exits above.
+        if command is None and not _check_editable_deps(
+            interactive=not args.non_interactive_message
+        ):
+            return
 
         # Checked *before* the approval-flag warning below, so a run that
         # exits here does not first print a warning about `--auto-approve`
@@ -7121,6 +7232,26 @@ def cli_main() -> None:
                         mark_update_notified(latest)
             except Exception:
                 logger.warning("Failed to display exit update banner", exc_info=True)
+
+            relaunch = result.relaunch
+            # Replacing the process is not something to do on a loose value:
+            # only arguments the app built itself, as a tuple, count.
+            if isinstance(relaunch, tuple) and not return_code:
+                # The person asked to move to another session (`/robin`).
+                # Everything about this one is printed, so start the next in
+                # its place. A move to Robin takes this session's setup
+                # along, so coming back does not quietly lose the sandbox it
+                # ran in or the tools it was kept from.
+                from deepagents_code.client.robin_switch import carrying, setup_of
+
+                relaunch = carrying(relaunch, setup_of(args))
+                try:
+                    _restart_current_process(arguments=relaunch)
+                except (OSError, RuntimeError) as exc:
+                    console.print(
+                        Text(f"Could not start the next session: {exc}", style="red")
+                    )
+                    sys.exit(1)
 
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.

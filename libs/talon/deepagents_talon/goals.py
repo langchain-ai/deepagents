@@ -72,6 +72,11 @@ def _allows_goal(channel: ChannelAdapter, message: ChannelMessage, parent: str) 
     )
 
 
+def _allows_request(channel: ChannelAdapter, message: ChannelMessage, root: str) -> bool:
+    parent = message.metadata.get("thread_parent") or _history_chat(message, root.split(":", 1)[0])
+    return _allows_goal(channel, message, str(parent))
+
+
 class Goals:
     """Single-writer ledger and scheduler for a Talon host."""
 
@@ -148,6 +153,8 @@ class Goals:
         owner = message.sender_id
         if not owner:
             return "A goal requires a sender identity."
+        if not _allows_request(channel, message, root):
+            return "Use /goal in an allowlisted conversation or an authorized DM."
         if argument.lower() in {"", "list", "list all"}:
             return self._list(root, owner, completed=argument.lower() == "list all")
         verb, *args = argument.split(maxsplit=1)
@@ -155,13 +162,6 @@ class Goals:
         if verb == "defer":
             return attention.defer(self, channel, root, owner)
         if verb not in _CONTROLS:
-            parent = message.metadata.get("thread_parent") or _history_chat(
-                message, root.split(":", 1)[0]
-            )
-            if not _allows_goal(channel, message, str(parent)):
-                return (
-                    "Use /goal in an allowlisted conversation or an authorized DM. No goal started."
-                )
             return await self._create(message, root, session, argument)
         return await self._manage(channel, root, owner, verb, args[0] if args else "")
 
@@ -339,13 +339,20 @@ class Goals:
         """Bind interactive tools to the actual operator, never model-provided identity."""
         if (
             not message.sender_id
-            or not _is_operator(channel, message)
+            or not _allows_request(channel, message, root)
             or not self._owned(root, message.sender_id)
         ):
             return None
-        if background:
-            return partial(self._background_report, (root, message.sender_id))
-        return partial(self._control, channel, (root, message.sender_id))
+        identity = (root, message.sender_id)
+
+        async def handle(action: str, number: int | None, text: str) -> str:
+            if not _allows_request(channel, message, root):
+                return "Goal access is unavailable here."
+            if background:
+                return await self._background_report(identity, action, number, text)
+            return await self._control(channel, identity, action, number, text)
+
+        return handle
 
     async def _background_report(
         self,

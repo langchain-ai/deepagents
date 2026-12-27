@@ -252,6 +252,8 @@ async def test_allowlisted_user_or_parent_can_receive_goal_prompts(
             ChannelMessage("room", "/goal choose storage", "alice", metadata=metadata)
         )
         await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.handler(ChannelMessage("room", "/goal list", "alice", metadata=metadata))
+        assert "choose storage" in chat.sent[-1][1]
 
 
 async def test_pairing_allows_operator_goals_in_dms_but_a_mention_alone_does_not(
@@ -346,6 +348,32 @@ async def test_deferring_approval_exposes_question_without_authorizing_tool(
         assert agent.requests[-1].conversation_id == agent.requests[1].conversation_id
         assert not agent.decisions
         assert not agent.executed
+
+
+async def test_removed_room_cannot_approve_an_existing_prompt(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "original"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        original = chat.config
+        chat.config = SimpleNamespace(
+            exposure=ChannelExposure(
+                mode=ExposureMode.ALLOWLIST,
+                operator_ids=frozenset({"alice"}),
+                mention_patterns=("*",),
+            )
+        )
+        await chat.say("room", "approve", quote="original")
+        await chat.receive_reaction(
+            "\U0001f44d", conversation_id="room", message_id="original", sender_id="alice"
+        )
+        goal = next(iter(host.goals.items.values()))
+        assert goal.status == "blocked"
+        assert goal.decision is None
+        chat.config = original
+        await chat.say("room", "deny", quote="original")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]
 
 
 async def test_live_approval_needs_a_quote_while_goal_approval_is_deferred(

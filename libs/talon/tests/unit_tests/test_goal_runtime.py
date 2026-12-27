@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
@@ -289,13 +290,9 @@ async def test_goal_breakout_keeps_the_original_slack_operator_and_scope(
         assert ("C1", "Analysis", None) in gateway.posts
         assert child.file_handler is not None
         assert not (await child.file_handler(b"data", "report.csv", None)).success
-        await host.receive_message(
-            channel, ChannelMessage("C1:100.1", "/goal files 1 on", "UOPERATOR")
-        )
+        await host.receive_message(channel, replace(message, text="/goal files 1 on"))
         assert (await child.file_handler(b"data", "report.csv", None)).success
-        await host.receive_message(
-            channel, ChannelMessage("C1:100.1", "/goal files 1 off", "UOPERATOR")
-        )
+        await host.receive_message(channel, replace(message, text="/goal files 1 off"))
         assert not (await child.file_handler(b"data", "report.csv", None)).success
         assert len(gateway.uploads) == 1
     finally:

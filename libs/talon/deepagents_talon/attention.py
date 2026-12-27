@@ -328,6 +328,8 @@ def reaction(goals: Goals, channel: ChannelAdapter, reaction: ChannelReaction, r
     if not decision:
         return False
     for goal, item in _shown(goals, root, reaction.sender_id):
+        if not goals.authorized(channel, goal):
+            continue
         if item.approval and item.message_id and item.message_id == reaction.message_id:
             _decide(goals, channel, goal, decision)
             return True
@@ -356,6 +358,8 @@ async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, 
     if isinstance(channel, SlackChannel) and message.conversation_id.endswith(f":{quoted}"):
         quoted = None
     for goal, item in _shown(goals, root, message.sender_id):
+        if not goals.authorized(channel, goal):
+            continue
         if quoted is not None and quoted != item.message_id:
             continue
         targeted = quoted is not None

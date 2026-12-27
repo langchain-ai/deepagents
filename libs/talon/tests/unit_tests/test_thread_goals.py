@@ -521,6 +521,32 @@ async def test_failed_completed_amend_keeps_pending_completion(
     assert script.turns.empty()
 
 
+async def test_mention_does_not_restore_goal_access_in_removed_chat(script: Script) -> None:
+    await script.send("/goal export")
+    await script.next_turn()
+    await script.send("check progress")
+    chat = await script.next_turn()
+    assert "export" in await chat.act("list", "")
+    exposure = ChannelExposure(
+        mode=ExposureMode.ALLOWLIST,
+        mention_patterns=("*",),
+        operator_ids=frozenset({"alice"}),
+    )
+    script.channel.config = SimpleNamespace(exposure=exposure)
+    assert exposure.allows(ChannelMessage("room", "/goal list", "alice"))
+    for command in ("/goal", "/goal list", "/goal list all", "/goal pause all", "/goal clear 1"):
+        response = await script.send(command)
+        assert "allowlisted" in response
+        assert "export" not in response
+    assert "unavailable" in await chat.act("list", "")
+    assert "unavailable" in await chat.act("direct", "replace export", 1)
+    assert script.statuses() == {1: "active"}
+    assert script.drafts == ["export"]
+    chat.finish("Done")
+    await script.send("check again")
+    assert (await script.next_turn()).request.goal_handler is None
+
+
 async def test_removed_chat_holds_goal_result_until_access_returns(script: Script) -> None:
     await script.send("/goal export")
     turn = await script.next_turn()

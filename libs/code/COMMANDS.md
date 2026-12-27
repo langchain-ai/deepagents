@@ -39,7 +39,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/mcp` |  | Manage MCP servers and authentication |
 | `/model` |  | Switch models or edit model settings |
 | `/notifications` |  | Review notifications and configure warning settings |
-| `/open` |  | Open this Robin thread, or its pull request, outside the terminal |
+| `/open` |  | Open this Robin thread or a pull request outside the terminal |
 | `/plugins` |  | Manage plugins |
 | `/prompts` |  | Search and reuse a previous prompt |
 | `/quit` | `/q` | Exit app |

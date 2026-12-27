@@ -336,7 +336,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand(
         name="/open",
-        description="Open this Robin thread, or its pull request, outside the terminal",
+        description="Open this Robin thread or a pull request outside the terminal",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="browser link url share view robin pull request github",
         argument_hint="[web|desktop|pr]",

@@ -23,6 +23,22 @@ class HostedError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class HostedPullRequest:
+    """A browser link and display details for a hosted thread's PR."""
+
+    url: str
+    number: str = ""
+    repository: str = ""
+    title: str = ""
+    state: str = ""
+
+    @property
+    def label(self) -> str:
+        """Identify the PR even if another repository uses the same number."""
+        return f"{self.repository}{self.number}" or self.url
+
+
+@dataclass(frozen=True)
 class HostedThread:
     """Where a hosting service runs a thread, and with which model.
 
@@ -72,6 +88,16 @@ class HostedThread:
 
     resolved_effort: str = ""
     """Reasoning effort the service picked for that model."""
+
+    pull_requests: tuple[HostedPullRequest, ...] = ()
+    """The thread's known PRs, newest first, including those from its workers."""
+
+    @property
+    def available_pull_requests(self) -> tuple[HostedPullRequest, ...]:
+        """The available PRs, including a legacy single link."""
+        if self.pull_requests or not self.pull_request_url:
+            return self.pull_requests
+        return (HostedPullRequest(self.pull_request_url, self.pull_request),)
 
 
 @dataclass(frozen=True)

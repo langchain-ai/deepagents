@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from math import isfinite
+from operator import itemgetter
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedModel,
     HostedModelChoice,
+    HostedPullRequest,
     HostedThread,
     HostedThreadEntry,
 )
@@ -689,6 +691,7 @@ class RobinAgent(HostedAgent):
             pull_request_url=_link(pull_request, "url"),
             # `bool` is an `int`, and no pull request is numbered `True`.
             pull_request=f"#{number}" if type(number) is int else "",
+            pull_requests=_thread_pull_requests(summary),
         )
 
     async def _model_windows(self) -> dict[str, int]:
@@ -1924,6 +1927,55 @@ def _link(summary: dict[str, object], field: str) -> str:
     # plain, and a link carrying any is one to drop, not one to repair.
     value = summary.get(field)
     return _https_url(value.strip() if isinstance(value, str) else None) or ""
+
+
+def _pull_requests(summary: dict[str, object]) -> list[tuple[str, HostedPullRequest]]:
+    records = summary.get("pullRequests")
+    pulls = [
+        parsed
+        for record in (reversed(records) if isinstance(records, list) else ())
+        if (parsed := _pull_request(record, summary)) is not None
+    ]
+    if not pulls and (legacy := _pull_request(summary.get("pr"), summary)) is not None:
+        pulls.append(legacy)
+    return pulls
+
+
+def _pull_request(
+    record: object, summary: dict[str, object]
+) -> tuple[str, HostedPullRequest] | None:
+    if not isinstance(record, dict):
+        return None
+    fields = cast("dict[str, object]", record)
+    if not (url := _link(fields, "url")):
+        return None
+    number = fields.get("number")
+    return _named(fields, "createdAt"), HostedPullRequest(
+        url=url,
+        number=f"#{number}" if type(number) is int and number > 0 else "",
+        repository=_named(fields, "repoFullName") or _named(summary, "repoFullName"),
+        title=_named(fields, "title"),
+        state=_named(fields, "state"),
+    )
+
+
+def _thread_pull_requests(summary: dict[str, object]) -> tuple[HostedPullRequest, ...]:
+    """Read PRs from the thread and its readable workers.
+
+    Returns:
+        Distinct PRs, newest first.
+    """
+    workers = summary.get("taskWorkers")
+    entries = _pull_requests(summary)
+    if isinstance(workers, list):
+        for worker in workers:
+            if isinstance(worker, dict):
+                entries.extend(_pull_requests(cast("dict[str, object]", worker)))
+    by_url: dict[str, tuple[str, HostedPullRequest]] = {}
+    for date, pr in entries:
+        by_url.setdefault(pr.url, (date, pr))
+    newest = sorted(by_url.values(), key=itemgetter(0), reverse=True)
+    return tuple(pr for _, pr in newest)
 
 
 def _message_id(part: StreamPart) -> str | None:

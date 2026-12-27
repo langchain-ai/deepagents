@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         HostedAgent,
         HostedModel,
         HostedModelChoice,
+        HostedPullRequest,
         HostedThread,
         HostedThreadEntry,
     )
@@ -71,8 +72,8 @@ class HostedSession:
         """What the hosting service last said about the open thread."""
         self.resumed_note: tuple[str, AppMessage] | None = None
         """The thread a "Resumed thread" note was shown for, and the note."""
-        self._pull_request: tuple[str, str] | None = None
-        """The thread last asked about, and the pull request it had then."""
+        self._seen_pull_requests: tuple[str, frozenset[str]] | None = None
+        """The active thread and the PR URLs it already had or announced."""
         self._threads_listed: list[HostedThreadEntry] | None = None
         """The threads the service last listed, shown while it is asked again."""
         self._listed_ahead = False
@@ -99,9 +100,11 @@ class HostedSession:
             command: The raw command text (displayed as user message).
         """
         place = command.strip().lower().partition(" ")[2].strip() or "web"
-        if place == "pr":
-            output: str | Content = await self._open_pull_request()
-        elif place not in {"web", "desktop"}:
+        target, _, number = place.partition(" ")
+        if target == "pr":
+            await self._open_pull_request(command, number.strip())
+            return
+        if place not in {"web", "desktop"}:
             output = "Usage: /open [web|desktop|pr]"
         else:
             output = await self._open_thread(desktop=place == "desktop")
@@ -556,19 +559,63 @@ class HostedSession:
         outcome = await self._open_in_browser(thread.trace_url)
         return _with_link(outcome, thread.trace_url)
 
-    async def _open_pull_request(self) -> str | Content:
-        """Open the pull request the hosting service opened in the current thread.
-
-        Returns:
-            What happened, with the pull request's link when there is one.
-        """
+    async def _open_pull_request(self, command: str, number: str) -> None:
+        """Open a PR directly or offer a choice if there are several."""
+        asked = self._app._lc_thread_id
         thread = await self._thread_now()
-        if thread is None or not thread.pull_request_url:
-            return f"{self.agent.label} has not opened a pull request in this thread."
-        outcome = await self._open_in_browser(thread.pull_request_url)
-        if thread.pull_request:
-            outcome = f"Pull request {thread.pull_request}. {outcome}"
-        return _with_link(outcome, thread.pull_request_url)
+        if asked != self._app._lc_thread_id:
+            return
+        pulls = thread.available_pull_requests if thread else ()
+        if number:
+            matches = tuple(
+                pr for pr in pulls if pr.number == f"#{number.removeprefix('#')}"
+            )
+            if not matches:
+                await self._app._show_command_output(
+                    command,
+                    "No matching pull request. Use /open pr to see what is available.",
+                )
+                return
+            pulls = matches
+        if not pulls:
+            await self._app._show_command_output(
+                command,
+                f"{self.agent.label} has not opened a pull request in this thread.",
+            )
+        elif len(pulls) == 1:
+            await self._show_opened_pull_request(command, pulls[0])
+        else:
+            self._app._schedule_off_message_pump(
+                self._pick_pull_request(command, pulls, asked),
+                context="hosted-pull-requests",
+            )
+
+    async def _pick_pull_request(
+        self, command: str, pulls: tuple[HostedPullRequest, ...], asked: str | None
+    ) -> None:
+        from deepagents_code.tui.modals.pull_request_selector import (
+            PullRequestSelectorScreen,
+        )
+
+        try:
+            if asked != self._app._lc_thread_id:
+                return
+            chosen = await self._app._push_screen_wait(PullRequestSelectorScreen(pulls))
+            if chosen is not None and asked == self._app._lc_thread_id:
+                await self._show_opened_pull_request(command, chosen)
+        except Exception:
+            logger.exception("Could not open a hosted pull request")
+            await self._app._show_command_output(
+                command, "Could not open the pull request."
+            )
+
+    async def _show_opened_pull_request(
+        self, command: str, pr: HostedPullRequest
+    ) -> None:
+        outcome = await self._open_in_browser(pr.url)
+        if pr.number:
+            outcome = f"Pull request {pr.label}. {outcome}"
+        await self._app._show_command_output(command, _with_link(outcome, pr.url))
 
     async def _open_in_desktop_app(self, url: str) -> str:
         """Hand a thread's link to the hosting service's desktop app.
@@ -806,9 +853,9 @@ class HostedSession:
         Args:
             asked: The thread the hosting service was asked about.
         """
-        known = self._pull_request
+        known = self._seen_pull_requests
         if asked == self._app._lc_thread_id and (known is None or known[0] != asked):
-            self._pull_request = (asked, "")
+            self._seen_pull_requests = (asked, frozenset())
 
     async def _note_pull_request(
         self, asked: str, thread: HostedThread, *, turn_ended: bool
@@ -823,28 +870,30 @@ class HostedSession:
             thread: What the service said about it.
             turn_ended: Whether a turn just ended.
         """
-        found = (asked, thread.pull_request_url)
-        known = self._pull_request
-        if not turn_ended:
-            # Only a turn brings news. Anything else settles what the thread
-            # had when it was opened here, and leaves later changes for the
-            # end of the turn that made them.
-            if known is None or known[0] != asked:
-                self._pull_request = found
-            return
-        self._pull_request = found
+        pulls = thread.available_pull_requests
+        found = frozenset(pr.url for pr in pulls)
+        known = self._seen_pull_requests
         if known is None or known[0] != asked:
-            # What the thread had before this turn was never learned (the
-            # service could not be asked when the thread was opened), so
-            # whether the turn opened this pull request cannot be told.
+            self._seen_pull_requests = (asked, found)
             return
-        if not thread.pull_request_url or known == found:
+        if not turn_ended:
             return
-        named = f" {thread.pull_request}" if thread.pull_request else ""
-        note = f"This thread has pull request{named}. /open pr opens it:"
-        await self._app._mount_message(
-            AppMessage(_with_link(note, thread.pull_request_url))
-        )
+        self._seen_pull_requests = (asked, known[1] | found)
+        new = [pr for pr in pulls if pr.url not in known[1]]
+        if not new:
+            return
+        if len(pulls) == 1:
+            pr = new[0]
+            named = f" {pr.label}" if pr.number else ""
+            note = f"This thread has pull request{named}. /open pr opens it:"
+            content = _with_link(note, pr.url)
+        else:
+            content = Content("Use /open pr to choose a pull request.")
+            for pr in new:
+                content += Content("\n") + _with_link(
+                    f"New pull request {pr.label}:", pr.url
+                )
+        await self._app._mount_message(AppMessage(content))
 
     def cancel_lookup(self) -> bool:
         """Give up on a list a hosting service is still being asked for.
@@ -949,10 +998,17 @@ class HostedSession:
             for label, value in (
                 ("Repository", thread.repository),
                 ("Branch", thread.branch),
-                ("Pull request", thread.pull_request_url),
             )
             if value
         ]
+        workspace.extend(
+            SnapshotField(
+                label=f"Pull request {pr.label}" if pr.number else "Pull request",
+                value=pr.url,
+                copyable=True,
+            )
+            for pr in thread.available_pull_requests
+        )
         telemetry = [
             SnapshotField(label=label, value=value, copyable=label != "Cost")
             for label, value in (

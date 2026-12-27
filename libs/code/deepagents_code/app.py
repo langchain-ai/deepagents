@@ -26267,12 +26267,18 @@ class DeepAgentsApp(App):
         # independent resources and run concurrently. `session.end` overlaps
         # everything, dispatched off-loop from the start of teardown.
         agent_worker = self._agent_worker if self._agent_running else None
+        has_pending_hosted_tool_hooks = (
+            session is not None
+            and bool(hooks)
+            and self._ui_adapter is not None
+            and bool(self._ui_adapter._current_tool_messages)
+        )
         # Hosted agents run in a cloud service and do not cancel remote runs or
-        # persist interrupt state through a local server on exit, so there is
-        # no reason to hold the TUI open with a shutdown toast while their
-        # cancelled stream unwinds.
+        # persist interrupt state through a local server on exit, so skip
+        # waiting on their cancelled stream unless legacy hooks are configured
+        # and need terminal `tool.result` events dispatched before draining.
         should_wait_for_agent = (
-            session is None
+            (session is None or has_pending_hosted_tool_hooks)
             and agent_worker is not None
             and not agent_worker.is_finished
         )

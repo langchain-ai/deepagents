@@ -4607,10 +4607,12 @@ async def _handle_interrupt_cleanup(
 
     if isinstance(agent, HostedAgent) and agent.detached:
         # The app is closing and leaving the hosted run going in the cloud.
-        # Still let the agent drop any local stream-setup task, and clear
-        # tracked widgets so `execute_task_textual`'s `finally` block neither
-        # collapses live reasoning cards nor marks ongoing tools errored —
-        # without mounting "Interrupted by user" or flipping tools to Rejected.
+        # Still let the agent drop any local stream-setup task, emit terminal
+        # hooks for any pending tool rows (so `tool.use` pairs close cleanly),
+        # and clear tracked widgets so `execute_task_textual`'s `finally` block
+        # neither collapses live reasoning cards nor marks ongoing tools
+        # errored — without mounting "Interrupted by user" or flipping tools to
+        # Rejected.
         if assistant_message_by_namespace is not None:
             assistant_message_by_namespace.clear()
         if reasoning_message_by_namespace is not None:
@@ -4627,7 +4629,12 @@ async def _handle_interrupt_cleanup(
                     config.get("configurable", {}).get("thread_id"),
                     exc_info=True,
                 )
-        adapter._current_tool_messages.clear()
+        if adapter._current_tool_messages:
+            _dispatch_terminal_tool_result_hooks(
+                adapter._current_tool_messages,
+                "App detached while hosted run continues",
+            )
+            adapter._current_tool_messages.clear()
         turn_stats.wall_time_seconds = time.monotonic() - start_time
         return
 

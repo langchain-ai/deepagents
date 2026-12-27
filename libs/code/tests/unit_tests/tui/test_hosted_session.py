@@ -327,6 +327,50 @@ class TestHostedAgent:
             app._agent_running = False
             app._agent_worker = None
 
+    async def test_closing_with_hooks_and_pending_tools_waits_for_worker_before_drain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Configured hooks with pending tool rows must drain after worker cleanup."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        events: list[str] = []
+
+        async def _worker_wait() -> None:
+            await asyncio.sleep(0)
+            events.append("worker_done")
+
+        async def _drain_hooks() -> None:
+            await asyncio.sleep(0)
+            events.append("hooks_drained")
+
+        monkeypatch.setattr(
+            "deepagents_code.hooks._load_hooks", lambda: [{"event": "tool.result"}]
+        )
+        monkeypatch.setattr(
+            "deepagents_code.hooks._dispatch_hook_sync", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("deepagents_code.hooks.has_pending_hooks", lambda: False)
+        monkeypatch.setattr("deepagents_code.hooks.drain_pending_hooks", _drain_hooks)
+
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.wait = AsyncMock(side_effect=_worker_wait)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app._ui_adapter is not None
+            app._ui_adapter._current_tool_messages["call-1"] = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            app.exit()
+            if app._graceful_exit_task is not None:
+                await app._graceful_exit_task
+
+            assert events == ["worker_done", "hooks_drained"]
+            app._ui_adapter._current_tool_messages.clear()
+            app._agent_running = False
+            app._agent_worker = None
+
     async def test_exiting_hosted_turn_skips_widget_termination_in_task_cleanup(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

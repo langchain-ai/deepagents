@@ -772,14 +772,15 @@ class TestInterruptCleanup:
 
     @pytest.mark.parametrize("detached", [True, False])
     async def test_detaching_hosted_agent_leaves_ongoing_widgets_untouched(
-        self, detached: bool
+        self, monkeypatch: pytest.MonkeyPatch, detached: bool
     ) -> None:
         """Exiting a hosted session must not flip running widgets to terminated.
 
         When the app closes (`agent.detach()`), the cloud run keeps going so
         ongoing tool rows, reasoning streams, and the spinner stay as they are
-        and no "Interrupted by user" notice is mounted. An explicit Esc/Ctrl+C
-        interrupt (`detached=False`) still marks ongoing tools rejected.
+        and no "Interrupted by user" notice is mounted, while pending tool hooks
+        still receive a terminal detach event. An explicit Esc/Ctrl+C interrupt
+        (`detached=False`) still marks ongoing tools rejected.
         """
         from deepagents_code.client.hosted_agent import HostedAgent
 
@@ -794,6 +795,20 @@ class TestInterruptCleanup:
         agent.acancel_active_runs = AsyncMock(return_value=None)
         agent.aget_state = AsyncMock(return_value=None)
         agent.aupdate_state = AsyncMock()
+
+        dispatched_tool_hooks: list[tuple[list[str], str]] = []
+
+        def _record_terminal_hooks(
+            tool_messages: dict[str, Any], tool_output: str
+        ) -> list[str]:
+            ids = list(tool_messages)
+            dispatched_tool_hooks.append((ids, tool_output))
+            return ids
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.textual_adapter._dispatch_terminal_tool_result_hooks",
+            _record_terminal_hooks,
+        )
 
         mount_message = AsyncMock()
         set_spinner = AsyncMock()
@@ -843,6 +858,9 @@ class TestInterruptCleanup:
         agent.aget_state.assert_not_awaited()
 
         if detached:
+            assert dispatched_tool_hooks == [
+                (["call-1"], "App detached while hosted run continues")
+            ]
             agent.aupdate_state.assert_not_awaited()
             mount_message.assert_not_awaited()
             set_spinner.assert_not_awaited()
@@ -851,6 +869,7 @@ class TestInterruptCleanup:
             assistant_msg.stop_stream.assert_not_awaited()
             reasoning_msg.stop_stream.assert_not_awaited()
         else:
+            assert dispatched_tool_hooks == [(["call-1"], "Turn cancelled")]
             mount_message.assert_awaited_once()
             set_spinner.assert_awaited_once_with(None)
             tool_widget.set_rejected.assert_called_once()

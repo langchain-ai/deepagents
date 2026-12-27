@@ -4816,6 +4816,26 @@ async def test_reasoning_message_renders_streamed_markdown() -> None:
         assert "`--dry-run`" not in body.selectable_text
 
 
+async def test_reasoning_keeps_tag_like_text_during_and_after_streaming() -> None:
+    app = _ReasoningApp()
+    source = "Use **Vec<String>**.\n\n<example>\nKeep this text.\n</example>"
+
+    async with app.run_test() as pilot:
+        message = app.query_one("#reasoning", ReasoningMessage)
+        body = message.query_one("#reasoning-body", FinalMarkdown)
+        await message.append_content(source)
+        await pilot.pause()
+        for text in ("Use Vec<String>.", "<example> Keep this text. </example>"):
+            assert text in body.selectable_text
+
+        await message.stop_stream()
+        await pilot.pause()
+        await pilot.click("#reasoning-hint")
+        await pilot.pause()
+        for text in ("Use Vec<String>.", "<example> Keep this text. </example>"):
+            assert text in body.selectable_text
+
+
 class _RecordingReasoningApp(App[None]):
     """Records `ExpansionChanged` messages posted by mounted reasoning rows."""
 

@@ -144,6 +144,7 @@ class FinalMarkdown(Widget):
         *,
         id: str | None = None,  # noqa: A002  # Textual widget convention
         classes: str | None = None,
+        literal_html: bool = False,
     ) -> None:
         """Create the widget.
 
@@ -151,9 +152,11 @@ class FinalMarkdown(Widget):
             source: Markdown source of the finished reply.
             id: The widget id.
             classes: Space-separated CSS classes.
+            literal_html: Show tag-like text instead of dropping raw HTML.
         """
         super().__init__(id=id, classes=classes)
         self._source = source
+        self._literal_html = literal_html
         self._blocks_cache: list[Node] | None = None
         self._layouts: dict[int, list[Row] | int] = {}
         """Rows or, after a palette change, just their height, by width."""
@@ -220,7 +223,7 @@ class FinalMarkdown(Widget):
         if stream is None:
             text = self._source + text
             self._reset()
-            stream = self._stream = StreamSource()
+            stream = self._stream = StreamSource(literal_html=self._literal_html)
         stream.append(text)
         entry = self._stream_layouts.get(self.size.width)
         if entry is None:
@@ -303,7 +306,9 @@ class FinalMarkdown(Widget):
         rows = self._layouts.get(width)
         if not isinstance(rows, list):
             if self._blocks_cache is None:
-                self._blocks_cache = parse(self._source)
+                self._blocks_cache = parse(
+                    self._source, literal_html=self._literal_html
+                )
             if rows is None and len(self._layouts) >= _LAYOUT_CACHE_SIZE:
                 self._layouts.clear()
             rows = layout(self._blocks_cache, max(width, 1), self._current_theme())

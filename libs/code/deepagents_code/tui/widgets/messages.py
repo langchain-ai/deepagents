@@ -1748,7 +1748,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
             Header, Markdown body, and toggle hint widgets.
         """
         yield _ReasoningToggle(Content.styled("Reasoning", "bold"))
-        yield FinalMarkdown(self._content, id="reasoning-body")
+        yield FinalMarkdown(self._content, id="reasoning-body", literal_html=True)
         # A toggle, not a plain Static: the hint says "click", so clicking the
         # hint itself has to work as well as clicking the header.
         yield _ReasoningToggle(id="reasoning-hint")

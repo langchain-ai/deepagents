@@ -34,6 +34,7 @@ from deepagents_code.client.hosted_agent import (
     HostedError,
     HostedModel,
     HostedModelChoice,
+    HostedPullRequest,
     HostedThread,
     HostedThreadEntry,
 )
@@ -281,13 +282,152 @@ class TestHostedAgent:
     ) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)
+        detached_on_cancel: list[bool] = []
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.cancel.side_effect = lambda: detached_on_cancel.append(agent.detached)
         async with app.run_test() as pilot:
             await pilot.pause()
+            app._agent_running = True
+            app._agent_worker = worker
             assert not agent.detached
 
             app.exit()
 
             assert agent.detached
+            assert detached_on_cancel == [True]
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_closing_during_active_turn_does_not_wait_or_show_shutdown_toast(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exiting a hosted session closes immediately without holding the TUI open."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        notified = MagicMock()
+        monkeypatch.setattr(app, "notify", notified)
+        monkeypatch.setattr("deepagents_code.hooks._load_hooks", list)
+        monkeypatch.setattr("deepagents_code.hooks.has_pending_hooks", lambda: False)
+
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.wait = AsyncMock()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            app.exit()
+
+            # Textual sets `_exit` synchronously when `super().exit()` runs
+            # without being deferred behind `_graceful_exit()`.
+            assert app._exit
+            notified.assert_not_called()
+            worker.wait.assert_not_awaited()
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_closing_with_hooks_and_pending_tools_waits_for_worker_before_drain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Configured hooks with pending tool rows must drain after worker cleanup."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        events: list[str] = []
+
+        async def _worker_wait() -> None:
+            await asyncio.sleep(0)
+            events.append("worker_done")
+
+        async def _drain_hooks() -> None:
+            await asyncio.sleep(0)
+            events.append("hooks_drained")
+
+        monkeypatch.setattr(
+            "deepagents_code.hooks._load_hooks", lambda: [{"event": "tool.result"}]
+        )
+        monkeypatch.setattr(
+            "deepagents_code.hooks._dispatch_hook_sync", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("deepagents_code.hooks.has_pending_hooks", lambda: False)
+        monkeypatch.setattr("deepagents_code.hooks.drain_pending_hooks", _drain_hooks)
+
+        worker = MagicMock()
+        worker.is_finished = False
+        worker.wait = AsyncMock(side_effect=_worker_wait)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app._ui_adapter is not None
+            app._ui_adapter._current_tool_messages["call-1"] = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            app.exit()
+            if app._graceful_exit_task is not None:
+                await app._graceful_exit_task
+
+            assert events == ["worker_done", "hooks_drained"]
+            app._ui_adapter._current_tool_messages.clear()
+            app._agent_running = False
+            app._agent_worker = None
+
+    async def test_exiting_hosted_turn_skips_widget_termination_in_task_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unwinding an active hosted turn during exit must not cancel widgets."""
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        execute_called = False
+
+        async def _detached_execute(
+            *_args: object, turn_stats: object = None, **_kwargs: object
+        ) -> object:
+            nonlocal execute_called
+            execute_called = True
+            await asyncio.sleep(0)
+            # Mirrors real `Ctrl+D`: `exit()` marks `_exiting` and cancels the
+            # worker while `execute_task_textual` is streaming; the adapter
+            # catches `CancelledError` and returns `turn_stats`.
+            app._exiting = True
+            agent.detach()
+            return turn_stats
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.textual_adapter.execute_task_textual",
+            _detached_execute,
+        )
+        finalize_running = MagicMock()
+        fake_panel = SimpleNamespace(
+            prepare_turn=MagicMock(),
+            finalize_running=finalize_running,
+        )
+        monkeypatch.setattr(app, "_get_subagent_panel", lambda: fake_panel)
+        close_tool_group = MagicMock()
+        monkeypatch.setattr(app, "_close_active_tool_group", close_tool_group)
+        regroup_tools = AsyncMock()
+        monkeypatch.setattr(app, "_regroup_completed_tools", regroup_tools)
+        compact_groups = AsyncMock()
+        monkeypatch.setattr(app, "_compact_finished_tool_groups", compact_groups)
+        set_spinner = AsyncMock()
+        monkeypatch.setattr(app, "_set_spinner", set_spinner)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent_running = True
+
+            await app._run_agent_task("hi")
+
+            assert execute_called
+            finalize_running.assert_not_called()
+            close_tool_group.assert_not_called()
+            regroup_tools.assert_not_awaited()
+            compact_groups.assert_not_awaited()
+            set_spinner.assert_not_awaited()
+            assert not app._agent_running
+            assert not app._agent_reconciling
+            assert app._agent_quiescent.is_set()
+            app._exiting = False
 
     @pytest.mark.parametrize(
         ("action", "asked"),
@@ -472,8 +612,9 @@ class TestHostedAgent:
                 assert agent.renamed == []
                 assert app._thread_name == title
 
+    @pytest.mark.parametrize("command", [None, "/rename", "/rename Another name"])
     async def test_a_hosted_thread_cannot_be_named_before_the_service_has_it(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, command: str | None
     ) -> None:
         agent = _HostedTakesNames(sent=False)
         app = _hosted_app(agent)
@@ -489,10 +630,14 @@ class TestHostedAgent:
         monkeypatch.setattr(agent, "describe", AsyncMock(return_value=unsent))
         await _session(app).show_thread()
 
-        app.action_edit_thread_name()
+        if command is None:
+            app.action_edit_thread_name()
+        else:
+            await app._handle_command(command)
 
         said.assert_called_once_with("Send a message before naming this thread.")
         opened.assert_not_called()
+        assert agent.renamed == []
 
     async def test_a_hosted_thread_can_be_named_while_its_first_turn_runs(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1556,6 +1701,46 @@ class TestOpenHostedThread:
             "https://github.test/org/repo/pull/7"
         )
 
+    @pytest.mark.parametrize("selection", ["enter", "escape", "number"])
+    async def test_open_pr_selects_only_the_requested_link(
+        self, selection: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.modals.pull_request_selector import (
+            PullRequestSelectorScreen,
+        )
+        from deepagents_code.tui.widgets.chat_input import ChatInput
+
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        pulls = (
+            HostedPullRequest("https://github.test/org/repo/pull/8", "#8", title="New"),
+            HostedPullRequest("https://github.test/org/repo/pull/7", "#7", title="Old"),
+        )
+        agent = _Hosted()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(pull_requests=pulls))
+        )
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        async with app.run_test() as pilot:
+            app._lc_thread_id = "t1"
+            await pilot.pause()
+            command = "/open pr 7" if selection == "number" else "/open pr"
+            app.post_message(ChatInput.Submitted(command, "command"))
+            await pilot.pause()
+            if selection == "number":
+                assert not isinstance(app.screen, PullRequestSelectorScreen)
+            else:
+                assert isinstance(app.screen, PullRequestSelectorScreen)
+                browser.assert_not_called()
+                await pilot.press("down", selection)
+                await pilot.pause()
+
+        if selection == "escape":
+            browser.assert_not_called()
+        else:
+            browser.assert_called_once_with(pulls[1].url)
+
     @pytest.mark.parametrize("answer", ["nothing", "never"])
     async def test_a_pull_request_already_pointed_out_opens_when_the_service_is_away(
         self, answer: str, monkeypatch: pytest.MonkeyPatch
@@ -1612,6 +1797,33 @@ class TestOpenHostedThread:
             "This thread has pull request #7. /open pr opens it: "
             "https://github.test/org/repo/pull/7"
         )
+
+    async def test_multiple_pull_requests_are_linked_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        pulls = tuple(
+            HostedPullRequest(
+                f"https://github.test/org/repo/pull/{number}", f"#{number}"
+            )
+            for number in (8, 7)
+        )
+        await _session(app).show_thread()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(pull_requests=pulls))
+        )
+        await _session(app).show_thread(turn_ended=True)
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        note = str(mounted.await_args_list[0].args[0]._content)
+        assert all(pr.url in note for pr in pulls)
+        assert "/open pr to choose" in note
 
     async def test_a_pull_request_opened_by_the_first_turn_of_a_thread_is_pointed_out(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2852,7 +3064,7 @@ class TestChooseTheModelOfAHostedThread:
 
         assert asked == []
         assert agent.chosen == []
-        assert said.endswith("Choose a model with /model first.")
+        assert said.endswith("Choose a model with /model to set the effort yourself.")
 
     @pytest.mark.parametrize(
         ("choice", "said"),

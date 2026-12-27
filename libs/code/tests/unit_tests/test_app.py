@@ -3592,6 +3592,36 @@ class TestQueuedMessage:
     """Test QueuedMessage dataclass."""
 
 
+class TestSubagentPanelShortcut:
+    async def test_ctrl_t_shows_toast_until_panel_is_available(self) -> None:
+        from deepagents_code.tui.widgets.subagent_panel import SubagentPanel
+
+        app = DeepAgentsApp()
+        async with app.run_test(notifications=True) as pilot:
+            panel = app.query_one(SubagentPanel)
+            assert not panel.display
+
+            await pilot.press("ctrl+t")
+
+            assert app.query_one("Toast").region.height > 0
+            assert any(
+                notice.message == "No subagent panel to toggle yet."
+                for notice in app._notifications
+            )
+
+            panel.on_subagent_event(
+                {"type": "subagent", "phase": "start", "id": "a", "eval_id": "e"}
+            )
+            await pilot.pause()
+            assert panel.display
+            assert panel.expanded
+
+            await pilot.press("ctrl+t")
+            assert not panel.expanded
+            await pilot.press("ctrl+t")
+            assert panel.expanded
+
+
 class TestMessageQueue:
     """Test message queue behavior in DeepAgentsApp."""
 

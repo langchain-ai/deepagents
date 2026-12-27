@@ -154,6 +154,15 @@ RECAP = SlashCommand(
 )
 
 
+SELECT_MODEL = SlashCommand(
+    name="/model",
+    description="Switch models or edit model settings",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hosted_description="Choose the model {service} runs this thread with",
+    hosted_argument_hint="[<model>]",
+)
+
+
 PROMPTS = SlashCommand(
     name="/prompts",
     description="Search and reuse a previous prompt",
@@ -278,13 +287,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="plugin marketplace skills mcp enable disable install",
     ),
     PROMPTS,
-    SlashCommand(
-        name="/model",
-        description="Switch models or edit model settings",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hosted_description="Choose the model {service} runs this thread with",
-        hosted_argument_hint="[<model>]",
-    ),
+    SELECT_MODEL,
     SlashCommand(
         name="/notifications",
         description="Review notifications and configure warning settings",
@@ -339,7 +342,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand(
         name="/open",
-        description="Open this Robin thread, or its pull request, outside the terminal",
+        description="Open this Robin thread or a pull request outside the terminal",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="browser link url share view robin pull request github",
         argument_hint="[web|desktop|pr]",

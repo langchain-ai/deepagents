@@ -23,6 +23,22 @@ class HostedError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class HostedPullRequest:
+    """A browser link and display details for a hosted thread's PR."""
+
+    url: str
+    number: str = ""
+    repository: str = ""
+    title: str = ""
+    state: str = ""
+
+    @property
+    def label(self) -> str:
+        """Identify the PR even if another repository uses the same number."""
+        return f"{self.repository}{self.number}" or self.url
+
+
+@dataclass(frozen=True)
 class HostedThread:
     """Where a hosting service runs a thread, and with which model.
 
@@ -72,6 +88,16 @@ class HostedThread:
 
     resolved_effort: str = ""
     """Reasoning effort the service picked for that model."""
+
+    pull_requests: tuple[HostedPullRequest, ...] = ()
+    """The thread's known PRs, newest first, including those from its workers."""
+
+    @property
+    def available_pull_requests(self) -> tuple[HostedPullRequest, ...]:
+        """The available PRs, including a legacy single link."""
+        if self.pull_requests or not self.pull_request_url:
+            return self.pull_requests
+        return (HostedPullRequest(self.pull_request_url, self.pull_request),)
 
 
 @dataclass(frozen=True)
@@ -294,7 +320,10 @@ class HostedAgent(ABC):
         thread's other clients still show it.
         """
 
-    def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+    detached: bool = False
+    """Whether the app is closing and leaving the service's work running."""
+
+    def detach(self) -> None:
         """Stop treating the end of a turn as a request to stop the service.
 
         The app calls this when it is closing. Closing cancels the turn in
@@ -302,6 +331,7 @@ class HostedAgent(ABC):
         to the thread, which its other clients still show. Only a person asking
         for it to stop should stop it.
         """
+        self.detached = True
 
     def service_thread(self, thread_id: str | None) -> str | None:  # noqa: PLR6301 - subclasses answer from the threads they created
         """Look up the service's own ID for one of the app's threads.

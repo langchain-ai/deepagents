@@ -1046,8 +1046,11 @@ SANDBOX_EXTRAS: frozenset[str] = frozenset(
 )
 """Optional extras that add sandbox integrations."""
 
-STANDALONE_EXTRAS: frozenset[str] = frozenset({"media", "quickjs"})
+STANDALONE_EXTRAS: frozenset[str] = frozenset({"media", "quickjs", "robin"})
 """Optional extras that don't fit the provider/sandbox taxonomy.
+
+`robin` adds the WebSocket client that runs a `!` command in the sandbox of a
+Robin thread.
 
 `quickjs` is a core dependency as of 0.1.24, but the empty extra remains
 installable so older `deepagents-code[quickjs]` and `/install quickjs` workflows

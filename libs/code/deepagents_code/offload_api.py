@@ -103,7 +103,7 @@ _TRACE_FLUSH_TIMEOUT = 2.0
 _TRACE_FLUSH_POLL_INTERVAL = 0.05
 """Seconds between completion checks while the daemon flush thread runs."""
 _WORKSPACE_REQUEST_FIELDS = frozenset(
-    {"config_fingerprint", "cwd", "validate_only", "workspace_config"}
+    {"config_fingerprint", "cwd", "model_only", "validate_only", "workspace_config"}
 )
 """Every field a workspace bind request may carry.
 
@@ -351,6 +351,11 @@ async def workspace(request: Request) -> JSONResponse:
             trusted.to_workspace_payload(),
             config_fingerprint=trusted.workspace_fingerprint(),
         )
+        model_only = body.get("model_only", False)
+        if not isinstance(model_only, bool):
+            return JSONResponse(
+                {"detail": "model_only must be a boolean"}, status_code=422
+            )
         validate_only = body.get("validate_only", False)
         if not isinstance(validate_only, bool):
             return JSONResponse(
@@ -375,7 +380,9 @@ async def workspace(request: Request) -> JSONResponse:
     # `ValueError` to 422, but a `ValueError` out of the runtime build is server
     # misconfiguration, not a malformed request.
     try:
-        if validate_only:
+        # Model requests need a durable binding, not a LangGraph thread or
+        # MCP metadata. The model route rechecks policy against that binding.
+        if validate_only or model_only:
             await _validate_workspace_runtime(binding)
             return JSONResponse(
                 {"workspace": binding.to_payload(), "mcp_server_info": None}

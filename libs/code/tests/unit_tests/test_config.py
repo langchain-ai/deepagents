@@ -63,6 +63,7 @@ from deepagents_code.model_config import (
     clear_caches,
 )
 from deepagents_code.project_utils import (
+    ProjectContext,
     find_project_agent_md as _find_project_agent_md,
 )
 
@@ -1228,7 +1229,8 @@ class TestProjectDotenvDeniedKeys:
             )
         finally:
             config_mod._dotenv_loaded_values.clear()
-            monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
+            # dotenv set this directly; monkeypatch would restore it on teardown.
+            os.environ.pop("LANGSMITH_CONFIG_FILE", None)
 
     def test_project_dotenv_denies_every_provider_base_url(self) -> None:
         """Every provider base-URL var is denied, so new providers stay covered."""
@@ -1555,9 +1557,56 @@ class TestGitMetadataLookup:
 class TestProjectContext:
     """Tests for explicit project context handling."""
 
+    def test_nested_symlink_cannot_load_outside_instructions(
+        self, tmp_path: Path
+    ) -> None:
+        """Project containment applies to instructions below the root as well."""
+        root = tmp_path.resolve() / "project"
+        cwd = root / "src"
+        cwd.mkdir(parents=True)
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside_md = tmp_path / "outside.md"
+        outside_md.write_text("outside instructions")
+        (cwd / "CLAUDE.md").symlink_to(outside_md)
+
+        assert ProjectContext(cwd, root).project_agent_md_paths() == [root_md]
+
+    def test_cwd_outside_project_does_not_extend_discovery(
+        self, tmp_path: Path
+    ) -> None:
+        """An unrelated cwd cannot add instructions to a bound project."""
+        root = tmp_path.resolve() / "project"
+        root.mkdir()
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("outside instructions")
+
+        assert ProjectContext(outside, root).project_agent_md_paths() == [root_md]
+
 
 class TestProjectAgentMdFinding:
-    """Test finding project-specific AGENTS.md files."""
+    """Test finding project-specific instruction files."""
+
+    @pytest.mark.parametrize("has_agents_md", [False, True])
+    def test_root_claude_fallback(self, tmp_path: Path, *, has_agents_md: bool) -> None:
+        """`CLAUDE.md` only substitutes for root `AGENTS.md`, not the dotfile."""
+        root = tmp_path.resolve()
+        dotfile = root / ".deepagents" / "AGENTS.md"
+        dotfile.parent.mkdir()
+        dotfile.write_text("dcode instructions")
+        claude_md = root / "CLAUDE.md"
+        claude_md.write_text("fallback instructions")
+        agents_md = root / "AGENTS.md"
+        if has_agents_md:
+            agents_md.write_text("preferred instructions")
+
+        assert _find_project_agent_md(root) == [
+            dotfile,
+            agents_md if has_agents_md else claude_md,
+        ]
 
     def test_skips_paths_with_permission_errors(self, tmp_path: Path) -> None:
         """`OSError` from `Path.resolve()` is caught and the candidate is skipped."""
@@ -1603,16 +1652,17 @@ class TestProjectAgentMdFinding:
         assert result[0].samefile(target)
         assert result[0].is_relative_to(project_root.resolve())
 
+    @pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
     def test_out_of_tree_symlink_skipped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
     ) -> None:
         """Symlink pointing outside project root is skipped with a warning."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         outside_target = tmp_path / "outside.md"
-        outside_target.write_text("attacker-controlled")
+        outside_target.write_text("outside instructions")
 
-        link = project_root / "AGENTS.md"
+        link = project_root / name
         link.symlink_to(outside_target)
 
         with caplog.at_level(logging.WARNING, logger="deepagents_code.project_utils"):
@@ -3460,14 +3510,16 @@ class TestLangsmithSecretRedaction:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
-        from langsmith import client as client_module
-
         entered = Event()
         updated = Event()
+        real_load = config_module._load_langsmith_profile_config
 
-        def load_profile() -> None:
+        def load_profile(
+            env: dict[str, str] | None = None,
+        ) -> config_module._LangSmithProfileConfig | None:
             entered.set()
             assert updated.wait(timeout=5)
+            return real_load(env)
 
         monkeypatch.setattr(
             config_module,
@@ -3479,7 +3531,7 @@ class TestLangsmithSecretRedaction:
         monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_REDACT", "true")
         monkeypatch.setenv("DCODE_ENV_UPDATE", "before")
         monkeypatch.setattr(
-            client_module._profiles, "load_profile_client_config", load_profile
+            config_module, "_load_langsmith_profile_config", load_profile
         )
         with (
             patch("langsmith.Client"),
@@ -3535,6 +3587,26 @@ class TestLangsmithSecretRedaction:
         redacted = str(kwargs["anonymizer"]([{"text": f"key={secret}"}]))
         assert secret not in redacted
         assert "[SECRET_DETECTED]" in redacted
+
+    def test_secret_anonymizer_caches_across_runs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Redaction reuses earlier results, since each run resends the history."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "lsv2_test")
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_TRACING", "true")
+
+        with (
+            patch("deepagents_code.config_manifest.load_config_toml", return_value={}),
+            patch("langsmith.Client") as client_cls,
+            patch("langsmith.configure"),
+            patch("langsmith.anonymizer.create_secret_anonymizer") as factory,
+        ):
+            assert configure_langsmith_secret_redaction() is True
+
+        factory.assert_called_once_with(cache=True)
+        _, kwargs = client_cls.call_args
+        assert kwargs["anonymizer"] is factory.return_value
 
     def test_workspace_environment_configures_redaction(self) -> None:
         """Workspace-only tracing settings configure the SDK client."""
@@ -3994,34 +4066,17 @@ class TestDisableOrphanedTracing:
             # One-shot: the notice clears on read, so a second read is empty.
             assert consume_orphaned_tracing_disabled_notice() is None
 
-    def test_notice_mentions_langsmith_auth_login_when_cli_available(self) -> None:
-        """The startup notice gives the CLI login command only when available."""
+    def test_notice_says_how_to_sign_in(self) -> None:
+        """The startup notice names both ways to give LangSmith credentials."""
         env = self._clean_env()
         env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value="/bin/langsmith"),
-        ):
+        with patch.dict("os.environ", env, clear=False):
             _disable_orphaned_tracing()
 
         notice = consume_orphaned_tracing_disabled_notice()
         assert notice is not None
-        assert "langsmith auth login" in notice
-
-    def test_notice_omits_langsmith_auth_login_when_cli_unavailable(self) -> None:
-        """The startup notice avoids unavailable CLI commands."""
-        env = self._clean_env()
-        env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value=None),
-        ):
-            _disable_orphaned_tracing()
-
-        notice = consume_orphaned_tracing_disabled_notice()
-        assert notice is not None
-        assert "langsmith auth login" not in notice
         assert "LANGSMITH_API_KEY" in notice
+        assert "auth login" in notice
 
     def test_preserves_tracing_when_custom_endpoint_set(self) -> None:
         """A custom endpoint (self-hosted/proxied) is trusted even without a key.
@@ -4220,6 +4275,117 @@ class TestDisableOrphanedTracing:
 
             assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
             assert os.environ["LANGSMITH_TRACING"] == "false"
+
+
+class TestLangSmithSignInTracing:
+    """A browser sign-in traces only when the user chose that in dcode."""
+
+    @pytest.fixture(autouse=True)
+    def _own_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Use a temp credential store and LangSmith profile, tracing unset."""
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_STATE_DIR", tmp_path / ".state"
+        )
+        monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(tmp_path / "langsmith.json"))
+        monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
+        for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
+            monkeypatch.delenv(var, raising=False)
+
+    @staticmethod
+    def _sign_in(tmp_path: Path) -> None:
+        """Leave a browser sign-in in the profile file."""
+        import json
+
+        (tmp_path / "langsmith.json").write_text(
+            json.dumps(
+                {"profiles": {"default": {"oauth": {"refresh_token": "refresh"}}}}
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_sign_in_chosen_for_tracing_turns_tracing_on(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+
+    def test_being_signed_in_alone_does_not_trace(self, tmp_path: Path) -> None:
+        """`langsmith auth login` for another reason must not start tracing."""
+        import os
+
+        self._sign_in(tmp_path)
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_a_choice_whose_sign_in_ended_does_not_trace(self) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_an_explicit_opt_out_wins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "false"
+        assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+
+    def test_an_api_key_in_the_environment_keeps_its_own_rules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK would use the key, so the sign-in choice stays out of it."""
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_env")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_tracing_with_a_sign_in_is_not_treated_as_orphaned(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+        _disable_orphaned_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+        assert consume_orphaned_tracing_disabled_notice() is None
 
 
 class TestApplyStoredLangSmithTracing:

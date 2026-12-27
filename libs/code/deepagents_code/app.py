@@ -18,7 +18,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -82,13 +82,11 @@ from deepagents_code._git import (
     read_git_branch_via_subprocess,
 )
 from deepagents_code._invocation import invoked_name
-from deepagents_code._markdown import escape_markdown as _escape_markdown
-from deepagents_code._paths import (
-    PATHS,
-    get_project_agent_md_path,
-    get_user_agent_md_path,
-    user_deepagents_dir,
+from deepagents_code._markdown import (
+    escape_markdown as _escape_markdown,
+    markdown_table as _markdown_table,
 )
+from deepagents_code._paths import PATHS, get_user_agent_md_path, user_deepagents_dir
 from deepagents_code._session_stats import (
     USAGE_KIND_LABELS,
     USAGE_KIND_ORDER,
@@ -107,6 +105,12 @@ from deepagents_code._turn_heap import TurnHeap
 # first frame, and it pulls the `configuration` package but neither
 # `config_manifest` nor `config`.
 from deepagents_code._version import CHANGELOG_URL, DOCS_URL
+from deepagents_code.command_registry import (
+    COMPACT_CONTEXT,
+    CONTEXT_DOCTOR,
+    RESUME_THREAD,
+    resolve_slash_command,
+)
 
 # Aliased to the names these helpers had while they lived in this module;
 # `tests/unit_tests/test_theme.py` still imports them from here.
@@ -269,7 +273,7 @@ _DEFERRED_START_NOTICE = (
 
 _AUTO_CLASSIFIER_RECOMMENDED_MODELS = {
     "anthropic:claude-haiku-5-5": "Claude Haiku 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic:claude-sonnet-5-6": "Claude Sonnet 5.6",
     "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "openai:gpt-6-luna": "GPT-6 Luna",
     "openai:gpt-6.2-sol": "GPT-6.2 Sol",
@@ -396,6 +400,7 @@ _SERVER_OUTPUT_MESSAGE_TYPES: frozenset[MessageType] = frozenset(
         MessageType.REASONING,
         MessageType.TOOL,
         MessageType.TOOL_GROUP,
+        MessageType.ROBIN_REPLY,
         MessageType.SKILL,
     }
 )
@@ -656,6 +661,31 @@ def _coerce_session_cost_usd(value: object) -> float:
         )
         return 0.0
     return cost_usd
+
+
+def _restored_cache_tokens(
+    breakdown: Mapping[str, object] | None,
+) -> tuple[int, int, int]:
+    """Read validated `(input, cache_read, cache_write)` totals from a breakdown.
+
+    Returns:
+        Restored token counts, or `(0, 0, 0)` when the breakdown is missing,
+        malformed, or unsupported.
+    """
+    from deepagents_code.cost_tracking import COST_BREAKDOWN_VERSION
+
+    if (
+        not isinstance(breakdown, Mapping)
+        or breakdown.get("version") != COST_BREAKDOWN_VERSION
+    ):
+        return (0, 0, 0)
+    counts: list[int] = []
+    for key in ("input_tokens", "cache_read_tokens", "cache_creation_tokens"):
+        value = breakdown.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return (0, 0, 0)
+        counts.append(value)
+    return (counts[0], counts[1], counts[2])
 
 
 _PRICING_UNAVAILABLE_MESSAGE = (
@@ -1238,7 +1268,6 @@ def _format_mcp_server_changes(
 if TYPE_CHECKING:
     from collections.abc import (
         AsyncIterator,
-        Awaitable,
         Callable,
         Coroutine,
         Iterator,
@@ -1263,6 +1292,7 @@ if TYPE_CHECKING:
     from deepagents_code._ask_user_types import AskUserWidgetResult, Question
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
+    from deepagents_code.client.hosted_agent import HostedAgent
     from deepagents_code.client.launch.server import ServerProcess
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
@@ -1273,6 +1303,7 @@ if TYPE_CHECKING:
         ColdCacheWarning,
         PromptCachePolicy,
     )
+    from deepagents_code.command_registry import CommandEntry
     from deepagents_code.config_manifest import CursorStyle
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.cost_tracking import CostState
@@ -1301,6 +1332,7 @@ if TYPE_CHECKING:
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.thread_ownership import ThreadLease
     from deepagents_code.tool_catalog import ToolCatalog, UnavailableServer
+    from deepagents_code.tui.hosted_session import HostedSession
     from deepagents_code.tui.modals.cold_cache import ColdCacheChoice
     from deepagents_code.tui.modals.plugin_manager.models import (
         PluginManagerAction,
@@ -1324,6 +1356,7 @@ if TYPE_CHECKING:
         NotificationSuppressRequested,
     )
     from deepagents_code.tui.widgets.restart_prompt import RestartChoice
+    from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
     from deepagents_code.tui.widgets.update_progress import UpdateProgressScreen
 
 _LAUNCH_INIT_CONNECTION_TIMEOUT_SECONDS = 60.0
@@ -1608,7 +1641,8 @@ def _handoff_seed_text(summary: str, thread_id: str, archive_path: str) -> str:
         f"{summary}\n\nPrevious thread ID: {thread_id}\n"
         f"Transcript path (agent filesystem): {archive_path}\n"
         "Read the transcript to recover details omitted from the summary, "
-        f"or resume the previous thread unchanged with /threads -r {thread_id}."
+        "or resume the previous thread unchanged with "
+        f"{RESUME_THREAD.name} -r {thread_id}."
     )
 
 
@@ -1662,6 +1696,19 @@ def _load_show_scrollbar() -> bool:
         malformed.
     """
     return _load_bool_display_preference("display.show_scrollbar", fallback=False)
+
+
+def _load_vim_mode() -> bool:
+    """Resolve whether Vim keybindings are enabled for input prompts.
+
+    Toggled in-app with `/vim`, or preset with `DEEPAGENTS_CODE_VIM_MODE` /
+    `[ui].vim_mode`.
+
+    Returns:
+        The resolved preference, or `False` when unset, unreadable, or
+        malformed.
+    """
+    return _load_bool_display_preference("display.vim_mode", fallback=False)
 
 
 def _load_debug_console_click_to_copy() -> bool:
@@ -2097,6 +2144,24 @@ def _save_show_scrollbar_result(visible: bool) -> _ConfigWriteResult:
     )
 
 
+def _save_vim_mode_result(enabled: bool) -> _ConfigWriteResult:
+    """Persist the Vim keybindings preference.
+
+    Persists `[ui].vim_mode` through `_save_ui_bool_result`.
+
+    Returns:
+        Write status and a message suitable for a toast when the user needs to
+            know about a repair or failure, or a notice that managed config
+            keeps the saved preference from taking effect.
+    """
+    return _save_ui_bool_result(
+        toml_key="vim_mode",
+        option_key="display.vim_mode",
+        value=enabled,
+        failure_message="Vim mode toggled for this session but could not be saved.",
+    )
+
+
 def _save_show_diff_line_numbers_result(enabled: bool) -> _ConfigWriteResult:
     """Persist the diff line-number visibility preference.
 
@@ -2356,6 +2421,9 @@ class QueuedMessage:
     origin: SubmissionOrigin = "interactive"
     """Submission source retained until dispatch for advisory warning policy."""
 
+    correlation_id: str | None = None
+    """The external event's own ID for this message, when it came with one."""
+
 
 class ExternalInput(Message):
     """Textual message carrying an external prompt or command."""
@@ -2558,7 +2626,8 @@ class _ThreadHistoryPayload:
         if self.session_cost_usd > 0 or self.context_tokens > 0:
             return True
         if any(
-            message.type in {MessageType.ASSISTANT, MessageType.TOOL}
+            message.type
+            in {MessageType.ASSISTANT, MessageType.TOOL, MessageType.ROBIN_REPLY}
             for message in self.messages
         ):
             return True
@@ -2758,38 +2827,6 @@ def _cap_shell_output_for_model(output: str) -> str:
         f"... [{omitted:,} characters omitted from the middle of this output] ...\n\n"
         f"{output[-half:]}"
     )
-
-
-def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    """Build a markdown pipe table whose cells render as literal text.
-
-    Every header and cell is escaped via `_escape_markdown`, so external text
-    can neither forge additional cells with `|` nor be parsed as markdown.
-
-    Args:
-        headers: Column headings.
-        rows: One sequence of cells per row, each matching `headers` in length.
-
-    Returns:
-        The table as markdown source.
-
-    Raises:
-        ValueError: If a row's length does not match `headers`. Checked because
-            markdown silently drops surplus cells and pads missing ones, so a
-            ragged row would corrupt the table with no other diagnostic.
-    """
-    for row in rows:
-        if len(row) != len(headers):
-            msg = f"row has {len(row)} cells, expected {len(headers)}"
-            raise ValueError(msg)
-    lines = [
-        "| " + " | ".join(_escape_markdown(header) for header in headers) + " |",
-        "| " + " | ".join("---" for _ in headers) + " |",
-    ]
-    lines.extend(
-        "| " + " | ".join(_escape_markdown(cell) for cell in row) + " |" for row in rows
-    )
-    return "\n".join(lines)
 
 
 _LAUNCH_STATUS_POLL_INTERVAL = 0.25
@@ -4080,6 +4117,9 @@ class DeepAgentsApp(App):
         `_restore_startup_tip_after_resume_fallback` uses to mount the tip.
         """
 
+        self._unrestored_goal_thread_id: str | None = None
+        """Resumed thread awaiting goal state, including after a failed read."""
+
         self._startup_history_ready = asyncio.Event()
         """Whether startup can safely append messages after restored history.
 
@@ -4636,6 +4676,13 @@ class DeepAgentsApp(App):
         `[ui].show_scrollbar` and re-persisted on toggle. Off by default.
         """
 
+        self._vim_mode = _load_vim_mode()
+        """Whether Vim keybindings are active for input prompts.
+
+        Restored from `DEEPAGENTS_CODE_VIM_MODE` env var or `[ui].vim_mode` and
+        re-persisted on `/vim` toggle. Off by default.
+        """
+
         self._selection_action: SelectionAction | None = None
         """The mounted "Ask about this" action, if one is showing."""
 
@@ -4997,6 +5044,9 @@ class DeepAgentsApp(App):
         self._transcript_generation = 0
         """Invalidates hydration/pruning work when the transcript is cleared."""
 
+        self._post_batch_callbacks: list[Callable[[], Awaitable[object] | object]] = []
+        """Post-layout callbacks held until the outermost `batch_update` exits."""
+
         self._transcript_mutation_lock = asyncio.Lock()
         """Serializes message-store and transcript DOM reconciliation."""
 
@@ -5160,6 +5210,15 @@ class DeepAgentsApp(App):
         self._thread_restored_request_count: int = 0
         """Requests the checkpointed breakdown held when this thread was loaded."""
 
+        self._thread_restored_input_tokens: int = 0
+        """Input tokens the checkpointed breakdown held when this thread was loaded."""
+
+        self._thread_restored_cache_read_tokens: int = 0
+        """Cache-read tokens the checkpointed breakdown held when loaded."""
+
+        self._thread_restored_cache_write_tokens: int = 0
+        """Cache-write tokens the checkpointed breakdown held when loaded."""
+
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
 
@@ -5193,6 +5252,16 @@ class DeepAgentsApp(App):
 
         self._external_event_source_task: asyncio.Task[None] | None = None
         """Lifecycle task for `_external_event_source`; cleared together."""
+
+        self._agent_event_source_task: asyncio.Task[None] | None = None
+        """Lifecycle task for the event source the agent itself brings, if any."""
+
+        self._hosted: HostedSession | None = None
+        """What the app does for the hosted agent in use, once that is asked."""
+
+        self._relaunch: tuple[str, ...] | None = None
+        """Arguments to start dcode with once this session ends, when the person
+        asked to move to another one (`/robin`, `/local`)."""
 
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
@@ -5393,6 +5462,71 @@ class DeepAgentsApp(App):
 
         return self._agent if isinstance(self._agent, RemoteAgent) else None
 
+    def _hosted_agent(self) -> HostedAgent | None:
+        """Return the agent narrowed to `HostedAgent`, or `None`.
+
+        Returns:
+            The agent when a service other than dcode's own server hosts it
+                (a Robin thread), or `None` for every other agent.
+        """
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        return self._agent if isinstance(self._agent, HostedAgent) else None
+
+    def _hosted_session(self) -> HostedSession | None:
+        """Return what the app does for a hosted thread, or `None`.
+
+        Returns:
+            The session of the hosted agent in use, or `None` for every other
+                agent: a thread on this machine is the app's own to run.
+        """
+        agent = self._hosted_agent()
+        if agent is None:
+            return None
+        session = self._hosted
+        if session is None or session.agent is not agent:
+            from deepagents_code.tui.hosted_session import HostedSession
+
+            session = self._hosted = HostedSession(self, agent)
+        return session
+
+    def _command_menu(self, *, skills: bool = True) -> list[CommandEntry]:
+        """List the slash commands this session offers.
+
+        A session on this machine leaves out the commands that only make sense
+        in a hosted thread, and a hosted thread leaves out whatever its service
+        says it cannot do. Either still answers a command typed anyway.
+
+        Args:
+            skills: Whether to include the `/skill:` commands discovered so far.
+
+        Returns:
+            The entries for autocomplete and `/help`.
+        """
+        from deepagents_code.command_registry import (
+            build_skill_commands,
+            get_slash_commands,
+        )
+
+        hosted = self._hosted_agent()
+        entries = get_slash_commands(
+            hosted=hosted.label if hosted is not None else None
+        )
+        if skills and self._discovered_skills:
+            entries += build_skill_commands(self._discovered_skills)
+        if hosted is None:
+            from deepagents_code._robin_feature import robin_enabled
+
+            if robin_enabled():
+                return entries
+            # Off until the person turns it on, so not offered until then.
+            return [entry for entry in entries if entry.name != "/robin"]
+        return [
+            entry
+            for entry in entries
+            if hosted.unavailable_reason(entry.name, "command") is None
+        ]
+
     def get_theme_variable_defaults(self) -> dict[str, str]:
         """Return custom CSS variable defaults for the current theme.
 
@@ -5480,16 +5614,18 @@ class DeepAgentsApp(App):
         # VerticalScroll tracks user scroll intent for better auto-scroll behavior.
         # `_ChatScroll` keeps clicks on messages from stealing input focus.
         with _ChatScroll(id="chat"):
+            hosted = self._hosted_agent()
             yield WelcomeBanner(
                 model_provider=runtime_state.model_provider or "",
                 model_name=runtime_state.model_name or "",
                 cwd=self._cwd,
-                thread_id=self._lc_thread_id,
+                thread_id=self._welcome_banner_thread_id(self._lc_thread_id),
                 mcp_tool_count=self._mcp_tool_count,
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
                 mcp_loading=self._banner_mcp_loading(),
+                hosted=(hosted.label, hosted.place) if hosted is not None else None,
                 id="welcome-banner",
             )
             yield MessageList(id="messages")
@@ -5499,17 +5635,29 @@ class DeepAgentsApp(App):
             # container, above the startup tip and input.
             yield SubagentPanel(id="subagent-panel")
             if not self._initial_resume_requested and show_startup_tip():
-                yield StartupTip(id="startup-tip")
+                yield StartupTip(
+                    id="startup-tip", hosted=self._hosted_agent() is not None
+                )
             yield GoalStatusPanel(id="goal-status-panel")
             yield ChatInput(
                 cwd=self._cwd,
                 image_tracker=self._image_tracker,
                 defer_cache_warmers=True,
+                # Only this machine's own agent can read the threads saved here.
+                thread_references=self._hosted_agent() is None,
+                slash_commands=(
+                    self._command_menu() if self._hosted_agent() is not None else None
+                ),
                 id="input-area",
             )
 
         # Status bar at bottom
-        yield StatusBar(cwd=self._cwd, id="status-bar")
+        hosted = self._hosted_agent()
+        yield StatusBar(
+            cwd=self._cwd,
+            hosted=hosted.label if hosted is not None else None,
+            id="status-bar",
+        )
 
     async def on_mount(self) -> None:
         """Initialize components after mount.
@@ -5559,17 +5707,12 @@ class DeepAgentsApp(App):
         self._sync_status_rubric()
         self._chat_input.set_cursor_style(style=self._cursor_style)
         self._chat_input.set_cursor_blink(blink=self._cursor_blink_enabled)
+        self._apply_vim_mode()
 
-        # Apply any skill commands discovered before the widget was mounted
+        # Apply any skill commands discovered before the widget was mounted.
+        # Hosted agents already passed their filtered command menu in compose().
         if self._discovered_skills:
-            from deepagents_code.command_registry import (
-                build_skill_commands,
-                get_slash_commands,
-            )
-
-            cmds = build_skill_commands(self._discovered_skills)
-            merged = list(get_slash_commands()) + cmds
-            self._chat_input.update_slash_commands(merged)
+            self._chat_input.update_slash_commands(self._command_menu())
 
         self._status_bar.set_approval_mode(self._approval_mode.value)
         if self._approval_mode.value == "auto":
@@ -5608,8 +5751,7 @@ class DeepAgentsApp(App):
         self._start_ripgrep_lookup()
         self.call_after_refresh(self._start_background_workers)
         self.call_after_refresh(self._post_paint_init)
-
-        self._maybe_start_external_event_source()
+        self.call_after_refresh(self._maybe_start_external_event_source)
 
         # Non-essential advisory: defer past first paint so it never delays
         # the initial frame.
@@ -5743,6 +5885,15 @@ class DeepAgentsApp(App):
 
     def _maybe_start_external_event_source(self) -> None:
         """Start the external event listener when explicitly enabled."""
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # A hosted agent (a Robin thread) can be driven from other clients
+            # too. It reports the turns they start, which then arrive like any
+            # other external prompt.
+            self._agent_event_source_task = asyncio.create_task(
+                self._run_external_event_source(hosted.external_events()),
+            )
+
         from deepagents_code._env_vars import (
             EXTERNAL_EVENT_SOCKET,
             EXTERNAL_EVENT_SOCKET_PATH,
@@ -5783,7 +5934,8 @@ class DeepAgentsApp(App):
             raise
         except (OSError, RuntimeError, ValueError) as exc:
             logger.exception("External event source failed to start")
-            self._external_event_source = None
+            if self._external_event_source is source:
+                self._external_event_source = None
             with suppress(Exception):
                 self.notify(
                     f"External event listener failed: {exc}",
@@ -5898,18 +6050,25 @@ class DeepAgentsApp(App):
         # from `_find_and_load_unlocked`.
         import html.entities  # noqa: F401
 
+        hosted = self._hosted_agent() is not None
+        prewarm = (
+            asyncio.to_thread(self._prewarm_deferred_imports, hosted=True)
+            if hosted
+            else asyncio.to_thread(self._prewarm_deferred_imports)
+        )
         self._prewarm_worker = self.run_worker(
-            asyncio.to_thread(self._prewarm_deferred_imports),
+            prewarm,
             exclusive=True,
             group="startup-import-prewarm",
         )
         if self._server_kwargs is not None and not self._server_startup_deferred:
             self._start_server_worker()
-        self.run_worker(
-            self._install_deferred_langsmith_redaction(),
-            group="startup-langsmith-redaction",
-        )
-        self._startup_task = asyncio.create_task(self._refresh_git_branch())
+        if not hosted:
+            self.run_worker(
+                self._install_deferred_langsmith_redaction(),
+                group="startup-langsmith-redaction",
+            )
+            self._startup_task = asyncio.create_task(self._refresh_git_branch())
         # The chat input leaves its completion warmers to the app, so that they
         # start here, after the first frame, and not on mount.
         if self._chat_input is not None:
@@ -6044,6 +6203,7 @@ class DeepAgentsApp(App):
         self._ui_adapter._on_session_cost = self._set_session_cost
         self._ui_adapter._on_provisional_cost = self._add_provisional_cost
         self._ui_adapter._on_usage_update = self._refresh_cache_display
+        self._ui_adapter._on_stream_started = self._on_agent_stream_started
         self._ui_adapter._on_stream_complete = self._mark_thread_turn_completed
 
     async def _post_paint_init(self) -> None:
@@ -6069,12 +6229,14 @@ class DeepAgentsApp(App):
         # Fire-and-forget workers — none of these block the event loop.
 
         # Discover skills first so /skill: autocomplete is ready as early
-        # as possible. The heavy filesystem scan runs in a thread.
-        self.run_worker(
-            self._discover_startup_skills(),
-            exclusive=True,
-            group="startup-skill-discovery",
-        )
+        # as possible. The heavy filesystem scan runs in a thread. Hosted
+        # threads run remotely and do not expose local `/skill:` commands.
+        if self._hosted_agent() is None:
+            self.run_worker(
+                self._discover_startup_skills(),
+                exclusive=True,
+                group="startup-skill-discovery",
+            )
 
         self.run_worker(
             self._init_session_state_after_spawn, exclusive=True, group="session-init"
@@ -6114,27 +6276,32 @@ class DeepAgentsApp(App):
                 group="startup-whats-new",
             )
 
-        # Prewarm model discovery and profile caches unconditionally so
-        # /model opens instantly even before the agent/server is ready.
-        self.run_worker(
-            self._prewarm_model_caches,
-            exclusive=True,
-            group="startup-model-prewarm",
-        )
+        # A hosted thread runs with its service's models, threads and tools.
+        # What this machine has of each is not looked up for it: nothing would
+        # use the result, and a notice about a tool missing here (ripgrep, a
+        # web search key) would be about an agent that is not running.
+        if self._hosted_agent() is None:
+            # Prewarm model discovery and profile caches unconditionally so
+            # /model opens instantly even before the agent/server is ready.
+            self.run_worker(
+                self._prewarm_model_caches,
+                exclusive=True,
+                group="startup-model-prewarm",
+            )
 
-        # Prewarm thread message counts so /threads opens instantly.
-        self.run_worker(
-            self._prewarm_threads_cache,
-            exclusive=True,
-            group="startup-thread-prewarm",
-        )
+            # Prewarm thread message counts so /threads opens instantly.
+            self.run_worker(
+                self._prewarm_threads_cache,
+                exclusive=True,
+                group="startup-thread-prewarm",
+            )
 
-        # Optional tool warnings in a thread (shutil.which is sync I/O)
-        self.run_worker(
-            self._check_optional_tools_background,
-            exclusive=True,
-            group="startup-tool-check",
-        )
+            # Optional tool warnings in a thread (shutil.which is sync I/O)
+            self.run_worker(
+                self._check_optional_tools_background,
+                exclusive=True,
+                group="startup-tool-check",
+            )
 
         # Debug helpers: exercise the notification center and update-modal
         # flows without waiting for real conditions. The two env vars are
@@ -6588,11 +6755,6 @@ class DeepAgentsApp(App):
             don't care (fire-and-forget startup/agent-switch workers)
             simply ignore the result.
         """
-        from deepagents_code.command_registry import (
-            build_skill_commands,
-            get_slash_commands,
-        )
-
         try:
             # Discovery and prewarm import overlapping parts of the Deep Agents
             # graph in separate workers. Let prewarm finish first so CPython's
@@ -6628,10 +6790,8 @@ class DeepAgentsApp(App):
 
         self._discovered_skills = skills
         if skills:
-            skill_commands = build_skill_commands(skills)
             if self._chat_input:
-                merged = list(get_slash_commands()) + skill_commands
-                self._chat_input.update_slash_commands(merged)
+                self._chat_input.update_slash_commands(self._command_menu())
             else:
                 logger.debug(
                     "Skill discovery completed (%d skills) but chat input "
@@ -7213,13 +7373,22 @@ class DeepAgentsApp(App):
         task.add_done_callback(_log_task_exception)
         self._launch_status_task = task
 
+    def _set_mcp_progress(self, settled: int, total: int) -> None:
+        """Mirror background MCP discovery progress onto the banner and footer."""
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_progress(
+                settled, total
+            )
+        if self._status_bar is not None:
+            pending = 0 <= settled < total
+            self._status_bar.set_activity("Loading tools" if pending else "")
+
     def _cancel_launch_status_watch(self) -> None:
         """Stop any running launch status poll and clear its progress."""
         task, self._launch_status_task = self._launch_status_task, None
         if task is not None and not task.done():
             task.cancel()
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
 
     def _reset_mcp_loading(self, *, loading: bool = False) -> None:
         """Stop following the launch status and start a fresh MCP loading state."""
@@ -7316,10 +7485,8 @@ class DeepAgentsApp(App):
                     else snapshot.mcp_error or "MCP discovery failed."
                 )
                 self._settle_mcp_loading(None, notice=notice)
-            elif self._status_bar is not None:
-                self._status_bar.set_mcp_progress(
-                    snapshot.mcp_settled, snapshot.mcp_total
-                )
+            else:
+                self._set_mcp_progress(snapshot.mcp_settled, snapshot.mcp_total)
         if snapshot.runtime_state == "failed":
             reason = await self._startup_error_from_server_log()
             await self._mount_message(
@@ -7369,8 +7536,7 @@ class DeepAgentsApp(App):
         if not self._mcp_loading:
             return
         self._mcp_loading = False
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._set_mcp_progress(0, 0)
         if servers is None:
             if notice is not None:
                 self.notify(
@@ -7723,7 +7889,7 @@ class DeepAgentsApp(App):
             )
 
     @staticmethod
-    def _prewarm_deferred_imports() -> None:
+    def _prewarm_deferred_imports(*, hosted: bool = False) -> None:
         """Background-load modules deferred from the startup path.
 
         Populates `sys.modules` so the first user-triggered inline import
@@ -7742,7 +7908,7 @@ class DeepAgentsApp(App):
         the time the user actually triggers the import.
         """
         try:
-            DeepAgentsApp._load_deferred_modules()
+            DeepAgentsApp._load_deferred_modules(hosted=hosted)
         except Exception:
             logger.warning(
                 "Import prewarm failed; deferred modules will cold-load on first use",
@@ -7750,7 +7916,7 @@ class DeepAgentsApp(App):
             )
 
     @staticmethod
-    def _load_deferred_modules() -> None:
+    def _load_deferred_modules(*, hosted: bool = False) -> None:
         """Import the modules prewarmed by `_prewarm_deferred_imports`.
 
         Split out so the prewarm worker entry point can wrap the entire
@@ -7765,10 +7931,12 @@ class DeepAgentsApp(App):
         )
         from deepagents_code.command_registry import ALWAYS_IMMEDIATE  # noqa: F401
         from deepagents_code.config import credentials  # noqa: F401
-        from deepagents_code.hooks import dispatch_hook  # noqa: F401
-        from deepagents_code.model_config import ModelSpec  # noqa: F401
         from deepagents_code.tui.textual_adapter import TextualUIAdapter  # noqa: F401
         from deepagents_code.update_check import is_update_check_enabled  # noqa: F401
+
+        if not hosted:
+            from deepagents_code.hooks import dispatch_hook  # noqa: F401
+            from deepagents_code.model_config import ModelSpec  # noqa: F401
 
         try:
             # Heavy third-party deps deferred from textual_adapter /
@@ -7780,12 +7948,16 @@ class DeepAgentsApp(App):
             # (always-present) modules still warm rather than aborting the
             # whole sequence.
             with _DEEPAGENTS_IMPORT_LOCK:
-                from deepagents.backends import DEFAULT_EXECUTE_TIMEOUT  # noqa: F401
-                from langchain.agents.middleware.human_in_the_loop import (  # noqa: F401
-                    ApproveDecision,
-                )
                 from langchain_core.messages import AIMessage  # noqa: F401
-                from langgraph.types import Command  # noqa: F401
+
+                if not hosted:
+                    from deepagents.backends import (  # noqa: F401
+                        DEFAULT_EXECUTE_TIMEOUT,
+                    )
+                    from langchain.agents.middleware.human_in_the_loop import (  # noqa: F401
+                        ApproveDecision,
+                    )
+                    from langgraph.types import Command  # noqa: F401
         except Exception:
             logger.warning("Could not prewarm third-party imports", exc_info=True)
 
@@ -7805,9 +7977,6 @@ class DeepAgentsApp(App):
         # Widgets deferred from app.py module level.
         from deepagents_code.tui.widgets.approval import ApprovalMenu  # noqa: F401
         from deepagents_code.tui.widgets.ask_user import AskUserMenu  # noqa: F401
-        from deepagents_code.tui.widgets.launch_init import (
-            LaunchNameScreen,  # noqa: F401
-        )
         from deepagents_code.tui.widgets.model_selector import (
             ModelSelectorScreen,  # noqa: F401
         )
@@ -7815,6 +7984,11 @@ class DeepAgentsApp(App):
             DeleteThreadConfirmScreen,
             ThreadSelectorScreen,
         )
+
+        if not hosted:
+            from deepagents_code.tui.widgets.launch_init import (
+                LaunchNameScreen,  # noqa: F401
+            )
 
     async def _prewarm_threads_cache(self) -> None:  # noqa: PLR6301  # Worker hook kept as instance method
         """Prewarm thread selector cache without blocking app startup."""
@@ -10071,15 +10245,25 @@ class DeepAgentsApp(App):
         """Show active-thread cache totals and hit rate, including in-flight use."""
         if self._status_bar is None:
             return
-        inputs = self._thread_stats.input_tokens
-        reads = self._thread_stats.cache_read_tokens
-        writes = self._thread_stats.cache_write_tokens
+        inputs = self._thread_restored_input_tokens + self._thread_stats.input_tokens
+        reads = (
+            self._thread_restored_cache_read_tokens
+            + self._thread_stats.cache_read_tokens
+        )
+        writes = (
+            self._thread_restored_cache_write_tokens
+            + self._thread_stats.cache_write_tokens
+        )
         if self._inflight_turn_stats is not None and (
             self._inflight_thread_id == self._lc_thread_id
         ):
             inputs += self._inflight_turn_stats.input_tokens
             reads += self._inflight_turn_stats.cache_read_tokens
             writes += self._inflight_turn_stats.cache_write_tokens
+        has_restored_cache = (
+            self._thread_restored_cache_read_tokens > 0
+            or self._thread_restored_cache_write_tokens > 0
+        )
         # The usage worker can fire while `/reload` has the status bar
         # mid-compose or mid-teardown, before `#cache-display` is queryable.
         # `set_cache_tokens` also touches the DOM, so skip both on that race;
@@ -10087,10 +10271,14 @@ class DeepAgentsApp(App):
         # repaints.
         with suppress(NoMatches):
             cache_display = self._status_bar.query_one("#cache-display")
+            has_cache_tokens = reads > 0 or writes > 0
             cache_display.visible = self._last_cache_use is not None or (
-                self._thread_has_completed_turn and (reads > 0 or writes > 0)
+                (self._thread_has_completed_turn or has_restored_cache)
+                and has_cache_tokens
             )
-            self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+            self._status_bar.set_cache_tokens(
+                reads, writes, input_tokens=inputs if has_cache_tokens else 0
+            )
         # Without this the bar waits for the once-a-second poll, so it shows
         # up (or keeps the last thread's time) after the transcript paints.
         self._refresh_cache_expiry_banner()
@@ -10168,6 +10356,16 @@ class DeepAgentsApp(App):
 
     def _refresh_session_cost_display(self) -> None:
         """Show the server total plus any spend it has not accounted for yet."""
+        session = self._hosted_session()
+        if self._status_bar and session is not None:
+            # A hosting service pays for its own model calls and keeps the
+            # count. Nothing this machine tallies is part of that.
+            thread = session.thread
+            self._status_bar.set_cost(
+                thread.cost_usd if thread is not None else None,
+                estimated=thread is not None and thread.cost_estimated,
+            )
+            return
         if self._status_bar:
             self._status_bar.set_cost(
                 self._displayed_cost_usd, partial=self._thread_cost_is_partial()
@@ -10277,6 +10475,11 @@ class DeepAgentsApp(App):
         self._thread_restored_request_count = (
             restored_requests if isinstance(restored_requests, int) else 0
         )
+        (
+            self._thread_restored_input_tokens,
+            self._thread_restored_cache_read_tokens,
+            self._thread_restored_cache_write_tokens,
+        ) = _restored_cache_tokens(breakdown)
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )
@@ -11412,7 +11615,7 @@ class DeepAgentsApp(App):
             await self._mount_message(
                 AppMessage(
                     "This thread has new activity, so you're staying here. "
-                    "Open your saved summary with /threads."
+                    f"Open your saved summary with {RESUME_THREAD.name}."
                 )
             )
         elif self._lc_thread_id == thread_id and not self._exiting:
@@ -11637,6 +11840,59 @@ class DeepAgentsApp(App):
         elif direction == "below":
             self._check_hydration_below_needed()
 
+    @override
+    def _end_batch(self) -> None:
+        """End a batch update and queue deferred post-layout callbacks."""
+        super()._end_batch()
+        if not self._batch_count and self._post_batch_callbacks:
+            callbacks = self._post_batch_callbacks[:]
+            self._post_batch_callbacks.clear()
+            for callback in callbacks:
+                self._schedule_after_layout_refresh(callback)
+
+    def _call_after_layout(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        """Run `callback` after a settled layout pass, never mid-batch.
+
+        Textual's `Screen._on_idle` flushes `call_after_refresh` callbacks
+        without running layout while `self._batch_count > 0`, so callers that
+        depend on post-layout geometry (scroll bounds, row heights, viewport
+        fill) would otherwise read stale pre-layout sizes whenever a
+        `batch_update` is open or opens before the idle pass runs.
+        """
+        if self._batch_count > 0:
+            self._post_batch_callbacks.append(callback)
+            return
+        self._schedule_after_layout_refresh(callback)
+
+    def _schedule_after_layout_refresh(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        async def _run() -> None:
+            if self._batch_count > 0:
+                self._post_batch_callbacks.append(callback)
+                return
+            result = callback()
+            if isinstance(result, Awaitable):
+                await result
+
+        self.call_after_refresh(_run)
+
+    def _schedule_chat_scroll_end(self) -> None:
+        """Scroll `#chat` to the bottom once layout has settled."""
+        generation = self._transcript_generation
+        self._call_after_layout(functools.partial(self._scroll_chat_to_end, generation))
+
+    def _scroll_chat_to_end(self, generation: int) -> None:
+        """Land `#chat` at its settled bottom for `generation`."""
+        if generation != self._transcript_generation:
+            return
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#chat", VerticalScroll).scroll_end(
+                animate=False, immediate=True
+            )
+
     async def _fill_history_viewport(self) -> None:
         """Hydrate a compact resumed tail until it fills the viewport.
 
@@ -11661,7 +11917,7 @@ class DeepAgentsApp(App):
         if await self._hydrate_messages(
             "above", count=self._message_store.HYDRATE_BUFFER
         ):
-            self.call_after_refresh(self._fill_history_viewport)
+            self._call_after_layout(self._fill_history_viewport)
 
     def _check_hydration_needed(self) -> None:
         """Prefetch older messages near the mounted-window boundary."""
@@ -11866,7 +12122,7 @@ class DeepAgentsApp(App):
         self._sync_transcript_spacers(messages_container)
         self._schedule_transcript_prune("below" if above else "above")
         if keep_at_bottom:
-            chat.scroll_end(animate=False)
+            self._schedule_chat_scroll_end()
         else:
             chat.scroll_y = old_scroll_y
         await self._regroup_completed_tools()
@@ -12081,7 +12337,9 @@ class DeepAgentsApp(App):
     def _schedule_message_height_measurements(self, message_ids: list[str]) -> None:
         """Measure a mounted batch in one post-layout spacer update."""
         if message_ids:
-            self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
+            self._call_after_layout(
+                functools.partial(self._measure_message_heights, tuple(message_ids))
+            )
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
         """Cache mounted row heights and update virtual spacers once.
@@ -13142,6 +13400,13 @@ class DeepAgentsApp(App):
             value: The message text to process.
             mode: The input mode that determines message routing.
         """
+        hosted = self._hosted_agent()
+        if hosted is not None and (reason := hosted.unavailable_reason(value, mode)):
+            # A hosted agent (a Robin thread) says which inputs it cannot
+            # honor, before any handler runs.
+            await self._mount_message(UserMessage(value))
+            await self._mount_message(AppMessage(reason))
+            return
         if mode == "shell_incognito":
             await self._handle_shell_command(
                 self._strip_mode_value(value, "!!", "!", mode),
@@ -13297,10 +13562,14 @@ class DeepAgentsApp(App):
         self._startup_sequence_running = True
         initial_submitted = False
         try:
-            # Startup submissions need the adapter, which `_post_paint_init`
-            # builds in a worker that may not have run yet.
-            await self._await_prewarm_imports()
-            self._ensure_ui_adapter()
+            hosted_session = self._hosted_session()
+            # Local sessions wait for the prewarm thread before touching modules
+            # it imports. Hosted sessions load history and thread metadata over
+            # the network first so `markdown_it`/`pygments` warm-up does not
+            # stall transcript hydration or status-bar updates.
+            if hosted_session is None:
+                await self._await_prewarm_imports()
+                self._ensure_ui_adapter()
             if self._session_state is None:
                 # Initialize inline rather than waiting on the session-init worker:
                 # under Textual's worker scheduling an in-flight worker may not
@@ -13322,9 +13591,18 @@ class DeepAgentsApp(App):
                 if self._initial_resume_requested
                 else SessionStartCause.STARTUP
             )
-            should_load_history = bool(self._lc_thread_id and self._agent) and (
-                self._resume_thread_intent is not None
-                or not self._has_initial_submission()
+            if self._initial_resume_requested:
+                self._unrestored_goal_thread_id = self._lc_thread_id
+            # A new CLI session has a freshly generated thread ID. Even an
+            # empty checkpoint read can wait for the graph (including MCP).
+            # An injected agent may have history without an explicit -r.
+            should_load_history = (
+                bool(self._lc_thread_id and self._agent)
+                and (self._initial_resume_requested or self._server_kwargs is None)
+                and (
+                    self._resume_thread_intent is not None
+                    or not self._has_initial_submission()
+                )
             )
             try:
                 if should_load_history:
@@ -13336,7 +13614,12 @@ class DeepAgentsApp(App):
                 # is already restored. Also fires when `should_load_history` is
                 # false, since nothing is being restored on that path either.
                 self._startup_history_ready.set()
+                if hosted_session is not None:
+                    hosted_session.refresh_thread()
                 self._clear_resume_indicator()
+            if hosted_session is not None:
+                await self._await_prewarm_imports()
+                self._ensure_ui_adapter()
             if not should_load_history and self._has_initial_submission():
                 try:
                     await self._adopt_resumed_model_if_needed(
@@ -13356,7 +13639,7 @@ class DeepAgentsApp(App):
                     )
                     return
                 if start_cause is SessionStartCause.RESUME:
-                    await self._restore_resumed_context_tokens()
+                    await self._restore_resumed_metadata()
 
             if not await self._run_session_start_hook(start_cause):
                 self._initial_session_start_stopped = True
@@ -14259,7 +14542,11 @@ class DeepAgentsApp(App):
         ):
             return True
         if cmd in BYPASS_WHEN_CONNECTING:
-            return self._connecting and not (
+            return (
+                self._connecting
+                or self._startup_sequence_running
+                or self._server_startup_error is not None
+            ) and not (
                 self._agent_running
                 or self._shell_running
                 or self._modal_command_running()
@@ -14773,6 +15060,17 @@ class DeepAgentsApp(App):
         Summarizing and canceling restore the draft. Otherwise the send-time
         cost warning applies.
         """
+        hosted = self._hosted_agent()
+        if hosted is not None and message.mode == "normal":
+            # Only a prompt the service itself announced is work it already
+            # has. The same words typed here are a new message to send.
+            sent_from = hosted.next_turn_shows(
+                message.correlation_id if message.origin == "external" else None
+            )
+            if sent_from:
+                # A prompt nobody typed here would otherwise read as one that
+                # was. The words are the agent's own, not the service's.
+                await self._mount_message(AppMessage(sent_from))
         mode = _load_cache_prompt_mode()
         if mode == "off":
             await self._process_message(message.text, message.mode)
@@ -14825,6 +15123,7 @@ class DeepAgentsApp(App):
         *,
         force_bypass: bool = False,
         origin: SubmissionOrigin = "interactive",
+        correlation_id: str | None = None,
     ) -> None:
         """Submit input, fast-pathing always-immediate commands.
 
@@ -14840,6 +15139,7 @@ class DeepAgentsApp(App):
                 `ALWAYS_IMMEDIATE` fast path for commands they classify as
                 urgent.
             origin: Submission source used by advisory warning policy.
+            correlation_id: The external event's own ID, when it came with one.
         """
         if self._exiting:
             return
@@ -14903,7 +15203,9 @@ class DeepAgentsApp(App):
                 await self._process_message(value, mode)
                 return
             self._pending_messages.append(
-                QueuedMessage(text=value, mode=mode, origin=origin)
+                QueuedMessage(
+                    text=value, mode=mode, origin=origin, correlation_id=correlation_id
+                )
             )
             queued_widget = QueuedUserMessage(value)
             self._queued_widgets.append(queued_widget)
@@ -14914,7 +15216,9 @@ class DeepAgentsApp(App):
             return
 
         await self._dispatch_queued_message(
-            QueuedMessage(text=value, mode=mode, origin=origin)
+            QueuedMessage(
+                text=value, mode=mode, origin=origin, correlation_id=correlation_id
+            )
         )
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
@@ -14975,7 +15279,8 @@ class DeepAgentsApp(App):
         # `mount` registers the widget synchronously before it suspends, so a
         # dismissal landing during this await finds the tip and removes it
         # itself — no post-mount re-check is needed.
-        await bottom.mount(StartupTip(id="startup-tip"), before=goal)
+        tip = StartupTip(id="startup-tip", hosted=self._hosted_agent() is not None)
+        await bottom.mount(tip, before=goal)
 
     async def _dismiss_startup_tip(self) -> None:
         """End the startup tip's lifetime: remove it, and block any remount.
@@ -15018,6 +15323,7 @@ class DeepAgentsApp(App):
             mode,
             force_bypass=force_bypass,
             origin="external",
+            correlation_id=external.correlation_id,
         )
 
     async def _handle_external_signal(self, payload: str) -> None:
@@ -15110,10 +15416,14 @@ class DeepAgentsApp(App):
         if self._chat_input:
             self._chat_input.set_cursor_active(active=False)
 
-        self._shell_worker = self.run_worker(
-            self._run_shell_task(command, incognito=incognito),
-            exclusive=False,
+        hosted = self._hosted_session()
+        # A hosted thread's agent works elsewhere, and so does its shell.
+        task = (
+            self._run_shell_task(command, incognito=incognito)
+            if hosted is None
+            else hosted.run_shell(command)
         )
+        self._shell_worker = self.run_worker(task, exclusive=False)
 
     async def _run_shell_task(
         self,
@@ -15200,28 +15510,9 @@ class DeepAgentsApp(App):
             if stderr_text:
                 output += f"\n[stderr]\n{stderr_text}"
 
-            if output:
-                if output_as_app_message:
-                    await self._mount_message(
-                        AppMessage(f"```text\n{output}\n```", markdown=True),
-                    )
-                else:
-                    msg = AssistantMessage(f"```text\n{output}\n```", local_only=True)
-                    # `_mount_message` returns `False` when the screen was
-                    # torn down mid-command; the row never shows then, so
-                    # log that instead of writing to a detached widget.
-                    if await self._mount_message(msg):
-                        await msg.write_initial_content()
-                    else:
-                        logger.warning(
-                            "Shell output row skipped (screen torn down); "
-                            "output was not shown",
-                        )
-            else:
-                await self._mount_message(AppMessage("Command completed (no output)"))
-
-            if proc.returncode and proc.returncode != 0:
-                await self._mount_message(ErrorMessage(f"Exit code: {proc.returncode}"))
+            await self._show_shell_output(
+                output, proc.returncode, as_app_message=output_as_app_message
+            )
 
             # Non-incognito `!` only; `!!` output never reaches model context.
             # Rendering is identical for both — this is the sole difference.
@@ -15348,6 +15639,37 @@ class DeepAgentsApp(App):
                     markup=False,
                 )
 
+    async def _show_shell_output(
+        self, output: str, status: int | None, *, as_app_message: bool = False
+    ) -> None:
+        """Show what a shell command printed, and its exit status when it failed.
+
+        Args:
+            output: What the command printed, as plain text.
+            status: The command's exit status, when there is one.
+            as_app_message: Show the output as a note from the app, not as a
+                reply in the transcript.
+        """
+        if not output:
+            await self._mount_message(AppMessage("Command completed (no output)"))
+        elif as_app_message:
+            await self._mount_message(
+                AppMessage(f"```text\n{output}\n```", markdown=True),
+            )
+        else:
+            msg = AssistantMessage(f"```text\n{output}\n```", local_only=True)
+            # `_mount_message` returns `False` when the screen was torn down
+            # mid-command; the row never shows then, so log that instead of
+            # writing to a detached widget.
+            if await self._mount_message(msg):
+                await msg.write_initial_content()
+            else:
+                logger.warning(
+                    "Shell output row skipped (screen torn down); output was not shown",
+                )
+        if status:
+            await self._mount_message(ErrorMessage(f"Exit code: {status}"))
+
     async def _cleanup_shell_task(self, *, refresh_git_branch: bool = True) -> None:
         """Clean up after shell command task completes or is cancelled.
 
@@ -15441,31 +15763,41 @@ class DeepAgentsApp(App):
         """
         url = _COMMAND_URLS[cmd]
         webbrowser.open(url)
-
-        if self._agent_running or self._shell_running:
-            queued_widget = QueuedUserMessage(command)
-            self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
-
-            async def _mount_output() -> None:
-                # Remove the ephemeral queued widget, then mount real output.
-                if queued_widget in self._queued_widgets:
-                    self._queued_widgets.remove(queued_widget)
-                with suppress(Exception):
-                    await queued_widget.remove()
-                await self._mount_message(UserMessage(command))
-                link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-                await self._mount_message(AppMessage(link))
-
-            # Append directly — no dedup; each URL command gets its own output.
-            self._deferred_actions.append(
-                DeferredAction(kind="chat_output", execute=_mount_output),
-            )
-            return
-
-        await self._mount_message(UserMessage(command))
         link = Content.styled(url, TStyle(dim=True, italic=True, link=url))
-        await self._mount_message(AppMessage(link))
+        await self._show_command_output(command, link)
+
+    async def _show_command_output(self, command: str, output: str | Content) -> None:
+        """Show what a command did, once the chat is free to take it.
+
+        While the agent or a shell command is running, a queued indicator
+        stands in, and the command with its output replaces it when that work
+        finishes.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            output: What to show under it.
+        """
+        if not (self._agent_running or self._shell_running):
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+            return
+        queued_widget = QueuedUserMessage(command)
+        self._queued_widgets.append(queued_widget)
+        await self._mount_message(queued_widget)
+
+        async def _mount_output() -> None:
+            # Remove the ephemeral queued widget, then mount real output.
+            if queued_widget in self._queued_widgets:
+                self._queued_widgets.remove(queued_widget)
+            with suppress(Exception):
+                await queued_widget.remove()
+            await self._mount_message(UserMessage(command))
+            await self._mount_message(AppMessage(output))
+
+        # Append directly — no dedup; each command gets its own output.
+        self._deferred_actions.append(
+            DeferredAction(kind="chat_output", execute=_mount_output),
+        )
 
     @staticmethod
     def _thread_links_configured() -> bool:
@@ -15495,7 +15827,7 @@ class DeepAgentsApp(App):
             prefix: Label before the thread ID (e.g. `'Resumed thread'`).
             thread_id: The thread identifier.
             suffix: Optional trailing text appended after the thread ID
-                (e.g. `' (Resume with /threads -r)'`).
+                (e.g. `' (Resume with /resume -r)'`).
 
         Returns:
             `Content` with a clickable thread ID, or a plain string. The
@@ -15555,6 +15887,13 @@ class DeepAgentsApp(App):
             get_langsmith_project_name,
         )
 
+        session = self._hosted_session()
+        if session is not None:
+            # The service that runs the thread traces it too; this machine's
+            # LangSmith project never sees its runs.
+            output = await session.open_trace()
+            await self._show_command_output(command, output)
+            return
         if not self._session_state:
             await self._mount_message(UserMessage(command))
             await self._mount_message(AppMessage("No active session."))
@@ -15870,13 +16209,14 @@ class DeepAgentsApp(App):
             get_skill_sources,
             get_system_prompt,
         )
-        from deepagents_code.config import credentials, is_memory_auto_save_enabled
+        from deepagents_code.config import is_memory_auto_save_enabled
         from deepagents_code.context_doctor import (
             build_context_doctor_report,
             format_memory_prompt,
             format_skills_prompt,
             render_context_doctor_report,
         )
+        from deepagents_code.project_utils import ProjectContext
         from deepagents_code.tool_catalog import (
             collect_built_in_tools,
             collect_tools_from_agent,
@@ -15910,9 +16250,10 @@ class DeepAgentsApp(App):
                 )
             except Exception:
                 logger.exception("Failed to build base prompt for /context-doctor")
+            project_context = ProjectContext.from_user_cwd(self._cwd)
             memory_paths = [
                 get_user_agent_md_path(self._assistant_id or DEFAULT_AGENT_NAME),
-                *get_project_agent_md_path(credentials.project_root),
+                *project_context.project_agent_md_paths(),
             ]
             for path in memory_paths:
                 try:
@@ -16002,16 +16343,8 @@ class DeepAgentsApp(App):
             context_limit=runtime_state.model_context_limit,
             predicted_mode=predicted_mode,
         )
-        try:
-            # Leave room for the message's padding and scrollbar.
-            width = self.query_one("#chat", VerticalScroll).size.width - 4
-        except NoMatches:
-            width = 0
         await self._mount_message(
-            AppMessage(
-                render_context_doctor_report(report, width=width if width > 0 else 100),
-                markdown=False,
-            )
+            AppMessage(render_context_doctor_report(report), markdown=True)
         )
 
     async def _handle_extensions_command(self, command: str) -> None:
@@ -16323,6 +16656,7 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return True
+        thread_id = self._lc_thread_id
         update = dict(state_update or self._goal_state_update())
         if notice is not None:
             update["messages"] = [notice]
@@ -16336,6 +16670,10 @@ class DeepAgentsApp(App):
                 markup=False,
             )
             return False
+        # A successful replacement makes the local goal state authoritative
+        # even if the original resume could not read the checkpoint.
+        if self._unrestored_goal_thread_id == thread_id:
+            self._unrestored_goal_thread_id = None
         return True
 
     async def _carry_rubric_model_to_fresh_thread(self) -> None:
@@ -16791,6 +17129,7 @@ class DeepAgentsApp(App):
         # *current* turn's grading run in `_resolve_pending_goal_completion`.
         # Wiring a persisted "satisfied" status into restore would reintroduce
         # stale auto-completion on resume/thread-switch.
+        self._unrestored_goal_thread_id = None
         self._active_goal = payload.goal_objective
         status_unrecognized = (
             payload.goal_objective is not None
@@ -17574,6 +17913,21 @@ class DeepAgentsApp(App):
             f"{GOAL_APPLICATION_CHAR_LIMIT:,}."
         )
 
+    def _resume_goal_state_notice(self) -> str | None:
+        """Return why the resumed goal cannot yet be displayed or overwritten."""
+        if self._initial_resume_requested and not self._startup_history_ready.is_set():
+            if self._server_startup_error is not None:
+                return "Goal and rubric unavailable because startup failed."
+            return "Still restoring the saved goal and rubric. Try again shortly."
+        if self._lc_thread_id and self._unrestored_goal_thread_id == self._lc_thread_id:
+            if self._startup_sequence_running:
+                return "Still restoring the saved goal and rubric. Try again shortly."
+            return (
+                "Could not restore the goal and rubric. "
+                f"Run `{RESUME_THREAD.name} -r {self._lc_thread_id}` to retry."
+            )
+        return None
+
     async def _show_goal_state(
         self,
         *,
@@ -17587,6 +17941,9 @@ class DeepAgentsApp(App):
         """
         from deepagents_code.config import get_glyphs
 
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(AppMessage(notice))
+            return
         lines: list[str] = []
         if self._active_goal:
             status = self._goal_status or "active"
@@ -18639,6 +18996,9 @@ class DeepAgentsApp(App):
 
     async def _show_rubric_state(self) -> None:
         """Render current rubric state."""
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(AppMessage(notice))
+            return
         lines: list[str] = []
         if self._active_rubric:
             lines.append(f"Rubric:\n{self._active_rubric}")
@@ -18925,6 +19285,9 @@ class DeepAgentsApp(App):
             ),
         ):
             return
+        if notice := self._resume_goal_state_notice():
+            await self._mount_message(ErrorMessage(f"{notice} Grader model unchanged."))
+            return
         if extra and model_spec is not None:
             if await self._prepare_model_provider(extra, model_spec):
                 await self._set_rubric_model(
@@ -19017,29 +19380,58 @@ class DeepAgentsApp(App):
         Args:
             command: The slash command (including /)
         """
+        from deepagents_code.command_registry import IMMEDIATE_UI_ARG_FORMS
         from deepagents_code.config import get_glyphs, newline_shortcut, runtime_state
 
         cmd = command.lower().strip()
+        # Match the queue's exact read-only forms. Never normalize free-form
+        # arguments like a goal or rubric.
+        if canonical := IMMEDIATE_UI_ARG_FORMS.get(" ".join(cmd.split())):
+            command = cmd = canonical
+
+        command_parts = cmd.split()
+        definition = resolve_slash_command(command_parts[0]) if command_parts else None
 
         if cmd in {"/quit", "/q"}:
             self.exit()
         elif cmd == "/help":
             await self._mount_message(UserMessage(command))
-            from deepagents_code.command_registry import get_slash_commands
             from deepagents_code.editor import editor_display_name
 
+            # The same commands the menu offers, so help in a hosted thread
+            # does not list what that thread cannot do.
             command_names = ", ".join(
                 f"{entry.name} {entry.argument_hint}".rstrip()
-                for entry in get_slash_commands()
+                for entry in self._command_menu(skills=False)
             )
+            local = self._hosted_agent() is None
+            if local:
+                command_names += ", /skill:<name>"
             editor = editor_display_name()
             editor_help = (
                 f"Open prompt in {editor}"
                 if editor is not None
                 else "Open prompt in external editor"
             )
+            # A hosted thread has no approval mode, cannot read the threads
+            # saved here, and runs no shell on this machine.
+            approval = "  Shift+Tab       Toggle auto-approve mode\n" if local else ""
+            threads = (
+                "  @@query         Search recent conversations by title or ID\n"
+                if local
+                else ""
+            )
+            shell = (
+                (
+                    "  !command        Run shell commands directly\n"
+                    "  !!command       Run shell commands without adding "
+                    "command/output to model context\n"
+                )
+                if local
+                else ""
+            )
             help_body = (
-                f"Commands: {command_names}, /skill:<name>\n\n"
+                f"Commands: {command_names}\n\n"
                 "Interactive Features:\n"
                 "  Enter           Submit your message\n"
                 f"  {newline_shortcut():<15} Insert newline\n"
@@ -19050,14 +19442,12 @@ class DeepAgentsApp(App):
                 "  Ctrl+N          Review pending notifications\n"
                 "  Ctrl+T          Toggle the subagent panel\n"
                 "  Ctrl+\\          Toggle the debug console\n"
-                "  Shift+Tab       Toggle auto-approve mode\n"
+                f"{approval}"
                 "  @filename       Auto-complete files and inject content\n"
-                "  @@query         Search recent conversations by title or ID\n"
+                f"{threads}"
                 "  /command        Slash commands (/help, /clear, /quit)\n"
-                "  !command        Run shell commands directly\n"
-                "  !!command       Run shell commands without adding "
-                "command/output to model context\n\n"
-                "Docs: "
+                f"{shell}"
+                "\nDocs: "
             )
             help_text = Content.assemble(
                 (help_body, "dim italic"),
@@ -19137,6 +19527,9 @@ class DeepAgentsApp(App):
         ):
             await self._handle_rubric_command(command)
         elif cmd in {"/clear", "/force-clear"}:
+            hosted = self._hosted_session()
+            if hosted is not None:
+                await hosted.learn_where_thread_works()
             from deepagents_code.hooks.models.domain import (
                 SessionEndCause,
                 SessionStartCause,
@@ -19190,6 +19583,9 @@ class DeepAgentsApp(App):
                 self._lc_thread_id = new_thread_id
                 self._release_thread(previous_thread_id)
                 await self._load_thread_name()
+                if hosted is not None:
+                    # The service creates the thread with its first message.
+                    hosted.thread_changed(opened=True)
                 # `_rubric_model` deliberately survives `/clear`, but the
                 # grader reads its selection from thread state -- which the
                 # fresh thread does not have yet. Carry it over, and on a
@@ -19198,7 +19594,9 @@ class DeepAgentsApp(App):
                 await self._carry_rubric_model_to_fresh_thread()
                 try:
                     banner = self.query_one("#welcome-banner", WelcomeBanner)
-                    banner.update_thread_id(new_thread_id)
+                    banner.update_thread_id(
+                        self._welcome_banner_thread_id(new_thread_id)
+                    )
                 except NoMatches:
                     # The banner is composed once and never removed, so a miss
                     # here means it has silently vanished — surface it.
@@ -19207,7 +19605,11 @@ class DeepAgentsApp(App):
                     logger.debug(
                         "Screen stack empty during thread reset", exc_info=True
                     )
-                thread_links_configured = self._thread_links_configured()
+                # A hosted thread has no ID to show before its service creates
+                # it, and no page among this machine's traces.
+                thread_links_configured = (
+                    hosted is None and self._thread_links_configured()
+                )
                 started_message = (
                     f"Started new thread: {new_thread_id}"
                     if thread_links_configured
@@ -19238,7 +19640,7 @@ class DeepAgentsApp(App):
             streaming_pending = False
             for message in reversed(self._message_store.get_all_messages()):
                 if (
-                    message.type != MessageType.ASSISTANT
+                    message.type not in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                     or message.assistant_local_only
                 ):
                     continue
@@ -19286,7 +19688,7 @@ class DeepAgentsApp(App):
                 self.action_open_prompt_clipboard()
         elif cmd == "/editor":
             await self.action_open_editor()
-        elif cmd in {"/offload", "/compact"}:
+        elif definition is COMPACT_CONTEXT and len(command_parts) == 1:
             await self._mount_message(UserMessage(command))
             self._set_agent_running(True)
             try:
@@ -19299,12 +19701,28 @@ class DeepAgentsApp(App):
                 raise
         elif cmd == "/rename" or cmd.startswith("/rename "):
             await self._rename_current_thread(command.partition(" ")[2])
-        elif cmd in {"/threads", "/resume"} or cmd.startswith(
-            ("/threads ", "/resume ")
-        ):
+        elif definition is RESUME_THREAD:
             await self._handle_threads_command(command)
         elif cmd == "/trace":
             await self._handle_trace_command(command)
+        elif cmd == "/open" or cmd.startswith("/open "):
+            session = self._hosted_session()
+            if session is None:
+                output = (
+                    "This thread lives on this machine, so there is nowhere else "
+                    "to open it."
+                )
+                await self._show_command_output(command, output)
+            else:
+                await session.handle_open_command(command)
+        elif cmd == "/robin" or cmd.startswith("/robin "):
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_robin_command(self, command)
+        elif cmd == "/local":
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_local_command(self, command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":
@@ -19340,6 +19758,15 @@ class DeepAgentsApp(App):
                 timeout=5,
                 markup=False,
             )
+        elif cmd == "/vim":
+            await self._toggle_vim_mode()
+            label = "enabled" if self._vim_mode else "disabled"
+            self.notify(
+                f"Vim mode {label}.",
+                severity="information",
+                timeout=5,
+                markup=False,
+            )
         elif cmd == "/context":
             context_tokens, conversation_tokens = await self._get_context_usage_counts()
             if context_tokens is None and not self._tokens_approximate:
@@ -19362,16 +19789,24 @@ class DeepAgentsApp(App):
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
-        elif cmd == "/context-doctor":
+        elif definition is CONTEXT_DOCTOR:
             await self._handle_context_doctor_command(command)
         elif cmd == "/tokens":
             await self._mount_message(UserMessage(command))
+            hosted = self._hosted_session()
+            # The cost summary lists what this machine's models were sent,
+            # which is nothing in a thread a hosting service runs: `/cost`
+            # says what the service counted.
+            costed = hosted is None and self._displayed_cost_usd > 0
             if self._context_tokens > 0:
                 count = self._context_tokens
                 formatted = format_token_count(count)
 
                 model_name = runtime_state.model_name
                 context_limit = runtime_state.model_context_limit
+                if hosted is not None:
+                    # The model and its limit are the hosting service's.
+                    model_name, context_limit = hosted.model_and_context_limit()
 
                 if context_limit is not None:
                     limit_str = format_token_count(context_limit)
@@ -19386,7 +19821,13 @@ class DeepAgentsApp(App):
                     else usage
                 )
 
-                conv_tokens = await self._get_conversation_token_count()
+                # The split below estimates what this machine's own agent
+                # sends. A hosted thread's prompt and tools are its service's.
+                conv_tokens = (
+                    await self._get_conversation_token_count()
+                    if hosted is None
+                    else None
+                )
                 if conv_tokens is not None:
                     overhead = max(0, count - conv_tokens)
                     overhead_str = format_token_count(overhead)
@@ -19402,15 +19843,17 @@ class DeepAgentsApp(App):
                         f"~{conv_str}{conv_unit}"
                     )
 
-                if tools_line := await self._get_tool_search_line():
+                if hosted is None and (
+                    tools_line := await self._get_tool_search_line()
+                ):
                     msg += f"\nTools: {tools_line}"
 
-                if self._displayed_cost_usd > 0:
+                if costed:
                     msg += f"\n\n{self._format_cost_summary()}"
                 await self._mount_message(AppMessage(msg))
             else:
                 msg = "No token usage yet - send a message to get started"
-                if self._displayed_cost_usd > 0:
+                if costed:
                     msg += f"\n\n{self._format_cost_summary()}"
                 await self._mount_message(AppMessage(msg))
         elif cmd == "/cost":
@@ -19457,9 +19900,15 @@ class DeepAgentsApp(App):
             await self._show_theme_selector()
         elif cmd == "/notifications":
             self._open_notification_center()
+        elif (
+            command_parts
+            and command_parts[0] in {"/model", "/effort"}
+            and (session := self._hosted_session())
+        ):
+            await session.handle_model_command(command)
         elif cmd == "/effort" or cmd.startswith("/effort "):
             await self._handle_effort_command(command)
-        elif cmd.split()[:2] == ["/offload", "model"]:
+        elif definition is COMPACT_CONTEXT and command_parts[1:2] == ["model"]:
             await self._handle_summarization_model_command(command)
         elif cmd == "/model" or cmd.startswith("/model "):
             model_arg = None
@@ -19865,6 +20314,10 @@ class DeepAgentsApp(App):
                 self._sync_status_model()
                 if not self._ask_about_selection:
                     self._dismiss_selection_action()
+                new_vim_mode = _load_vim_mode()
+                if new_vim_mode != self._vim_mode:
+                    self._vim_mode = new_vim_mode
+                    self._apply_vim_mode()
             except OSError, ValueError:
                 logger.exception("Failed to reload configuration")
                 await self._mount_message(
@@ -20807,6 +21260,10 @@ class DeepAgentsApp(App):
         """Restore a name without letting an old read replace the active name."""
         from deepagents_code.sessions import get_thread_name
 
+        if self._hosted_agent() is not None:
+            # A hosting service names its own threads; `HostedSession.show_thread`
+            # shows that name, and nothing saved on this machine replaces it.
+            return
         thread_id = self._lc_thread_id
         self._thread_name_revision += 1
         revision = self._thread_name_revision
@@ -20838,6 +21295,10 @@ class DeepAgentsApp(App):
         from deepagents_code.sessions import rename_thread
 
         if thread_id != self._lc_thread_id or self._exiting:
+            return
+        session = self._hosted_session()
+        if session is not None:
+            await session.save_thread_name(thread_id, name)
             return
         self._thread_name_revision += 1
         pending = self._thread_name_tasks.get(thread_id)
@@ -20883,6 +21344,11 @@ class DeepAgentsApp(App):
                 return
             await self._save_thread_name(thread_id, name)
             return
+        if self._hosted_agent() is not None:
+            # Making up a name would hand the thread's messages to a model on
+            # this machine, which a hosted thread never does.
+            self.notify("Give the thread a name: /rename <name>", markup=False)
+            return
         rename_model = load_thread_config().rename_model
         spec = rename_model or self._effective_model_spec()
         if not spec:
@@ -20905,6 +21371,10 @@ class DeepAgentsApp(App):
         """Schedule one naming attempt after the first completed response."""
         from deepagents_code.model_config import load_thread_config
 
+        if self._hosted_agent() is not None:
+            # A hosted thread already has the name its service gave it. Naming
+            # it here would also hand its messages to a model on this machine.
+            return
         config = load_thread_config()
         spec = config.rename_model or model_spec
         if (
@@ -21077,20 +21547,35 @@ class DeepAgentsApp(App):
 
     def action_edit_thread_name(self) -> None:
         """Open the thread name editor on demand."""
+        from deepagents_code.sessions import MAX_THREAD_NAME_LENGTH
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
+        hosted = self._hosted_agent()
+        if hosted is not None and not hosted.renames_threads:
+            self.notify(f"{hosted.label} names its own threads.", markup=False)
+            return
         thread_id = self._lc_thread_id
-        if not thread_id:
+        named = self._thread_name_owner == thread_id
+        # A hosted thread can be named from the moment its service has it,
+        # which is before the service has said what it calls the thread: that
+        # is only asked as a turn ends, and a first turn can run for a while.
+        if not thread_id or (
+            hosted is not None and hosted.service_thread(thread_id) is None
+        ):
             self.notify("Send a message before naming this thread.")
             return
-        name = self._thread_name if self._thread_name_owner == thread_id else ""
+        name = self._thread_name if named else ""
+        # A hosting service's title can be longer than a name may be here. The
+        # editor would refuse every keystroke on one, so it starts from the
+        # part that fits, and saving that part untouched changes nothing.
+        shown = name[:MAX_THREAD_NAME_LENGTH].rstrip()
 
         def apply_name(result: str | None) -> None:
-            if result is not None:
+            if result is not None and (result != shown or shown == name):
                 self.call_after_refresh(self._save_thread_name, thread_id, result)
             self._focus_chat_input_after_refresh()
 
-        self.push_screen(ThreadNameScreen(name), apply_name)
+        self.push_screen(ThreadNameScreen(shown), apply_name)
 
     async def on_unmount(self) -> None:
         """Allow bounded background cleanup and restore the terminal title."""
@@ -21192,6 +21677,10 @@ class DeepAgentsApp(App):
 
     def _sync_status_model(self) -> None:
         """Update model displays and the `/effort` hint for the active model."""
+        if self._hosted_agent() is not None:
+            # A hosting service picks its own model; `HostedSession.show_thread`
+            # shows that one, and this machine's choice must not replace it.
+            return
         from deepagents_code.config import runtime_state
         from deepagents_code.reasoning_effort import (
             available_efforts_for_model,
@@ -21558,7 +22047,7 @@ class DeepAgentsApp(App):
             # Seed resumed history once. Live interrupted rows are finalized for
             # display too, so subsequent turns must use actual stream completion.
             self._thread_response_completed[title_thread_id] = any(
-                item.type == MessageType.ASSISTANT
+                item.type in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                 and not item.assistant_local_only
                 and not item.is_streaming
                 and item.content.strip()
@@ -21835,9 +22324,16 @@ class DeepAgentsApp(App):
                 return
             logger.exception("Agent execution failed")
             try:
+                from deepagents_code.client.hosted_agent import HostedError
                 from deepagents_code.client.remote_client import format_agent_exception
 
-                error_text = f"Agent error: {format_agent_exception(e)}"
+                # A hosting service words its own failures for the person, so
+                # they are shown as they are.
+                error_text = (
+                    str(e)
+                    if isinstance(e, HostedError) and str(e)
+                    else f"Agent error: {format_agent_exception(e)}"
+                )
             except Exception:
                 # The formatter itself must never mask the original error.
                 logger.exception("format_agent_exception failed")
@@ -21960,6 +22456,8 @@ class DeepAgentsApp(App):
             # The cleanup can start the next turn from the queue, so record
             # the end of this turn first. See `TurnHeap.turn_started`.
             self._turn_heap.turn_ended()
+            if (session := self._hosted_session()) is not None:
+                session.refresh_thread(turn_ended=True)
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,
@@ -22281,7 +22779,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _convert_messages_to_data(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> list[MessageData]:
         """Convert LangChain messages into lightweight `MessageData` objects.
 
@@ -22292,14 +22790,18 @@ class DeepAgentsApp(App):
         Args:
             messages: LangChain message objects from a thread checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Ordered list of `MessageData` ready for `MessageStore.bulk_load`.
         """
         from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+        from deepagents_code.client.robin_replies import extract_robin_reply
         from deepagents_code.file_ops import compute_unified_diff, format_display_path
         from deepagents_code.skills.invocation import pinned_skill_parts
+        from deepagents_code.tool_display import format_tool_message_content
 
         result: list[MessageData] = []
         # Maps tool_call_id -> index into result list
@@ -22395,13 +22897,23 @@ class DeepAgentsApp(App):
                     tc_id = tc.get("id")
                     name = tc.get("name", "unknown")
                     args = tc.get("args", {})
-                    data = MessageData(
-                        type=MessageType.TOOL,
-                        content="",
-                        tool_name=name,
-                        tool_args=args,
-                        tool_status=ToolStatus.PENDING,
-                    )
+                    reply_spec = extract_robin_reply(name, args) if robin else None
+                    if reply_spec is not None:
+                        data = MessageData(
+                            type=MessageType.ROBIN_REPLY,
+                            content=reply_spec.body,
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
+                    else:
+                        data = MessageData(
+                            type=MessageType.TOOL,
+                            content="",
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
                     result.append(data)
                     if tc_id:
                         pending_tool_indices[tc_id] = len(result) - 1
@@ -22415,9 +22927,13 @@ class DeepAgentsApp(App):
                     data = result[idx]
                     status = getattr(msg, "status", "success")
                     content = (
-                        msg.content
-                        if isinstance(msg.content, str)
-                        else str(msg.content)
+                        format_tool_message_content(msg.content)
+                        if data.type == MessageType.ROBIN_REPLY
+                        else (
+                            msg.content
+                            if isinstance(msg.content, str)
+                            else str(msg.content)
+                        )
                     )
                     if status == "success":
                         data.tool_status = ToolStatus.SUCCESS
@@ -22542,7 +23058,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _prepare_thread_history_messages(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> tuple[list[MessageData], tuple[BaseMessage, ...]]:
         """Deserialize and project checkpoint messages for a resumed thread.
 
@@ -22552,6 +23068,8 @@ class DeepAgentsApp(App):
         Args:
             messages: Serialized or deserialized messages from the checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Render data and validated messages for hook transcript projection.
@@ -22566,12 +23084,18 @@ class DeepAgentsApp(App):
         from langchain_core.messages import BaseMessage
 
         data = DeepAgentsApp._convert_messages_to_data(
-            messages, show_reasoning=show_reasoning
+            messages, show_reasoning=show_reasoning, robin=robin
         )
         transcript_messages = tuple(
             message for message in messages if isinstance(message, BaseMessage)
         )
         return data, transcript_messages
+
+    @staticmethod
+    def _load_resume_state_with_import_lock() -> None:
+        """Load checkpoint helpers without racing SDK imports in skill discovery."""
+        with _DEEPAGENTS_IMPORT_LOCK:
+            from deepagents_code import resume_state  # noqa: F401
 
     async def _fetch_thread_history_data(self, thread_id: str) -> _ThreadHistoryPayload:
         """Fetch and convert stored messages for a thread.
@@ -22596,6 +23120,10 @@ class DeepAgentsApp(App):
         model_spec = raw_spec if isinstance(raw_spec, str) else ""
         raw_params = state_values.get("_model_params")
         model_params = dict(raw_params) if isinstance(raw_params, dict) else None
+        # Even a new /robin chat passes through here with an empty checkpoint.
+        # Load resume_state before the metadata helpers import it inline. Skill
+        # discovery can hold the import lock, so wait for it off the UI thread.
+        await asyncio.to_thread(self._load_resume_state_with_import_lock)
         if _warn_discarded_goal_channels(state_values):
             self.notify(
                 "Some saved goal/rubric state was corrupted and was not restored.",
@@ -22634,6 +23162,7 @@ class DeepAgentsApp(App):
             self._prepare_thread_history_messages,
             messages,
             show_reasoning=self._show_reasoning,
+            robin=self._hosted_agent() is not None,
         )
         return replace(
             payload,
@@ -22848,11 +23377,11 @@ class DeepAgentsApp(App):
             return False
 
         thread_links_configured = self._thread_links_configured()
-        resume_hint = " (Resume with /threads -r)"
+        resume_hint = f" (Resume with {RESUME_THREAD.name} -r)"
         previous_message = (
             f"Previous thread: {previous_thread_id}{resume_hint}"
             if thread_links_configured
-            else "Resume previous thread with /threads -r"
+            else f"Resume previous thread with {RESUME_THREAD.name} -r"
         )
         previous_msg_widget = AppMessage(previous_message)
         # The hint is cosmetic, so a mount fault must not escape into the
@@ -22901,6 +23430,7 @@ class DeepAgentsApp(App):
                 self._prepare_thread_history_messages,
                 stored,
                 show_reasoning=self._show_reasoning,
+                robin=self._hosted_agent() is not None,
             )
             if not rows or thread_id != self._lc_thread_id or self._exiting:
                 return
@@ -23248,7 +23778,7 @@ class DeepAgentsApp(App):
         # A compact tail may not scroll, so no Scrolled event will start
         # hydration. Fill only until the transcript is tall enough to
         # scroll, checking the settled layout after each batch.
-        self.call_after_refresh(self._fill_history_viewport)
+        self._call_after_layout(self._fill_history_viewport)
         return True
 
     async def _paint_history_rows(
@@ -23295,21 +23825,25 @@ class DeepAgentsApp(App):
         # 9. Add footer immediately and resolve link asynchronously
         thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
         await self._mount_message(thread_msg_widget)
-        self._schedule_thread_message_link(
-            thread_msg_widget,
-            prefix="Resumed thread",
-            thread_id=history_thread_id,
-        )
-        # 10. Scroll once to bottom after history loads. Leave `immediate`
-        # at its default: `scroll_end()` defers via `call_after_refresh` so
-        # `max_scroll_y` is read once layout has settled. With
-        # `immediate=True` it reads bounds computed before the just-mounted
-        # history is laid out and strands the view short of the newest
-        # message. Validated against Textual 8.2.8; guarded by
+        session = self._hosted_session()
+        if session is None:
+            self._schedule_thread_message_link(
+                thread_msg_widget,
+                prefix="Resumed thread",
+                thread_id=history_thread_id,
+            )
+        else:
+            # The thread is its service's, and so is its page: this machine's
+            # LangSmith project has no thread by that ID to link to.
+            # `HostedSession.show_thread` names the thread once the service has.
+            session.resumed_note = (history_thread_id, thread_msg_widget)
+        # 10. Scroll once to bottom after history loads. Defer until after a
+        # real layout pass outside any `batch_update` so `max_scroll_y` reflects
+        # the mounted history (Textual flushes raw `call_after_refresh` without
+        # layout while a batch is open, which strands `_resume_owned_thread` at
+        # `scroll_y == 0`). Validated against Textual 8.2.8; guarded by
         # `TestResumeScrollPosition`.
-        with suppress(NoMatches):
-            chat = self.query_one("#chat", VerticalScroll)
-            chat.scroll_end(animate=False)
+        self._schedule_chat_scroll_end()
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -23532,12 +24066,99 @@ class DeepAgentsApp(App):
                 markup=False,
             )
 
+    @property
+    def vim_mode(self) -> bool:
+        """Whether Vim keybindings are currently enabled for input prompts."""
+        return self._vim_mode
+
+    def _apply_vim_mode(self) -> None:
+        """Apply the current Vim mode preference to mounted prompts and status bar."""
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        if self._chat_input is not None:
+            self._chat_input.set_vim_mode(enabled=self._vim_mode)
+        for text_area in self.query(PasteBurstTextArea):
+            text_area.set_vim_mode(enabled=self._vim_mode)
+        if self._status_bar is not None:
+            focused = self.focused
+            if self._vim_mode and isinstance(focused, PasteBurstTextArea):
+                mode = focused.vim_mode
+                label = mode.value if mode is not None else "insert"
+                self._status_bar.set_vim_mode(label)
+            else:
+                self._status_bar.set_vim_mode("insert" if self._vim_mode else "")
+
+    async def _toggle_vim_mode(self) -> None:
+        """Toggle Vim keybindings for input prompts and persist the preference."""
+        self._vim_mode = not self._vim_mode
+        self._apply_vim_mode()
+        try:
+            status = await asyncio.to_thread(
+                _save_vim_mode_result,
+                self._vim_mode,
+            )
+            if status.message is not None:
+                self.notify(
+                    status.message,
+                    severity=status.severity,
+                    timeout=6,
+                    markup=False,
+                )
+        except Exception:
+            logger.warning(
+                "Failed to persist Vim mode preference",
+                exc_info=True,
+            )
+            self.notify(
+                "Vim mode toggled for this session but could not be saved.",
+                severity="error",
+                timeout=6,
+                markup=False,
+            )
+
+    def on_paste_burst_text_area_vim_mode_changed(self, event: object) -> None:
+        """Reflect the active prompt's Vim mode in the status bar."""
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        if not isinstance(event, PasteBurstTextArea.VimModeChanged):
+            return
+        if self._status_bar is None:
+            return
+        if not self._vim_mode or event.mode is None:
+            self._status_bar.set_vim_mode("")
+            return
+        self._status_bar.set_vim_mode(event.mode.value)
+
+    def _vim_wants_escape(self) -> bool:
+        """Return whether the focused prompt should consume Escape for Vim."""
+        if not self._vim_mode:
+            return False
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+        from deepagents_code.tui.widgets.chat_input import ChatTextArea
+
+        focused = self.focused
+        if not isinstance(focused, PasteBurstTextArea):
+            return False
+        if isinstance(focused, ChatTextArea) and focused._completion_active:
+            return False
+        return focused.vim_wants_escape()
+
+    def _vim_wants_ctrl_r(self) -> bool:
+        """Return whether the focused prompt should consume Ctrl+R for Vim redo."""
+        if not self._vim_mode or self._inline_prompt_search_active():
+            return False
+        from deepagents_code.tui.widgets._paste_textarea import PasteBurstTextArea
+
+        focused = self.focused
+        return isinstance(focused, PasteBurstTextArea) and focused.vim_wants_ctrl_r()
+
     async def _mount_message(
         self,
         widget: Static
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount one message while transcript mutation is serialized.
@@ -23554,6 +24175,7 @@ class DeepAgentsApp(App):
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount a message widget to the messages area.
@@ -24189,7 +24811,9 @@ class DeepAgentsApp(App):
             is_streaming=False,
         )
 
-    def _sync_tool_message_state(self, widget: ToolCallMessage) -> None:
+    def _sync_tool_message_state(
+        self, widget: ToolCallMessage | RobinReplyMessage
+    ) -> None:
         """Sync mutable tool widget state back to `MessageStore`."""
         if not widget.id:
             return
@@ -24666,9 +25290,17 @@ class DeepAgentsApp(App):
         ]
         self._deferred_actions.append(action)
 
+    def _startup_blocks_deferred_actions(self) -> bool:
+        """Return whether startup or a scheduled resume still owns the session."""
+        return (
+            self._connecting
+            or self._startup_sequence_running
+            or not self._startup_history_ready.is_set()
+        )
+
     async def _maybe_drain_deferred(self) -> None:
         """Drain deferred actions unless startup sequencing is still in progress."""
-        if not self._connecting and not self._startup_sequence_running:
+        if not self._startup_blocks_deferred_actions():
             await self._drain_deferred_actions()
 
     async def _drain_deferred_actions(self) -> None:
@@ -24683,7 +25315,9 @@ class DeepAgentsApp(App):
             # An action can yield during installation/authentication while new
             # work starts. Leave any requeued selection for the next completion.
             while self._deferred_actions and not (
-                self._agent_running or self._shell_running or self._connecting
+                self._agent_running
+                or self._shell_running
+                or self._startup_blocks_deferred_actions()
             ):
                 await self._execute_deferred_action(self._deferred_actions.pop(0))
         finally:
@@ -24906,6 +25540,8 @@ class DeepAgentsApp(App):
         if self._agent_running and self._agent_worker:
             if self._active_user_message is not None:
                 self._active_user_message.set_cancelled()
+            if (session := self._hosted_session()) is not None:
+                session.tell_to_stop()
             self._cancel_worker(self._agent_worker)
             self._quit_pending = False
             return
@@ -25059,6 +25695,12 @@ class DeepAgentsApp(App):
             if self._chat_input.exit_mode():
                 return
 
+        # A list a hosting service is still being asked for is what the person
+        # is waiting on, and so what they mean to stop: not the turn behind it.
+        session = self._hosted_session()
+        if session is not None and session.cancel_lookup():
+            return
+
         # If shell command is running, cancel the worker
         if self._shell_running and self._shell_worker:
             self._cancel_worker(self._shell_worker)
@@ -25115,6 +25757,8 @@ class DeepAgentsApp(App):
             if self._active_user_message is not None:
                 self._active_user_message.set_cancelled()
                 self._restore_interrupted_message_to_input(self._active_user_message)
+            if (session := self._hosted_session()) is not None:
+                session.tell_to_stop()
             self._cancel_worker(self._agent_worker)
             return
 
@@ -25314,6 +25958,8 @@ class DeepAgentsApp(App):
         self._agent_status.close()
         if self._external_event_source_task is not None:
             self._external_event_source_task.cancel()
+        if self._agent_event_source_task is not None:
+            self._agent_event_source_task.cancel()
         # Cancellation alone is not enough: the task's `finally` block runs
         # asynchronously, and the event loop is about to be torn down by
         # `super().exit()`. Synchronously close the server and unlink the
@@ -25356,6 +26002,8 @@ class DeepAgentsApp(App):
             )
         restore_iterm_cursor_guide()
         self._exiting = True
+        if (session := self._hosted_session()) is not None:
+            session.close()
         self._cancel_launch_status_watch()
         modal_command_tasks = self._cancel_modal_command_tasks()
 
@@ -25920,6 +26568,16 @@ class DeepAgentsApp(App):
         # Delegate shift+tab to ask_user navigation when interview is active.
         if self._pending_ask_user_widget is not None:
             self._pending_ask_user_widget.action_previous_question()
+            return
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # The service runs its agent in its own sandbox and decides what it
+            # may do there; nothing on this machine approves its actions.
+            self.notify(
+                f"{hosted.label} decides what its agent may do, so there is "
+                "no approval mode to change in this thread.",
+                markup=False,
+            )
             return
         from deepagents_code.approval_mode import (
             ApprovalMode,
@@ -27373,6 +28031,11 @@ class DeepAgentsApp(App):
         """Open the effort picker immediately, deferring changes while busy."""
         await self._submit_footer_picker("/effort")
 
+    async def action_open_hosted_thread(self) -> None:
+        """Open the current hosted thread from its status badge."""
+        if self._hosted_session() is not None:
+            await self._submit_input("/open", "command")
+
     def _build_model_selector_screen(
         self,
         *,
@@ -27535,12 +28198,17 @@ class DeepAgentsApp(App):
         execute: Callable[[], Awaitable[None]],
     ) -> bool:
         """Return whether a model change was queued until current work finishes."""
-        if not (self._agent_running or self._shell_running or self._connecting):
+        # The grader writes the full goal checkpoint. Other pickers, especially
+        # /model for startup recovery, do not need the resumed goal state.
+        starting = self._connecting or (
+            kind == "rubric_model_switch" and self._startup_blocks_deferred_actions()
+        )
+        if not (self._agent_running or self._shell_running or starting):
             return False
         self._defer_action(DeferredAction(kind=kind, execute=execute))
         message = (
             "Model selection will apply once the session is ready."
-            if self._connecting
+            if starting
             else "Model selection will apply after current work finishes."
         )
         self.notify(message, markup=False)
@@ -28938,6 +29606,8 @@ class DeepAgentsApp(App):
                 self._thread_switching or self._exiting
             )
         if action == "open_prompt_clipboard":
+            if self._vim_wants_ctrl_r():
+                return False
             return not self._prompt_clipboard_blocked()
         if action == "open_notifications":
             from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
@@ -28957,6 +29627,11 @@ class DeepAgentsApp(App):
 
             if isinstance(self.focused, PromptSearchInput):
                 return False
+        # In Vim mode, Escape transitions Insert/Visual -> Normal (or clears a
+        # pending operator/count) inside the focused prompt before falling
+        # through to app-level interrupts.
+        if action == "interrupt" and self._vim_wants_escape():
+            return False
         if action == "quit_or_interrupt":
             from deepagents_code.tui.modals.prompt_clipboard import (
                 PromptClipboardScreen,
@@ -29004,6 +29679,23 @@ class DeepAgentsApp(App):
         """Open the session cost breakdown from the footer or `/cost`."""
         from deepagents_code.tui.modals.cost_breakdown import open_cost_breakdown
 
+        session = self._hosted_session()
+        if session is not None:
+            # The service pays for its model calls and keeps the count, so
+            # there is no breakdown on this machine to open.
+            service = session.agent.label
+            thread = session.thread
+            cost = thread.cost_usd if thread is not None else None
+            estimated = thread is not None and thread.cost_estimated
+            # Written as the status bar writes it, which is what was clicked.
+            said = (
+                f"{service} has not said what this thread has cost yet."
+                if cost is None
+                else f"{service} says this thread has cost "
+                f"{format_cost(cost, estimated=estimated)} so far."
+            )
+            self.notify(said, markup=False, timeout=6)
+            return
         open_cost_breakdown(self, self._format_cost_modal)
 
     def _format_cost_modal(self) -> str:
@@ -29035,6 +29727,9 @@ class DeepAgentsApp(App):
         def persist_clear(cursor: int) -> None:
             self._debug_console_cleared_upto = cursor
 
+        # A hosting service counts its own tokens and connects its own tools,
+        # so this machine has no breakdown or MCP servers to show for it.
+        local = self._hosted_agent() is None
         self.push_screen(
             DebugConsoleScreen(
                 self._build_debug_snapshot(),
@@ -29042,8 +29737,10 @@ class DeepAgentsApp(App):
                 # counts, tokens, and other in-memory fields stay current while
                 # the modal is open. The builder is intentionally I/O-free.
                 snapshot_provider=self._build_debug_snapshot,
-                cost_breakdown_provider=self._format_cost_modal,
-                mcp_servers_provider=lambda: self._mcp_server_info or [],
+                cost_breakdown_provider=self._format_cost_modal if local else None,
+                mcp_servers_provider=(
+                    (lambda: self._mcp_server_info or []) if local else None
+                ),
                 cleared_upto=self._debug_console_cleared_upto,
                 on_clear=persist_clear,
                 click_to_copy=self._debug_console_click_to_copy,
@@ -29223,15 +29920,37 @@ class DeepAgentsApp(App):
         install_path = _safe(
             "Install path", lambda: _get_editable_install_path() or "", copyable=True
         )
-        return [
-            _safe(
-                "Version",
-                lambda: (
-                    f"{__version__} "
-                    f"({'editable' if _is_editable_install() else 'non-editable'})"
-                ),
-                copyable=True,
+        version = _safe(
+            "Version",
+            lambda: (
+                f"{__version__} "
+                f"({'editable' if _is_editable_install() else 'non-editable'})"
             ),
+            copyable=True,
+        )
+        session = self._hosted_session()
+        if session is not None:
+            # The model, directory, approvals, sandbox, MCP servers and token
+            # counts below describe an agent on this machine. A hosted thread
+            # is described by what its service said about it instead, keeping
+            # shared rows in the same order as a local session.
+            identity, workspace, telemetry = session.debug_snapshot_sections()
+            return [
+                version,
+                *([install_path] if install_path.value else []),
+                *identity,
+                _safe("Messages", _messages),
+                _safe("Session length", _session_length),
+                *workspace,
+                _safe(
+                    "Experimental",
+                    lambda: "on" if is_env_truthy(EXPERIMENTAL) else "off",
+                ),
+                *telemetry,
+                _log_field(),
+            ]
+        return [
+            version,
             *([install_path] if install_path.value else []),
             _model_field(),
             _thread_field(),
@@ -31162,13 +31881,6 @@ class DeepAgentsApp(App):
                     server_config=selection.server_config,
                     ui=screen,
                 )
-        except MCPLoginCancelledError:
-            screen.finish(success=False, message="Login cancelled.")
-            await asyncio.wait_for(outcome_future, timeout=5.0)
-            await self._mount_message(
-                AppMessage(f"MCP login for {server_name!r} cancelled."),
-            )
-            return
         except Exception as exc:  # noqa: BLE001  # surface unexpected errors
             login_error = exc
         except BaseException:
@@ -31179,6 +31891,18 @@ class DeepAgentsApp(App):
             if not outcome_future.done():
                 outcome_future.set_result(None)
             raise
+
+        # FastMCP can wrap the callback's cancellation in a RuntimeError.
+        # A browser callback can also succeed after Esc closes the dialog.
+        if isinstance(login_error, MCPLoginCancelledError) or (
+            login_error is not None and screen.is_cancelled
+        ):
+            screen.finish(success=False, message="Login cancelled.")
+            await asyncio.wait_for(outcome_future, timeout=5.0)
+            await self._mount_message(
+                AppMessage(f"MCP login for {server_name!r} cancelled."),
+            )
+            return
 
         if login_error is not None:
             from deepagents_code.mcp_auth import format_login_failure
@@ -32571,6 +33295,10 @@ class DeepAgentsApp(App):
         Args:
             command: The raw command text, e.g. `"/threads -r abc123"`.
         """
+        session = self._hosted_session()
+        if session is not None:
+            await session.handle_threads_command(command)
+            return
         args = command.split()[1:]  # drop the leading "/threads"
 
         if not args:
@@ -32581,7 +33309,8 @@ class DeepAgentsApp(App):
             await self._mount_message(UserMessage(command))
             await self._mount_message(
                 AppMessage(
-                    "Usage: /threads (open selector) or /threads -r [ID] "
+                    f"Usage: {RESUME_THREAD.name} (open selector) or "
+                    f"{RESUME_THREAD.name} -r [ID] "
                     "(resume the previous or a specific thread)."
                 )
             )
@@ -32591,7 +33320,10 @@ class DeepAgentsApp(App):
         if len(args) > max_resume_args:
             await self._mount_message(UserMessage(command))
             await self._mount_message(
-                AppMessage("Usage: /threads -r [ID] accepts at most one thread ID."),
+                AppMessage(
+                    f"Usage: {RESUME_THREAD.name} -r [ID] "
+                    "accepts at most one thread ID."
+                ),
             )
             return
 
@@ -32635,7 +33367,7 @@ class DeepAgentsApp(App):
             logger.exception("Same-agent resume failed for thread %s", thread_id)
             body = _build_agent_error_body(
                 f"Could not resume thread {thread_id}: {exc}\n"
-                "Use /threads to try again.",
+                f"Use {RESUME_THREAD.name} to try again.",
                 exc,
             )
             await self._mount_thread_switch_error(body)
@@ -32820,7 +33552,7 @@ class DeepAgentsApp(App):
             await self._mount_message(
                 AppMessage(
                     "Cannot switch agents until the local server is ready. "
-                    "Try /threads -r again after it connects."
+                    f"Try {RESUME_THREAD.name} -r again after it connects."
                 )
             )
             return
@@ -33037,9 +33769,31 @@ class DeepAgentsApp(App):
         )
         self.push_screen(screen, handle_result)
 
+    def _on_agent_stream_started(self, thread_id: str) -> None:
+        """Sync hosted welcome banner state once the first stream event arrives.
+
+        A hosted agent creates its service thread when the first message is
+        sent, before `HostedSession.show_thread` runs at turn end.
+        """
+        if thread_id != self._lc_thread_id:
+            return
+        if (session := self._hosted_session()) is not None:
+            session.sync_welcome_banner(thread_id)
+
+    def _welcome_banner_thread_id(self, thread_id: str | None) -> str | None:
+        """Return the thread ID to show in the welcome banner.
+
+        A hosted session displays the hosting service's own thread ID (matching
+        the Debug Console), or `None` before the service has created a thread.
+        """
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            return hosted.service_thread(thread_id)
+        return thread_id
+
     def _update_welcome_banner(
         self,
-        thread_id: str,
+        thread_id: str | None,
         *,
         missing_message: str,
         warn_if_missing: bool,
@@ -33051,14 +33805,15 @@ class DeepAgentsApp(App):
             missing_message: Log message template when banner is missing.
             warn_if_missing: Whether to log missing-banner cases at warning level.
         """
+        banner_thread_id = self._welcome_banner_thread_id(thread_id)
         try:
             banner = self.query_one("#welcome-banner", WelcomeBanner)
-            banner.update_thread_id(thread_id)
+            banner.update_thread_id(banner_thread_id)
         except NoMatches:
             if warn_if_missing:
-                logger.warning(missing_message, thread_id)
+                logger.warning(missing_message, banner_thread_id)
             else:
-                logger.debug(missing_message, thread_id)
+                logger.debug(missing_message, banner_thread_id)
         except ScreenStackError:
             logger.debug("Screen stack empty during thread-id sync", exc_info=True)
 
@@ -33536,8 +34291,8 @@ class DeepAgentsApp(App):
             return False
         return bool(changes)
 
-    async def _restore_resumed_context_tokens(self) -> None:
-        """Seed `_context_tokens` from the checkpoint without loading history.
+    async def _restore_resumed_metadata(self) -> None:
+        """Restore goal state and token usage without rendering the transcript.
 
         A launch that resumes *and* carries an initial prompt skips the history
         load, so nothing would populate the context size — and that path is the
@@ -33550,13 +34305,20 @@ class DeepAgentsApp(App):
             state_values = await self._get_thread_state_values(self._lc_thread_id)
         except Exception:
             logger.warning(
-                "Could not read the context size for resumed thread %s; "
+                "Could not read goal state or context size for resumed thread %s; "
                 "skipping the compaction suggestion",
                 self._lc_thread_id,
                 exc_info=True,
             )
             return
         tokens = _persisted_context_tokens(state_values)
+        # A resume with an initial prompt skips transcript rendering, but
+        # saving a grader choice still writes all goal and rubric fields.
+        await self._restore_goal_rubric_state(
+            self._goal_rubric_payload_from_state(
+                state_values, messages=[], context_tokens=tokens, model_spec=""
+            )
+        )
         if tokens > 0:
             self._on_tokens_update(tokens)
 
@@ -33623,6 +34385,9 @@ class DeepAgentsApp(App):
         Declining is free: `/compact` remains available for the rest of the
         session.
         """
+        if self._hosted_agent() is not None:
+            # A hosting service keeps its threads' context itself.
+            return
         from deepagents_code.config_manifest import (
             COMPACT_ON_RESUME_THRESHOLD_DEFAULT,
             _emit_ranked_diagnostics,
@@ -33909,7 +34674,20 @@ class DeepAgentsApp(App):
                 await self._set_spinner(None)
             if cwd_choice == "abort":
                 return
+            retry_goal = self._unrestored_goal_thread_id == thread_id
+            if retry_goal:
+                async with self._goal_state_mutation_boundary():
+                    # A save may have completed while we waited for the lock.
+                    if self._unrestored_goal_thread_id == thread_id:
+                        await self._restore_resumed_metadata()
+                await self._mount_message(
+                    AppMessage(
+                        self._resume_goal_state_notice() or "Goal and rubric restored."
+                    )
+                )
             if await asyncio.to_thread(self._cwd_paths_equal, self._cwd, prev_cwd):
+                if retry_goal:
+                    return
                 self._last_thread_unchanged = self._notify_unchanged_once(
                     f"Already on thread: {thread_id}",
                     self._last_thread_unchanged,
@@ -33947,9 +34725,11 @@ class DeepAgentsApp(App):
             # The spinner mounts at the end of the outgoing transcript, which a
             # resumed thread does not follow, so it would load off-screen and the
             # old conversation would look frozen until the clear.
-            with suppress(NoMatches, ScreenStackError):
-                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
-            blocked = await self._thread_resume_block(thread_id)
+            self._schedule_chat_scroll_end()
+            # The policy reads the threads saved on this machine, which a
+            # hosted thread is not one of: its service says what may be opened.
+            hosted = self._hosted_agent() is not None
+            blocked = None if hosted else await self._thread_resume_block(thread_id)
             if blocked:
                 await self._mount_message(AppMessage(blocked))
                 return
@@ -33959,11 +34739,6 @@ class DeepAgentsApp(App):
             prev_session_thread = self._session_state.thread_id
             prev_previous_thread = self._session_state.previous_thread_id
             prev_cwd = Path(self._cwd)
-
-            # Not rollback state, unlike the block above: sampled here because
-            # `_clear_messages` further down empties the store, and this has to
-            # describe the outgoing thread. See `_store_has_server_output`.
-            previous_thread_has_agent_output = self._store_has_server_output()
 
             cwd_choice = await self._offer_thread_cwd_switch(
                 thread_id,
@@ -33977,6 +34752,7 @@ class DeepAgentsApp(App):
                 self._chat_input.set_cursor_active(active=False)
 
             prefetched_payload: _ThreadHistoryPayload | None = None
+            previous_hosted_limit: int | None = None
             outgoing_ended = False
             try:
                 from deepagents_code.client.remote_client import RemoteAgent
@@ -33986,6 +34762,15 @@ class DeepAgentsApp(App):
                 if isinstance(self._agent, RemoteAgent):
                     self._agent.bind_thread_ownership(thread_id)
                 prefetched_payload = await self._fetch_thread_history_data(thread_id)
+                # A hosted turn keeps running in the service. Stop watching it
+                # only after the cwd check and history load both succeed: either
+                # can abort the switch, and stopping also discards queued input.
+                if hosted and (self._agent_running or self._shell_running):
+                    self._force_interrupt_active_work()
+                    await self._wait_for_cancelled_turn()
+
+                # Capture this before clearing the outgoing transcript.
+                previous_thread_has_agent_output = self._store_has_server_output()
                 from deepagents_code.hooks.models.domain import (
                     SessionEndCause,
                     SessionStartCause,
@@ -34030,6 +34815,11 @@ class DeepAgentsApp(App):
                     # below loads its name.
                     self._session_state.thread_id = thread_id
                     self._lc_thread_id = thread_id
+                    if hosted and self._status_bar is not None:
+                        # History restores token usage before the service
+                        # describes this thread's model.
+                        previous_hosted_limit = self._status_bar.context_limit
+                        self._status_bar.set_context_limit(None)
                     self._update_welcome_banner(
                         thread_id,
                         missing_message=(
@@ -34107,11 +34897,17 @@ class DeepAgentsApp(App):
                         raise
                     await self._mount_thread_switch_error(
                         f"Failed to switch to thread {thread_id}: {exc}. "
-                        "Use /threads to try again."
+                        f"Use {RESUME_THREAD.name} to try again."
                     )
                     return
                 logger.exception("Failed to switch to thread %s", thread_id)
-                # Restore previous thread IDs so the user can retry
+                # Restore the previous thread and its meter on rollback.
+                if (
+                    hosted
+                    and self._lc_thread_id == thread_id
+                    and self._status_bar is not None
+                ):
+                    self._status_bar.set_context_limit(previous_hosted_limit)
                 self._session_state.thread_id = prev_session_thread
                 self._lc_thread_id = prev_thread_id
                 from deepagents_code.client.remote_client import RemoteAgent
@@ -34154,7 +34950,7 @@ class DeepAgentsApp(App):
                 error_message = f"Failed to switch to thread {thread_id}: {exc}."
                 if rollback_restore_failed:
                     error_message += " Previous thread history could not be restored."
-                error_message += " Use /threads to try again."
+                error_message += f" Use {RESUME_THREAD.name} to try again."
                 await self._mount_thread_switch_error(error_message)
             finally:
                 if self._chat_input:
@@ -34251,7 +35047,7 @@ class DeepAgentsApp(App):
             return
         if " " in argument:
             await self._mount_message(
-                ErrorMessage("Usage: /offload model [<spec>|clear]")
+                ErrorMessage(f"Usage: {COMPACT_CONTEXT.name} model [<spec>|clear]")
             )
             return
 
@@ -34305,7 +35101,8 @@ class DeepAgentsApp(App):
             title="Choose the summarization model",
             description=(
                 "Pick the model used for context-compaction summaries. Clear it "
-                "with `/offload model clear` to follow the main agent model."
+                f"with `{COMPACT_CONTEXT.name} model clear` to follow the main "
+                "agent model."
             ),
             default_scope=SUMMARIZATION_DEFAULT_SCOPE,
             recommended_models=AUXILIARY_RECOMMENDED_MODELS,
@@ -34896,6 +35693,10 @@ class AppResult:
     update_available: tuple[bool, str | None] = (False, None)
     """`(is_available, latest_version)` for post-exit update warning."""
 
+    relaunch: tuple[str, ...] | None = None
+    """Arguments to start dcode with next, in this terminal, when the person
+    asked to move to another session. `None` for an ordinary exit."""
+
 
 class TextualAppError(Exception):
     """`run_textual_app` failure that still carries the app's final state.
@@ -35149,4 +35950,5 @@ async def run_textual_app(
         thread_id=app._lc_thread_id,
         session_stats=app._session_stats,
         update_available=app._update_available,
+        relaunch=app._relaunch,
     )

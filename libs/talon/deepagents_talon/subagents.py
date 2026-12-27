@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import warnings
 from collections import Counter
 from dataclasses import replace
 from difflib import get_close_matches
@@ -15,22 +16,21 @@ from deepagents.backends import StateBackend
 from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
-from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware, wrap_model_call
+from langchain.agents.middleware import BM25ToolRetriever, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.chat_models import init_chat_model
-from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
+from langchain.tools import ToolRuntime
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, convert_to_messages
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
-from deepagents_talon._mcp_search import MCPKeywordIndex
-from deepagents_talon.background import _IN_SUBAGENT, _result_text
+from deepagents_talon.background import _IN_SUBAGENT, _result_text, _worker_failure
+from deepagents_talon.clock import TalonContentMiddleware, bind_turn_time, turn_time_metadata
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain.tools.tool_node import ToolCallRequest
     from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import MessageLikeRepresentation
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.types import Checkpointer
@@ -65,11 +66,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Match BM25ToolRetriever's token boundaries so each part of a +word is required.
+_SEARCH_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
 
 class LocalSubAgent(SubAgent):
     """Local frontmatter additions resolved before SDK graph construction."""
 
     tool_names: NotRequired[list[str]]
+    worker_max_output_tokens: NotRequired[int]
 
 
 class Attachment(TypedDict):
@@ -87,8 +92,13 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 _TASK_INSTRUCTIONS = """
 Delegate a bounded task. Weigh parallelism, complexity, and context size
 alongside what each tool could disclose or change. Workers start without
-parent history or skills. Supply only necessary context and constraints,
-and say what evidence to return.
+parent history or skills. Make the task description self-contained with the
+necessary context, constraints, and evidence to return. Before dispatch,
+obtain missing inputs from authorized sources. Include exact identifiers
+accepted by the Worker's lookup tools and verify it can read referenced
+artifacts with its attached tools. If it cannot, include the minimum necessary
+data directly. For comparisons, include baseline and current data or the
+exact identities of the changed items.
 
 Before dispatch or retry, gather missing inputs from authorized sources.
 Pass full identifiers accepted by the attached tools (e.g. thread and run IDs),
@@ -225,7 +235,6 @@ class TaskTools(AgentMiddleware):
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
         self._available: dict[str, BaseTool] = {}
-        self._selection_index: MCPKeywordIndex | None = None
 
     def bind(
         self,
@@ -276,7 +285,9 @@ class TaskTools(AgentMiddleware):
                 )
 
         self._available = available
-        self._selection_index = None
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"The class `BM25ToolRetriever` is in beta")
+            self._selection_index = BM25ToolRetriever(k=len(available))
         self._task = task
 
     def can_select_tools(self, worker: str) -> bool:
@@ -285,14 +296,27 @@ class TaskTools(AgentMiddleware):
 
     def search_selectable_tools(self, query: str, limit: int) -> list[dict[str, str]]:
         """Rank tools from the catalog bound for explicit per-task selection."""
-        if self._selection_index is None:
-            self._selection_index = MCPKeywordIndex(
-                [
-                    (item, (item.metadata or {}).get("_deepagents_talon_mcp_server", ""))
-                    for item in self._available.values()
-                ]
-            )
-        return self._selection_index.search(query, limit)
+        tools = list(self._available.values())
+        runtime = ToolRuntime(
+            state={},
+            context=None,
+            config={},
+            stream_writer=lambda _: None,
+            tool_call_id=None,
+            store=None,
+            tools=tools,
+        )
+        required = " ".join(word for word in query.split() if word.startswith("+"))
+        for term in _SEARCH_TOKEN.findall(required):
+            tools = [hit.tool for hit in self._selection_index.retrieve(term, tools, runtime)]
+        hits = self._selection_index.retrieve(query, tools, runtime)
+        return [
+            {
+                "name": hit.tool.name,
+                "summary": (hit.tool.description.strip() or hit.tool.name).splitlines()[0],
+            }
+            for hit in hits[:limit]
+        ]
 
     def _selection_error(self, worker: object, tools: object) -> str | None:
         if not isinstance(worker, str) or worker not in self._workers:
@@ -412,6 +436,14 @@ def _task_only(state: dict[str, object]) -> dict[str, object]:
     return {"messages": state["messages"]}
 
 
+def _worker_task(state: dict[str, object]) -> dict[str, object]:
+    messages = convert_to_messages(cast("list[MessageLikeRepresentation]", state["messages"]))
+    if messages and isinstance(opener := messages[-1], HumanMessage):
+        metadata = {**opener.additional_kwargs, **turn_time_metadata()}
+        messages[-1] = opener.model_copy(update={"additional_kwargs": metadata})
+    return {"messages": messages}
+
+
 def _extract_thread_id(config: RunnableConfig) -> str | None:
     configurable = config.get("configurable") if isinstance(config, dict) else None
     raw = configurable.get("thread_id") if isinstance(configurable, dict) else None
@@ -426,7 +458,7 @@ async def _invoke_fresh_graph(
     checkpointer: Checkpointer,
     thread_id: str | None,
 ) -> dict[str, object]:
-    task = _task_only(state)
+    task = _worker_task(state)
     if hooks is None and checkpointer is False:
         return await graph.ainvoke(task)
     resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
@@ -464,6 +496,26 @@ def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any
     return apply_effort
 
 
+_OUTPUT_LIMIT_FIELDS = ("max_completion_tokens", "max_output_tokens", "max_tokens")
+
+
+def _worker_model(model: str | BaseChatModel, limit: int) -> BaseChatModel:
+    if isinstance(model, str):
+        model = init_chat_model(model)
+    elif any(
+        name in model.model_fields_set and getattr(model, name, None) is not None
+        for name in _OUTPUT_LIMIT_FIELDS
+    ):
+        return model
+    options = getattr(model, "model_kwargs", None) or {}
+    if any(options.get(name) is not None for name in _OUTPUT_LIMIT_FIELDS):
+        return model
+    for name in _OUTPUT_LIMIT_FIELDS:
+        if name in type(model).model_fields:
+            return model.model_copy(update={name: min(getattr(model, name) or limit, limit)})
+    return model
+
+
 def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model settings explicit
     spec: LocalSubAgent,
     model: str | BaseChatModel,
@@ -492,8 +544,9 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
     async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
         effective_model = (ACTIVE_MODEL.get() if inherit else None) or spec.get("model", model)
         settings = ACTIVE_EFFORT.get() if inherit else None
-        if isinstance(effective_model, str):
-            effective_model = init_chat_model(effective_model)
+        effective_model = _worker_model(
+            effective_model, spec.get("worker_max_output_tokens", 16_384)
+        )
         parent = ACTIVE_HOOKS.get()
         hooks = parent.child(spec["name"]) if parent is not None else None
         hook_middleware: list[AgentMiddleware[Any, Any, Any]] = (
@@ -522,7 +575,7 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             _summarization_middleware(effective_model, storage),
             AnthropicPromptCachingMiddleware(ttl="5m", unsupported_model_behavior="ignore"),
             talon_mcp_middleware(),
-            UnsupportedContentMiddleware(),
+            TalonContentMiddleware(),
         ]
         graph = create_agent(
             model=effective_model,
@@ -535,14 +588,24 @@ def _compile_fresh(  # noqa: PLR0913  # keep Worker checkpoint and model setting
             checkpointer=effective_checkpointer,
         ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
-        with DEFERRED_MCP_TURN.set(None):
-            return await _invoke_fresh_graph(
+        with bind_turn_time(), DEFERRED_MCP_TURN.set(None):
+            result = await _invoke_fresh_graph(
                 graph,
                 state,
                 hooks=hooks,
                 checkpointer=effective_checkpointer,
                 thread_id=worker_thread_id if (checkpointer is not None or hooks is None) else None,
             )
+
+        messages = result.get("messages")
+        if (
+            not result.get("__interrupt__")
+            and isinstance(messages, list)
+            and messages
+            and (failure := _worker_failure(messages[-1]))
+        ):
+            return {**result, "messages": [AIMessage(content=failure)]}
+        return result
 
     return {
         "name": spec["name"],

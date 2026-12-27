@@ -598,6 +598,34 @@ class StatusBar(Vertical):
         text-style: bold;
     }
 
+    StatusBar .status-vim-mode {
+        width: auto;
+        padding: 0 1;
+        margin-right: 1;
+    }
+
+    StatusBar .status-vim-mode.hidden {
+        display: none;
+    }
+
+    StatusBar .status-vim-mode.insert {
+        background: $surface;
+        color: $text;
+        text-style: bold;
+    }
+
+    StatusBar .status-vim-mode.normal {
+        background: $primary;
+        color: $background;
+        text-style: bold;
+    }
+
+    StatusBar .status-vim-mode.visual {
+        background: $warning;
+        color: $background;
+        text-style: bold;
+    }
+
     StatusBar .status-auto-approve {
         width: auto;
         padding: 0 1;
@@ -620,9 +648,22 @@ class StatusBar(Vertical):
         color: $background;
     }
 
+    StatusBar .status-auto-approve.hosted {
+        background: $primary;
+        color: $background;
+    }
+
+    StatusBar .status-auto-approve.hosted:hover {
+        text-style: underline;
+    }
+
     StatusBar .status-connection {
         width: auto;
         padding: 0 1 0 0;
+        color: $text-muted;
+    }
+
+    StatusBar .status-connection.warning {
         color: $warning;
         text-style: bold;
     }
@@ -651,6 +692,12 @@ class StatusBar(Vertical):
         min-width: 0;
         overflow-x: hidden;
         text-wrap: nowrap;
+    }
+
+    StatusBar .status-spacer {
+        width: 1fr;
+        min-width: 0;
+        display: none;
     }
 
     StatusBar .status-cache-line {
@@ -693,6 +740,7 @@ class StatusBar(Vertical):
     """Mode badges color the input mode; the approval mode is colored text."""
 
     mode: reactive[str] = reactive("normal", init=False)
+    vim_mode: reactive[str] = reactive("", init=False)
     status_message: reactive[str] = reactive("", init=False)
     connection_state: reactive[ConnectionState] = reactive("", init=False)
     queued_count: reactive[int] = reactive(0, init=False)
@@ -700,26 +748,41 @@ class StatusBar(Vertical):
     cwd: reactive[str] = reactive("", init=False)
     branch: reactive[str] = reactive("", init=False)
     tokens: reactive[int] = reactive(0, init=False)
-    cost_usd: reactive[float] = reactive(0.0, init=False)
+    cost_usd: reactive[float | None] = reactive(0.0, init=False)
     rubric_label: reactive[str] = reactive("", init=False)
 
-    def __init__(self, cwd: str | Path | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        cwd: str | Path | None = None,
+        *,
+        hosted: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the status bar.
 
         Args:
             cwd: Current working directory to display
+            hosted: Name of the service hosting the agent, when dcode's own
+                server does not run it. The agent then works somewhere else and
+                asks for approvals its own way, so the name is shown in place
+                of this machine's directory, branch and approval mode.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
-        self._hide_cwd = is_env_truthy(HIDE_CWD)
-        self._hide_git_branch = is_env_truthy(HIDE_GIT_BRANCH)
+        self._hosted = hosted
+        if hosted:
+            self.set_reactive(StatusBar.cost_usd, None)
+        # A hosted thread works in the service's copy of a repository, so this
+        # machine's directory and branch stay hidden; `set_hosted_thread` shows
+        # the service's once they are known.
+        self._hide_cwd = bool(hosted) or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = bool(hosted) or is_env_truthy(HIDE_GIT_BRANCH)
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
-        self._mcp_settled = 0
-        self._mcp_total = 0
+        self._activity_message = ""
         self.context_limit: int | None = None
         self.cache_input_tokens = 0
         self.cache_read_tokens = 0
@@ -741,6 +804,7 @@ class StatusBar(Vertical):
             The model/workspace line followed by cache and context metrics.
         """
         with Horizontal(classes="status-session"):
+            yield Static("", classes="status-vim-mode hidden", id="vim-mode-indicator")
             yield Static("", classes="status-mode normal", id="mode-indicator")
             yield Static(
                 "manual",
@@ -749,6 +813,7 @@ class StatusBar(Vertical):
             )
             yield CwdLabel(classes="status-cwd", id="cwd-display")
             yield BranchLabel(classes="status-branch", id="branch-display")
+            yield Static("", classes="status-spacer", id="session-spacer")
             yield Static("", classes="status-rubric", id="rubric-display")
             yield ModelLabel(id="model-display")
         with Horizontal(classes="status-metrics"):
@@ -775,6 +840,13 @@ class StatusBar(Vertical):
         with suppress(NoMatches):
             self.query_one("#cwd-display", CwdLabel).display = visible
 
+    def _set_branch_visible(self, visible: bool) -> None:
+        """Show or hide the branch while keeping trailing items right-aligned."""
+        with suppress(NoMatches):
+            self.query_one("#branch-display", BranchLabel).display = visible
+        with suppress(NoMatches):
+            self.query_one("#session-spacer", Static).display = not visible
+
     def on_unmount(self) -> None:
         """Stop timers so they can't tick on a detached widget."""
         self._stop_spinner()
@@ -785,16 +857,20 @@ class StatusBar(Vertical):
         from deepagents_code.config import runtime_state
 
         self.cwd = self._initial_cwd
+        if self._hosted:
+            self.watch_approval_mode(self.approval_mode)
         if self._hide_cwd:
             self._set_cwd_visible(False)
-        if self._hide_git_branch:
-            with suppress(NoMatches):
-                self.query_one("#branch-display", BranchLabel).display = False
+        self._set_branch_visible(not self._hide_git_branch)
         # Set initial model display
         label = self.query_one("#model-display", ModelLabel)
         label.provider = runtime_state.model_provider or ""
         label.model = runtime_state.model_name or ""
-        self.set_context_limit(runtime_state.model_context_limit)
+        # A hosted thread's model is its service's, and so is that model's
+        # limit: the one configured on this machine says nothing about it.
+        self.set_context_limit(
+            None if self._hosted else runtime_state.model_context_limit
+        )
         with suppress(NoMatches):
             self.query_one("#rubric-display", Static).display = False
         # Reactives are `init=False`, so the connection watcher never fires on
@@ -824,6 +900,33 @@ class StatusBar(Vertical):
             indicator.update("")
             indicator.add_class("normal")
 
+    def watch_vim_mode(self, mode: str) -> None:
+        """Update the Vim mode indicator badge in the status bar."""
+        try:
+            indicator = self.query_one("#vim-mode-indicator", Static)
+        except NoMatches:
+            return
+        indicator.remove_class("hidden", "insert", "normal", "visual")
+        if mode == "insert":
+            indicator.update("INSERT")
+            indicator.add_class("insert")
+        elif mode == "normal":
+            indicator.update("NORMAL")
+            indicator.add_class("normal")
+        elif mode == "visual":
+            indicator.update("VISUAL")
+            indicator.add_class("visual")
+        elif mode == "visual_line":
+            indicator.update("V-LINE")
+            indicator.add_class("visual")
+        else:
+            indicator.update("")
+            indicator.add_class("hidden")
+
+    def set_vim_mode(self, mode: str) -> None:
+        """Set the displayed Vim editing mode (`''` hides the badge)."""
+        self.vim_mode = mode
+
     def watch_approval_mode(self, new_value: str) -> None:
         """Update the three-state approval indicator."""
         try:
@@ -831,12 +934,22 @@ class StatusBar(Vertical):
         except NoMatches:
             return
         indicator.remove_class("manual", "auto", "yolo")
+        if self._hosted:
+            indicator.update(
+                Content.styled(
+                    self._hosted, Style.from_meta({"@click": "app.open_hosted_thread"})
+                )
+            )
+            indicator.add_class("hosted")
+            return
         mode = new_value if new_value in {"manual", "auto", "yolo"} else "manual"
         indicator.update("YOLO" if mode == "yolo" else mode)
         indicator.add_class(mode)
 
     def watch_cwd(self, new_value: str) -> None:
         """Update cwd display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#cwd-display", CwdLabel)
         except NoMatches:
@@ -845,11 +958,36 @@ class StatusBar(Vertical):
 
     def watch_branch(self, new_value: str) -> None:
         """Update branch display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#branch-display", BranchLabel)
         except NoMatches:
             return
         display.branch = new_value
+
+    def set_hosted_thread(self, *, repository: str, branch: str) -> None:
+        """Show where a hosted thread works, where this machine's details go.
+
+        Args:
+            repository: Repository the hosting service runs the thread in, or
+                empty when the thread has none.
+            branch: Branch of that repository, shown only alongside it.
+        """
+        branch = branch if repository else ""
+        self._hide_cwd = not repository or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = not branch or is_env_truthy(HIDE_GIT_BRANCH)
+        try:
+            workspace = self.query_one("#cwd-display", CwdLabel)
+            checkout = self.query_one("#branch-display", BranchLabel)
+        except NoMatches:
+            return
+        workspace.path = repository
+        checkout.branch = branch
+        self._set_branch_visible(not self._hide_git_branch)
+        self._set_cwd_visible(
+            not self._hide_cwd and self.size.width >= self._CWD_WIDTH_THRESHOLD
+        )
 
     def watch_status_message(self, new_value: str) -> None:
         """Update status message display."""
@@ -884,24 +1022,16 @@ class StatusBar(Vertical):
         self._render_connection()
 
     def _spinner_active(self) -> bool:
-        """Whether any indicator (connection or busy) needs the shared spinner.
+        """Whether any indicator (connection, busy, or activity) needs the spinner.
 
         Returns:
-            `True` when a connection state or a busy message is active.
+            `True` when a connection state, busy message, or activity is active.
         """
         return (
             bool(self.connection_state)
             or bool(self._busy_message)
-            or self._mcp_pending()
+            or bool(self._activity_message)
         )
-
-    def _mcp_pending(self) -> bool:
-        """Whether MCP servers are still connecting in the background.
-
-        Returns:
-            `True` while some of the reported servers have not settled.
-        """
-        return 0 <= self._mcp_settled < self._mcp_total
 
     def _sync_spinner(self) -> None:
         """Start or stop the shared spinner to match connection/busy state."""
@@ -936,7 +1066,7 @@ class StatusBar(Vertical):
         self._render_busy()
 
     def _render_connection(self) -> None:
-        """Render the combined connection + queued-count indicator text."""
+        """Render the combined connection, activity, and queued-count indicator."""
         try:
             widget = self.query_one("#connection-indicator", Static)
         except NoMatches:
@@ -949,18 +1079,16 @@ class StatusBar(Vertical):
             parts.append(f"{self._spinner.current_frame()} Resuming")
         elif self.connection_state == "connecting":
             parts.append(f"{self._spinner.current_frame()} Connecting")
-        if not self.connection_state and self._mcp_pending():
-            parts.append(
-                f"{self._spinner.current_frame()} MCP "
-                f"{self._mcp_settled}/{self._mcp_total}"
-            )
+        elif not self._busy_message and self._activity_message:
+            parts.append(f"{self._spinner.current_frame()} {self._activity_message}")
         if self.queued_count > 0:
             label = "message" if self.queued_count == 1 else "messages"
             parts.append(f"{self.queued_count} {label} queued")
         separator = f" {get_glyphs().bullet} "
         text = separator.join(parts)
+        widget.set_class(self.connection_state == "reconnecting", "warning")
         widget.display = bool(text)
-        widget.update(text)
+        widget.update(Content(text))
 
     def _render_busy(self) -> None:
         """Render the animated busy indicator into the status-message slot."""
@@ -988,6 +1116,7 @@ class StatusBar(Vertical):
         """
         self._busy_message = message
         self._sync_spinner()
+        self._render_connection()
         if message:
             self._render_busy()
         else:
@@ -1008,15 +1137,18 @@ class StatusBar(Vertical):
             raise ValueError(msg)
         self.connection_state = state
 
-    def set_mcp_progress(self, settled: int, total: int) -> None:
-        """Show how many MCP servers have finished connecting.
+    def set_activity(self, message: str) -> None:
+        """Show or clear a general background activity indicator.
+
+        Rendered in the muted activity slot with the shared spinner when no
+        higher-priority connection or busy state is active.
 
         Args:
-            settled: Servers whose discovery has finished.
-            total: Servers being discovered; `0` hides the indicator.
+            message: Activity text to display, or empty string to clear.
         """
-        self._mcp_total = max(total, 0)
-        self._mcp_settled = min(max(settled, 0), self._mcp_total)
+        if message == self._activity_message:
+            return
+        self._activity_message = message
         self._sync_spinner()
         self._render_connection()
 
@@ -1092,6 +1224,8 @@ class StatusBar(Vertical):
     _has_token_count: bool = False
     """Whether the status bar has displayed a real token count this session."""
 
+    _cost_estimated: bool = False
+
     _cost_partial: bool = False
     """Whether the displayed cost omits usage that could not be priced."""
 
@@ -1108,7 +1242,7 @@ class StatusBar(Vertical):
         """Update the combined token and cost display when tokens change."""
         self._render_tokens(new_value, approximate=self._approximate)
 
-    def watch_cost_usd(self, _new_value: float) -> None:
+    def watch_cost_usd(self, _new_value: float | None) -> None:
         """Update the combined token and cost display when cost changes."""
         self._render_tokens(self.tokens, approximate=self._approximate)
 
@@ -1146,6 +1280,10 @@ class StatusBar(Vertical):
         Returns:
             Styled context usage.
         """
+        if self._hosted and not self._has_token_count:
+            # The hosting service runs the model, so there is nothing to show
+            # until it has said how much of the context a message used.
+            return Content("")
         pending = self._tokens_pending
         suffix = "+" if approximate else ""
         if pending:
@@ -1162,11 +1300,11 @@ class StatusBar(Vertical):
             count_text = f"{_compact_tokens(count)}{suffix}"
         muted = theme.get_theme_colors(self).muted
         return Content.assemble(
-            Content.styled("Context:", muted),
+            Content.styled("Ctx:", muted),
             " ",
             percent_content,
             " / ",
-            Content.styled("Tokens:", muted),
+            Content.styled("Tks:", muted),
             f" {count_text}",
         )
 
@@ -1188,7 +1326,7 @@ class StatusBar(Vertical):
                 color = colors.warning
             else:
                 color = colors.muted
-            hit_rate = Content.styled(f"{percent:.0f}% hit", color)
+            hit_rate = Content.styled(f"{percent:.0f}%", color)
         elif not self.cache_read_tokens and not self.cache_write_tokens:
             return (
                 Content.assemble(Content.styled("Cache", colors.muted), " ", timing)
@@ -1200,7 +1338,7 @@ class StatusBar(Vertical):
             f" / {_compact_tokens(self.cache_write_tokens)} write"
         )
         return Content.assemble(
-            Content.styled("Cache", colors.muted),
+            Content.styled("CH" if hit_rate.plain else "Cache", colors.muted),
             " ",
             hit_rate,
             f" {get_glyphs().bullet} " if hit_rate.plain else "",
@@ -1254,7 +1392,8 @@ class StatusBar(Vertical):
         Returns:
             Formatted cost.
         """
-        return format_cost(self.cost_usd)
+        cost = self.cost_usd
+        return "" if cost is None else format_cost(cost, estimated=self._cost_estimated)
 
     def _cost_segment(self) -> Content:
         """Build the clickable cost span, flagged when the total is partial.
@@ -1270,6 +1409,10 @@ class StatusBar(Vertical):
             warning = theme.get_theme_colors(self).warning
             marker = Content(f" {get_glyphs().warning}").stylize(warning)
             segment += marker
+        if self._hosted:
+            # The breakdown lists what this machine's models were sent, which
+            # is nothing in a thread a hosting service runs.
+            return segment
         return segment.stylize(Style.from_meta({"status-cost-target": True}))
 
     def _render_tokens(self, count: int, *, approximate: bool = False) -> None:
@@ -1392,15 +1535,19 @@ class StatusBar(Vertical):
             self._cache_timer = self.set_interval(1.0, self._tick_cache_timer)
         self._refresh_metrics()
 
-    def set_cost(self, cost_usd: float, *, partial: bool = False) -> None:
+    def set_cost(
+        self, cost_usd: float | None, *, partial: bool = False, estimated: bool = False
+    ) -> None:
         """Set the cumulative thread cost shown beside context tokens.
 
         Args:
-            cost_usd: Cumulative estimated cost in US dollars.
+            cost_usd: Cumulative cost in US dollars, or `None` if unknown.
+            estimated: Whether the amount includes an estimate from the service.
             partial: Whether the total omits usage that could not be priced.
                 The footer then shows a warning marker, so a sub-cent or zero
                 total is not read as the full thread cost.
         """
+        self._cost_estimated = estimated
         self._cost_partial = partial
         if self.cost_usd == cost_usd:
             self._refresh_metrics()

@@ -931,15 +931,22 @@ async def test_inline_failure_is_reported_without_arguments(caplog):
     assert "sk-secret-arg" not in caplog.text
 
 
-@pytest.fixture(params=["blocks", "string", "empty", "long"])
+_ANSWER_KINDS = ["blocks", "string", "empty", "long"]
+
+
+@pytest.fixture(params=_ANSWER_KINDS)
 def answer_content(request):
-    text = "answer" * 20_000 if request.param == "long" else "answer"
-    if request.param == "string":
+    return _answer_content(request.param)
+
+
+def _answer_content(kind: str) -> tuple[str | list[dict[str, str]], str]:
+    text = "answer" * 20_000 if kind == "long" else "answer"
+    if kind == "string":
         return text, text
     blocks = [{"type": "reasoning", "encrypted_content": "encrypted" * 20_000}]
-    if request.param != "empty":
+    if kind != "empty":
         blocks.append({"type": "text", "text": text})
-    expected = "Subagent returned no result." if request.param == "empty" else text
+    expected = "Subagent returned no result." if kind == "empty" else text
     return blocks, expected[:_MAX_RESULT_CHARACTERS]
 
 
@@ -1058,19 +1065,30 @@ async def test_scheduled_run_does_not_consume_background_capacity():
     assert await background.cancel("chat")
 
 
+@pytest.fixture(params=[*_ANSWER_KINDS, "truncated", "malformed"])
+def remote_answer(request):
+    if request.param in _ANSWER_KINDS:
+        content, expected = _answer_content(request.param)
+        return {"content": content}, expected
+    message = {
+        "content": "",
+        "invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}],
+    }
+    if request.param == "truncated":
+        message["response_metadata"] = {"finish_reason": "length"}
+        return message, "Worker failed because it reached its output limit."
+    return message, "Worker failed because it generated a malformed tool call."
+
+
 @pytest.mark.parametrize("scheduled", [False, True])
-async def test_start_async_task_streams_plain_remote_results(
-    monkeypatch, answer_content, scheduled
-):
+async def test_start_async_task_streams_plain_remote_results(monkeypatch, remote_answer, scheduled):
     """The SDK tool would hand back a task id this turn has no way to resolve."""
     created = []
-    content, expected = answer_content
+    message, expected = remote_answer
 
     async def stream(*_args: object, **kwargs: object):
         assert kwargs["on_disconnect"] == "cancel"
-        yield SimpleNamespace(
-            event="values", data={"messages": [{"role": "assistant", "content": content}]}
-        )
+        yield SimpleNamespace(event="values", data={"messages": [{"role": "assistant", **message}]})
 
     def client(**_kwargs: object):
         return SimpleNamespace(

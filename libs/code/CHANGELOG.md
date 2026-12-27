@@ -2,6 +2,26 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
+
+### Features
+
+- `/remember` now proposes project skills for repeated corrections. ([#8564](https://github.com/langchain-ai/deepagents/pull/8564))
+
+### Bug Fixes
+
+- Fixed opening relative links to local HTML files, PDFs, and images from the TUI. ([#8837](https://github.com/langchain-ai/deepagents/pull/8837))
+- Fixed thread navigation to keep short threads at the top after leaving a long one and preserve the highlighted thread when the list reloads. ([#8825](https://github.com/langchain-ai/deepagents/pull/8825), [#8828](https://github.com/langchain-ai/deepagents/pull/8828))
+- Improved MCP sign-in feedback by showing the in-app sign-in command and reporting cancelled OAuth logins. ([#8834](https://github.com/langchain-ai/deepagents/pull/8834), [#8835](https://github.com/langchain-ai/deepagents/pull/8835))
+- Fixed mouse-only composer controls remaining visible when mouse support is disabled. ([#8827](https://github.com/langchain-ai/deepagents/pull/8827))
+- Fixed whitespace gaps in word-level diff highlights. ([#8838](https://github.com/langchain-ai/deepagents/pull/8838))
+- Shortened footer metric labels. ([#8839](https://github.com/langchain-ai/deepagents/pull/8839))
+
+### Dependencies
+
+- `deepagents`: `==0.7.54` → `==0.7.56`
+- `langsmith`: `>=0.18.0` → `>=0.18.2`
+
 ## [0.2.29](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.28...deepagents-code==0.2.29) (2026-12-22)
 
 ### Features

@@ -164,7 +164,7 @@ async def test_tools_enforce_scope_and_paginate_search(tmp_path):
         assert first["semantic_status"] == "disabled"
         assert not second["has_more"]
         assert second["next_after"] is None
-        assert await read.ainvoke({"session_id": "secret"}) == []
+        assert await read.ainvoke({"session_id": "secret"}) == "No more results for this request."
 
 
 def _graph_factory(**kwargs: object):
@@ -316,13 +316,15 @@ async def test_list_conversations_is_scoped_paginated_and_readable(tmp_path):
         assert second[0]["message_count"] == 1
         assert second[0]["preview"] == ("orchard " * 2000)[:300]
         assert second[0]["started_at"] <= second[0]["updated_at"]
-        assert await listing.ainvoke({"after": second[0]["cursor"]}) == []
+        assert await listing.ainvoke({"after": second[0]["cursor"]}) == (
+            "No more results for this request."
+        )
         transcript = await tools["read_conversation"].ainvoke({"session_id": "old", "limit": 20})
         assert "".join(chunk["text"] for chunk in transcript) == (
             "orchard " * 2000 + "edited orchard"
         )
         await saver.clear_history(WHATSAPP)
-        assert await listing.ainvoke({}) == []
+        assert await listing.ainvoke({}) == "No more results for this request."
         assert [item["session_id"] for item in await saver.archive.conversations(TELEGRAM)] == [
             "secret"
         ]
@@ -431,6 +433,28 @@ async def _review_archive():
         WHATSAPP, "other", "2026-11-12T10:00:00+00:00", [HumanMessage("other", id="o1")]
     )
     return archive
+
+
+async def test_empty_history_pages_render_the_same_visible_end_marker():
+    archive = await _review_archive()
+    await archive.append(OTHER, "private", "2026-11-12T09:00:00Z", [HumanMessage("hidden")])
+    tools = _review_tools(archive)
+    entries = await archive.entries(WHATSAPP, session_id="day", limit=20)
+    sessions = await archive.conversations(WHATSAPP)
+    for name, args in (
+        ("read_conversation", {"session_id": "day", "after": entries[-1]["cursor"]}),
+        ("read_conversation", {"session_id": "day", "since": "2026-11-13T00:00:00Z"}),
+        ("read_conversation", {"session_id": "missing"}),
+        ("read_conversation", {"session_id": "private"}),
+        ("list_conversations", {"after": sessions[-1]["cursor"]}),
+        ("list_conversations", {"since": "2026-11-13T00:00:00Z"}),
+    ):
+        message = await tools[name].ainvoke(
+            {"name": name, "args": args, "id": "page", "type": "tool_call"}
+        )
+        assert isinstance(message, ToolMessage)
+        assert message.status == "success"
+        assert message.text == "No more results for this request."
 
 
 async def test_read_conversation_filters_a_review_window_by_role():

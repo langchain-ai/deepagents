@@ -15749,10 +15749,10 @@ class DeepAgentsApp(App):
     async def _kill_shell_process(self) -> None:
         """Terminate the running shell command process.
 
-        On POSIX, sends SIGTERM to the entire process group (killing children).
-        On Windows, terminates only the root process. No-op if the process has
-        already exited. Waits up to 5s for clean shutdown, then escalates
-        to SIGKILL.
+        Children are stopped too: on POSIX by sending SIGTERM to the entire
+        process group, on Windows by force-killing the process tree. No-op if
+        the process has already exited. Waits up to 5s for shutdown, then
+        escalates to SIGKILL.
         """
         proc = self._shell_process
         if proc is None or proc.returncode is not None:
@@ -15762,7 +15762,9 @@ class DeepAgentsApp(App):
             if sys.platform != "win32":
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             else:
-                proc.terminate()
+                from deepagents_code._process import terminate_windows_tree
+
+                await terminate_windows_tree(proc)
         except ProcessLookupError:
             return
         except OSError:

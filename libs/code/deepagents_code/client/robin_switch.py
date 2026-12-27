@@ -319,12 +319,37 @@ def check_access(origin: str, thread: str | None = None) -> None:
             thread.
     """
     from deepagents_code.client.commands import robin as command
+    from deepagents_code.integrations import langsmith_sign_in
 
+    api = dashboard_api(origin)
     with _reaching(origin) as http:
-        issuer = langsmith_issuer(http, reachable=True)
+        cached = robin_session.shared_issuer(api)
+        cached_session = (
+            langsmith_sign_in.find_session(cached) if cached is not None else None
+        )
+        if cached_session is not None:
+            with command._access_auth(cached_session) as auth:
+                response = http.get("me", auth=auth)
+            if response.is_success:
+                if thread is not None:
+                    _check_thread(
+                        http.get(f"threads/{thread}", auth=auth), origin, thread
+                    )
+                return
+            if response.status_code not in {
+                httpx.codes.UNAUTHORIZED,
+                httpx.codes.FORBIDDEN,
+            }:
+                response.raise_for_status()
+            issuer = langsmith_issuer(http, reachable=True)
+            if issuer == cached:
+                command._require_access(response, cached_session)
+                return
+        else:
+            issuer = langsmith_issuer(http, reachable=True)
         if issuer is None:
             return
-        if not robin_session.shares_langsmith(dashboard_api(origin), issuer):
+        if not robin_session.shares_langsmith(api, issuer):
             msg = f"your LangSmith sign-in is not shared with {shown_host(origin)}."
             raise RobinError(msg)
         session = command.find_langsmith_session(issuer)

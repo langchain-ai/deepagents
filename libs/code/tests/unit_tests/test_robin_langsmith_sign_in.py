@@ -687,3 +687,126 @@ def test_only_a_browser_sign_in_is_handed_out(profile_file: Path) -> None:
     with pytest.raises(LangSmithSignInError) as refused:
         langsmith_bearer.authorization(session)
     assert "key-1" not in str(refused.value)
+
+
+def test_repeat_launch_skips_discovery_when_issuer_is_cached(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    robin_session.share_langsmith(_API, _LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    assert _run() == 0
+
+    assert deployment.chats == 1
+    assert [r.url.path for r in deployment.requests] == [
+        "/dashboard/api/me",
+        "/dashboard/api/me",
+        "/dashboard/api/me",
+    ]
+
+
+def test_repeat_launch_rediscovers_when_deployment_switches_langsmith(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
+) -> None:
+    _signed_in(
+        profile_file,
+        default=(_OTHER_LANGSMITH, "old-tok"),
+        work=(_LANGSMITH, "new-tok"),
+    )
+    robin_session.share_langsmith(_API, _OTHER_LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="new-tok")
+    person.answer = "n"
+
+    assert _run() == 1
+
+    assert deployment.chats == 0
+    assert len(person.asked) == 1
+    assert any(
+        r.url.path == "/dashboard/api/desktop/environments" for r in deployment.requests
+    )
+    assert "Bearer new-tok" not in _credentials_sent(deployment)
+
+
+def test_unexpired_bearer_reads_profile_without_importing_sdk(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    session = LangSmithSession(profile="default", api_url=_LANGSMITH)
+    monkeypatch.setattr(
+        langsmith_bearer,
+        "_sdk_profiles",
+        lambda: pytest.fail("SDK should not load for an unexpired token"),
+    )
+
+    assert langsmith_bearer.authorization(session) == "Bearer tok"
+
+
+def test_expiring_bearer_falls_back_to_sdk_refresh(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    profile_file.write_text(
+        json.dumps(
+            {
+                "current_profile": "default",
+                "profiles": {
+                    "default": {
+                        "api_url": _LANGSMITH,
+                        "oauth": {
+                            "access_token": "old-tok",
+                            "refresh_token": "refresh-tok",
+                            "expires_at": "2000-01-01T00:00:00Z",
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    session = LangSmithSession(profile="default", api_url=_LANGSMITH)
+    called: list[str] = []
+
+    class _FakeProfiles:
+        @staticmethod
+        def load_profile_client_config(*, profile: str) -> SimpleNamespace:
+            called.append(profile)
+            return SimpleNamespace(api_url=_LANGSMITH)
+
+        class ProfileAuth:
+            def __init__(self, _config: object, *, api_key_header: str) -> None:
+                del api_key_header
+
+            @staticmethod
+            def get_auth_headers() -> dict[str, str]:
+                return {"Authorization": "Bearer refreshed-tok"}
+
+    monkeypatch.setattr(langsmith_bearer, "_sdk_profiles", lambda: _FakeProfiles)
+
+    assert langsmith_bearer.authorization(session) == "Bearer refreshed-tok"
+    assert called == ["default"]
+
+
+async def test_pages_url_reuses_startup_discovery_without_second_request() -> None:
+    calls = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "langsmith_sign_in": {"issuer": _LANGSMITH},
+                "dashboard_link_base_url": "https://smith.example.com/robin",
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(answer)
+    async with httpx.AsyncClient(base_url=_API, transport=transport) as http:
+        env = await http.get("desktop/environments")
+        issuer, pages = robin.environment_from(env)
+        assert issuer == _LANGSMITH
+        client = robin.RobinClient(http, pages=(pages,))
+        assert await client.pages_url() == "https://smith.example.com/robin"
+
+    assert calls == 1

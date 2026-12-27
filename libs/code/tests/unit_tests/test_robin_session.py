@@ -82,6 +82,18 @@ def test_forget_drops_the_session_and_tolerates_having_none() -> None:
 
     assert robin_session.remembered(_API) is None
 
+    before = robin_session.path().stat()
+    robin_session.forget(_API)
+    after = robin_session.path().stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_shared_issuer_reads_remembered_agreement() -> None:
+    langsmith = "https://api.smith.example.com"
+    assert robin_session.shared_issuer(_API) is None
+    robin_session.share_langsmith(_API, langsmith)
+    assert robin_session.shared_issuer(_API) == langsmith
+
 
 def test_an_agreement_to_share_outlives_the_sessions_around_it() -> None:
     langsmith = "https://api.smith.example.com"

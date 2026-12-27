@@ -31,12 +31,31 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx2
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    import httpx2
+
 logger = logging.getLogger(__name__)
+
+
+def _httpx2() -> Any:  # noqa: ANN401  # lazy module reference
+    """Return `httpx2`, importing it only when a network sign-in call runs."""
+    module = globals().get("httpx2")
+    if module is None:
+        import httpx2 as loaded
+
+        globals()["httpx2"] = loaded
+        return loaded
+    return module
+
+
+def __getattr__(name: str) -> Any:  # noqa: ANN401  # PEP 562 lazy attribute
+    if name == "httpx2":
+        return _httpx2()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
 
 DEFAULT_API_URL = "https://api.smith.langchain.com"
 """LangSmith's US cloud API, used when nothing else names a deployment."""
@@ -268,7 +287,7 @@ async def sign_in(
     target = _checked_api_url(api_url or default_api_url())
     await asyncio.to_thread(_check_profile_can_hold_a_session)
     ui = interaction or SignInInteraction()
-    async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
+    async with _httpx2().AsyncClient(timeout=_TIMEOUT) as http:
         endpoints = await _discover(http, target)
         pending = await _request_code(http, endpoints)
         opened = open_browser and await asyncio.to_thread(_open_browser, pending.url)
@@ -429,7 +448,7 @@ async def _advertised(
     try:
         response = await http.get(url)
         document = response.json() if response.is_success else None
-    except httpx2.HTTPError, ValueError:
+    except _httpx2().HTTPError, ValueError:
         return None
     if not isinstance(document, dict):
         return None
@@ -468,7 +487,7 @@ async def _request_code(http: httpx2.AsyncClient, endpoints: _Endpoints) -> _Dev
         )
         response.raise_for_status()
         body = response.json()
-    except (httpx2.HTTPError, ValueError) as exc:
+    except (_httpx2().HTTPError, ValueError) as exc:
         msg = f"Could not start a LangSmith sign-in with {host}."
         raise LangSmithSignInError(msg) from exc
     pending = _device_code(body) if isinstance(body, dict) else None
@@ -549,7 +568,7 @@ async def _poll(
             },
         )
         body = response.json()
-    except httpx2.HTTPError, ValueError:
+    except _httpx2().HTTPError, ValueError:
         return {}
     return body if isinstance(body, dict) else {}
 
@@ -572,13 +591,14 @@ async def _revoke(profile: dict[str, Any]) -> None:
     token = _refresh_token(profile)
     if not token:
         return
+    http_mod = _httpx2()
     try:
         api_url = _checked_api_url(_text(profile, "api_url") or DEFAULT_API_URL)
-        async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
+        async with http_mod.AsyncClient(timeout=_TIMEOUT) as http:
             endpoints = await _discover(http, api_url)
             response = await http.post(endpoints.revoke, data={"token": token})
             response.raise_for_status()
-    except (httpx2.HTTPError, LangSmithSignInError) as exc:
+    except (http_mod.HTTPError, LangSmithSignInError) as exc:
         # Only the exception type: an HTTP error's text can echo the request.
         logger.warning(
             "LangSmith did not confirm the sign-out (%s); forgot the session "

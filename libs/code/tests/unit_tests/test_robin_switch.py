@@ -420,6 +420,7 @@ def test_the_sign_in_is_not_sent_to_a_deployment_nobody_agreed_to(
     robin_switch.agree(_ORIGIN, _LANGSMITH)
     robin_switch.check_access(_ORIGIN)
     assert deployment.credentials == ["Bearer tok"]
+    assert [r.url.path for r in deployment.requests[-1:]] == ["/dashboard/api/me"]
 
 
 def test_agreeing_to_one_langsmith_does_not_cover_another(

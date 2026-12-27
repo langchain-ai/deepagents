@@ -1493,26 +1493,71 @@ def _quiet_sdk_logging() -> None:
             sdk_logger.addHandler(logging.NullHandler())
 
 
+@dataclass(slots=True)
+class _ParsedLangSmithProfile:
+    """Concrete `_LangSmithProfileConfig` parsed from `~/.langsmith/config.json`."""
+
+    api_url: str | None = None
+    api_key: str | None = None
+    oauth_access_token: str | None = None
+    oauth_refresh_token: str | None = None
+
+
+def _trim_langsmith_auth_value(value: object) -> str | None:
+    """Return a trimmed LangSmith profile credential string, or `None`."""
+    if not isinstance(value, str) or not value:
+        return None
+    trimmed = value.strip().strip('"').strip("'")
+    return trimmed or None
+
+
 def _load_langsmith_profile_config(
     env: Mapping[str, str] | None = None,
 ) -> _LangSmithProfileConfig | None:
-    """Return the active LangSmith profile client config, if available."""
+    """Return the active LangSmith profile client config without importing `langsmith`.
+
+    Matches `langsmith._internal._profiles.load_profile_client_config` directly
+    from the profile JSON file so bootstrap does not pay `langsmith.client`'s
+    ~350 ms import cost just to inspect tracing credentials or custom endpoints.
+    """
+    source = os.environ if env is None else env
+    config_file = source.get("LANGSMITH_CONFIG_FILE")
     try:
-        client_module = importlib.import_module("langsmith.client")
-    except ImportError:
-        return None
-
-    profiles = getattr(client_module, "_profiles", None)
-    if profiles is None:
-        return None
-
-    if env is None or env is os.environ:
-        return profiles.load_profile_client_config()
-
-    from unittest.mock import patch
-
-    with patch.dict(os.environ, env, clear=True):
-        return profiles.load_profile_client_config()
+        path = (
+            Path(config_file)
+            if config_file
+            else Path.home() / ".langsmith" / "config.json"
+        )
+        resolved = path.expanduser().resolve()
+        if not resolved.exists():
+            return _ParsedLangSmithProfile()
+        raw = json.loads(resolved.read_text(encoding="utf-8"))
+    except OSError, RuntimeError, json.JSONDecodeError:
+        return _ParsedLangSmithProfile()
+    if not isinstance(raw, dict):
+        return _ParsedLangSmithProfile()
+    profiles = raw.get("profiles")
+    if not isinstance(profiles, dict):
+        return _ParsedLangSmithProfile()
+    profile_name = source.get("LANGSMITH_PROFILE")
+    if not profile_name:
+        current = raw.get("current_profile")
+        if isinstance(current, str) and current:
+            profile_name = current
+        elif "default" in profiles:
+            profile_name = "default"
+    selected = profiles.get(profile_name) if profile_name else None
+    if not isinstance(selected, dict):
+        return _ParsedLangSmithProfile()
+    oauth = selected.get("oauth")
+    oauth_dict = oauth if isinstance(oauth, dict) else {}
+    api_url = selected.get("api_url")
+    return _ParsedLangSmithProfile(
+        api_url=api_url if isinstance(api_url, str) else None,
+        api_key=_trim_langsmith_auth_value(selected.get("api_key")),
+        oauth_access_token=_trim_langsmith_auth_value(oauth_dict.get("access_token")),
+        oauth_refresh_token=_trim_langsmith_auth_value(oauth_dict.get("refresh_token")),
+    )
 
 
 def _has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> bool:

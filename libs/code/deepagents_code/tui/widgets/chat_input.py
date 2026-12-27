@@ -2421,6 +2421,7 @@ class ChatInput(Vertical):
         *,
         defer_cache_warmers: bool = False,
         thread_references: bool = True,
+        slash_commands: list[CommandEntry] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2436,11 +2437,14 @@ class ChatInput(Vertical):
                 frame.
             thread_references: Whether `@@` completes to a thread saved on
                 this machine. Off when the agent cannot read those threads.
+            slash_commands: Initial slash-command entries, overriding the
+                default registry list on mount.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
         self._defer_cache_warmers = defer_cache_warmers
         self._thread_references = thread_references
+        self._initial_slash_commands = slash_commands
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2601,8 +2605,13 @@ class ChatInput(Vertical):
         self._file_controller = FuzzyFileController(
             self._completion_view, cwd=self._cwd
         )
+        initial_commands = (
+            self._initial_slash_commands
+            if self._initial_slash_commands is not None
+            else get_slash_commands()
+        )
         self._slash_controller = SlashCommandController(
-            get_slash_commands(), self._completion_view
+            initial_commands, self._completion_view
         )
         if self._thread_references:
             self._thread_controller = ThreadCompletionController(self._completion_view)
@@ -2618,7 +2627,7 @@ class ChatInput(Vertical):
             ]  # ty: ignore[invalid-argument-type]  # Controller types are compatible at runtime
         )
 
-        self._rebuild_argument_hints(get_slash_commands())
+        self._rebuild_argument_hints(initial_commands)
 
         if not self._defer_cache_warmers:
             self.start_cache_warmers()

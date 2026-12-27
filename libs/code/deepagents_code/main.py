@@ -3958,6 +3958,8 @@ def _may_open_tui(args: argparse.Namespace) -> bool:
     Returns:
         `False` for ACP mode, `-n`, and launches that start no session.
     """
+    if getattr(args, "command", None) == "robin":
+        return not getattr(args, "sign_out", False)
     return (
         not getattr(args, "acp", False)
         and _is_session_launch(args)
@@ -5784,6 +5786,12 @@ def cli_main() -> None:
         if command == "robin":
             if not _check_editable_deps(interactive=not args.sign_out):
                 return
+
+            from deepagents_code.config import defer_langsmith_secret_redaction
+
+            # Robin runs and traces remotely; deferring keeps `robin_enabled()`
+            # bootstrap from importing `langsmith` before the TUI opens.
+            defer_langsmith_secret_redaction()
 
             from deepagents_code.client.commands.robin import run_robin_command
 

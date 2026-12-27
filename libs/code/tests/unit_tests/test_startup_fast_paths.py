@@ -64,12 +64,23 @@ def test_new_robin_chat_defers_run_dependencies() -> None:
     code = """
         import sys
         import httpx
+        from deepagents_code.client import robin_session
         from deepagents_code.client.commands.robin import RobinClient
         from deepagents_code.client.robin_agent import RobinAgent
 
+        robin_session.path()
         client = RobinClient(httpx.AsyncClient(base_url="https://example.org"))
         RobinAgent(client, thread=None, repo=None, leave_arguments=())
-        for name in ("deepagents_code.auto_mode", "langchain.agents", "langgraph_sdk"):
+        for name in (
+            "deepagents_code.auto_mode",
+            "deepagents_code.client.robin_terminal",
+            "deepagents_code.model_config",
+            "deepagents_code.sessions",
+            "httpx2",
+            "langchain.agents",
+            "langgraph_sdk",
+            "langsmith",
+        ):
             assert name not in sys.modules, name
         assert client.sdk is client.sdk
     """

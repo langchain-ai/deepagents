@@ -3064,7 +3064,7 @@ class TestChooseTheModelOfAHostedThread:
 
         assert asked == []
         assert agent.chosen == []
-        assert said.endswith("Choose a model with /model first.")
+        assert said.endswith("Choose a model with /model to set the effort yourself.")
 
     @pytest.mark.parametrize(
         ("choice", "said"),

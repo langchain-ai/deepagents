@@ -689,7 +689,7 @@ def _skill_dirs(items: Sequence[FileInfo], source_path: str) -> list[str]:
     for item in items:
         if not item.get("is_dir") and PurePosixPath(to_posix_path(item["path"])).name == "SKILL.md":
             return [source_path]
-    return [item["path"] for item in items if item.get("is_dir")]
+    return sorted(item["path"] for item in items if item.get("is_dir"))
 
 
 def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tuple[list[SkillMetadata], str | None]:

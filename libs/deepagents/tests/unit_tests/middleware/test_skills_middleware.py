@@ -918,6 +918,33 @@ def test_list_skills_with_windows_style_paths(skill_dir_path: str, source_path: 
     assert skills[0]["path"] == expected_skill_md_path
 
 
+def test_list_skills_orders_by_path_regardless_of_listing_order() -> None:
+    """Skills are returned in path order so the system prompt stays cache-stable."""
+    backend = MagicMock()
+    backend.ls = MagicMock(
+        return_value=LsResult(
+            entries=[
+                FileInfo(path="/skills/beta", is_dir=True),
+                FileInfo(path="/skills/alpha", is_dir=True),
+            ]
+        )
+    )
+    backend.download_files = MagicMock(
+        side_effect=lambda paths: [
+            FileDownloadResponse(
+                path=path,
+                content=make_skill_content(PurePosixPath(path).parent.name, "Test skill").encode("utf-8"),
+                error=None,
+            )
+            for path in paths
+        ]
+    )
+
+    skills = _list_skills(backend, "/skills")
+
+    assert [skill["name"] for skill in skills] == ["alpha", "beta"]
+
+
 class TestSkillMetadataFromResponseLogging:
     """`_skill_metadata_from_response` must warn on non-`file_not_found` errors.
 

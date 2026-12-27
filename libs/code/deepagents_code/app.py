@@ -21086,7 +21086,7 @@ class DeepAgentsApp(App):
         user_message = UserMessage(
             message, media_snapshot=media_snapshot, detect_mode=False
         )
-        await self._mount_message(user_message)
+        await self._mount_message(user_message, jump_to_tail=True)
         self._active_user_message = user_message
         # Toast only on submit when the transcript will collapse the body —
         # the model still receives the full text; the UI is head+tail until
@@ -24196,14 +24196,20 @@ class DeepAgentsApp(App):
         | ToolCallMessage
         | RobinReplyMessage
         | SkillMessage,
+        *,
+        jump_to_tail: bool = False,
     ) -> bool:
         """Mount one message while transcript mutation is serialized.
+
+        Args:
+            widget: The message widget to mount.
+            jump_to_tail: The caller will anchor the view to the new message.
 
         Returns:
             Whether the widget reached the screen.
         """
         async with self._transcript_mutation_lock:
-            return await self._mount_message_unlocked(widget)
+            return await self._mount_message_unlocked(widget, jump_to_tail=jump_to_tail)
 
     async def _mount_message_unlocked(
         self,
@@ -24213,6 +24219,8 @@ class DeepAgentsApp(App):
         | ToolCallMessage
         | RobinReplyMessage
         | SkillMessage,
+        *,
+        jump_to_tail: bool = False,
     ) -> bool:
         """Mount a message widget to the messages area.
 
@@ -24224,7 +24232,8 @@ class DeepAgentsApp(App):
         to avoid cascading `NoMatches` errors.
 
         Args:
-            widget: The message widget to mount
+            widget: The message widget to mount.
+            jump_to_tail: The caller will anchor the view to the new message.
 
         Returns:
             Whether the widget reached the screen. Callers that treat a mounted
@@ -24255,7 +24264,9 @@ class DeepAgentsApp(App):
             return True
 
         await self._ensure_transcript_spacers(messages)
-        if not await self._move_transcript_window_to_tail(messages):
+        if not await self._move_transcript_window_to_tail(
+            messages, jump_to_tail=jump_to_tail
+        ):
             return False
 
         # Eagerly fold tool calls into a single live summary so they are
@@ -24336,7 +24347,7 @@ class DeepAgentsApp(App):
         return True
 
     async def _move_transcript_window_to_tail(
-        self, messages_container: Container
+        self, messages_container: Container, *, jump_to_tail: bool
     ) -> bool:
         """Replace an outdated mounted window with the bounded transcript tail.
 
@@ -24347,11 +24358,12 @@ class DeepAgentsApp(App):
         if not store.has_messages_below:
             return True
         _, end = store.get_visible_range()
-        # Keep overlapping rows when the gap fits in the resume window.
+        # Background messages leave the scroll offset alone. Dropping the
+        # rows there would leave the reader looking at the top spacer.
         # For a larger gap, mount only the resume window before the new
         # message, then fill any blank space after layout.
         tail = None
-        if store.total_count - end > store.INITIAL_WINDOW_SIZE:
+        if jump_to_tail and store.total_count - end > store.INITIAL_WINDOW_SIZE:
             tail = store.get_tail_window(
                 min(store.INITIAL_WINDOW_SIZE, store.WINDOW_SIZE)
             )
@@ -24416,7 +24428,7 @@ class DeepAgentsApp(App):
         self._schedule_message_height_measurements([data.id for data in moved])
         self._sync_transcript_spacers(messages_container)
         await self._regroup_completed_tools()
-        if len(moved) < store.WINDOW_SIZE:
+        if jump_to_tail and len(moved) < store.WINDOW_SIZE:
             self._call_after_layout(self._fill_history_viewport)
         return True
 

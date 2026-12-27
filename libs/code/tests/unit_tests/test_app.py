@@ -12923,9 +12923,12 @@ class TestMessageTimestampFooters:
                 with pytest.raises(NoMatches):
                     app.query_one(f"#{message_id}", UserMessage)
 
-    @pytest.mark.parametrize(("gap", "protect"), [(80, False), (80, True), (2, False)])
-    async def test_submit_from_scrollback(
-        self, monkeypatch: pytest.MonkeyPatch, gap: int, protect: bool
+    @pytest.mark.parametrize(
+        ("gap", "protect", "notice"),
+        [(80, False, False), (80, True, False), (2, False, False), (80, False, True)],
+    )
+    async def test_append_from_scrollback(
+        self, monkeypatch: pytest.MonkeyPatch, gap: int, protect: bool, notice: bool
     ) -> None:
         """Only a distant jump with no live rows can discard the mounted window."""
         from deepagents_code.tui.widgets.message_store import MessageData, MessageType
@@ -12945,11 +12948,23 @@ class TestMessageTimestampFooters:
                 store.append(row)
                 store.mark_pruned_below([row.id])
 
+            if notice:
+                chat = app.query_one("#chat", _ChatScroll)
+                chat.release_anchor()
+                chat.scroll_home(animate=False)
+                await app._mount_message(AppMessage("background notice"))
+                await pilot.pause()
+                assert original.is_attached
+                assert original.region.overlaps(chat.region)
+                return
+
             # Observe the initial tail before post-layout viewport fill can run.
+            monkeypatch.setattr(app, "_send_to_agent", AsyncMock())
             with app.batch_update():
-                assert await app._mount_message(UserMessage("new", id="latest"))
+                await app._handle_user_message("new")
                 assert not store.has_messages_below
-                assert app.query_one("#latest", UserMessage)
+                assert app._active_user_message is not None
+                assert app._active_user_message.is_attached
                 if protect or gap == 2:
                     assert original.is_attached
                     assert store.visible_count == gap + 2

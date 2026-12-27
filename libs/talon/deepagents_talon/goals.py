@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage
 from deepagents_talon import attention
 from deepagents_talon._files import atomic_write_private_json, ensure_private_directory
 from deepagents_talon.background import _MAX_RUNNING
-from deepagents_talon.channels.base import send_with_retry
+from deepagents_talon.channels.base import ExposureMode, send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
@@ -29,8 +29,9 @@ from deepagents_talon.host import (
     _history_chat,
     _is_operator,
 )
-from deepagents_talon.interfaces import ChannelMessage, GoalRuntime
+from deepagents_talon.interfaces import ChannelMessage, GoalRuntime, SendResult
 from deepagents_talon.observability import langsmith_trace_context
+from deepagents_talon.pairing import is_direct_message
 from deepagents_talon.questions import QUESTION_HANDLER, Question, QuestionOption
 
 if TYPE_CHECKING:
@@ -52,6 +53,23 @@ _CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files", "direct"}
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
 _MAX_DIRECTION_CHARS = 900  # Leave room for the goal ID in the confirmation question.
+
+
+def _allows_goal(channel: ChannelAdapter, message: ChannelMessage, parent: str) -> bool:
+    config = getattr(channel, "config", None)
+    if not config or not _is_operator(channel, message):
+        return False
+    exposure = config.exposure
+    if exposure.mode != ExposureMode.ALLOWLIST:
+        return True
+    if message.conversation_id in exposure.conversations or parent in exposure.conversations:
+        return True
+    if not is_direct_message(message):
+        return False
+    pairing = getattr(config, "pairing", None)
+    return message.sender_id in getattr(config, "allowed_user_ids", ()) or (
+        pairing is not None and pairing.admits(message)
+    )
 
 
 class Goals:
@@ -137,6 +155,13 @@ class Goals:
         if verb == "defer":
             return attention.defer(self, channel, root, owner)
         if verb not in _CONTROLS:
+            parent = message.metadata.get("thread_parent") or _history_chat(
+                message, root.split(":", 1)[0]
+            )
+            if not _allows_goal(channel, message, str(parent)):
+                return (
+                    "Use /goal in an allowlisted conversation or an authorized DM. No goal started."
+                )
             return await self._create(message, root, session, argument)
         return await self._manage(channel, root, owner, verb, args[0] if args else "")
 
@@ -200,7 +225,8 @@ class Goals:
             provider=root.split(":", 1)[0],
             chat=message.conversation_id,
             history_chat=_history_chat(message, root.split(":", 1)[0]),
-            is_dm=message.metadata.get("is_dm") is True,
+            parent_chat=str(message.metadata.get("thread_parent", "")),
+            is_dm=is_direct_message(message),
             owner=message.sender_id or "",
             from_self=message.metadata.get("from_self") is True,
             number=number,
@@ -449,10 +475,12 @@ class Goals:
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
 
     @staticmethod
-    def owner_is_operator(channel: ChannelAdapter, goal: Goal) -> bool:
-        """Check the saved owner's identity against the channel's current operators."""
-        message = ChannelMessage(goal.chat, "", goal.owner, metadata={"from_self": goal.from_self})
-        return _is_operator(channel, message)
+    def authorized(channel: ChannelAdapter, goal: Goal) -> bool:
+        """Require a current operator and a destination authorized without a fresh mention."""
+        message = ChannelMessage(
+            goal.chat, "", goal.owner, metadata={"from_self": goal.from_self, "is_dm": goal.is_dm}
+        )
+        return _allows_goal(channel, message, goal.parent_chat or goal.history_chat)
 
     def _dispatch(self) -> float:
         delay = 60.0
@@ -466,7 +494,7 @@ class Goals:
             if len(self.tasks) >= _MAX_RUNNING:
                 break
             channel = self.channels.get(goal.provider)
-            if not channel or not self.owner_is_operator(channel, goal):
+            if not channel or not self.authorized(channel, goal):
                 continue
             remaining = goal.due - time()
             if remaining > 0:
@@ -581,7 +609,13 @@ class Goals:
         text = redact_credentials(
             f"Goal {goal.number} completed: {goal.objective}\n{goal.pending_result}"
         )
-        sent = await send_with_retry(lambda: channel.send_message(goal.chat, text))
+
+        async def send_current() -> SendResult:
+            if self.items.get(goal.thread) is not goal or not self.authorized(channel, goal):
+                return SendResult(success=False)
+            return await channel.send_message(goal.chat, text)
+
+        sent = await send_with_retry(send_current)
         if self.items.get(goal.thread) is not goal:
             return
         if sent.success:

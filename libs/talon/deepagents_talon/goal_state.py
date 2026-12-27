@@ -35,6 +35,7 @@ class Goal(BaseModel):
     provider: str
     chat: str
     history_chat: str
+    parent_chat: str = ""
     is_dm: bool
     owner: str
     from_self: bool

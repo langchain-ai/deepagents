@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
@@ -18,6 +18,7 @@ from deepagents_talon.interfaces import (
     SendResult,
     ToolApprovalRequest,
 )
+from deepagents_talon.pairing import PairingStore, SenderPairing
 from deepagents_talon.questions import Answer, Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config
@@ -201,8 +202,20 @@ async def test_owner_queue_survives_restart_with_deferred_question_and_pending_a
     ("objective", "prompt"),
     [("publish report", "send_report"), ("choose storage", "Which database?")],
 )
-async def test_queued_prompt_requires_current_operator_after_restart(
-    tmp_path: Path, chat: Chat, objective: str, prompt: str
+@pytest.mark.parametrize(
+    "exposure",
+    [
+        ChannelExposure(operator_ids=frozenset({"bob"})),
+        ChannelExposure(
+            mode=ExposureMode.ALLOWLIST,
+            conversations=frozenset({"other"}),
+            operator_ids=frozenset({"alice", "bob"}),
+        ),
+    ],
+    ids=["owner-removed", "room-removed"],
+)
+async def test_queued_prompt_requires_current_access_after_restart(
+    tmp_path: Path, chat: Chat, objective: str, prompt: str, exposure: ChannelExposure
 ) -> None:
     async with running(tmp_path, chat) as (host, _):
         await chat.say("main", "ask me")
@@ -211,11 +224,55 @@ async def test_queued_prompt_requires_current_operator_after_restart(
         await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
         assert not chat.prompts("room", prompt)
 
-    chat.config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"bob"})))
+    chat.config = SimpleNamespace(exposure=exposure)
     async with running(tmp_path, chat):
         await chat.say("other", "/goal select region", "bob")
         await until(lambda: bool(chat.prompts("other", "Which region?")))
         assert not chat.prompts("room", prompt)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{"is_dm": True}, {"chat_type": "private"}, {"thread_parent": "123"}],
+)
+async def test_allowlisted_user_or_parent_can_receive_goal_prompts(
+    tmp_path: Path, chat: Chat, metadata: dict[str, object]
+) -> None:
+    chat.config = SimpleNamespace(
+        exposure=ChannelExposure(
+            mode=ExposureMode.ALLOWLIST,
+            conversations=frozenset({"123"}),
+            operator_ids=frozenset({"alice"}),
+        ),
+        allowed_user_ids=frozenset({"alice"}),
+    )
+    async with running(tmp_path, chat):
+        assert chat.handler is not None
+        await chat.handler(
+            ChannelMessage("room", "/goal choose storage", "alice", metadata=metadata)
+        )
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+
+
+async def test_pairing_allows_operator_goals_in_dms_but_a_mention_alone_does_not(
+    tmp_path: Path, chat: Chat
+) -> None:
+    operators = frozenset({"alice"})
+    chat.config = SimpleNamespace(
+        exposure=ChannelExposure(
+            mode=ExposureMode.ALLOWLIST, operator_ids=operators, mention_patterns=("*storage*",)
+        ),
+        pairing=SenderPairing(PairingStore(tmp_path / "pairing.json"), "test", operators),
+    )
+    async with running(tmp_path, chat) as (host, _):
+        await chat.say("room", "/goal choose storage")
+        assert chat.prompts("room", "allowlisted")
+        assert not host.goals.items
+        assert chat.handler is not None
+        await chat.handler(
+            ChannelMessage("dm", "/goal choose storage", "alice", metadata={"is_dm": True})
+        )
+        await until(lambda: bool(chat.prompts("dm", "Which database?")))
 
 
 async def test_restart_preserves_queue_order_without_reposting(tmp_path: Path, chat: Chat) -> None:

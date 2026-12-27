@@ -219,7 +219,7 @@ async def _deliver(goals: Goals, channel: ChannelAdapter, goal: Goal, item: Atte
     async def send_current() -> SendResult:
         if goal.attention is not item or goal.status != "blocked" or item.delivered:
             return SendResult(success=False)
-        if not goals.owner_is_operator(channel, goal):
+        if not goals.authorized(channel, goal):
             return SendResult(success=False)
         return await send(goal.chat, _prompt(goal, item))
 

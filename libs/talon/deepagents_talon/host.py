@@ -1350,7 +1350,11 @@ class TalonHost:
         )
 
     def _files_allowed(self, goal: Goal | None) -> bool:
-        return goal is None or (self.goals.items.get(goal.thread) is goal and goal.files_enabled)
+        return goal is None or (
+            self.goals.items.get(goal.thread) is goal
+            and goal.files_enabled
+            and self.goals.authorized(self.goals.channels[goal.provider], goal)
+        )
 
     def goal_request(self, goal: Goal, current: Callable[[], bool]) -> AgentRequest:
         """Bind channel tools to the originating chat for one independent goal turn.
@@ -1381,7 +1385,10 @@ class TalonHost:
 
         def active() -> bool:
             return (
-                current() and not task.done() and goal.thread not in self._terminal_authorizations
+                current()
+                and not task.done()
+                and goal.thread not in self._terminal_authorizations
+                and self.goals.authorized(channel, goal)
             )
 
         async def authorize(event: AuthorizationEvent) -> str | None:

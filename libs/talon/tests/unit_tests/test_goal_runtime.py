@@ -20,6 +20,7 @@ from deepagents_talon.authorization import (
     CallbackURLRequested,
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
+from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict, criteria, grade
 from deepagents_talon.goal_tools import GoalHandoff
 from deepagents_talon.goals import GoalSuspendedError
@@ -259,7 +260,12 @@ async def test_goal_authorization_survives_chat_reset_but_not_goal_pause(
 async def test_goal_breakout_keeps_the_original_slack_operator_and_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    channel, gateway, _, _ = _channel(tmp_path)
+    exposure = ChannelExposure(
+        mode=ExposureMode.ALLOWLIST,
+        conversations=frozenset({"C1"}),
+        operator_ids=frozenset({"UOPERATOR"}),
+    )
+    channel, gateway, _, _ = _channel(tmp_path, exposure=exposure)
     script = Script(tmp_path)
     monkeypatch.setattr("deepagents_talon.goals.criteria", script.criteria)
     host = TalonHost(config=script.config, agent=script, channels=[channel])

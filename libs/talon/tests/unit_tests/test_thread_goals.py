@@ -12,7 +12,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from deepagents_talon import goals
-from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
@@ -519,6 +519,32 @@ async def test_failed_completed_amend_keeps_pending_completion(
     await _until(lambda: any("completed: export" in text for _, text in script.channel.sent))
     assert len(script.grades) == 1
     assert script.turns.empty()
+
+
+async def test_removed_chat_holds_goal_result_until_access_returns(script: Script) -> None:
+    await script.send("/goal export")
+    turn = await script.next_turn()
+    original = script.channel.config
+    script.channel.config = SimpleNamespace(
+        exposure=ChannelExposure(
+            mode=ExposureMode.ALLOWLIST,
+            conversations=frozenset({"other"}),
+            operator_ids=frozenset({"alice"}),
+        )
+    )
+    assert turn.request.can_continue is not None
+    assert not turn.request.can_continue()
+    turn.finish("verified: export")
+    await _until(lambda: script.statuses() == {1: "completed"} and not script.host.goals.tasks)
+    await script.host.stop()
+    await script.open_host()
+    await script.send("/goal allowed", chat="other")
+    assert (await script.next_turn()).request.metadata["origin_conversation_id"] == "other"
+    assert not any("verified: export" in text for _, text in script.channel.sent)
+    script.channel.config = original
+    await script.tick(60)
+    await _until(lambda: any("verified: export" in text for _, text in script.channel.sent))
+    assert len(script.grades) == 1
 
 
 async def test_failed_completion_retries_only_delivery_after_restart(

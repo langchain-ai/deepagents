@@ -210,6 +210,50 @@ class TestRobinReplyHelpers:
         assert "Checks green" in spec.body
         assert spec.options == ("Merge", "Hold")
 
+    @pytest.mark.parametrize(
+        ("block", "expected"),
+        [
+            ({"type": "markdown", "text": "**Ship it?**"}, "**Ship it?**"),
+            (
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [
+                                {"type": "text", "text": "Hi "},
+                                {"type": "user", "user_id": "U123"},
+                            ],
+                        }
+                    ],
+                },
+                "Hi @U123",
+            ),
+            ({"type": "future_block"}, "Fallback question"),
+        ],
+    )
+    def test_slack_block_reply_keeps_body_and_options(
+        self, block: dict[str, object], expected: str
+    ) -> None:
+        spec = extract_robin_reply(
+            "slack_reply",
+            {
+                "message": "Fallback question",
+                "blocks": [
+                    block,
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {"type": "button", "text": {"text": "Yes"}},
+                        ],
+                    },
+                ],
+            },
+        )
+        assert spec is not None
+        assert spec.body == expected
+        assert spec.options == ("Yes",)
+
     def test_extract_linear_comment_and_reject_empty_calls(self) -> None:
         linear = extract_robin_reply(
             "linear_comment", {"comment_body": "Fixed in #42."}

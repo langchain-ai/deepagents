@@ -15919,11 +15919,11 @@ class TestFetchThreadHistoryData:
         real_prepare = DeepAgentsApp._prepare_thread_history_messages
 
         def blocking_prepare(
-            messages: list[Any], *, show_reasoning: bool = False
+            messages: list[Any], *, show_reasoning: bool = False, robin: bool = False
         ) -> object:
             entered.set()
             release.wait(timeout=5)
-            return real_prepare(messages, show_reasoning=show_reasoning)
+            return real_prepare(messages, show_reasoning=show_reasoning, robin=robin)
 
         async def tick() -> None:
             nonlocal ticks

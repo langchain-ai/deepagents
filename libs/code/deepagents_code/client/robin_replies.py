@@ -25,6 +25,7 @@ _REPLY_CHANNELS: dict[str, ReplyChannel] = {
 }
 
 _MAX_OPTIONS = 5
+_MAX_RICH_TEXT_DEPTH = 8
 
 # Match fenced code blocks, inline code spans, or Slack angle-bracket tokens
 # (`<target>` / `<target|label>`). Code matches are kept verbatim.
@@ -146,19 +147,77 @@ def _block_text(obj: object) -> str:
     return ""
 
 
+def _rich_text_leaf(node: Mapping[Any, object]) -> str | None:
+    """Return readable text for a rich-text leaf, or `None` if unsupported."""
+    match node.get("type"):
+        case "text":
+            value = node.get("text")
+            return value if isinstance(value, str) else None
+        case "link":
+            url = node.get("url")
+            return _block_text(node.get("text")) or (
+                url if isinstance(url, str) else None
+            )
+        case "user" | "channel" | "emoji":
+            kind = node.get("type")
+            if kind == "emoji":
+                name = node.get("name")
+                return f":{name}:" if isinstance(name, str) else None
+            key, prefix = ("user_id", "@") if kind == "user" else ("channel_id", "#")
+            value = node.get(key)
+            return f"{prefix}{value}" if isinstance(value, str) else None
+        case _:
+            return None
+
+
+def _rich_text_body(node: object, *, depth: int = 0) -> tuple[str, bool]:
+    """Return readable rich text and whether all elements were understood."""
+    if not isinstance(node, Mapping) or depth > _MAX_RICH_TEXT_DEPTH:
+        return "", False
+    kind = node.get("type")
+    if not isinstance(kind, str) or kind not in {
+        "rich_text",
+        "rich_text_section",
+        "rich_text_list",
+        "rich_text_quote",
+        "rich_text_preformatted",
+    }:
+        text = _rich_text_leaf(node)
+        return text or "", text is not None
+    elements = node.get("elements")
+    if not isinstance(elements, list):
+        return "", False
+    parts = [_rich_text_body(item, depth=depth + 1) for item in elements]
+    sep = "\n" if kind in {"rich_text", "rich_text_list"} else ""
+    return sep.join(text for text, _ in parts), all(ok for _, ok in parts)
+
+
 def _extract_slack_blocks(
     blocks: list[object],
-) -> tuple[str, tuple[str, ...]]:
-    """Return Markdown body and button option labels for Slack Block Kit blocks."""
+) -> tuple[str, tuple[str, ...], bool]:
+    """Return Block Kit text, button labels, and whether extraction was complete."""
     sections: list[str] = []
     options: list[str] = []
+    complete = True
 
     for block in blocks:
         if not isinstance(block, Mapping):
+            complete = False
             continue
         block_type = block.get("type")
         if block_type == "divider":
             sections.append("---")
+        elif block_type == "markdown":
+            text = _block_text(block.get("text"))
+            if text:
+                sections.append(rewrite_slack_tokens(text))
+            else:
+                complete = False
+        elif block_type == "rich_text":
+            text, understood = _rich_text_body(block)
+            if text.strip():
+                sections.append(text.strip())
+            complete = complete and understood
         elif block_type == "header":
             text = _block_text(block.get("text"))
             if text:
@@ -198,8 +257,10 @@ def _extract_slack_blocks(
                     label = _block_text(item.get("text"))
                     if label:
                         options.append(label)
+        else:
+            complete = False
 
-    return "\n\n".join(sections), tuple(options[:_MAX_OPTIONS])
+    return "\n\n".join(sections), tuple(options[:_MAX_OPTIONS]), complete
 
 
 def _extract_options(raw: object) -> tuple[str, ...]:
@@ -226,22 +287,22 @@ def extract_robin_reply(
             return None
         return RobinReplySpec(channel=channel, body=body)
 
-    raw_blocks = args.get("blocks")
-    if isinstance(raw_blocks, list) and raw_blocks:
-        body, block_options = _extract_slack_blocks(raw_blocks)
-        if body or block_options:
-            return RobinReplySpec(
-                channel=channel,
-                body=body,
-                options=block_options,
-            )
-
     raw_message = args.get("message")
     body = (
         rewrite_slack_tokens(raw_message.strip())
         if isinstance(raw_message, str)
         else ""
     )
+    raw_blocks = args.get("blocks")
+    if isinstance(raw_blocks, list) and raw_blocks:
+        block_body, block_options, complete = _extract_slack_blocks(raw_blocks)
+        if block_body or block_options:
+            return RobinReplySpec(
+                channel=channel,
+                body=(block_body or body) if complete else (body or block_body),
+                options=block_options,
+            )
+
     options = _extract_options(args.get("options"))
     if not body and not options:
         return None

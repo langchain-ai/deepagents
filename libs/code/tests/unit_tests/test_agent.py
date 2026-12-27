@@ -5217,6 +5217,17 @@ class TestCreateCliAgentInterpreterWiring:
         }
         return tools, repo
 
+    async def test_rubric_grader_grep_case_sensitivity(self, tmp_path: Path) -> None:
+        tools, repo = self._grader_repo_tools(tmp_path)
+        runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
+        args = {"pattern": "HELLO", "path": str(repo), "runtime": runtime}
+
+        default = await tools["grep"].ainvoke(args)
+        insensitive = await tools["grep"].ainvoke({**args, "ignore_case": True})
+
+        assert "app.py" not in default.content
+        assert "app.py" in insensitive.content
+
     def test_rubric_grader_rejects_paths_outside_working_root(
         self, tmp_path: Path
     ) -> None:

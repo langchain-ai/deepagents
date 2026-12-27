@@ -1373,6 +1373,37 @@ async def test_pages_named_with_no_address_at_all_are_not_linked_to() -> None:
     assert page == f"https://robin.example.com/agents/{_THREAD}"
 
 
+async def test_history_shares_the_watchers_first_run_list() -> None:
+    robin = _Robin()
+    robin.runs = {"web": robin.elsewhere("web", "Continue", status="running")}
+    robin.saved = [
+        {"type": "ai", "content": "Earlier"},
+        {"type": "human", "content": _envelope("Continue")},
+    ]
+    listing = asyncio.Event()
+    release = asyncio.Event()
+    requests = 0
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        if request.url.path.endswith(_RUNS):
+            requests += 1
+            listing.set()
+            await release.wait()
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent) as prompts:
+        await asyncio.wait_for(listing.wait(), timeout=5)
+        # Start loading history before the watcher gets its response.
+        asyncio.get_running_loop().call_soon(release.set)
+        state = await agent.aget_state(_config())
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert requests == 1
+    assert [m["content"] for m in state.values["messages"]] == ["Earlier"]
+    assert prompt.payload == "Continue"
+
+
 async def test_a_threads_state_is_read_after_its_runs_are_listed() -> None:
     """A run listed as finished is left to the state to show, so the state is later."""
     robin = _Robin()

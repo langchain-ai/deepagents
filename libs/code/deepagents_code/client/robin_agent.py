@@ -1104,11 +1104,15 @@ class RobinAgent(HostedAgent):
             thread: The Robin thread.
             runs: What was made of the thread's runs so far.
         """
+        history = not runs.listed
         async with self._accounting:
+            # History and the live watcher can both ask for the first list.
+            # Share it only if it arrived while we waited for the lock. A
+            # reconnect still needs a fresh list to catch runs it missed.
+            if history and runs.listed:
+                return
             sdk = await self._client.ensure_sdk()
             latest = await _in_time(sdk.runs.list(thread, limit=_RECENT))
-            history = not runs.listed
-            runs.listed = True
             for run in reversed(latest):
                 finished = run.get("status") not in _ACTIVE
                 self._note(
@@ -1118,6 +1122,7 @@ class RobinAgent(HostedAgent):
                     replay=not (history and finished),
                     under_way=history,
                 )
+            runs.listed = True
 
     def _note(
         self,

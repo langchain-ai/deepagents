@@ -9,6 +9,7 @@ import logging
 import math
 import time
 import uuid
+from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import httpx
@@ -1741,7 +1742,7 @@ async def _finalize_usage_round(
     recorded_requests: dict[
         _session_stats.UsageLedgerKey, _session_stats.RecordedRequest
     ],
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Close streamed usage records when one graph stream pass ends.
 
     Args:
@@ -1755,7 +1756,11 @@ async def _finalize_usage_round(
         async for chunk in stream:
             yield chunk
     finally:
-        _session_stats.finalize_recorded_requests(recorded_requests)
+        try:
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
+        finally:
+            _session_stats.finalize_recorded_requests(recorded_requests)
 
 
 def _apply_recorded_usage(
@@ -2185,6 +2190,7 @@ async def execute_task_textual(
             )
 
     stream_completed = False
+    usage_round = None
     try:
         while True:
             interrupt_occurred = False
@@ -2277,10 +2283,8 @@ async def execute_task_textual(
                 context=context,
             )
             first_chunk_seen = False
-            async for chunk in _finalize_usage_round(
-                stream,
-                recorded_usage_requests,
-            ):
+            usage_round = _finalize_usage_round(stream, recorded_usage_requests)
+            async for chunk in usage_round:
                 if not first_chunk_seen:
                     first_chunk_seen = True
                     if adapter._on_stream_started is not None:
@@ -4392,6 +4396,13 @@ async def execute_task_textual(
                 )
         raise
     finally:
+        # Cancellation while rendering a chunk leaves both generators at yield.
+        # Close them here rather than letting asyncio finalize them concurrently.
+        if usage_round is not None:
+            try:
+                await usage_round.aclose()
+            except Exception:
+                logger.warning("Failed to close the agent stream", exc_info=True)
         await adapter._reconcile_cache()
         # A clean stream can leave its successful final attempt open when the
         # best-effort completion event was lost. Commit those scopes; only an

@@ -1651,6 +1651,60 @@ async def test_a_thread_has_a_page_once_robin_has_the_thread(
         assert await agent.thread_url("dcode-thread") == page
 
 
+async def test_closing_a_replay_closes_its_response_before_returning() -> None:
+    robin = _Robin()
+    robin.starting = [robin.elsewhere("web", "Hello", status="running")]
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=httpx.ByteStream(_sse(_REPLY).content),
+    )
+
+    def served(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{_RUNS}/web/stream"):
+            return response
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        agent.next_turn_shows(prompt.correlation_id)
+        turn = await _started(agent)
+        assert not response.is_closed
+        await turn.aclose()
+        assert response.is_closed
+
+
+async def test_cancelling_a_run_lookup_closes_the_watch_in_the_watcher() -> None:
+    robin = _Robin()
+    looking_up = asyncio.Event()
+    closed_by = None
+    watcher = None
+
+    class Watch(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield _sse((("run_status", {"run_id": "web"}),)).content
+
+        async def aclose(self) -> None:
+            nonlocal closed_by
+            closed_by = asyncio.current_task()
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        nonlocal watcher
+        if request.url.path.endswith(f"/threads/{_THREAD}/stream"):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Watch()
+            )
+        if request.url.path.endswith(f"/{_RUNS}/web"):
+            watcher = asyncio.current_task()
+            looking_up.set()
+            await asyncio.Event().wait()
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent):
+        await asyncio.wait_for(looking_up.wait(), timeout=5)
+    assert closed_by is watcher
+
+
 async def test_a_run_started_elsewhere_arrives_as_a_prompt_and_is_replayed() -> None:
     robin = _Robin()
     robin.runs = {"old": robin.elsewhere("old", "Long ago", status="success")}

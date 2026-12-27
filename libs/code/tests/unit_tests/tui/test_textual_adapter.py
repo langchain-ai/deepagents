@@ -1837,6 +1837,61 @@ class TestExecuteTaskTextualStreamCompletion:
         callback.assert_called_once_with()
         assert adapter.stream_completed
 
+    async def test_cancel_during_render_closes_the_suspended_turn(self) -> None:
+        closed_by = None
+
+        class Agent(_FakeAgent):
+            async def astream(
+                self, *_: Any, **__: Any
+            ) -> AsyncIterator[tuple[Any, ...]]:
+                nonlocal closed_by
+                try:
+                    yield (
+                        (),
+                        "custom",
+                        {
+                            "type": "model_retry",
+                            "attempt": 1,
+                            "max_retries": 5,
+                        },
+                    )
+                finally:
+                    closed_by = asyncio.current_task()
+
+        rendering = asyncio.Event()
+
+        async def set_spinner(status: str | None) -> None:
+            if status and "Retrying" in status:
+                rendering.set()
+                await asyncio.Event().wait()
+
+        adapter = TextualUIAdapter(
+            mount_message=_mock_mount,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=set_spinner,
+        )
+        with patch(
+            "deepagents_code.tui.textual_adapter._handle_interrupt_cleanup",
+            new_callable=AsyncMock,
+        ) as cleanup:
+            turn = asyncio.create_task(
+                execute_task_textual(
+                    user_input="hello",
+                    agent=Agent([]),
+                    assistant_id="assistant",
+                    session_state=_session_state(auto_approve=False),
+                    adapter=adapter,
+                )
+            )
+            try:
+                await asyncio.wait_for(rendering.wait(), timeout=5)
+            finally:
+                turn.cancel()
+                await turn
+        cleanup.assert_awaited_once()
+        assert closed_by is turn
+
     async def test_interrupted_stream_skips_completion_callback(self) -> None:
         adapter = TextualUIAdapter(
             mount_message=_mock_mount,

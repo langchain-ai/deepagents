@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.util import find_spec
@@ -315,7 +316,6 @@ class RobinAgent(HostedAgent):
         self._detached = False
         self._replays: str | None = None
         self._unanswered: _Unanswered | None = None
-        self._reading: asyncio.Task[None] | None = None
         self._late_stops: set[asyncio.Task[None]] = set()
         self._stops: set[asyncio.Task[None]] = set()
         """Requests under way that tell Robin to stop what it is doing."""
@@ -780,6 +780,7 @@ class RobinAgent(HostedAgent):
         # Until Robin answers, nobody can tell whether a message typed here
         # reached it.
         sent = None if elsewhere is None else True
+        events = None
         try:
             if elsewhere is None:
                 # An answer carries on a run Robin already has, so a model
@@ -819,12 +820,10 @@ class RobinAgent(HostedAgent):
             raise RobinError(_trouble(exc, sent=sent)) from exc
         finally:
             self._in_turn = False
-            # A turn closed part-way leaves the stream's reader suspended, not
-            # ended. Only a request Robin has not answered is kept going.
-            reading, self._reading = self._reading, None
-            kept = self._unanswered is not None and self._unanswered.reading is reading
-            if reading is not None and not kept:
-                reading.cancel()
+            # A replay can stop at `yield` with the SDK stream still open.
+            # Close it before asyncio finalizes the HTTPX response separately.
+            if isinstance(events, AsyncGenerator):
+                await events.aclose()
 
     async def _send(
         self,
@@ -937,7 +936,6 @@ class RobinAgent(HostedAgent):
         """
         parts: asyncio.Queue[StreamPart | Exception | None] = asyncio.Queue()
         reading = asyncio.create_task(_read(events, parts))
-        self._reading = reading
         answered = False
         kept = False
         try:
@@ -1256,9 +1254,14 @@ class RobinAgent(HostedAgent):
         watched = await self._client.sdk.threads.join_stream(
             thread, stream_mode="lifecycle"
         )
-        async for part in watched:
-            await self._started(thread, runs, part)
-            await self._announce(runs, announce)
+        try:
+            async for part in watched:
+                await self._started(thread, runs, part)
+                await self._announce(runs, announce)
+        finally:
+            # Cancellation during a run lookup never reaches the stream itself.
+            if isinstance(watched, AsyncGenerator):
+                await watched.aclose()
 
     async def _announce(
         self, runs: _Runs, announce: Callable[[ExternalEvent], Awaitable[None]]

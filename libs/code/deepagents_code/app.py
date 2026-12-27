@@ -18,7 +18,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -400,6 +400,7 @@ _SERVER_OUTPUT_MESSAGE_TYPES: frozenset[MessageType] = frozenset(
         MessageType.REASONING,
         MessageType.TOOL,
         MessageType.TOOL_GROUP,
+        MessageType.ROBIN_REPLY,
         MessageType.SKILL,
     }
 )
@@ -660,6 +661,31 @@ def _coerce_session_cost_usd(value: object) -> float:
         )
         return 0.0
     return cost_usd
+
+
+def _restored_cache_tokens(
+    breakdown: Mapping[str, object] | None,
+) -> tuple[int, int, int]:
+    """Read validated `(input, cache_read, cache_write)` totals from a breakdown.
+
+    Returns:
+        Restored token counts, or `(0, 0, 0)` when the breakdown is missing,
+        malformed, or unsupported.
+    """
+    from deepagents_code.cost_tracking import COST_BREAKDOWN_VERSION
+
+    if (
+        not isinstance(breakdown, Mapping)
+        or breakdown.get("version") != COST_BREAKDOWN_VERSION
+    ):
+        return (0, 0, 0)
+    counts: list[int] = []
+    for key in ("input_tokens", "cache_read_tokens", "cache_creation_tokens"):
+        value = breakdown.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return (0, 0, 0)
+        counts.append(value)
+    return (counts[0], counts[1], counts[2])
 
 
 _PRICING_UNAVAILABLE_MESSAGE = (
@@ -1242,7 +1268,6 @@ def _format_mcp_server_changes(
 if TYPE_CHECKING:
     from collections.abc import (
         AsyncIterator,
-        Awaitable,
         Callable,
         Coroutine,
         Iterator,
@@ -1331,6 +1356,7 @@ if TYPE_CHECKING:
         NotificationSuppressRequested,
     )
     from deepagents_code.tui.widgets.restart_prompt import RestartChoice
+    from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
     from deepagents_code.tui.widgets.update_progress import UpdateProgressScreen
 
 _LAUNCH_INIT_CONNECTION_TIMEOUT_SECONDS = 60.0
@@ -2600,7 +2626,8 @@ class _ThreadHistoryPayload:
         if self.session_cost_usd > 0 or self.context_tokens > 0:
             return True
         if any(
-            message.type in {MessageType.ASSISTANT, MessageType.TOOL}
+            message.type
+            in {MessageType.ASSISTANT, MessageType.TOOL, MessageType.ROBIN_REPLY}
             for message in self.messages
         ):
             return True
@@ -5017,6 +5044,9 @@ class DeepAgentsApp(App):
         self._transcript_generation = 0
         """Invalidates hydration/pruning work when the transcript is cleared."""
 
+        self._post_batch_callbacks: list[Callable[[], Awaitable[object] | object]] = []
+        """Post-layout callbacks held until the outermost `batch_update` exits."""
+
         self._transcript_mutation_lock = asyncio.Lock()
         """Serializes message-store and transcript DOM reconciliation."""
 
@@ -5179,6 +5209,15 @@ class DeepAgentsApp(App):
 
         self._thread_restored_request_count: int = 0
         """Requests the checkpointed breakdown held when this thread was loaded."""
+
+        self._thread_restored_input_tokens: int = 0
+        """Input tokens the checkpointed breakdown held when this thread was loaded."""
+
+        self._thread_restored_cache_read_tokens: int = 0
+        """Cache-read tokens the checkpointed breakdown held when loaded."""
+
+        self._thread_restored_cache_write_tokens: int = 0
+        """Cache-write tokens the checkpointed breakdown held when loaded."""
 
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
@@ -5580,7 +5619,7 @@ class DeepAgentsApp(App):
                 model_provider=runtime_state.model_provider or "",
                 model_name=runtime_state.model_name or "",
                 cwd=self._cwd,
-                thread_id=self._lc_thread_id,
+                thread_id=self._welcome_banner_thread_id(self._lc_thread_id),
                 mcp_tool_count=self._mcp_tool_count,
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
@@ -6155,6 +6194,7 @@ class DeepAgentsApp(App):
         self._ui_adapter._on_session_cost = self._set_session_cost
         self._ui_adapter._on_provisional_cost = self._add_provisional_cost
         self._ui_adapter._on_usage_update = self._refresh_cache_display
+        self._ui_adapter._on_stream_started = self._on_agent_stream_started
         self._ui_adapter._on_stream_complete = self._mark_thread_turn_completed
 
     async def _post_paint_init(self) -> None:
@@ -10186,15 +10226,25 @@ class DeepAgentsApp(App):
         """Show active-thread cache totals and hit rate, including in-flight use."""
         if self._status_bar is None:
             return
-        inputs = self._thread_stats.input_tokens
-        reads = self._thread_stats.cache_read_tokens
-        writes = self._thread_stats.cache_write_tokens
+        inputs = self._thread_restored_input_tokens + self._thread_stats.input_tokens
+        reads = (
+            self._thread_restored_cache_read_tokens
+            + self._thread_stats.cache_read_tokens
+        )
+        writes = (
+            self._thread_restored_cache_write_tokens
+            + self._thread_stats.cache_write_tokens
+        )
         if self._inflight_turn_stats is not None and (
             self._inflight_thread_id == self._lc_thread_id
         ):
             inputs += self._inflight_turn_stats.input_tokens
             reads += self._inflight_turn_stats.cache_read_tokens
             writes += self._inflight_turn_stats.cache_write_tokens
+        has_restored_cache = (
+            self._thread_restored_cache_read_tokens > 0
+            or self._thread_restored_cache_write_tokens > 0
+        )
         # The usage worker can fire while `/reload` has the status bar
         # mid-compose or mid-teardown, before `#cache-display` is queryable.
         # `set_cache_tokens` also touches the DOM, so skip both on that race;
@@ -10202,10 +10252,14 @@ class DeepAgentsApp(App):
         # repaints.
         with suppress(NoMatches):
             cache_display = self._status_bar.query_one("#cache-display")
+            has_cache_tokens = reads > 0 or writes > 0
             cache_display.visible = self._last_cache_use is not None or (
-                self._thread_has_completed_turn and (reads > 0 or writes > 0)
+                (self._thread_has_completed_turn or has_restored_cache)
+                and has_cache_tokens
             )
-            self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+            self._status_bar.set_cache_tokens(
+                reads, writes, input_tokens=inputs if has_cache_tokens else 0
+            )
         # Without this the bar waits for the once-a-second poll, so it shows
         # up (or keeps the last thread's time) after the transcript paints.
         self._refresh_cache_expiry_banner()
@@ -10288,8 +10342,10 @@ class DeepAgentsApp(App):
             # A hosting service pays for its own model calls and keeps the
             # count. Nothing this machine tallies is part of that.
             thread = session.thread
-            cost = thread.cost_usd if thread is not None else None
-            self._status_bar.set_cost(cost or 0.0)
+            self._status_bar.set_cost(
+                thread.cost_usd if thread is not None else None,
+                estimated=thread is not None and thread.cost_estimated,
+            )
             return
         if self._status_bar:
             self._status_bar.set_cost(
@@ -10400,6 +10456,11 @@ class DeepAgentsApp(App):
         self._thread_restored_request_count = (
             restored_requests if isinstance(restored_requests, int) else 0
         )
+        (
+            self._thread_restored_input_tokens,
+            self._thread_restored_cache_read_tokens,
+            self._thread_restored_cache_write_tokens,
+        ) = _restored_cache_tokens(breakdown)
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )
@@ -11760,6 +11821,59 @@ class DeepAgentsApp(App):
         elif direction == "below":
             self._check_hydration_below_needed()
 
+    @override
+    def _end_batch(self) -> None:
+        """End a batch update and queue deferred post-layout callbacks."""
+        super()._end_batch()
+        if not self._batch_count and self._post_batch_callbacks:
+            callbacks = self._post_batch_callbacks[:]
+            self._post_batch_callbacks.clear()
+            for callback in callbacks:
+                self._schedule_after_layout_refresh(callback)
+
+    def _call_after_layout(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        """Run `callback` after a settled layout pass, never mid-batch.
+
+        Textual's `Screen._on_idle` flushes `call_after_refresh` callbacks
+        without running layout while `self._batch_count > 0`, so callers that
+        depend on post-layout geometry (scroll bounds, row heights, viewport
+        fill) would otherwise read stale pre-layout sizes whenever a
+        `batch_update` is open or opens before the idle pass runs.
+        """
+        if self._batch_count > 0:
+            self._post_batch_callbacks.append(callback)
+            return
+        self._schedule_after_layout_refresh(callback)
+
+    def _schedule_after_layout_refresh(
+        self, callback: Callable[[], Awaitable[object] | object]
+    ) -> None:
+        async def _run() -> None:
+            if self._batch_count > 0:
+                self._post_batch_callbacks.append(callback)
+                return
+            result = callback()
+            if isinstance(result, Awaitable):
+                await result
+
+        self.call_after_refresh(_run)
+
+    def _schedule_chat_scroll_end(self) -> None:
+        """Scroll `#chat` to the bottom once layout has settled."""
+        generation = self._transcript_generation
+        self._call_after_layout(functools.partial(self._scroll_chat_to_end, generation))
+
+    def _scroll_chat_to_end(self, generation: int) -> None:
+        """Land `#chat` at its settled bottom for `generation`."""
+        if generation != self._transcript_generation:
+            return
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#chat", VerticalScroll).scroll_end(
+                animate=False, immediate=True
+            )
+
     async def _fill_history_viewport(self) -> None:
         """Hydrate a compact resumed tail until it fills the viewport.
 
@@ -11784,7 +11898,7 @@ class DeepAgentsApp(App):
         if await self._hydrate_messages(
             "above", count=self._message_store.HYDRATE_BUFFER
         ):
-            self.call_after_refresh(self._fill_history_viewport)
+            self._call_after_layout(self._fill_history_viewport)
 
     def _check_hydration_needed(self) -> None:
         """Prefetch older messages near the mounted-window boundary."""
@@ -11989,7 +12103,7 @@ class DeepAgentsApp(App):
         self._sync_transcript_spacers(messages_container)
         self._schedule_transcript_prune("below" if above else "above")
         if keep_at_bottom:
-            chat.scroll_end(animate=False)
+            self._schedule_chat_scroll_end()
         else:
             chat.scroll_y = old_scroll_y
         await self._regroup_completed_tools()
@@ -12204,7 +12318,9 @@ class DeepAgentsApp(App):
     def _schedule_message_height_measurements(self, message_ids: list[str]) -> None:
         """Measure a mounted batch in one post-layout spacer update."""
         if message_ids:
-            self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
+            self._call_after_layout(
+                functools.partial(self._measure_message_heights, tuple(message_ids))
+            )
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
         """Cache mounted row heights and update virtual spacers once.
@@ -19452,7 +19568,9 @@ class DeepAgentsApp(App):
                 await self._carry_rubric_model_to_fresh_thread()
                 try:
                     banner = self.query_one("#welcome-banner", WelcomeBanner)
-                    banner.update_thread_id(new_thread_id)
+                    banner.update_thread_id(
+                        self._welcome_banner_thread_id(new_thread_id)
+                    )
                 except NoMatches:
                     # The banner is composed once and never removed, so a miss
                     # here means it has silently vanished — surface it.
@@ -19496,7 +19614,7 @@ class DeepAgentsApp(App):
             streaming_pending = False
             for message in reversed(self._message_store.get_all_messages()):
                 if (
-                    message.type != MessageType.ASSISTANT
+                    message.type not in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                     or message.assistant_local_only
                 ):
                     continue
@@ -21903,7 +22021,7 @@ class DeepAgentsApp(App):
             # Seed resumed history once. Live interrupted rows are finalized for
             # display too, so subsequent turns must use actual stream completion.
             self._thread_response_completed[title_thread_id] = any(
-                item.type == MessageType.ASSISTANT
+                item.type in {MessageType.ASSISTANT, MessageType.ROBIN_REPLY}
                 and not item.assistant_local_only
                 and not item.is_streaming
                 and item.content.strip()
@@ -22635,7 +22753,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _convert_messages_to_data(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> list[MessageData]:
         """Convert LangChain messages into lightweight `MessageData` objects.
 
@@ -22646,14 +22764,18 @@ class DeepAgentsApp(App):
         Args:
             messages: LangChain message objects from a thread checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Ordered list of `MessageData` ready for `MessageStore.bulk_load`.
         """
         from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+        from deepagents_code.client.robin_replies import extract_robin_reply
         from deepagents_code.file_ops import compute_unified_diff, format_display_path
         from deepagents_code.skills.invocation import pinned_skill_parts
+        from deepagents_code.tool_display import format_tool_message_content
 
         result: list[MessageData] = []
         # Maps tool_call_id -> index into result list
@@ -22749,13 +22871,23 @@ class DeepAgentsApp(App):
                     tc_id = tc.get("id")
                     name = tc.get("name", "unknown")
                     args = tc.get("args", {})
-                    data = MessageData(
-                        type=MessageType.TOOL,
-                        content="",
-                        tool_name=name,
-                        tool_args=args,
-                        tool_status=ToolStatus.PENDING,
-                    )
+                    reply_spec = extract_robin_reply(name, args) if robin else None
+                    if reply_spec is not None:
+                        data = MessageData(
+                            type=MessageType.ROBIN_REPLY,
+                            content=reply_spec.body,
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
+                    else:
+                        data = MessageData(
+                            type=MessageType.TOOL,
+                            content="",
+                            tool_name=name,
+                            tool_args=args,
+                            tool_status=ToolStatus.PENDING,
+                        )
                     result.append(data)
                     if tc_id:
                         pending_tool_indices[tc_id] = len(result) - 1
@@ -22769,9 +22901,13 @@ class DeepAgentsApp(App):
                     data = result[idx]
                     status = getattr(msg, "status", "success")
                     content = (
-                        msg.content
-                        if isinstance(msg.content, str)
-                        else str(msg.content)
+                        format_tool_message_content(msg.content)
+                        if data.type == MessageType.ROBIN_REPLY
+                        else (
+                            msg.content
+                            if isinstance(msg.content, str)
+                            else str(msg.content)
+                        )
                     )
                     if status == "success":
                         data.tool_status = ToolStatus.SUCCESS
@@ -22896,7 +23032,7 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _prepare_thread_history_messages(
-        messages: list[Any], *, show_reasoning: bool = True
+        messages: list[Any], *, show_reasoning: bool = True, robin: bool = False
     ) -> tuple[list[MessageData], tuple[BaseMessage, ...]]:
         """Deserialize and project checkpoint messages for a resumed thread.
 
@@ -22906,6 +23042,8 @@ class DeepAgentsApp(App):
         Args:
             messages: Serialized or deserialized messages from the checkpoint.
             show_reasoning: Whether to include provider-visible reasoning blocks.
+            robin: Whether the thread is a hosted Robin session where channel-reply
+                tool calls render as visible replies.
 
         Returns:
             Render data and validated messages for hook transcript projection.
@@ -22920,7 +23058,7 @@ class DeepAgentsApp(App):
         from langchain_core.messages import BaseMessage
 
         data = DeepAgentsApp._convert_messages_to_data(
-            messages, show_reasoning=show_reasoning
+            messages, show_reasoning=show_reasoning, robin=robin
         )
         transcript_messages = tuple(
             message for message in messages if isinstance(message, BaseMessage)
@@ -22988,6 +23126,7 @@ class DeepAgentsApp(App):
             self._prepare_thread_history_messages,
             messages,
             show_reasoning=self._show_reasoning,
+            robin=self._hosted_agent() is not None,
         )
         return replace(
             payload,
@@ -23255,6 +23394,7 @@ class DeepAgentsApp(App):
                 self._prepare_thread_history_messages,
                 stored,
                 show_reasoning=self._show_reasoning,
+                robin=self._hosted_agent() is not None,
             )
             if not rows or thread_id != self._lc_thread_id or self._exiting:
                 return
@@ -23602,7 +23742,7 @@ class DeepAgentsApp(App):
         # A compact tail may not scroll, so no Scrolled event will start
         # hydration. Fill only until the transcript is tall enough to
         # scroll, checking the settled layout after each batch.
-        self.call_after_refresh(self._fill_history_viewport)
+        self._call_after_layout(self._fill_history_viewport)
         return True
 
     async def _paint_history_rows(
@@ -23661,16 +23801,13 @@ class DeepAgentsApp(App):
             # LangSmith project has no thread by that ID to link to.
             # `HostedSession.show_thread` names the thread once the service has.
             session.resumed_note = (history_thread_id, thread_msg_widget)
-        # 10. Scroll once to bottom after history loads. Leave `immediate`
-        # at its default: `scroll_end()` defers via `call_after_refresh` so
-        # `max_scroll_y` is read once layout has settled. With
-        # `immediate=True` it reads bounds computed before the just-mounted
-        # history is laid out and strands the view short of the newest
-        # message. Validated against Textual 8.2.8; guarded by
+        # 10. Scroll once to bottom after history loads. Defer until after a
+        # real layout pass outside any `batch_update` so `max_scroll_y` reflects
+        # the mounted history (Textual flushes raw `call_after_refresh` without
+        # layout while a batch is open, which strands `_resume_owned_thread` at
+        # `scroll_y == 0`). Validated against Textual 8.2.8; guarded by
         # `TestResumeScrollPosition`.
-        with suppress(NoMatches):
-            chat = self.query_one("#chat", VerticalScroll)
-            chat.scroll_end(animate=False)
+        self._schedule_chat_scroll_end()
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -23985,6 +24122,7 @@ class DeepAgentsApp(App):
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount one message while transcript mutation is serialized.
@@ -24001,6 +24139,7 @@ class DeepAgentsApp(App):
         | AssistantMessage
         | ReasoningMessage
         | ToolCallMessage
+        | RobinReplyMessage
         | SkillMessage,
     ) -> bool:
         """Mount a message widget to the messages area.
@@ -24636,7 +24775,9 @@ class DeepAgentsApp(App):
             is_streaming=False,
         )
 
-    def _sync_tool_message_state(self, widget: ToolCallMessage) -> None:
+    def _sync_tool_message_state(
+        self, widget: ToolCallMessage | RobinReplyMessage
+    ) -> None:
         """Sync mutable tool widget state back to `MessageStore`."""
         if not widget.id:
             return
@@ -29502,12 +29643,15 @@ class DeepAgentsApp(App):
             # The service pays for its model calls and keeps the count, so
             # there is no breakdown on this machine to open.
             service = session.agent.label
-            cost = session.thread.cost_usd if session.thread is not None else None
+            thread = session.thread
+            cost = thread.cost_usd if thread is not None else None
+            estimated = thread is not None and thread.cost_estimated
             # Written as the status bar writes it, which is what was clicked.
             said = (
                 f"{service} has not said what this thread has cost yet."
                 if cost is None
-                else f"{service} says this thread has cost {format_cost(cost)} so far."
+                else f"{service} says this thread has cost "
+                f"{format_cost(cost, estimated=estimated)} so far."
             )
             self.notify(said, markup=False, timeout=6)
             return
@@ -29747,17 +29891,21 @@ class DeepAgentsApp(App):
         if session is not None:
             # The model, directory, approvals, sandbox, MCP servers and token
             # counts below describe an agent on this machine. A hosted thread
-            # is described by what its service said about it instead.
+            # is described by what its service said about it instead, keeping
+            # shared rows in the same order as a local session.
+            identity, workspace, telemetry = session.debug_snapshot_sections()
             return [
                 version,
                 *([install_path] if install_path.value else []),
-                *session.debug_fields(),
+                *identity,
                 _safe("Messages", _messages),
                 _safe("Session length", _session_length),
+                *workspace,
                 _safe(
                     "Experimental",
                     lambda: "on" if is_env_truthy(EXPERIMENTAL) else "off",
                 ),
+                *telemetry,
                 _log_field(),
             ]
         return [
@@ -33580,9 +33728,31 @@ class DeepAgentsApp(App):
         )
         self.push_screen(screen, handle_result)
 
+    def _on_agent_stream_started(self, thread_id: str) -> None:
+        """Sync hosted welcome banner state once the first stream event arrives.
+
+        A hosted agent creates its service thread when the first message is
+        sent, before `HostedSession.show_thread` runs at turn end.
+        """
+        if thread_id != self._lc_thread_id:
+            return
+        if (session := self._hosted_session()) is not None:
+            session.sync_welcome_banner(thread_id)
+
+    def _welcome_banner_thread_id(self, thread_id: str | None) -> str | None:
+        """Return the thread ID to show in the welcome banner.
+
+        A hosted session displays the hosting service's own thread ID (matching
+        the Debug Console), or `None` before the service has created a thread.
+        """
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            return hosted.service_thread(thread_id)
+        return thread_id
+
     def _update_welcome_banner(
         self,
-        thread_id: str,
+        thread_id: str | None,
         *,
         missing_message: str,
         warn_if_missing: bool,
@@ -33594,14 +33764,15 @@ class DeepAgentsApp(App):
             missing_message: Log message template when banner is missing.
             warn_if_missing: Whether to log missing-banner cases at warning level.
         """
+        banner_thread_id = self._welcome_banner_thread_id(thread_id)
         try:
             banner = self.query_one("#welcome-banner", WelcomeBanner)
-            banner.update_thread_id(thread_id)
+            banner.update_thread_id(banner_thread_id)
         except NoMatches:
             if warn_if_missing:
-                logger.warning(missing_message, thread_id)
+                logger.warning(missing_message, banner_thread_id)
             else:
-                logger.debug(missing_message, thread_id)
+                logger.debug(missing_message, banner_thread_id)
         except ScreenStackError:
             logger.debug("Screen stack empty during thread-id sync", exc_info=True)
 
@@ -34513,8 +34684,7 @@ class DeepAgentsApp(App):
             # The spinner mounts at the end of the outgoing transcript, which a
             # resumed thread does not follow, so it would load off-screen and the
             # old conversation would look frozen until the clear.
-            with suppress(NoMatches, ScreenStackError):
-                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
+            self._schedule_chat_scroll_end()
             # The policy reads the threads saved on this machine, which a
             # hosted thread is not one of: its service says what may be opened.
             hosted = self._hosted_agent() is not None

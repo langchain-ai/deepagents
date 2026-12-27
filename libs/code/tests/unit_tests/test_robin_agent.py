@@ -1606,6 +1606,31 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
 
 
 @pytest.mark.parametrize(
+    ("priced", "expected_cost", "estimated"),
+    [
+        ({}, 2.42, True),
+        ({"first": 1.0}, 2.0, True),
+        ({"first": 0, "second": 0.5}, 0.5, False),
+    ],
+)
+async def test_robin_thread_cost_uses_estimates_only_for_unpriced_runs(
+    priced: dict[str, float], expected_cost: float, *, estimated: bool
+) -> None:
+    robin = _Robin()
+    robin.summary = {
+        "costUsd": sum(priced.values()) if priced else None,
+        "runCosts": priced,
+        "runCostEstimates": {"first": 1.42, "second": 1.0},
+    }
+    async with _agent(robin) as agent:
+        thread = await agent.describe(_THREAD)
+
+    assert thread is not None
+    assert thread.cost_usd == pytest.approx(expected_cost)
+    assert thread.cost_estimated is estimated
+
+
+@pytest.mark.parametrize(
     ("pages", "page"),
     [
         (_PAGES, f"{_PAGES}/agents/{_THREAD}"),

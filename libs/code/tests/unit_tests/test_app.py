@@ -7128,6 +7128,252 @@ class TestCacheTiming:
             )
             assert bar.cache_expires_at == expected_expiry
 
+    async def test_resume_restores_cache_hit_and_accumulates_new_turns(self) -> None:
+        """Restored cache hit rate accumulates new turns without double-counting."""
+        now = datetime(2026, 9, 21, 12, tzinfo=UTC)
+        used_at = now - timedelta(minutes=2)
+        written_at = used_at - timedelta(minutes=1)
+        activity = {
+            "requested_at": used_at.isoformat(),
+            "model_spec": "anthropic:claude-sonnet-4-6",
+            "endpoint": "default",
+            "params": None,
+        }
+        restored_breakdown = {
+            "version": 1,
+            "request_count": 2,
+            "priced_request_count": 2,
+            "input_tokens": 10_000,
+            "cache_read_tokens": 8_000,
+            "cache_creation_tokens": 2_000,
+        }
+        state = {
+            "_last_model_request_at": used_at.isoformat(),
+            "_last_cache_model_spec": activity["model_spec"],
+            "_last_cache_use": activity,
+            "_last_cache_write": {**activity, "requested_at": written_at.isoformat()},
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": restored_breakdown,
+        }
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(180, 24)) as pilot:
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
+            app._lc_thread_id = "resumed-cache-hit"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            with patch(
+                "deepagents_code.tui.widgets.status.datetime", wraps=datetime
+            ) as clock:
+                clock.now.return_value = now
+                await app._load_thread_history(preloaded_payload=payload)
+                await pilot.pause()
+
+                bar = app._status_bar
+                assert bar is not None
+                display = app.query_one("#cache-display")
+                rendered = str(display.render())
+                assert display.visible
+                assert bar.cache_input_tokens == 10_000
+                assert bar.cache_read_tokens == 8_000
+                assert bar.cache_write_tokens == 2_000
+                assert "CH 80%" in rendered
+                assert "8K read / 2K write" in rendered
+                assert "3:00" in rendered
+
+            def execute(
+                *_args: object, turn_stats: SessionStats, **_kwargs: object
+            ) -> None:
+                turn_stats.input_tokens = 10_000
+                turn_stats.cache_read_tokens = 9_500
+                turn_stats.cache_write_tokens = 500
+
+            def sync_checkpoint() -> None:
+                app._set_session_cost(
+                    0.08,
+                    breakdown={
+                        **restored_breakdown,
+                        "request_count": 3,
+                        "priced_request_count": 3,
+                        "input_tokens": 20_000,
+                        "cache_read_tokens": 17_500,
+                        "cache_creation_tokens": 2_500,
+                    },
+                )
+
+            with (
+                patch.object(app, "_ensure_goal_state_notice", return_value=True),
+                patch.object(app, "_cleanup_agent_task", new_callable=AsyncMock),
+                patch(
+                    "deepagents_code.tui.textual_adapter.execute_task_textual",
+                    side_effect=execute,
+                ),
+                patch.object(
+                    app,
+                    "_sync_session_cost_from_checkpoint",
+                    side_effect=sync_checkpoint,
+                ),
+            ):
+                await app._run_agent_task("continue")
+            await pilot.pause()
+
+            assert bar.cache_input_tokens == 20_000
+            assert bar.cache_read_tokens == 17_500
+            assert bar.cache_write_tokens == 2_500
+            rendered_after = str(display.render())
+            assert "CH 88%" in rendered_after
+            assert "17.5K read / 2.5K write" in rendered_after
+
+            app._lc_thread_id = "fresh-thread"
+            await app._load_thread_history(
+                preloaded_payload=_ThreadHistoryPayload([], 0, "")
+            )
+            await pilot.pause()
+            assert not display.visible
+            assert bar.cache_input_tokens == 0
+            assert bar.cache_read_tokens == 0
+            assert bar.cache_write_tokens == 0
+
+    async def test_resume_restores_cache_hit_without_timing(self) -> None:
+        """Restored cache token totals still render when timing channels are absent."""
+        state = {
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": {
+                "version": 1,
+                "request_count": 2,
+                "priced_request_count": 2,
+                "input_tokens": 10_000,
+                "cache_read_tokens": 8_000,
+                "cache_creation_tokens": 0,
+            },
+        }
+        app = DeepAgentsApp()
+        async with app.run_test(size=(180, 24)) as pilot:
+            app._lc_thread_id = "resumed-no-timing"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            display = app.query_one("#cache-display")
+            rendered = str(display.render())
+            assert display.visible
+            assert "CH 80%" in rendered
+            assert "8K read / 0 write" in rendered
+
+    async def test_resume_preserves_uncached_input_for_later_hit_rate(self) -> None:
+        """Uncached restored input stays hidden until cached turns, then counts."""
+        state = {
+            "_session_cost_usd": 0.05,
+            "_session_cost_breakdown": {
+                "version": 1,
+                "request_count": 1,
+                "priced_request_count": 1,
+                "input_tokens": 100_000,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+            },
+        }
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(180, 24)) as pilot:
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
+            app._lc_thread_id = "resumed-uncached-first"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            bar = app._status_bar
+            assert bar is not None
+            display = app.query_one("#cache-display")
+            assert not display.visible
+            assert bar.cache_input_tokens == 0
+
+            def execute(
+                *_args: object, turn_stats: SessionStats, **_kwargs: object
+            ) -> None:
+                turn_stats.input_tokens = 10_000
+                turn_stats.cache_read_tokens = 9_500
+                app._mark_thread_turn_completed()
+
+            with (
+                patch.object(app, "_ensure_goal_state_notice", return_value=True),
+                patch.object(app, "_cleanup_agent_task", new_callable=AsyncMock),
+                patch(
+                    "deepagents_code.tui.textual_adapter.execute_task_textual",
+                    side_effect=execute,
+                ),
+                patch.object(
+                    app, "_sync_session_cost_from_checkpoint", new_callable=AsyncMock
+                ),
+            ):
+                await app._run_agent_task("continue")
+            await pilot.pause()
+
+            assert display.visible
+            assert bar.cache_input_tokens == 110_000
+            assert bar.cache_read_tokens == 9_500
+            assert "CH 9%" in str(display.render())
+
+    @pytest.mark.parametrize(
+        "breakdown",
+        [
+            {
+                "version": 1,
+                "input_tokens": 5_000,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+            },
+            {
+                "version": 2,
+                "input_tokens": 10_000,
+                "cache_read_tokens": 8_000,
+                "cache_creation_tokens": 2_000,
+            },
+            {
+                "version": 1,
+                "input_tokens": 10_000,
+                "cache_read_tokens": True,
+                "cache_creation_tokens": 2_000,
+            },
+            {
+                "version": 1,
+                "input_tokens": 10_000,
+                "cache_read_tokens": -1,
+                "cache_creation_tokens": 2_000,
+            },
+        ],
+    )
+    async def test_resume_ignores_uncached_or_malformed_breakdown(
+        self, breakdown: dict[str, object]
+    ) -> None:
+        """Uncached or malformed breakdowns leave the footer cache segment hidden."""
+        state = {
+            "_session_cost_usd": 0.01,
+            "_session_cost_breakdown": breakdown,
+        }
+        app = DeepAgentsApp()
+        async with app.run_test(size=(180, 24)) as pilot:
+            app._lc_thread_id = "resumed-invalid-breakdown"
+            payload = app._goal_rubric_payload_from_state(
+                state, messages=[], context_tokens=0, model_spec="", model_params=None
+            )
+            await app._load_thread_history(preloaded_payload=payload)
+            await pilot.pause()
+
+            bar = app._status_bar
+            assert bar is not None
+            assert not app.query_one("#cache-display").visible
+            assert bar.cache_input_tokens == 0
+            assert bar.cache_read_tokens == 0
+            assert bar.cache_write_tokens == 0
+
 
 class TestRunAgentTaskMediaTracker:
     """Tests image tracker wiring from app into textual execution."""
@@ -15919,11 +16165,11 @@ class TestFetchThreadHistoryData:
         real_prepare = DeepAgentsApp._prepare_thread_history_messages
 
         def blocking_prepare(
-            messages: list[Any], *, show_reasoning: bool = False
+            messages: list[Any], *, show_reasoning: bool = False, robin: bool = False
         ) -> object:
             entered.set()
             release.wait(timeout=5)
-            return real_prepare(messages, show_reasoning=show_reasoning)
+            return real_prepare(messages, show_reasoning=show_reasoning, robin=robin)
 
         async def tick() -> None:
             nonlocal ticks
@@ -29020,6 +29266,60 @@ class TestResumeScrollPosition:
             assert chat.scroll_y == chat.max_scroll_y
             # Resume reaches the bottom via a refresh-deferred scroll after the
             # initial tail load, not bottom-follow (see `DeepAgentsApp.on_mount`).
+            assert not chat.is_anchored
+
+    async def test_in_session_resume_scrolls_to_bottom_after_post_history_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Switching threads in-session must still open scrolled to the bottom.
+
+        `_resume_owned_thread` clears the outgoing transcript to `y=0` and
+        immediately opens another `batch_update` after `_load_thread_history`
+        to swap the loading spinner for the previous-thread hint. Raw
+        `call_after_refresh` callbacks fire without layout while a batch is
+        open, which previously stranded both the scroll and viewport-fill check
+        on pre-layout zero bounds.
+        """
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(
+                    type=MessageType.USER if index % 2 == 0 else MessageType.ASSISTANT,
+                    content=f"message {index}\nline two",
+                    id=f"switch-message-{index}",
+                )
+                for index in range(60)
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        app = DeepAgentsApp(agent=MagicMock())
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=payload)
+        )
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=True)
+        )
+        monkeypatch.setattr(app, "_maybe_compact_after_resume", AsyncMock())
+
+        async with app.run_test(size=(80, 14)) as pilot:
+            await pilot.pause()
+            await app._resume_thread("switched-thread")
+
+            chat = app.query_one("#chat", _ChatScroll)
+            for _ in range(25):
+                await pilot.pause()
+                if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                    break
+
+            assert app._message_store.visible_count == 31
+            assert app._message_store.has_messages_above
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
             assert not chat.is_anchored
 
 

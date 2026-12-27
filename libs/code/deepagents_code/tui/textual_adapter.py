@@ -177,6 +177,9 @@ from deepagents_code.tui.widgets.messages import (
     SummarizationMessage,
     ToolCallMessage,
 )
+from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
+
+type _TrackedToolWidget = ToolCallMessage | RobinReplyMessage
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +194,7 @@ _ASK_USER_UNSUPPORTED_ERROR = "ask_user not supported by this UI"
 def _permission_tool_calls(
     interrupt_id: str,
     action_requests: Sequence[ActionRequest],
-    current_tool_messages: Mapping[str, ToolCallMessage],
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
 ) -> list[ToolCallData | None]:
     """Pair each gated action request with the tool id its row already carries.
 
@@ -367,7 +370,7 @@ class DeferredToolResultHook(NamedTuple):
 
 
 def _dispatch_terminal_tool_result_hooks(
-    tool_messages: dict[str, ToolCallMessage],
+    tool_messages: dict[str, _TrackedToolWidget],
     tool_output: str,
 ) -> list[str]:
     """Emit terminal `tool.error`/`tool.result` for still-pending tool widgets.
@@ -437,8 +440,8 @@ def _dispatch_terminal_tool_result_hooks(
 
 
 def _pop_rows_not_awaiting_deferred_result(
-    tool_messages: dict[str, ToolCallMessage],
-) -> dict[str, ToolCallMessage]:
+    tool_messages: dict[str, _TrackedToolWidget],
+) -> dict[str, _TrackedToolWidget]:
     """Remove rows a rejection sweep may terminate immediately.
 
     An answered `ask_user` remains tracked while the resumed graph produces its
@@ -457,7 +460,7 @@ def _pop_rows_not_awaiting_deferred_result(
     Returns:
         Rows not awaiting a deferred result, removed from `tool_messages`.
     """
-    popped: dict[str, ToolCallMessage] = {}
+    popped: dict[str, _TrackedToolWidget] = {}
     for tool_id in list(tool_messages):
         if not tool_messages[tool_id].is_awaiting_deferred_result:
             popped[tool_id] = tool_messages.pop(tool_id)
@@ -465,8 +468,8 @@ def _pop_rows_not_awaiting_deferred_result(
 
 
 def _pop_rows_awaiting_deferred_result(
-    tool_messages: dict[str, ToolCallMessage],
-) -> dict[str, ToolCallMessage]:
+    tool_messages: dict[str, _TrackedToolWidget],
+) -> dict[str, _TrackedToolWidget]:
     """Remove the rows still waiting on a deferred result.
 
     The complement of `_pop_rows_not_awaiting_deferred_result`, for the one caller
@@ -479,14 +482,14 @@ def _pop_rows_awaiting_deferred_result(
     Returns:
         Rows awaiting a deferred result, removed from `tool_messages`.
     """
-    popped: dict[str, ToolCallMessage] = {}
+    popped: dict[str, _TrackedToolWidget] = {}
     for tool_id in list(tool_messages):
         if tool_messages[tool_id].is_awaiting_deferred_result:
             popped[tool_id] = tool_messages.pop(tool_id)
     return popped
 
 
-def _set_running_unless_deferred(tool_msg: ToolCallMessage) -> None:
+def _set_running_unless_deferred(tool_msg: _TrackedToolWidget) -> None:
     """Show the running spinner, unless the row already has its own outcome.
 
     An answered `ask_user` is not an ungated sibling waiting to run: it is tracked
@@ -880,7 +883,7 @@ class TextualUIAdapter:
         set_active_message: Callable[[str | None], None] | None = None,
         on_user_visible_output_started: Callable[[], None] | None = None,
         sync_message_content: Callable[[str, str], None] | None = None,
-        sync_tool_message: Callable[[ToolCallMessage], None] | None = None,
+        sync_tool_message: Callable[[_TrackedToolWidget], None] | None = None,
         request_ask_user: (
             Callable[
                 [list[Question]],
@@ -982,7 +985,7 @@ class TextualUIAdapter:
         """Whether file-relative line numbers are shown in diff hunks."""
 
         # State tracking
-        self._current_tool_messages: dict[str, ToolCallMessage] = {}
+        self._current_tool_messages: dict[str, _TrackedToolWidget] = {}
         """Map of tool call IDs to their message widgets."""
 
         self._active_auto_reviews: dict[str, frozenset[str]] = {}
@@ -1025,6 +1028,9 @@ class TextualUIAdapter:
 
         self._on_usage_update: Callable[[], None] | None = None
         """Called after streamed request usage changes."""
+
+        self._on_stream_started: Callable[[str], None] | None = None
+        """Called once when the first event arrives from an agent stream."""
 
         self._on_stream_complete: Callable[[], None] | None = None
         """Called only after the agent stream reaches a clean end."""
@@ -1195,7 +1201,7 @@ class TextualUIAdapter:
                     status = "Reviewing approval request"
                 await self._set_spinner(status)
 
-    def _sync_tool_widget(self, tool_msg: ToolCallMessage) -> None:
+    def _sync_tool_widget(self, tool_msg: _TrackedToolWidget) -> None:
         """Sync a tool widget when the app provided a store callback.
 
         Total by contract: never raises. Call sites are scattered across the
@@ -1392,8 +1398,8 @@ def _build_interrupted_ai_message(
 
 def _interrupt_owned_tool_rows(
     action_requests: Iterable[Mapping[str, Any]],
-    current_tool_messages: Mapping[str, ToolCallMessage],
-) -> list[ToolCallMessage]:
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
+) -> list[_TrackedToolWidget]:
     """Return the tracked tool rows a nested interrupt's action requests own.
 
     Used by `_interrupt_tool_rows` for a nested (non-main-agent) checkpoint,
@@ -1433,7 +1439,7 @@ def _interrupt_owned_tool_rows(
     """
     candidates = list(current_tool_messages.values())
     claimed_ids: set[int] = set()
-    owned: list[ToolCallMessage] = []
+    owned: list[_TrackedToolWidget] = []
     for request in action_requests:
         name = request.get("name")
         args = request.get("args", {})
@@ -1450,8 +1456,8 @@ def _interrupt_owned_tool_rows(
 def _interrupt_tool_rows(
     namespace: tuple[Any, ...],
     action_requests: Iterable[Mapping[str, Any]],
-    current_tool_messages: Mapping[str, ToolCallMessage],
-) -> list[ToolCallMessage]:
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
+) -> list[_TrackedToolWidget]:
     """Return rows blocked by an interrupt at `namespace`.
 
     A main-agent checkpoint prevents its entire parallel tool batch from
@@ -1923,6 +1929,7 @@ async def execute_task_textual(
         USER_PROMPT_METADATA_KEY,
         user_prompt_metadata,
     )
+    from deepagents_code.client.robin_replies import is_robin_reply_tool
     from deepagents_code.hooks.client_lifecycle import ClientHookStopError
     from deepagents_code.hooks.models.domain import HookEvent
 
@@ -2275,8 +2282,18 @@ async def execute_task_textual(
                 config=stream_trace_config(config, stream_input),
                 context=context,
             )
+            first_chunk_seen = False
             usage_round = _finalize_usage_round(stream, recorded_usage_requests)
             async for chunk in usage_round:
+                if not first_chunk_seen:
+                    first_chunk_seen = True
+                    if adapter._on_stream_started is not None:
+                        try:
+                            adapter._on_stream_started(thread_id)
+                        except Exception:
+                            logger.debug(
+                                "on_stream_started callback failed", exc_info=True
+                            )
                 if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # stream chunk is a 3-tuple (namespace, mode, data)
                     logger.debug("Skipping non-3-tuple chunk: %s", type(chunk).__name__)
                     continue
@@ -3039,7 +3056,7 @@ async def execute_task_textual(
                             hook_output = ASK_USER_FAILED_SUMMARY
                         else:
                             hook_output = deferred_hook.tool_output
-                        tool_msg: ToolCallMessage | None = None
+                        tool_msg: _TrackedToolWidget | None = None
                         if tool_id and tool_id in adapter._current_tool_messages:
                             # Pop before the widget calls so the dict drains even
                             # if set_success/set_error raises.
@@ -3479,7 +3496,12 @@ async def execute_task_textual(
                                 _dispatch_tool_use_hook(
                                     buffer_name, buffer_id, parsed_args
                                 )
-                                tool_msg = ToolCallMessage(buffer_name, parsed_args)
+                                tool_msg = (
+                                    RobinReplyMessage(buffer_name, parsed_args)
+                                    if hosted
+                                    and is_robin_reply_tool(buffer_name, parsed_args)
+                                    else ToolCallMessage(buffer_name, parsed_args)
+                                )
                                 try:
                                     await adapter._mount_message(tool_msg)
                                 except Exception:
@@ -3579,7 +3601,7 @@ async def execute_task_textual(
                 # monotonic across the nested checkpoint. Guard each row
                 # individually so a single bad widget can't abort the whole
                 # interrupt handler (mirrors `clear_awaiting_approval` below).
-                paused_tool_msgs: list[ToolCallMessage] = []
+                paused_tool_msgs: list[_TrackedToolWidget] = []
                 paused_ids: set[int] = set()
                 for namespace, hitl_request in pending_interrupts.values():
                     for tool_msg in _interrupt_tool_rows(
@@ -3683,7 +3705,7 @@ async def execute_task_textual(
                                     )
                                 )
                                 ask_row = adapter._current_tool_messages.get(tool_id)
-                                if ask_row is not None:
+                                if isinstance(ask_row, ToolCallMessage):
                                     # Record the outcome on the row too, so the
                                     # teardown sweeps — which treat any tracked
                                     # row as a failure, and which this deferral

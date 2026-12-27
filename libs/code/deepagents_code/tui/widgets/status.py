@@ -690,6 +690,12 @@ class StatusBar(Vertical):
         text-wrap: nowrap;
     }
 
+    StatusBar .status-spacer {
+        width: 1fr;
+        min-width: 0;
+        display: none;
+    }
+
     StatusBar .status-cache-line {
         width: 1fr;
         min-width: 0;
@@ -738,7 +744,7 @@ class StatusBar(Vertical):
     cwd: reactive[str] = reactive("", init=False)
     branch: reactive[str] = reactive("", init=False)
     tokens: reactive[int] = reactive(0, init=False)
-    cost_usd: reactive[float] = reactive(0.0, init=False)
+    cost_usd: reactive[float | None] = reactive(0.0, init=False)
     rubric_label: reactive[str] = reactive("", init=False)
 
     def __init__(
@@ -762,6 +768,8 @@ class StatusBar(Vertical):
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
         self._hosted = hosted
+        if hosted:
+            self.set_reactive(StatusBar.cost_usd, None)
         # A hosted thread works in the service's copy of a repository, so this
         # machine's directory and branch stay hidden; `set_hosted_thread` shows
         # the service's once they are known.
@@ -801,6 +809,7 @@ class StatusBar(Vertical):
             )
             yield CwdLabel(classes="status-cwd", id="cwd-display")
             yield BranchLabel(classes="status-branch", id="branch-display")
+            yield Static("", classes="status-spacer", id="session-spacer")
             yield Static("", classes="status-rubric", id="rubric-display")
             yield ModelLabel(id="model-display")
         with Horizontal(classes="status-metrics"):
@@ -827,6 +836,13 @@ class StatusBar(Vertical):
         with suppress(NoMatches):
             self.query_one("#cwd-display", CwdLabel).display = visible
 
+    def _set_branch_visible(self, visible: bool) -> None:
+        """Show or hide the branch while keeping trailing items right-aligned."""
+        with suppress(NoMatches):
+            self.query_one("#branch-display", BranchLabel).display = visible
+        with suppress(NoMatches):
+            self.query_one("#session-spacer", Static).display = not visible
+
     def on_unmount(self) -> None:
         """Stop timers so they can't tick on a detached widget."""
         self._stop_spinner()
@@ -841,9 +857,7 @@ class StatusBar(Vertical):
             self.watch_approval_mode(self.approval_mode)
         if self._hide_cwd:
             self._set_cwd_visible(False)
-        if self._hide_git_branch:
-            with suppress(NoMatches):
-                self.query_one("#branch-display", BranchLabel).display = False
+        self._set_branch_visible(not self._hide_git_branch)
         # Set initial model display
         label = self.query_one("#model-display", ModelLabel)
         label.provider = runtime_state.model_provider or ""
@@ -962,7 +976,7 @@ class StatusBar(Vertical):
             return
         workspace.path = repository
         checkout.branch = branch
-        checkout.display = not self._hide_git_branch
+        self._set_branch_visible(not self._hide_git_branch)
         self._set_cwd_visible(
             not self._hide_cwd and self.size.width >= self._CWD_WIDTH_THRESHOLD
         )
@@ -1202,6 +1216,8 @@ class StatusBar(Vertical):
     _has_token_count: bool = False
     """Whether the status bar has displayed a real token count this session."""
 
+    _cost_estimated: bool = False
+
     _cost_partial: bool = False
     """Whether the displayed cost omits usage that could not be priced."""
 
@@ -1218,7 +1234,7 @@ class StatusBar(Vertical):
         """Update the combined token and cost display when tokens change."""
         self._render_tokens(new_value, approximate=self._approximate)
 
-    def watch_cost_usd(self, _new_value: float) -> None:
+    def watch_cost_usd(self, _new_value: float | None) -> None:
         """Update the combined token and cost display when cost changes."""
         self._render_tokens(self.tokens, approximate=self._approximate)
 
@@ -1368,7 +1384,8 @@ class StatusBar(Vertical):
         Returns:
             Formatted cost.
         """
-        return format_cost(self.cost_usd)
+        cost = self.cost_usd
+        return "" if cost is None else format_cost(cost, estimated=self._cost_estimated)
 
     def _cost_segment(self) -> Content:
         """Build the clickable cost span, flagged when the total is partial.
@@ -1510,15 +1527,19 @@ class StatusBar(Vertical):
             self._cache_timer = self.set_interval(1.0, self._tick_cache_timer)
         self._refresh_metrics()
 
-    def set_cost(self, cost_usd: float, *, partial: bool = False) -> None:
+    def set_cost(
+        self, cost_usd: float | None, *, partial: bool = False, estimated: bool = False
+    ) -> None:
         """Set the cumulative thread cost shown beside context tokens.
 
         Args:
-            cost_usd: Cumulative estimated cost in US dollars.
+            cost_usd: Cumulative cost in US dollars, or `None` if unknown.
+            estimated: Whether the amount includes an estimate from the service.
             partial: Whether the total omits usage that could not be priced.
                 The footer then shows a warning marker, so a sub-cent or zero
                 total is not read as the full thread cost.
         """
+        self._cost_estimated = estimated
         self._cost_partial = partial
         if self.cost_usd == cost_usd:
             self._refresh_metrics()

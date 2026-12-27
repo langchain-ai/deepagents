@@ -258,6 +258,13 @@ class ThreadSource:
             cwd=cwd,
         )
 
+    def forget_listing(self) -> None:
+        """Drop a listing kept from an earlier fetch, so the next one asks anew.
+
+        Called when the person asks for the list again. The threads saved on
+        this machine are read on every fetch, so there is nothing to drop.
+        """
+
     def apply_known_details(self, threads: list[ThreadInfo]) -> None:  # noqa: PLR6301 - a subclass answers from its own state
         """Fill in the message counts and first prompts already at hand.
 
@@ -927,6 +934,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         Binding("escape", "cancel", "Cancel", show=False, priority=True),
         Binding("ctrl+d", "delete_thread", "Delete", show=False, priority=True),
         Binding("ctrl+c", "copy_thread_id", "Copy ID", show=False, priority=True),
+        Binding("ctrl+r", "refresh_threads", "Refresh", show=False, priority=True),
         Binding("tab", "focus_next_filter", "Next filter", show=False, priority=True),
         Binding(
             "shift+tab",
@@ -940,7 +948,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
 
     Arrows move the cursor, Page Up/Down jump by a visual page, Enter
     selects the highlighted thread, Ctrl+C copies its full ID, Ctrl+D opens the
-    delete-confirmation overlay, Tab/Shift+Tab rotate focus through the filter
+    delete-confirmation overlay, Ctrl+R lists the threads again as they are
+    now, Tab/Shift+Tab rotate focus through the filter
     input, the scope/sort/agent dropdowns, and the relative-timestamp and
     column-visibility checkboxes, and Esc dismisses. All bindings use
     `priority=True` so they take precedence over the embedded filter
@@ -1238,6 +1247,8 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
         self._filtered_threads: list[ThreadInfo] = list(self._threads)
         self._has_initial_threads = initial_threads is not None
         self._disk_load_complete = False
+        # Whether a reload the person asked for with Ctrl+R is still running.
+        self._refreshing = False
         self._selected_index = 0
         self._option_widgets: list[ThreadOption] = []
         # Every mounted thread row, shown or hidden, keyed by thread ID.
@@ -1417,6 +1428,7 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             f" {glyphs.bullet} Tab/Shift+Tab focus options"
             f"{option_hint}"
             f"{thread_hints}"
+            f" {glyphs.bullet} Ctrl+R {'refreshing' if self._refreshing else 'refresh'}"
             f" {glyphs.bullet} Esc cancel"
         )
 
@@ -1820,6 +1832,20 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
     def refresh_threads(self) -> None:
         """Reload visible threads after an out-of-band metadata change."""
         self._start_thread_load()
+
+    def action_refresh_threads(self) -> None:
+        """List the threads again, as the source has them now.
+
+        The rows stay as they are until the new listing arrives, and stay if it
+        fails. The footer says a refresh is running, since a source that asks
+        over the network can take a moment.
+        """
+        if self._confirming_delete:
+            return
+        self._source.forget_listing()
+        self._refreshing = True
+        self._update_help_text()
+        self._run_reload()
 
     def _start_thread_load(self) -> None:
         """Launch the thread-load worker after the initial layout pass."""
@@ -2276,10 +2302,22 @@ class ThreadSelectorScreen(ModalScreen[str | None]):
             # CancelledError is a BaseException and is intentionally not caught
             # here, so a superseding exclusive worker keeps ownership of the flag.
             logger.exception("Failed to load threads for thread selector")
+            self._refresh_ended()
             await self._report_load_failure(exc)
             return
+        self._refresh_ended()
         self._shown_sort_by_updated = self._sort_by_updated
         self._shown_filter_cwd = self._filter_cwd
+
+    def _refresh_ended(self) -> None:
+        """Stop saying a refresh is running once its load has ended.
+
+        A load superseded by a newer one does not get here, so the footer
+        keeps saying so until the newer load ends.
+        """
+        if self._refreshing:
+            self._refreshing = False
+            self._update_help_text()
 
     async def _report_load_failure(self, exc: Exception) -> None:
         """Show a failed load; after the first disk load, keep the rows shown.

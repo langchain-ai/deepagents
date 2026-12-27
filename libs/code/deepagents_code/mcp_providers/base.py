@@ -14,6 +14,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
+from urllib.parse import urlparse
 
 from mcp.shared.auth import AnyUrl, OAuthClientInformationFull, OAuthClientMetadata
 
@@ -153,10 +154,27 @@ class GenericProvider(OAuthProvider):
         *,
         client_id: str | None = None,
         client_secret: str | None = None,
+        callback_url: str | None = None,
     ) -> None:
-        """Select an optional pre-registered public or confidential client."""
+        """Select an optional pre-registered client and its loopback callback.
+
+        Args:
+            client_id: Registered OAuth application ID.
+            client_secret: Secret for a confidential client.
+            callback_url: Validated loopback URL registered with the app.
+        """
         self._client_id = client_id
         self._client_secret = client_secret
+        self._callback_url = callback_url
+
+    @override
+    def loopback_port(self) -> int | None:
+        """Select the local listener port.
+
+        Returns:
+            The registered callback port, or `None` for automatic selection.
+        """
+        return urlparse(self._callback_url).port if self._callback_url else None
 
     @override
     def client_metadata(
@@ -167,7 +185,9 @@ class GenericProvider(OAuthProvider):
         Returns:
             Client metadata for the requested redirect URI.
         """
-        metadata = super().client_metadata(redirect_uri=redirect_uri)
+        metadata = super().client_metadata(
+            redirect_uri=self._callback_url or redirect_uri
+        )
         if self._client_id is not None:
             metadata.token_endpoint_auth_method = (
                 "client_secret_post" if self._client_secret else "none"
@@ -191,14 +211,15 @@ class GenericProvider(OAuthProvider):
         if self._client_id is not None:
             from deepagents_code.mcp_auth import _choose_loopback_port
 
-            port = storage.stored_loopback_port()
-            if port is None:
-                port = _choose_loopback_port()
+            redirect_uri = self._callback_url
+            if redirect_uri is None:
+                port = storage.stored_loopback_port() or _choose_loopback_port()
+                redirect_uri = f"http://localhost:{port}/callback"
             await preseed_client_info(
                 storage,
                 client_id=self._client_id,
                 client_secret=self._client_secret,
-                redirect_uri=f"http://localhost:{port}/callback",
+                redirect_uri=redirect_uri,
             )
         return LoginResult()
 

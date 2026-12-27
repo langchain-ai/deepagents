@@ -1057,8 +1057,8 @@ backend rejects at call time.
 
 RECOMMENDED_MODELS: dict[str, str] = {
     "anthropic:claude-fable-5-2": "Claude Fable 5.2",
-    "anthropic:claude-opus-5-5": "Claude Opus 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic:claude-opus-5-6": "Claude Opus 5.6",
+    "anthropic:claude-sonnet-5-6": "Claude Sonnet 5.6",
     "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek V4.1 Flash 1017",
     "baseten:meta-models/muse-spark-open": "Muse Spark Open",
     "baseten:moonshotai/Kimi-K3.1-Pro": "Kimi K3.1 Pro",
@@ -1102,8 +1102,8 @@ RECOMMENDED_MODELS: dict[str, str] = {
     "openai_codex:gpt-6.2-sol": "GPT-6.2 Sol",
     "openai_codex:gpt-6.3-astra": "GPT-6.3 Astra",
     "openrouter:anthropic/claude-fable-5.2": "Claude Fable 5.2",
-    "openrouter:anthropic/claude-opus-5.5": "Claude Opus 5.5",
-    "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
+    "openrouter:anthropic/claude-opus-5.6": "Claude Opus 5.6",
+    "openrouter:anthropic/claude-sonnet-5.6": "Claude Sonnet 5.6",
     "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
     "openrouter:deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
     "openrouter:google/gemini-4-carbon": "Gemini 4 Carbon",

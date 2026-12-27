@@ -70,6 +70,9 @@ from deepagents_code._ask_user_types import (
     decode_multi_select_answer,
 )
 from deepagents_code._cli_context import INHERIT_CLASSIFIER_MODEL
+from deepagents_code._constants import (
+    USER_PROMPT_METADATA_KEY as USER_PROMPT_METADATA_KEY,
+)
 from deepagents_code.approval_mode import (
     ApprovalMode,
     approval_mode_key,
@@ -124,7 +127,6 @@ AUTO_MODE_COUNTERS_NAMESPACE: tuple[str, str] = (
     "auto_mode_counters",
 )
 AUTO_CLASSIFIER_CONVERSATION_STATE_KEY = "_auto_classifier_conversation"
-USER_PROMPT_METADATA_KEY = "deepagents_code_user_prompt"
 AUTO_MODE_EVENT_TYPE = "auto_mode"
 AUTO_DENIED_METADATA_KEY = "deepagents_code_auto_denied"
 """`ToolMessage.additional_kwargs` flag set on a synthetic auto-mode denial.

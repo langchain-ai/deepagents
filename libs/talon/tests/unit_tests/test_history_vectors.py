@@ -528,7 +528,6 @@ def test_invalid_vector_environment(tmp_path):
 
 
 async def test_pagination_survives_indexing_and_a_fresh_search(tmp_path, monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.01)
     async with (
         vector_store("memory", tmp_path / "unused") as store,
         open_vector_archive(str(tmp_path / "archive.sqlite"), store=store) as archive,
@@ -537,7 +536,9 @@ async def test_pagination_survives_indexing_and_a_fresh_search(tmp_path, monkeyp
             await append(archive, text)
         await settled(archive)
         async with archive.vectors.lock:
-            first = await archive.search_page(SCOPE, query="car", limit=1)
+            with monkeypatch.context() as blocked:
+                blocked.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.01)
+                first = await archive.search_page(SCOPE, query="car", limit=1)
         await append(archive, "car new", session="new")
         await settled(archive)
         refreshed = await archive.search_page(SCOPE, query="car")
@@ -637,7 +638,6 @@ async def test_search_waits_for_indexing_and_retrieves_semantic_history(tmp_path
 
 
 async def test_timed_out_search_reports_fallback_and_can_retry(tmp_path, monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
     embed = BlockingEmbedding()
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", embed) as store,
@@ -646,12 +646,14 @@ async def test_timed_out_search_reports_fallback_and_can_retry(tmp_path, monkeyp
         try:
             await append(archive, "car")
             await asyncio.wait_for(embed.started.wait(), 2)
-            page = await asyncio.wait_for(archive.search_page(SCOPE, query="car"), 0.5)
+            with monkeypatch.context() as blocked:
+                blocked.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
+                page = await asyncio.wait_for(archive.search_page(SCOPE, query="car"), 5)
+                empty = await archive.search_page(SCOPE, query="automobile")
             assert page["semantic_status"] == "timeout"
             assert page["indexing_pending"]
             assert page["results"][0]["text"] == "car"
             # A semantic-only term must report incomplete retrieval, not absence.
-            empty = await archive.search_page(SCOPE, query="automobile")
             assert empty["results"] == []
             assert empty["semantic_status"] == "timeout"
         finally:

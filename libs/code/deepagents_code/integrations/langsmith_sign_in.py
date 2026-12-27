@@ -31,12 +31,31 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx2
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    import httpx2
+
 logger = logging.getLogger(__name__)
+
+
+def _httpx2() -> Any:  # noqa: ANN401  # lazy module reference
+    """Return `httpx2`, importing it only when a network sign-in call runs."""
+    module = globals().get("httpx2")
+    if module is None:
+        import httpx2 as loaded
+
+        globals()["httpx2"] = loaded
+        return loaded
+    return module
+
+
+def __getattr__(name: str) -> Any:  # noqa: ANN401  # PEP 562 lazy attribute
+    if name == "httpx2":
+        return _httpx2()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
 
 DEFAULT_API_URL = "https://api.smith.langchain.com"
 """LangSmith's US cloud API, used when nothing else names a deployment."""
@@ -172,7 +191,45 @@ def get_session() -> LangSmithSession | None:
         logger.warning("Could not read the LangSmith profile file", exc_info=True)
         return None
     name = _active_profile(config)
-    profile = _profile(config, name)
+    return _session_in(name, _profile(config, name))
+
+
+def find_session(api_url: str) -> LangSmithSession | None:
+    """Return a browser sign-in for one LangSmith, whichever profile holds it.
+
+    For a service that names the LangSmith it trusts. The active profile is
+    preferred; otherwise any profile signed in to that LangSmith will do, so
+    someone who keeps several does not have to switch between them first.
+
+    Args:
+        api_url: API URL of the LangSmith the session must be with.
+
+    Returns:
+        The session, or `None` when no profile is signed in there or the
+            profile file cannot be read.
+    """
+    try:
+        config = _read_profiles()
+    except LangSmithSignInError:
+        logger.warning("Could not read the LangSmith profile file", exc_info=True)
+        return None
+    profiles = config.get("profiles")
+    names = (
+        [name for name in profiles if isinstance(name, str)]
+        if isinstance(profiles, dict)
+        else []
+    )
+    active = _active_profile(config)
+    wanted = _same_deployment(api_url)
+    for name in sorted(names, key=lambda name: name != active):
+        session = _session_in(name, _profile(config, name))
+        if session is not None and _same_deployment(session.api_url) == wanted:
+            return session
+    return None
+
+
+def _session_in(name: str, profile: dict[str, Any]) -> LangSmithSession | None:
+    """Return the browser sign-in `profile` holds, if it holds one."""
     if not _refresh_token(profile) and not _text(_oauth(profile), "access_token"):
         return None
     return LangSmithSession(
@@ -180,6 +237,29 @@ def get_session() -> LangSmithSession | None:
         api_url=_text(profile, "api_url") or DEFAULT_API_URL,
         workspace_id=_text(profile, "workspace_id") or None,
     )
+
+
+def same_langsmith(api_url: str | None, other: str | None) -> bool:
+    """Tell whether two API URLs name one LangSmith, however each is spelled.
+
+    Args:
+        api_url: An API URL. `None` or empty means LangSmith's own.
+        other: Another, read the same way.
+
+    Returns:
+        Whether a credential for one is a credential for the other.
+    """
+    return _same_deployment(api_url or DEFAULT_API_URL) == _same_deployment(
+        other or DEFAULT_API_URL
+    )
+
+
+def _same_deployment(api_url: str) -> str:
+    """Return `api_url` in a form equal for every spelling of one deployment."""
+    cleaned = api_url.strip().rstrip("/").lower()
+    for suffix in (_API_VERSION_SUFFIX, _API_MOUNT):
+        cleaned = cleaned.removesuffix(suffix)
+    return cleaned
 
 
 async def sign_in(
@@ -207,7 +287,7 @@ async def sign_in(
     target = _checked_api_url(api_url or default_api_url())
     await asyncio.to_thread(_check_profile_can_hold_a_session)
     ui = interaction or SignInInteraction()
-    async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
+    async with _httpx2().AsyncClient(timeout=_TIMEOUT) as http:
         endpoints = await _discover(http, target)
         pending = await _request_code(http, endpoints)
         opened = open_browser and await asyncio.to_thread(_open_browser, pending.url)
@@ -368,7 +448,7 @@ async def _advertised(
     try:
         response = await http.get(url)
         document = response.json() if response.is_success else None
-    except httpx2.HTTPError, ValueError:
+    except _httpx2().HTTPError, ValueError:
         return None
     if not isinstance(document, dict):
         return None
@@ -407,7 +487,7 @@ async def _request_code(http: httpx2.AsyncClient, endpoints: _Endpoints) -> _Dev
         )
         response.raise_for_status()
         body = response.json()
-    except (httpx2.HTTPError, ValueError) as exc:
+    except (_httpx2().HTTPError, ValueError) as exc:
         msg = f"Could not start a LangSmith sign-in with {host}."
         raise LangSmithSignInError(msg) from exc
     pending = _device_code(body) if isinstance(body, dict) else None
@@ -488,7 +568,7 @@ async def _poll(
             },
         )
         body = response.json()
-    except httpx2.HTTPError, ValueError:
+    except _httpx2().HTTPError, ValueError:
         return {}
     return body if isinstance(body, dict) else {}
 
@@ -511,13 +591,14 @@ async def _revoke(profile: dict[str, Any]) -> None:
     token = _refresh_token(profile)
     if not token:
         return
+    http_mod = _httpx2()
     try:
         api_url = _checked_api_url(_text(profile, "api_url") or DEFAULT_API_URL)
-        async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
+        async with http_mod.AsyncClient(timeout=_TIMEOUT) as http:
             endpoints = await _discover(http, api_url)
             response = await http.post(endpoints.revoke, data={"token": token})
             response.raise_for_status()
-    except (httpx2.HTTPError, LangSmithSignInError) as exc:
+    except (http_mod.HTTPError, LangSmithSignInError) as exc:
         # Only the exception type: an HTTP error's text can echo the request.
         logger.warning(
             "LangSmith did not confirm the sign-out (%s); forgot the session "
@@ -730,8 +811,10 @@ __all__ = [
     "LangSmithSignInError",
     "SignInInteraction",
     "default_api_url",
+    "find_session",
     "get_session",
     "profile_path",
+    "same_langsmith",
     "sign_in",
     "sign_out",
 ]

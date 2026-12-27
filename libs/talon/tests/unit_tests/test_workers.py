@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+from functools import partial
 from itertools import pairwise
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -17,9 +19,11 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import StructuredTool, tool
+from langgraph.checkpoint.memory import InMemorySaver
 from mcp.shared.exceptions import MCPError
 from pydantic import PrivateAttr
 
+from deepagents_code.agent import load_async_subagents
 from deepagents_talon.authorization import (
     CallbackURLRequested,
     current_authorization_attempt,
@@ -30,11 +34,13 @@ from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
 from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
+from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
 from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationEvent
@@ -161,7 +167,7 @@ async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attach
         assert memory.read_text() == private
         assert effects == (["lookup"] if attached else [])
         assert child._tools == ([selected, selected] if attached else [])
-        assert child._seen[0][-1].content == "Find evidence"
+        assert child._seen[0][-1].text.startswith("Find evidence")
         assert private not in str(child._seen)
         assert "Parent history" not in str(child._seen[0])
         if name == "prepared" and attached:
@@ -367,7 +373,7 @@ async def test_local_subagents_retain_mcp_protections(
         await runtime.invoke(AgentRequest("chat", "Research", authorization_handler=authorize))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert "remote_search" not in parent._tools[0]
-        assert "call_mcp_tool" in parent._tools[0]
+        assert "call_tool" in parent._tools[0]
         assert child._schemas[0] == {"remote_search": remote.args_schema}
         assert received == [("", "default")]
         message = child._seen[-1][-1]
@@ -693,7 +699,7 @@ async def test_named_task_adds_mcp_tools_for_one_invocation(
         await runtime.invoke(AgentRequest("chat", "Research"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert effects == (["first"] if protected else ["first", "second"])
-        assert "call_mcp_tool" in parent._tools[0]
+        assert "call_tool" in parent._tools[0]
         assert {"first", "second", "unselected"}.isdisjoint(parent._tools[0])
         assert {tuple(sorted(names)) for names in child._tools} == {("first", "second")}
         assert "Answer the delegated question." in str(child._seen[0][0])
@@ -711,6 +717,72 @@ async def test_named_task_adds_mcp_tools_for_one_invocation(
             item for item in (await _inventory(runtime))["agents"] if item["name"] == "researcher"
         )["tools"] == ["first"]
     finally:
+        await runtime.stop()
+
+
+@pytest.fixture
+def remote_stream(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stream(_thread: None, graph: str, **_: object) -> AsyncIterator[SimpleNamespace]:
+        started.set()
+        await release.wait()
+        yield SimpleNamespace(event="values", data={"messages": [AIMessage(content=graph)]})
+
+    def client(*, url: str, headers: dict[str, str]) -> SimpleNamespace:
+        assert url == "https://example.invalid"
+        assert headers["X-Test"] == "fixture"
+        return SimpleNamespace(runs=SimpleNamespace(stream=stream))
+
+    monkeypatch.setattr("deepagents_talon.background.get_client", client)
+    return started, release
+
+
+async def test_partial_remote_reload_preserves_running_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remote_stream: tuple[asyncio.Event, asyncio.Event],
+) -> None:
+    started, release = remote_stream
+    path = tmp_path / "config.toml"
+    original = """
+[async_subagents.a]
+description = "Research"
+graph_id = "original-a"
+url = "https://example.invalid"
+headers = { X-Test = "fixture" }
+[async_subagents.b]
+description = "Review"
+graph_id = "original-b"
+url = "https://example.invalid"
+headers = { X-Test = "fixture" }
+"""
+    path.write_text(original)
+    (tmp_path / "tools.json").write_text('{"start_async_task": false}')
+    responses = []
+    for name in ("b", "a"):
+        call = _call("start_async_task", subagent_type=name, description="Work")
+        responses.extend([AIMessage(content="", tool_calls=[call]), AIMessage(content="Done")])
+    model = ToolModel(responses=responses)
+    runtime = _runtime(
+        tmp_path, monkeypatch, model, model, load_subagents=partial(load_async_subagents, path)
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("first", "Review"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        path.write_text(
+            original.replace("original-a", "updated-a").replace('description = "Review"', "")
+        )
+        await runtime.reload_subagent_configuration()
+        assert "Unknown worker" in (await _inventory(runtime, worker="b"))["error"]
+        await runtime.invoke(AgentRequest("second", "Research"))
+        release.set()
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert "original-b" in str(runtime.background.results("first"))
+        assert "updated-a" in str(runtime.background.results("second"))
+    finally:
+        release.set()
         await runtime.stop()
 
 
@@ -950,20 +1022,90 @@ async def test_task_reports_model_refusals(tmp_path, monkeypatch, dynamic, backg
         await runtime.stop()
 
 
+class LimitedToolModel(ToolModel):
+    max_tokens: int | None = None
+    _limits: list[int | None] = PrivateAttr(default_factory=list)
+
+    def _generate(self, messages, *args: object, **kwargs: object):
+        self._limits.append(self.max_tokens)
+        return super()._generate(messages, *args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (128_000, None, {}, 16_384),
+        (128_000, "24000", {}, 24_000),
+        (4096, "8192", {}, 4096),
+        (128_000, "8192", {"max_tokens": 32_768}, 32_768),
+    ],
+)
+async def test_worker_caps_inherited_model_without_changing_parent(tmp_path, monkeypatch, case):
+    provider_default, configured, options, expected = case
+    # Providers can populate max_tokens during validation even when Talon omitted it.
+    parent_limit = options.get("max_tokens", provider_default)
+    model = LimitedToolModel(responses=[AIMessage(content="Done")], max_tokens=parent_limit)
+    monkeypatch.setattr("deepagents_talon.runtime.apply_provider_profile", lambda _: options)
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    env = {"DEEPAGENTS_TALON_WORKER_MAX_OUTPUT_TOKENS": configured} if configured else {}
+    runtime = DeepAgentRuntime(model="test:primary", assistant_dir=tmp_path, env=env)
+    specs, _ = runtime._worker_definitions(
+        None, context_size=None, subagents=[{"name": "worker", "description": "Work"}]
+    )
+    prepared, _ = prepare_subagents(specs, "test:primary", None, inherit_model_selection=True)
+    with ACTIVE_MODEL.set(runtime._build_model("test:other")):
+        await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Work")]})
+    assert model._limits == [expected]
+    assert model.max_tokens == parent_limit
+
+
+async def test_worker_preserves_explicit_model_limit() -> None:
+    model = LimitedToolModel(responses=[AIMessage(content="Done")], max_tokens=32_768)
+    prepared, _ = prepare_subagents(
+        [{"name": "worker", "description": "Work", "model": model}], "test:primary", None
+    )
+    await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Work")]})
+    assert model._limits == [32_768]
+
+
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize("background", [False, True])
-async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dynamic, background):
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        ({}, "answer"),
+        (
+            {"response_metadata": {"normalized_finish_reason": "length"}},
+            "Worker failed because it reached its output limit.",
+        ),
+        (
+            {
+                "content": "",
+                "response_metadata": {"finish_reason": "length"},
+                "invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}],
+            },
+            "Worker failed because it reached its output limit.",
+        ),
+        (
+            {"response_metadata": {"incomplete_details": {"reason": "max_output_tokens"}}},
+            "Worker failed because it reached its output limit.",
+        ),
+        (
+            {"invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}]},
+            "Worker failed because it generated a malformed tool call.",
+        ),
+    ],
+)
+async def test_task_reports_terminal_worker_outcome(
+    tmp_path, monkeypatch, dynamic, background, outcome
+):
+    ending, expected = outcome
     _write_agent(tmp_path)
-    child = ToolModel(
-        responses=[
-            AIMessage(
-                content=[
-                    {"type": "reasoning", "encrypted_content": "secret"},
-                    {"type": "text", "text": "answer"},
-                ]
-            )
-        ]
-    )
+    answer = [
+        {"type": "reasoning", "encrypted_content": "secret"},
+        {"type": "text", "text": "answer"},
+    ]
+    child = ToolModel(responses=[AIMessage(**{"content": answer, **ending})])
     launch = {"tools": ["current_time"]} if dynamic else {}
     parent = ToolModel(
         responses=[
@@ -987,7 +1129,7 @@ async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dyna
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         if background:
             delivered = next(iter(runtime.background.results("chat").values()))
-            assert "<subagent_result>\nanswer\n</subagent_result>" in delivered
+            assert f"<subagent_result>\n{expected}\n</subagent_result>" in delivered
             assert "encrypted_content" not in delivered
             assert "'type': 'text'" not in delivered
             await runtime.invoke(AgentRequest("chat", "Read the result"))
@@ -996,14 +1138,14 @@ async def test_task_answer_excludes_reasoning_blocks(tmp_path, monkeypatch, dyna
                 for message in parent._seen[-1]
                 if isinstance(message, ToolMessage) and message.name == "list_subagents"
             )
-            assert json.loads(listing.content)[0]["result"] == "answer"
+            assert json.loads(listing.content)[0]["result"] == expected
         else:
             result = next(
                 message
                 for message in parent._seen[-1]
                 if isinstance(message, ToolMessage) and message.name == "task"
             )
-            assert result.content == "answer"
+            assert result.content == expected
         assert "encrypted_content" not in str(parent._seen)
     finally:
         await runtime.stop()
@@ -1026,7 +1168,7 @@ class SummarizingToolModel(ToolModel):
         return super()._generate(messages, *args, **kwargs)
 
 
-async def test_fresh_subagent_archives_history_in_state() -> None:
+async def test_fresh_subagent_archives_history_in_state(turn_clock: dict[str, str]) -> None:
     @tool
     def read_transcript(page: int) -> str:
         """Read a transcript page."""
@@ -1050,10 +1192,33 @@ async def test_fresh_subagent_archives_history_in_state() -> None:
         model,
         None,
         backend=StateBackend(),
+        checkpointer=InMemorySaver(),
     )
-    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Review")]})
+    worker = prepared[0]["runnable"]
+    config = {"configurable": {"thread_id": "transcript"}}
+    result = await worker.ainvoke({"messages": [HumanMessage("Review")]}, config)
     assert result["messages"][-1].content == "Reviewed"
     assert len(model._summaries) > 1
+    for messages in model._seen:
+        assert (
+            sum(isinstance(msg, HumanMessage) and turn_clock["utc"] in msg.text for msg in messages)
+            == 1
+        )
+    continuations = [
+        (before, after)
+        for before, after in pairwise(model._seen)
+        if "Page summary" in before[1].text and len(after) > len(before)
+    ]
+    assert continuations
+    for before, after in continuations:
+        assert after[: len(before)] == before
+
+    previous = model._seen[-1]
+    turn_clock["utc"] = turn_clock["local"] = "2027-01-01T12:00:00+00:00"
+    model.responses = [AIMessage(content="Done")]
+    await worker.ainvoke({"messages": [HumanMessage("Follow up")]}, config)
+    assert model._seen[-1][: len(previous)] == previous
+    assert turn_clock["utc"] in model._seen[-1][-1].text
     history = next(iter(result["files"].values()))["content"]
     assert "Transcript page 0:" in history
     assert "Transcript page 10:" in history

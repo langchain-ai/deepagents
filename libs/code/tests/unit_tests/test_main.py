@@ -38,8 +38,10 @@ from deepagents_code.app import (
 )
 from deepagents_code.config import reset_langsmith_url_cache
 from deepagents_code.main import (
+    _REPEAT_SIGNAL_WINDOW,
     _UNPERSISTED_AUTO_UPDATE_FAILURE_NOTE,
     _auto_install_ripgrep_cli,
+    _handle_termination_signal,
     _install_termination_signal_handlers,
     _make_stdio_encoding_safe,
     _print_session_stats,
@@ -85,6 +87,57 @@ class TestTerminationSignalHandling:
         _install_termination_signal_handlers()
 
         install.assert_not_called()
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        """Start with no signal received, and let the test set the time."""
+        clock = SimpleNamespace(now=1000.0)
+        monkeypatch.setattr("deepagents_code.main._termination_signal_at", None)
+        # Replace the module's `time` name, not `time.monotonic` itself, which
+        # the event loop and pytest also read.
+        monkeypatch.setattr(
+            "deepagents_code.main.time", SimpleNamespace(monotonic=lambda: clock.now)
+        )
+        return clock
+
+    @pytest.mark.usefixtures("clock")
+    def test_first_signal_exits_with_the_signal_exit_code(self) -> None:
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_termination_signal(signal.SIGTERM, None)
+
+        assert exit_info.value.code == 128 + signal.SIGTERM
+
+    def test_repeat_right_after_the_first_signal_is_ignored(
+        self, clock: SimpleNamespace
+    ) -> None:
+        """A repeat must not interrupt the unwind that the first one began.
+
+        A second `SystemExit` at that point escapes `asyncio.run` while it
+        cancels tasks, so the app never shuts down.
+        """
+        with pytest.raises(SystemExit):
+            _handle_termination_signal(signal.SIGHUP, None)
+
+        clock.now += 0.001
+        _handle_termination_signal(signal.SIGHUP, None)
+        clock.now += _REPEAT_SIGNAL_WINDOW / 2
+        _handle_termination_signal(signal.SIGTERM, None)
+
+    def test_later_signal_still_interrupts_a_slow_teardown(
+        self, clock: SimpleNamespace
+    ) -> None:
+        with pytest.raises(SystemExit):
+            _handle_termination_signal(signal.SIGTERM, None)
+        clock.now += 0.001
+        _handle_termination_signal(signal.SIGTERM, None)
+
+        # The window is measured from the signal that began the unwind, so an
+        # ignored repeat does not extend it.
+        clock.now += _REPEAT_SIGNAL_WINDOW
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_termination_signal(signal.SIGTERM, None)
+
+        assert exit_info.value.code == 128 + signal.SIGTERM
 
 
 class TestMakeStdioEncodingSafe:
@@ -2178,6 +2231,41 @@ class TestTuiExitCode:
         launch.assert_awaited_once()
 
 
+class TestMovingToAnotherSession:
+    """The app can end by asking for another session in its place."""
+
+    def test_a_move_to_robin_takes_the_session_setup_along(self) -> None:
+        """Coming back from Robin must not lose `--no-mcp` and the like."""
+        leaving = ("robin", "https://robin.example.com", "--return-to", "t1")
+        launch = AsyncMock(
+            return_value=AppResult(return_code=0, thread_id="t1", relaunch=leaving)
+        )
+        with (
+            patch("sys.argv", ["dcode", "--no-mcp", "-m", "do it once"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled", return_value=False
+            ),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=None),
+            patch("deepagents_code.main._check_project_hooks_trust", return_value=None),
+            patch("deepagents_code.main._render_teardown_thread_hints"),
+            patch("deepagents_code.main.run_textual_cli_async", launch),
+            patch(
+                "deepagents_code.main._restart_current_process",
+                side_effect=SystemExit(0),
+            ) as restart,
+            pytest.raises(SystemExit),
+        ):
+            cli_main()
+
+        restart.assert_called_once_with(
+            arguments=(*leaving, "--return-with", '["--no-mcp"]')
+        )
+
+
 class TestTeardownHintsOnCrash:
     """Test crash handling still renders checkpoint-backed resume guidance."""
 
@@ -2532,7 +2620,7 @@ class TestRunTextualCliAsyncMcp:
     @pytest.mark.parametrize(
         ("main_model", "classifier"),
         [
-            ("anthropic:claude-opus-5", "anthropic:claude-sonnet-5-5"),
+            ("anthropic:claude-opus-5", "anthropic:claude-sonnet-5-6"),
             ("google_genai:gemini-3.1-pro", "google_genai:gemini-3.8-flash"),
             ("google_vertexai:gemini-3.1-pro", "google_vertexai:gemini-3.8-flash"),
             ("openai:gpt-5.6-sol", "openai:gpt-6-luna"),

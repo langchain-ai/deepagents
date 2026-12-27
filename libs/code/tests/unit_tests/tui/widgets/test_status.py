@@ -14,7 +14,7 @@ from textual.geometry import Offset
 from textual.widgets import Static
 
 from deepagents_code import theme
-from deepagents_code._env_vars import HIDE_CWD
+from deepagents_code._env_vars import HIDE_CWD, HIDE_GIT_BRANCH
 from deepagents_code.config import (
     ASCII_GLYPHS,
     UNICODE_GLYPHS,
@@ -250,6 +250,122 @@ class TestResizePriority:
             await pilot.resize_terminal(50, 24)
             await pilot.pause()
             assert branch.display is True
+
+
+class HostedStatusBarApp(App[None]):
+    """Minimal app whose status bar belongs to a thread hosted by a service."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened_breakdowns = 0
+
+    def compose(self) -> ComposeResult:
+        yield StatusBar(hosted="Elsewhere", id="status-bar")
+
+    def action_open_cost_breakdown(self) -> None:
+        self.opened_breakdowns += 1
+
+
+class TestHostedThread:
+    """A hosted thread shows where the service runs it, not this machine."""
+
+    async def test_this_machines_directory_and_branch_never_show(self) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.cwd = "/home/user/projects/local"
+            bar.branch = "local-branch"
+            await pilot.pause()
+
+            assert pilot.app.query_one("#cwd-display").display is False
+            assert pilot.app.query_one("#branch-display").display is False
+
+            bar.set_hosted_thread(repository="org/repo", branch="fix-flaky-test")
+            bar.branch = "another-local-branch"
+            await pilot.pause()
+
+            workspace = pilot.app.query_one("#cwd-display", CwdLabel)
+            checkout = pilot.app.query_one("#branch-display", BranchLabel)
+            assert (workspace.display, workspace.path) == (True, "org/repo")
+            assert (checkout.display, checkout.branch) == (True, "fix-flaky-test")
+
+    async def test_only_what_the_service_counts_is_shown(self) -> None:
+        app = HostedStatusBarApp()
+        async with app.run_test(size=(120, 24)) as pilot:
+            bar = app.query_one("#status-bar", StatusBar)
+            bar.set_cost(0.42)
+            await pilot.pause()
+
+            # Nothing about the context until the service has counted it.
+            metrics = app.query_one("#tokens-display", MetricsLine)
+            assert str(metrics.render()) == "$0.42"
+
+            # Nor does it have a breakdown of the cost to open.
+            inset = metrics.content_region.x - metrics.region.x
+            await pilot.click(metrics, offset=(inset, 0))
+            await pilot.pause()
+            assert app.opened_breakdowns == 0
+
+    async def test_the_context_is_measured_against_the_services_model(self) -> None:
+        app = HostedStatusBarApp()
+        async with app.run_test(size=(120, 24)) as pilot:
+            bar = app.query_one("#status-bar", StatusBar)
+            await pilot.pause()
+            # Whatever model this machine is set up with, its limit is not
+            # the limit of the one running the thread.
+            assert bar.context_limit is None
+
+            bar.set_tokens(12_000)
+            await pilot.pause()
+            metrics = app.query_one("#tokens-display", MetricsLine)
+            assert str(metrics.render()).startswith("Ctx: -- / Tks: 12K")
+
+            bar.set_context_limit(200_000)
+            await pilot.pause()
+            assert str(metrics.render()).startswith("Ctx: 6% / Tks: 12K")
+
+            # A thread nothing was counted in, such as a new one, shows none.
+            bar.set_tokens(0)
+            await pilot.pause()
+            assert "Ctx:" not in str(metrics.render())
+
+    async def test_a_thread_without_a_repository_shows_no_branch(self) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_hosted_thread(repository="org/repo", branch="main")
+            bar.set_hosted_thread(repository="", branch="main")
+            await pilot.pause()
+
+            assert pilot.app.query_one("#cwd-display").display is False
+            assert pilot.app.query_one("#branch-display").display is False
+
+    async def test_model_label_stays_right_aligned_without_branch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_model(provider="", model="Auto")
+            await pilot.pause()
+
+            model_label = pilot.app.query_one("#model-display", ModelLabel)
+            assert model_label.region.right == bar.region.right
+
+            bar.set_hosted_thread(repository="org/repo", branch="main")
+            await pilot.pause()
+            assert model_label.region.right == bar.region.right
+
+            bar.set_hosted_thread(repository="", branch="")
+            await pilot.pause()
+            assert model_label.region.right == bar.region.right
+
+        monkeypatch.setenv(HIDE_GIT_BRANCH, "1")
+        async with StatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_model(provider="openai", model="gpt-5")
+            await pilot.pause()
+
+            model_label = pilot.app.query_one("#model-display", ModelLabel)
+            assert pilot.app.query_one("#branch-display").display is False
+            assert model_label.region.right == bar.region.right
 
 
 class TestEdgeAlignment:
@@ -715,19 +831,35 @@ class TestConnectionIndicator:
             indicator = pilot.app.query_one("#connection-indicator", Static)
             assert "Resuming" in str(indicator.render())
 
-    async def test_mcp_progress_shows_until_every_server_settles(self) -> None:
-        """Background MCP discovery shows `MCP n/m`, then clears."""
+    async def test_activity_shows_muted_until_cleared_and_yields_to_busy(self) -> None:
+        """Background activity stays muted, yields to busy/connection, and clears."""
         async with StatusBarApp().run_test() as pilot:
             bar = pilot.app.query_one("#status-bar", StatusBar)
             indicator = pilot.app.query_one("#connection-indicator", Static)
 
-            bar.set_mcp_progress(2, 5)
+            bar.set_activity("Loading tools")
             await pilot.pause()
-            assert "MCP 2/5" in str(indicator.render())
+            assert "Loading tools" in str(indicator.render())
+            assert not indicator.has_class("warning")
 
-            bar.set_mcp_progress(5, 5)
+            bar.set_busy("Switching model")
             await pilot.pause()
-            assert "MCP" not in str(indicator.render())
+            assert "Loading tools" not in str(indicator.render())
+
+            bar.set_busy("")
+            await pilot.pause()
+            assert "Loading tools" in str(indicator.render())
+
+            bar.set_connection("reconnecting")
+            await pilot.pause()
+            assert "Reconnecting" in str(indicator.render())
+            assert indicator.has_class("warning")
+
+            bar.set_connection("")
+            bar.set_activity("")
+            await pilot.pause()
+            assert str(indicator.render()) == ""
+            assert not indicator.has_class("warning")
 
 
 class TestBusyIndicator:

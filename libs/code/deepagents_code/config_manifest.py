@@ -2438,6 +2438,15 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         toml_keys=("ui", "show_scrollbar"),
     ),
     ConfigOption(
+        key="display.vim_mode",
+        group="Display",
+        summary="Enable Vim keybindings for input prompts (off by default).",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.VIM_MODE,
+        toml_keys=("ui", "vim_mode"),
+    ),
+    ConfigOption(
         key="display.debug_console_click_to_copy",
         group="Display",
         summary="Copy on click in the Ctrl+\\ Debug Console (off by default).",
@@ -2848,6 +2857,15 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         env_var=_env_vars.RESUME_TERM_PROGRAM,
         empty_env_is_false=True,
         toml_keys=("features", "resume_term_program"),
+    ),
+    ConfigOption(
+        key="features.robin",
+        group="Tools",
+        summary="Turn on chatting with Robin in the cloud (experimental).",
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.ROBIN,
+        toml_keys=("features", "robin"),
     ),
     ConfigOption(
         key="events.external_socket",

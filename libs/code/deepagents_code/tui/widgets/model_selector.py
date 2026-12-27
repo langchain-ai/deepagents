@@ -486,6 +486,8 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             curated: Whether to show a short, profile-ranked model subset.
             recommended_models: Optional `provider:model` to display-name mapping
                 that replaces the standard recommendation set for this selector.
+                An empty mapping means the picker has one list and no
+                shortlist of it, so Ctrl+R and its hints are not offered.
             include_recent_models: Whether recent main-model picks should be
                 included in the recommended view.
             title: Optional title override for the selector.
@@ -534,6 +536,9 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         self._catalog: ModelCatalog | None = None
         self._catalog_config: ModelConfig | None = None
         self._recommended_only = not curated
+        # A picker handed an empty recommendation set has one list. There is
+        # nothing for Ctrl+R to switch between, so it is not offered.
+        self._has_shortlist = bool(self._recommended_models)
         # Rows show friendly display names by default; Ctrl+N flips every row
         # to its raw `provider:model` spec (mirrors the `/theme` picker's
         # label/key toggle) so a user can read or copy the canonical id.
@@ -592,7 +597,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
 
     def _update_info_line(self) -> None:
         """Refresh the standard selector info line."""
-        if self._curated:
+        if self._curated or not self._has_shortlist:
             return
         info = self.query_one("#model-selector-info", Static)
         info.update(self._info_line_content())
@@ -634,10 +639,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             names_hint = "Ctrl+N names" if self._show_specs else "Ctrl+N IDs"
             if self._default_scope is not None:
                 parts.append(f"Ctrl+S {self._default_scope.hint}")
-            recommendations_hint = (
-                "Ctrl+R all models" if self._recommended_only else "Ctrl+R recommended"
-            )
-            parts.extend((recommendations_hint, names_hint, "Esc close"))
+            if self._has_shortlist:
+                parts.append(
+                    "Ctrl+R all models"
+                    if self._recommended_only
+                    else "Ctrl+R recommended"
+                )
+            parts.extend((names_hint, "Esc close"))
         sep = f" {glyphs.bullet} "
         return sep.join(parts)
 
@@ -647,10 +655,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Returns:
             Index of the current model, or 0 if not found.
         """
-        if not self._current_model or not self._current_provider:
+        if self._current_model and self._current_provider:
+            current_spec = f"{self._current_provider}:{self._current_model}"
+        elif self._current_spec:
+            current_spec = self._current_spec
+        else:
             return 0
 
-        current_spec = f"{self._current_provider}:{self._current_model}"
         for i, (model_spec, _) in enumerate(self._filtered_models):
             if model_spec == current_spec:
                 return i
@@ -697,7 +708,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
                     classes="model-selector-description",
                 )
 
-            if not self._curated:
+            if not self._curated and self._has_shortlist:
                 yield Static(
                     self._info_line_content(),
                     classes="model-selector-info",
@@ -815,7 +826,10 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             )
             stored_default = None
         return _ModelData(
-            [(spec, spec.split(":", 1)[0]) for spec in catalog.models],
+            [
+                (spec, spec.partition(":")[0] if ":" in spec else "")
+                for spec in catalog.models
+            ],
             stored_default,
             catalog.profile_entries(),
             recent_specs,
@@ -1123,10 +1137,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         # masquerade as "no matches".
         haystacks: list[tuple[str, str, str]] = []
         for spec, provider in search_models:
-            label = provider_labels.get(provider)
-            if label is None:
-                label = provider_display_name(provider, config)
-                provider_labels[provider] = label
+            if not provider:
+                label = ""
+            else:
+                label = provider_labels.get(provider)
+                if label is None:
+                    label = provider_display_name(provider, config)
+                    provider_labels[provider] = label
             haystacks.append(
                 (spec, provider, f"{spec} {self._get_model_display_name(spec)} {label}")
             )
@@ -1399,9 +1416,11 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         selected_widget: ModelOption | None = None
 
         # Build current model spec for comparison
-        current_spec = None
-        if self._current_model and self._current_provider:
-            current_spec = f"{self._current_provider}:{self._current_model}"
+        current_spec = (
+            f"{self._current_provider}:{self._current_model}"
+            if self._current_model and self._current_provider
+            else self._current_spec
+        )
 
         # Collect all widgets first, then batch-mount once to avoid
         # individual DOM mutations per widget
@@ -1456,25 +1475,28 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         config = self._presentation_config()
 
         for provider, model_entries in by_provider.items():
-            # Provider header; auth/readiness indicator appended only when non-empty.
+            # Provider header; omitted for providerless options (such as Auto).
             auth_status = auth_statuses[provider]
-            provider_label = provider_display_name(provider, config)
-            if provider in self._install_extras:
-                auth_indicator = self._install_indicator()
-            else:
-                auth_indicator = self._format_auth_indicator(auth_status, glyphs)
-            if auth_indicator:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold] [dim]$auth[/dim]",
-                    provider=provider_label,
-                    auth=auth_indicator,
+            if provider:
+                provider_label = provider_display_name(provider, config)
+                if provider in self._install_extras:
+                    auth_indicator = self._install_indicator()
+                else:
+                    auth_indicator = self._format_auth_indicator(auth_status, glyphs)
+                if auth_indicator:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold] [dim]$auth[/dim]",
+                        provider=provider_label,
+                        auth=auth_indicator,
+                    )
+                else:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold]",
+                        provider=provider_label,
+                    )
+                all_widgets.append(
+                    Static(header_content, classes="model-provider-header")
                 )
-            else:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold]",
-                    provider=provider_label,
-                )
-            all_widgets.append(Static(header_content, classes="model-provider-header"))
 
             for model_spec, _prov in model_entries:
                 is_current = model_spec == current_spec
@@ -1806,6 +1828,14 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             if cap_parts
             else Content("")
         )
+
+        description = profile.get("description")
+        if (
+            isinstance(description, str)
+            and description
+            and not (ctx_parts or modality_parts or cap_parts)
+        ):
+            return Content.assemble(Content.styled(description, "dim"), "\n\n\n")
 
         # Line 4: Override notice
         displayed_keys = {k for k, _ in token_keys + modality_keys + capability_keys}
@@ -2412,7 +2442,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Preserves the highlighted model when it survives the toggle and
         falls back to the current/default/first model otherwise.
         """
-        if self._curated or not self._loaded:
+        if self._curated or not self._has_shortlist or not self._loaded:
             return
 
         prev_spec: str | None = None

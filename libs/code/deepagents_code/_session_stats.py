@@ -1359,20 +1359,20 @@ def format_token_count(count: int) -> str:
     return str(count)
 
 
-def format_cost(cost_usd: float) -> str:
+def format_cost(cost_usd: float, *, estimated: bool = False) -> str:
     """Format an estimated USD cost for compact display.
 
     Args:
-        cost_usd: Estimated cost in US dollars.
+        cost_usd: Cost in US dollars.
+        estimated: Whether to mark the amount as approximate.
 
     Returns:
         A string such as `'$0.42'`; positive sub-cent values use `'<$0.01'`.
     """
-    if cost_usd <= 0:
-        return "$0.00"
-    if cost_usd < 0.01:  # noqa: PLR2004  # Display floor for sub-cent estimates.
+    if 0 < cost_usd < 0.01:  # noqa: PLR2004  # Display floor for sub-cent estimates.
         return "<$0.01"
-    return f"${cost_usd:.2f}"
+    prefix = "~" if estimated else ""
+    return f"{prefix}$0.00" if cost_usd <= 0 else f"{prefix}${cost_usd:.2f}"
 
 
 def format_cost_estimate(cost_usd: float) -> str:

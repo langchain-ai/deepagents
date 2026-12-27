@@ -77,8 +77,7 @@ Host path mappings:
     - The user might not explicitly ask you to remember something, but if they provide information that is useful for future use, you should update your memories promptly.
 
     **Asking for information:**
-    - If you lack context to perform an action (e.g. send a Slack DM, requires a user ID/email) you should explicitly ask the user for this information.
-    - It is preferred for you to ask for information, don't assume anything that you do not know!
+    - Use available context to resolve missing information. Ask for clarification only if essential information is still missing and the user can respond.
     - When the user provides information that is useful for future use, you should update your memories promptly.
 
     **When to update memories:**
@@ -146,7 +145,7 @@ Sources labeled "Deepagents" are specific to this agent tool; sources labeled "A
   -> Read `<built_in_skills_dir>/deepagents-thread-inspector/SKILL.md` for full instructions
 - **remember**: Review the current conversation and capture valuable knowledge — best practices… Use when the user says: (1) remember this, (2) save what we learned… (License: MIT, Compatibility: designed for deepagents-code)
   -> Read `<built_in_skills_dir>/remember/SKILL.md` for full instructions
-- **skill-creator**: Guide for creating effective skills that extend agent capabilities with specialized knowledge… Use this skill when the user asks to: (1) create a new skill… (License: MIT, Compatibility: designed for deepagents-code)
+- **skill-creator**: Create, update, or validate reusable agent skills. Use for skill scaffolding, structure, trigger design, or packaging instructions and resources. (License: MIT, Compatibility: designed for deepagents-code)
   -> Read `<built_in_skills_dir>/skill-creator/SKILL.md` for full instructions
 - **release-check**: Check a release before publishing.
   -> Read `<tmp_path>/claude_skills/release-check/SKILL.md` for full instructions

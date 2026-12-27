@@ -13,7 +13,6 @@ import sys
 from functools import partial
 from typing import TYPE_CHECKING
 
-from deepagents_talon.async_subagents import load_async_subagents
 from deepagents_talon.channels.discord import DiscordChannel, DiscordChannelConfig
 from deepagents_talon.channels.slack import SlackChannel, SlackChannelConfig
 from deepagents_talon.channels.telegram import TelegramChannel, TelegramChannelConfig
@@ -343,6 +342,8 @@ async def _agent_runtime(
     env = _runtime_env(config)
     if config.model is None:
         return EchoAgentRuntime()
+
+    from deepagents_code.agent import load_async_subagents  # noqa: PLC0415  # only for model runs
 
     mcp_provider = MCPToolProvider(config)
     mcp = await mcp_provider.load()

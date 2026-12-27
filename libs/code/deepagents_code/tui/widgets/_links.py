@@ -165,11 +165,31 @@ def _relative_local_candidates(url: str, app: App | None) -> tuple[Path, ...] | 
     return tuple(candidates)
 
 
+def _split_fragment(url: str) -> tuple[str, str]:
+    """Split a local link into the path it names and its `#fragment`.
+
+    A fragment cannot contain `#`, so the split is at the last one and an
+    earlier `#` stays part of a file or directory name.
+
+    Args:
+        url: A local link target, such as `report.html#failures`.
+
+    Returns:
+        The link without its fragment and the fragment, or `url` and an empty
+            string when the link has no fragment.
+    """
+    path, separator, fragment = url.rpartition("#")
+    if separator and path and fragment:
+        return path, fragment
+    return url, ""
+
+
 def _looks_like_local_file(url: str, candidates: tuple[Path, ...]) -> bool:
     """Return whether an unopenable relative link should report a local-file block."""
     if url.startswith(("./", "../", ".\\", "..\\")):
         return True
-    if Path(url).suffix.lower() in _LOCAL_FILE_SUFFIXES:
+    path, _fragment = _split_fragment(url)
+    if Path(path).suffix.lower() in _LOCAL_FILE_SUFFIXES:
         return True
     for candidate in candidates:
         try:
@@ -202,13 +222,38 @@ def _local_file_url(candidates: tuple[Path, ...]) -> str | None:
     return None
 
 
+def _section_file_url(url: str, app: App | None) -> str | None:
+    """Return the `file://` URL for a local link to a section of a page.
+
+    The path before the fragment is resolved like any other local link, and
+    the fragment is kept so the browser can scroll to the section.
+
+    Args:
+        url: A local link target.
+        app: App whose working directory anchors relative paths, or `None`.
+
+    Returns:
+        The `file://` URL with the fragment, or `None` when `url` has no
+            fragment or its path is not a renderable local file.
+    """
+    path, fragment = _split_fragment(url)
+    if not fragment:
+        return None
+    candidates = _explicit_local_candidates(path)
+    if candidates is None:
+        candidates = _relative_local_candidates(path, app)
+    file_url = _local_file_url(candidates) if candidates else None
+    return f"{file_url}#{fragment}" if file_url else None
+
+
 def _openable_url(url: str, app: App | None) -> str | None:
     """Return the URL to hand to `webbrowser.open`, or `None` when blocked.
 
     Web links pass through unchanged. Local file links (absolute, `~/`,
     `file://`, or relative to the working directory) become `file://` URLs
-    when they point at a renderable file. Anything else is blocked with a
-    warning toast.
+    when they point at a renderable file. A trailing `#fragment` is read the
+    way a browser reads it, as a section of that file, before the link is
+    tried as a literal path. Anything else is blocked with a warning toast.
 
     Args:
         url: The link target about to be opened.
@@ -219,7 +264,7 @@ def _openable_url(url: str, app: App | None) -> str | None:
     """
     explicit = _explicit_local_candidates(url)
     if explicit is not None:
-        file_url = _local_file_url(explicit)
+        file_url = _section_file_url(url, app) or _local_file_url(explicit)
         if file_url is None:
             _block_local_file(url, app)
         return file_url
@@ -231,7 +276,7 @@ def _openable_url(url: str, app: App | None) -> str | None:
         return url
     relative = _relative_local_candidates(url, app)
     if relative is not None:
-        if (file_url := _local_file_url(relative)) is not None:
+        if file_url := _section_file_url(url, app) or _local_file_url(relative):
             return file_url
         if _looks_like_local_file(url, relative):
             _block_local_file(url, app)

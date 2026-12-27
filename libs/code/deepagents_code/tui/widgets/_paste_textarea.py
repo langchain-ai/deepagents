@@ -26,6 +26,7 @@ import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual.binding import Binding
+from textual.message import Message
 from textual.widgets import TextArea
 
 from deepagents_code.input import looks_like_dropped_payload
@@ -38,6 +39,7 @@ from deepagents_code.paste_collapse import (
     format_paste_ref,
     should_collapse_paste,
 )
+from deepagents_code.tui.widgets._vim import VimController, VimKeyOutcome, VimMode
 
 if TYPE_CHECKING:
     from textual import events
@@ -137,6 +139,19 @@ class PasteBurstTextArea(TextArea):
     )
     """Flattened set of keys that insert a newline, derived from `BINDINGS`."""
 
+    class VimModeChanged(Message):
+        """Posted when a prompt's active Vim mode changes or focus updates it."""
+
+        def __init__(
+            self,
+            text_area: PasteBurstTextArea,
+            mode: VimMode | None,
+        ) -> None:
+            """Initialize with the originating text area and active Vim mode."""
+            super().__init__()
+            self.text_area = text_area
+            self.mode = mode
+
     _paste_burst_buffer: str
     _paste_burst_last_char_time: float | None
     _paste_burst_timer: Timer | None
@@ -146,11 +161,73 @@ class PasteBurstTextArea(TextArea):
     _paste_burst_last_suppressed_enter_time: float | None
     _paste_burst_window_until: float | None
     _backslash_pending_time: float | None
+    _vim: VimController
 
     def __init__(self, **kwargs: Any) -> None:
-        """Initialize the text area and its paste-burst state."""
+        """Initialize the text area, paste-burst state, and Vim controller."""
         super().__init__(**kwargs)
         self._init_paste_burst_state()
+        self._vim = VimController(self, on_mode_change=self._handle_vim_mode_change)
+
+    def on_mount(self) -> None:
+        """Sync Vim mode from the enclosing app when mounted."""
+        self._sync_vim_from_app()
+
+    def on_focus(self) -> None:
+        """Sync Vim mode and announce active mode when focused."""
+        self._sync_vim_from_app()
+        if self._vim.enabled:
+            self.post_message(self.VimModeChanged(self, self._vim.mode))
+
+    def _sync_vim_from_app(self) -> None:
+        """Align this editor's Vim enabled state with `app.vim_mode` when available."""
+        if not self.is_mounted:
+            return
+        vim_pref = getattr(self.app, "vim_mode", None)
+        if isinstance(vim_pref, bool):
+            self.set_vim_mode(enabled=vim_pref)
+
+    @property
+    def vim_enabled(self) -> bool:
+        """Whether Vim keybindings are enabled for this text area."""
+        return self._vim.enabled
+
+    @property
+    def vim_mode(self) -> VimMode | None:
+        """Active Vim mode, or `None` when Vim keybindings are disabled."""
+        return self._vim.mode if self._vim.enabled else None
+
+    def set_vim_mode(self, *, enabled: bool) -> None:
+        """Enable or disable Vim keybindings on this text area."""
+        self._vim.set_enabled(enabled=enabled)
+
+    def vim_wants_escape(self) -> bool:
+        """Return whether Escape should be consumed by Vim rather than the host."""
+        return self._vim.wants_escape()
+
+    def vim_wants_ctrl_r(self) -> bool:
+        """Return whether `Ctrl+R` should perform Vim redo instead of prompt search."""
+        return self._vim.wants_ctrl_r()
+
+    def _handle_vim_key(self, event: events.Key) -> VimKeyOutcome:
+        """Route a key event through the Vim state machine.
+
+        Returns:
+            The `VimKeyOutcome` instructing the caller how to proceed.
+        """
+        return self._vim.handle_key(event)
+
+    def _handle_vim_mode_change(self, mode: VimMode | None) -> None:
+        """Update Vim cursor/mode CSS classes and notify ancestors."""
+        self.remove_class("vim-insert", "vim-normal", "vim-visual")
+        if mode == VimMode.INSERT:
+            self.add_class("vim-insert")
+        elif mode == VimMode.NORMAL:
+            self.add_class("vim-normal")
+        elif mode in {VimMode.VISUAL, VimMode.VISUAL_LINE}:
+            self.add_class("vim-visual")
+        if self.is_mounted:
+            self.post_message(self.VimModeChanged(self, mode))
 
     def _init_paste_burst_state(self) -> None:
         """Reset all paste-burst tracking fields to their initial values."""

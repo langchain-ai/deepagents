@@ -575,7 +575,7 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
 
-By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server or searches by keyword. `describe_mcp_tools` returns descriptions and input schemas. `call_mcp_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
+By default, the Main Agent uses three tools for MCP servers of any size. `list_mcp_tools` lists names by server and reports unavailable servers. `search_tools` returns matching tool descriptions and input schemas. `call_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
 
 Local Workers receive the full schemas of their attached MCP tools on their first turn, even when the Main Agent defers them.
 
@@ -653,12 +653,18 @@ enforce isolation or guarantee that a lookup reaches only public destinations.
 
 ## Background Subagents
 
-Talon loads local `agents/<name>/AGENTS.md` definitions and remote
-`[async_subagents]` configuration at startup. After adding, editing, or deleting
-definitions, the main agent can call `reload_subagent_configuration` to apply the
-changes on subsequent turns. Ordinary turns reuse the loaded definitions. Invalid
-edits retain the last valid configuration; running subagents keep their original
-configuration.
+At startup, Talon loads local Workers from `agents/<name>/AGENTS.md` and remote
+Workers from dcode's `[async_subagents]` configuration. By default, dcode merges
+`~/.deepagents/config.toml` with managed configuration. Each remote Worker needs
+`description` and `graph_id`. Talon uses optional `url` and `headers` for remote
+connections. dcode also reads `webhook`, which Talon's streaming client ignores.
+
+Ordinary turns reuse the loaded definitions. The Main Agent can call
+`reload_subagent_configuration` to apply edits on subsequent turns. dcode may
+skip invalid remote entries, so a successful reload can leave some or all remote
+Workers unavailable for new tasks. If a local manifest is invalid or reload
+raises an error, Talon keeps the previous definitions. Running tasks keep their
+original configuration.
 
 The Main Agent can work directly or delegate based on complexity, parallelism,
 and context size. The Planner delegates execution. Both use `task`, which defaults

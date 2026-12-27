@@ -63,6 +63,7 @@ from deepagents_code.model_config import (
     clear_caches,
 )
 from deepagents_code.project_utils import (
+    ProjectContext,
     find_project_agent_md as _find_project_agent_md,
 )
 
@@ -1228,7 +1229,8 @@ class TestProjectDotenvDeniedKeys:
             )
         finally:
             config_mod._dotenv_loaded_values.clear()
-            monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
+            # dotenv set this directly; monkeypatch would restore it on teardown.
+            os.environ.pop("LANGSMITH_CONFIG_FILE", None)
 
     def test_project_dotenv_denies_every_provider_base_url(self) -> None:
         """Every provider base-URL var is denied, so new providers stay covered."""
@@ -1555,9 +1557,56 @@ class TestGitMetadataLookup:
 class TestProjectContext:
     """Tests for explicit project context handling."""
 
+    def test_nested_symlink_cannot_load_outside_instructions(
+        self, tmp_path: Path
+    ) -> None:
+        """Project containment applies to instructions below the root as well."""
+        root = tmp_path.resolve() / "project"
+        cwd = root / "src"
+        cwd.mkdir(parents=True)
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside_md = tmp_path / "outside.md"
+        outside_md.write_text("outside instructions")
+        (cwd / "CLAUDE.md").symlink_to(outside_md)
+
+        assert ProjectContext(cwd, root).project_agent_md_paths() == [root_md]
+
+    def test_cwd_outside_project_does_not_extend_discovery(
+        self, tmp_path: Path
+    ) -> None:
+        """An unrelated cwd cannot add instructions to a bound project."""
+        root = tmp_path.resolve() / "project"
+        root.mkdir()
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("outside instructions")
+
+        assert ProjectContext(outside, root).project_agent_md_paths() == [root_md]
+
 
 class TestProjectAgentMdFinding:
-    """Test finding project-specific AGENTS.md files."""
+    """Test finding project-specific instruction files."""
+
+    @pytest.mark.parametrize("has_agents_md", [False, True])
+    def test_root_claude_fallback(self, tmp_path: Path, *, has_agents_md: bool) -> None:
+        """`CLAUDE.md` only substitutes for root `AGENTS.md`, not the dotfile."""
+        root = tmp_path.resolve()
+        dotfile = root / ".deepagents" / "AGENTS.md"
+        dotfile.parent.mkdir()
+        dotfile.write_text("dcode instructions")
+        claude_md = root / "CLAUDE.md"
+        claude_md.write_text("fallback instructions")
+        agents_md = root / "AGENTS.md"
+        if has_agents_md:
+            agents_md.write_text("preferred instructions")
+
+        assert _find_project_agent_md(root) == [
+            dotfile,
+            agents_md if has_agents_md else claude_md,
+        ]
 
     def test_skips_paths_with_permission_errors(self, tmp_path: Path) -> None:
         """`OSError` from `Path.resolve()` is caught and the candidate is skipped."""
@@ -1603,16 +1652,17 @@ class TestProjectAgentMdFinding:
         assert result[0].samefile(target)
         assert result[0].is_relative_to(project_root.resolve())
 
+    @pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
     def test_out_of_tree_symlink_skipped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
     ) -> None:
         """Symlink pointing outside project root is skipped with a warning."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         outside_target = tmp_path / "outside.md"
-        outside_target.write_text("attacker-controlled")
+        outside_target.write_text("outside instructions")
 
-        link = project_root / "AGENTS.md"
+        link = project_root / name
         link.symlink_to(outside_target)
 
         with caplog.at_level(logging.WARNING, logger="deepagents_code.project_utils"):
@@ -3460,14 +3510,16 @@ class TestLangsmithSecretRedaction:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
-        from langsmith import client as client_module
-
         entered = Event()
         updated = Event()
+        real_load = config_module._load_langsmith_profile_config
 
-        def load_profile() -> None:
+        def load_profile(
+            env: dict[str, str] | None = None,
+        ) -> config_module._LangSmithProfileConfig | None:
             entered.set()
             assert updated.wait(timeout=5)
+            return real_load(env)
 
         monkeypatch.setattr(
             config_module,
@@ -3479,7 +3531,7 @@ class TestLangsmithSecretRedaction:
         monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_REDACT", "true")
         monkeypatch.setenv("DCODE_ENV_UPDATE", "before")
         monkeypatch.setattr(
-            client_module._profiles, "load_profile_client_config", load_profile
+            config_module, "_load_langsmith_profile_config", load_profile
         )
         with (
             patch("langsmith.Client"),
@@ -3535,6 +3587,26 @@ class TestLangsmithSecretRedaction:
         redacted = str(kwargs["anonymizer"]([{"text": f"key={secret}"}]))
         assert secret not in redacted
         assert "[SECRET_DETECTED]" in redacted
+
+    def test_secret_anonymizer_caches_across_runs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Redaction reuses earlier results, since each run resends the history."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "lsv2_test")
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_TRACING", "true")
+
+        with (
+            patch("deepagents_code.config_manifest.load_config_toml", return_value={}),
+            patch("langsmith.Client") as client_cls,
+            patch("langsmith.configure"),
+            patch("langsmith.anonymizer.create_secret_anonymizer") as factory,
+        ):
+            assert configure_langsmith_secret_redaction() is True
+
+        factory.assert_called_once_with(cache=True)
+        _, kwargs = client_cls.call_args
+        assert kwargs["anonymizer"] is factory.return_value
 
     def test_workspace_environment_configures_redaction(self) -> None:
         """Workspace-only tracing settings configure the SDK client."""

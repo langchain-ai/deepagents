@@ -15190,7 +15190,7 @@ class DeepAgentsApp(App):
         # Even read-only commands such as /threads can contact the service.
         # Until access is confirmed, only let the person quit immediately.
         awaiting_access = self._pending_hosted_connection is not None
-        if (not awaiting_access or normalized == "/quit") and (
+        if (not awaiting_access or normalized in {"/quit", "/q"}) and (
             force_bypass or (mode == "command" and normalized in always_bypass)
         ):
             await self._process_message(value, mode)

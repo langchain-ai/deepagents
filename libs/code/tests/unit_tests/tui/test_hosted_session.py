@@ -885,6 +885,26 @@ class TestHostedAgent:
             assert not app.query(QueuedUserMessage)
             process.assert_awaited_once_with("hi", "normal")
 
+    @pytest.mark.parametrize("command", ["/q", "/quit"])
+    async def test_quit_does_not_wait_for_sign_in(
+        self, command: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connected = asyncio.Event()
+        exited = asyncio.Event()
+
+        async def connect() -> None:
+            await connected.wait()
+
+        async with asyncio.TaskGroup() as tasks:
+            agent = _Hosted(sent=False)
+            agent.pending_connection = tasks.create_task(connect())
+            app = _hosted_app(agent)
+            monkeypatch.setattr(app, "exit", exited.set)
+            async with app.run_test():
+                await app._submit_input(command, "command")
+                assert exited.is_set()
+            connected.set()
+
     async def test_refusal_returns_the_terminal_without_sending_queued_input(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

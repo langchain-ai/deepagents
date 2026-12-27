@@ -270,6 +270,27 @@ async def test_deferring_approval_exposes_question_without_authorizing_tool(
         assert not agent.executed
 
 
+async def test_live_approval_needs_a_quote_while_goal_approval_is_deferred(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "goal"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        await chat.say("room", "/goal defer")
+        chat.next_message_id = "live"
+        await chat.say("room", "request approval")
+        await until(lambda: len(chat.prompts("room", "Tool approval")) == 2)
+        await chat.say("room", "approve")
+        assert "Reply to the original prompt" in chat.sent[-1][1]
+        await chat.say("room", "deny", quote="live")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [("test:room", "reject")]
+        await chat.say("room", "approve", quote="goal")
+        await until(lambda: bool(agent.executed))
+        assert agent.executed == [agent.requests[0].conversation_id]
+
+
 async def test_non_decision_explains_approval_without_replacing_prompt(
     tmp_path: Path, chat: Chat
 ) -> None:

@@ -162,6 +162,10 @@ class AttentionQueue:
             return False
         if quoted is not None:
             return quoted == prompt.message_id
+        if approval and any(
+            item.approval for _, item in _shown(self.goals, prompt.root, prompt.owner)
+        ):
+            return False
         if not prompt.deferred:
             return True
         if approval and prompt.message_id is not None:

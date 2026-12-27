@@ -1167,10 +1167,10 @@ def _update_message(tracked: AsyncTask, strategy: _UpdateStrategy) -> str:
 
 
 def _parallel_update_error(task_id: str, runtime: ToolRuntime) -> str | None:
-    """Refuse every queued follow-up to a task after the first in one model turn.
+    """Refuse every follow-up to a task after the first in one model turn.
 
-    Parallel tool calls read the same state, so each would record its run as the only
-    queued follow-up, and the task would lose track of the others.
+    Parallel tool calls read the same state. Interrupting updates can race to
+    replace each other on the server, and queued updates can lose track of earlier runs.
     """
     messages = runtime.state.get("messages") or []
     turn = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
@@ -1182,7 +1182,7 @@ def _parallel_update_error(task_id: str, runtime: ToolRuntime) -> str | None:
     if runtime.tool_call_id not in ids[1:]:
         return None
     return (
-        f"Not sent: an earlier `update_async_task` call in this turn already queues a follow-up for task {task_id}. "
+        f"Not sent because an earlier `update_async_task` call in this turn targets task {task_id}. "
         "Send this follow-up in a later turn, or combine the two into one message."
     )
 
@@ -1238,10 +1238,10 @@ def _build_update_tool(
         tracked = _resolve_tracked_task(task_id, runtime)
         if isinstance(tracked, str):
             return tracked
+        if error := _parallel_update_error(tracked["task_id"], runtime):
+            return error
         spec = agent_map[tracked["agent_name"]]
         strategy = spec.get("update_strategy", "interrupt")
-        if strategy == "enqueue" and (error := _parallel_update_error(tracked["task_id"], runtime)):
-            return error
         try:
             client = clients.get_sync(tracked["agent_name"])
             run = client.runs.create(
@@ -1264,10 +1264,10 @@ def _build_update_tool(
         tracked = _resolve_tracked_task(task_id, runtime)
         if isinstance(tracked, str):
             return tracked
+        if error := _parallel_update_error(tracked["task_id"], runtime):
+            return error
         spec = agent_map[tracked["agent_name"]]
         strategy = spec.get("update_strategy", "interrupt")
-        if strategy == "enqueue" and (error := _parallel_update_error(tracked["task_id"], runtime)):
-            return error
         try:
             client = clients.get_async(tracked["agent_name"])
             run = await client.runs.create(
@@ -1285,15 +1285,15 @@ def _build_update_tool(
     description = (
         "Send updated instructions to an async subagent. Interrupts the current run and starts "
         "a new one on the same thread, so the subagent sees the full conversation history plus "
-        "your new message. The task_id remains the same."
+        "your new message. The task_id remains the same. "
+        "Send one follow-up per task per turn. Combine several into one message."
     )
     queued_agents = ", ".join(f"`{name}`" for name, spec in agent_map.items() if spec.get("update_strategy") == "enqueue")
     if queued_agents:
         description += (
             f"\n\nException: for {queued_agents}, follow-ups queue behind the current run without interrupting it. "
             "A pending status means the latest follow-up is queued and earlier work may still be running. "
-            "If the current run stops to ask the user something, the queued follow-up still starts and that request is dropped. "
-            "Send one follow-up per task per turn; combine several into one message."
+            "If the current run stops to ask the user something, the queued follow-up still starts and that request is dropped."
         )
 
     return StructuredTool.from_function(

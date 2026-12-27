@@ -1108,17 +1108,22 @@ def is_installation_stale() -> bool:
 
     `True` only when a fresh cache says an update is available and the installed
     version's release is at least `INSTALLED_STALE_NOTICE_DAYS` old. Returns
-    `False` for editable/dev installs (release age is meaningless there), when
+    `False` for editable/dev installs and installs from version control (release
+    age is meaningless there), when
     update checks are disabled (the opt-out silences this too), and when the age
     or update answer is unknown.
 
     Best-effort: any unexpected error degrades to `False` rather than
     propagating, so this cosmetic check can never abort TUI startup.
     """
-    from deepagents_code.config import _is_editable_install
+    from deepagents_code.config import _get_vcs_install_source, _is_editable_install
 
     try:
-        if _is_editable_install() or not is_update_check_enabled():
+        if (
+            _is_editable_install()
+            or _get_vcs_install_source() is not None
+            or not is_update_check_enabled()
+        ):
             return False
         available, _ = get_cached_update_available()
         if not available:
@@ -1520,6 +1525,36 @@ def _resolve_include_prereleases(
             )
             return False
     return installed.is_prerelease
+
+
+def vcs_install_update_message(source: str) -> str:
+    """Explain why an install from version control is not updated to a release.
+
+    Args:
+        source: Display form of the source, from `_get_vcs_install_source`.
+
+    Returns:
+        The message, including both ways forward: reinstalling from the same
+        source, or moving to released versions with the installer.
+    """
+    return (
+        f"dcode was installed from {source}, so release updates are turned off: "
+        "one would replace that source with the published release. Reinstall "
+        "from the same source to pick up newer commits, or switch to released "
+        f"versions with the installer: {INSTALL_SCRIPT_COMMAND}"
+    )
+
+
+def vcs_install_auto_update_message(source: str) -> str:
+    """Explain why auto-update cannot be toggled for a version-control install.
+
+    Args:
+        source: Display form of the source, from `_get_vcs_install_source`.
+
+    Returns:
+        The one-line message.
+    """
+    return f"Auto-updates are not available for installs from {source}."
 
 
 def detect_install_method() -> InstallMethod:
@@ -3085,9 +3120,19 @@ async def perform_upgrade(
             `OSError` from *staging* the pre-release constraints file is handled
             internally and reported as a `(False, output)` failure instead.
     """
+    from deepagents_code.config import _get_vcs_install_source
+
     method = detect_install_method()
     if method == "unknown":
         return False, "Editable install detected — skipping auto-update.", None
+    vcs_source = _get_vcs_install_source()
+    if vcs_source is not None:
+        # An index upgrade would silently move the install off its branch or
+        # commit. Say so here rather than letting the receipt check below
+        # report a healthy receipt as needing repair.
+        refusal = vcs_install_update_message(vcs_source)
+        await _emit_progress(on_notice, refusal)
+        return False, refusal, None
     if method == "other":
         return (
             False,
@@ -5083,7 +5128,9 @@ def is_update_check_enabled() -> bool:
 def is_auto_update_enabled() -> bool:
     """Return whether auto-update is enabled.
 
-    Editable installs are always disabled, before any layer is consulted.
+    Editable installs and installs from version control (e.g. a git branch)
+    are always disabled, before any layer is consulted: neither can be moved
+    to a release without replacing its source.
     Otherwise managed config decides first: `[update].auto_update` in
     `managed_config.toml` outranks both layers below, and a managed file that
     cannot be parsed forces `False`. Otherwise, opt out via the
@@ -5099,10 +5146,10 @@ def is_auto_update_enabled() -> bool:
     a corrupt file may hold an explicit opt-out, so it is not treated as the
     permissive default. A genuinely absent config falls through to `True`.
     """
-    from deepagents_code.config import _is_editable_install
+    from deepagents_code.config import _get_vcs_install_source, _is_editable_install
     from deepagents_code.configuration.resolver import USER_RANK
 
-    if _is_editable_install():
+    if _is_editable_install() or _get_vcs_install_source() is not None:
         return False
     sources, _, resolved = _resolve_update_setting("update.auto_update")
     if _managed_update_failure("auto_update", sources, resolved):

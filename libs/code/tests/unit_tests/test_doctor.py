@@ -487,6 +487,7 @@ class TestCollectUpdates:
         cache_file: Path,
         *,
         editable: bool = False,
+        vcs_source: str | None = None,
         checks_enabled: bool = True,
         cached: tuple[bool, str | None] = (False, "1.0.0"),
     ) -> dict[str, str]:
@@ -502,6 +503,10 @@ class TestCollectUpdates:
             patch(
                 "deepagents_code.config._is_editable_install",
                 return_value=editable,
+            ),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=vcs_source,
             ),
             patch(
                 "deepagents_code.update_check.is_update_check_enabled",
@@ -565,6 +570,23 @@ class TestCollectUpdates:
         assert labels["Latest version"] == "not checked (editable install)"
         assert labels["Auto-updates"] == "disabled (editable install)"
         assert labels["Last checked"] == "3d ago"
+
+    def test_version_control_install_is_not_offered_a_release(
+        self, tmp_path: Path
+    ) -> None:
+        """A git install ignores a cached release and says why updates are off.
+
+        The cache can be written by a released dcode sharing the state
+        directory; installing that release would replace the git source.
+        """
+        source = "git+https://github.com/langchain-ai/deepagents@main"
+        labels = self._labels(
+            self._stale_cache(tmp_path), vcs_source=source, cached=(True, "9.9.9")
+        )
+        assert (
+            labels["Latest version"] == "not checked (installed from version control)"
+        )
+        assert labels["Auto-updates"] == f"disabled (installed from {source})"
 
     def test_latest_version_blames_disabled_checks(self, tmp_path: Path) -> None:
         """Disabled checks freeze the cache, so the row names that as the cause."""

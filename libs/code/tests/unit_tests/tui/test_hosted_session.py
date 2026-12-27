@@ -565,6 +565,49 @@ class TestHostedAgent:
         )
 
     @pytest.mark.parametrize(
+        ("cost", "estimated", "visible_cost"),
+        [(2.42, True, "~$2.42"), (0.0, False, "$0.00"), (None, False, "")],
+    )
+    async def test_the_footer_distinguishes_estimated_zero_and_unknown_costs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        cost: float | None,
+        *,
+        estimated: bool,
+        visible_cost: str,
+    ) -> None:
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        agent = _Hosted()
+        monkeypatch.setattr(
+            agent,
+            "describe",
+            AsyncMock(
+                return_value=HostedThread(
+                    context_window=400_000,
+                    cost_usd=cost,
+                    cost_estimated=estimated,
+                )
+            ),
+        )
+        app = _hosted_app(agent)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+            app._on_tokens_update(100_000)
+            await pilot.pause()
+
+            meter = str(app.query_one("#tokens-display", MetricsLine).render())
+            tokens = "Ctx: 25% / Tks: 100K"
+            assert meter.startswith(tokens)
+            assert (
+                meter.rsplit(maxsplit=1)[-1] == visible_cost
+                if visible_cost
+                else meter == tokens
+            )
+
+    @pytest.mark.parametrize(
         ("cost", "said"),
         [
             (0.42, "Elsewhere says this thread has cost $0.42 so far."),

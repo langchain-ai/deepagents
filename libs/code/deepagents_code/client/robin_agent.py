@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.util import find_spec
+from math import isfinite
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from uuid import UUID, uuid4
@@ -664,6 +665,7 @@ class RobinAgent(HostedAgent):
         windows = catalog.result() if window_model else {}
         # Robin names a thread's model with or without its provider.
         bare = window_model.partition(":")[2] or window_model
+        cost, estimated = _spent(summary)
         return HostedThread(
             title=_named(summary, "title"),
             repository=_named(summary, "repoFullName"),
@@ -671,7 +673,8 @@ class RobinAgent(HostedAgent):
             model=model,
             effort=effort,
             context_window=windows.get(window_model) or windows.get(bare),
-            cost_usd=_spent(summary),
+            cost_usd=cost,
+            cost_estimated=estimated,
             trace_url=_link(summary, "traceUrl"),
             pull_request_url=_link(pull_request, "url"),
             # `bool` is an `int`, and no pull request is numbered `True`.
@@ -1844,19 +1847,44 @@ def _time(summary: dict[str, object], key: str) -> datetime | None:
         return None
 
 
-def _spent(summary: dict[str, object]) -> float | None:
-    """Read what Robin says a thread has cost.
-
-    Args:
-        summary: What Robin lists about a thread.
+def _usd(value: object) -> float | None:
+    """Read a nonnegative USD amount from Robin.
 
     Returns:
-        The cost in US dollars, or `None` when Robin gave no usable figure.
+        The amount, or `None` if absent or invalid.
     """
-    cost = summary.get("costUsd")
-    if isinstance(cost, bool) or not isinstance(cost, int | float) or cost < 0:
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(cost)
+    return float(value) if value >= 0 and isfinite(value) else None
+
+
+def _run_costs(value: object) -> dict[str, float]:
+    """Read the valid per-run amounts from a thread summary.
+
+    Returns:
+        Valid amounts keyed by run ID.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {
+        run: cost
+        for run, amount in value.items()
+        if isinstance(run, str) and (cost := _usd(amount)) is not None
+    }
+
+
+def _spent(summary: dict[str, object]) -> tuple[float | None, bool]:
+    """Prefer a finalized cost for each run, as Robin's web app does.
+
+    Returns:
+        The USD total, if known, and whether any included run is estimated.
+    """
+    priced = _run_costs(summary.get("runCosts"))
+    estimated = _run_costs(summary.get("runCostEstimates"))
+    costs = estimated | priced
+    if not costs:
+        return _usd(summary.get("costUsd")), False
+    return sum(costs.values()), bool(estimated.keys() - priced.keys())
 
 
 def _link(summary: dict[str, object], field: str) -> str:

@@ -915,7 +915,9 @@ class HostedSession:
             "Branch": thread.branch,
             "Pull request": thread.pull_request_url,
             "Trace": thread.trace_url,
-            "Cost": "" if thread.cost_usd is None else format_cost(thread.cost_usd),
+            "Cost": ""
+            if thread.cost_usd is None
+            else format_cost(thread.cost_usd, estimated=thread.cost_estimated),
         }
         fields.extend(
             SnapshotField(label=label, value=value, copyable=label != "Cost")

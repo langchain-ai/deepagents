@@ -21491,7 +21491,10 @@ class DeepAgentsApp(App):
         from deepagents_code.sessions import validate_thread_name
 
         thread_id = self._lc_thread_id
-        if not thread_id:
+        hosted = self._hosted_agent()
+        if not thread_id or (
+            hosted is not None and hosted.service_thread(thread_id) is None
+        ):
             self.notify("Send a message before naming this thread.")
             return
         if name.strip():
@@ -21502,7 +21505,7 @@ class DeepAgentsApp(App):
                 return
             await self._save_thread_name(thread_id, name)
             return
-        if self._hosted_agent() is not None:
+        if hosted is not None:
             # Making up a name would hand the thread's messages to a model on
             # this machine, which a hosted thread never does.
             self.notify("Give the thread a name: /rename <name>", markup=False)

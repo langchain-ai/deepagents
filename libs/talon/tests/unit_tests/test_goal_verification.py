@@ -131,6 +131,41 @@ async def test_private_grader_reads_only_owner_named_files(
             assert not goal.latest_review.verdict.passed
 
 
+@pytest.mark.parametrize("recover", [True, False])
+async def test_sequential_rechecks_leave_room_for_a_corrected_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, recover: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "report.txt").write_text("building\n" * 5 + "13 passed\n")
+    invalid = call("GraderResponse", result="invalid")
+    model = ToolRecorder(
+        responses=[
+            _proposal(),
+            call("ls", path=str(tmp_path)),
+            AIMessage("Build complete"),
+            _grade(passed=False),
+            *(call("read_file", file_path="/report.txt", offset=i, limit=1) for i in range(6)),
+            invalid,
+            _grade(passed=True) if recover else invalid,
+        ]
+    )
+    async with _boot(tmp_path, monkeypatch, model, []) as (host, chat):
+        assert chat.handler
+        await chat.handler(
+            ChannelMessage("room", "/goal Verify report.txt", "alice", metadata={"is_dm": True})
+        )
+        (goal,) = host.goals.items.values()
+        await until(lambda: goal.status != "active")
+        if recover:
+            assert goal.status == "completed"
+            assert any("13 passed" in message.text for message in model.seen[-1])
+        else:
+            assert goal.status == "waiting"
+            assert goal.latest_review
+            assert "Tested: Find the test output" in goal.latest_review.verdict.feedback
+            assert goal.failures == 0
+
+
 @pytest.mark.parametrize("parallel", [False, True])
 async def test_grader_mcp_requires_explicit_read_only_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, parallel: bool

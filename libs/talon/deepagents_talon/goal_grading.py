@@ -361,8 +361,10 @@ async def grade(
         )
 
     evaluations: list[RubricEvaluation] = []
+    # Reserve a verdict and one correction after all sequential checks.
+    model_limit = 2 + (checks.remaining if checks else 0)
     middleware: list[AgentMiddleware[Any]] = [
-        ModelCallLimitMiddleware(run_limit=6 if checks else 2, exit_behavior="error")
+        ModelCallLimitMiddleware(run_limit=model_limit, exit_behavior="error")
     ]
     if checks:
         middleware.extend([checks, TalonMCPMiddleware()])

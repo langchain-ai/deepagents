@@ -776,7 +776,7 @@ class Goals:
         # Tool callbacks can see raw file and MCP contents before redaction.
         with tracing_context(enabled=False, parent=False):
             second = await grade(model, objective, goal.rubric, [review, *evidence], checks=checks)
-        return second if second is None or checks.checked else verdict
+        return second if second is not None and checks.checked else verdict
 
     async def _verification_checks(self, goal: Goal) -> VerificationChecks | None:
         provider = getattr(self.agent, "goal_verification_tools", None) if goal.is_dm else None

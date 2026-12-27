@@ -14119,9 +14119,13 @@ class TestShellCommandInterrupt:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            with patch(
-                "asyncio.create_subprocess_shell",
-                return_value=mock_proc,
+            with (
+                patch(
+                    "asyncio.create_subprocess_shell",
+                    return_value=mock_proc,
+                ),
+                # The pid is made up and may belong to a real process.
+                patch.object(app, "_kill_shell_process", AsyncMock()),
             ):
                 await app._run_shell_task("echo secret", incognito=True)
                 await pilot.pause()
@@ -14152,9 +14156,13 @@ class TestShellCommandInterrupt:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            with patch(
-                "asyncio.create_subprocess_shell",
-                return_value=mock_proc,
+            with (
+                patch(
+                    "asyncio.create_subprocess_shell",
+                    return_value=mock_proc,
+                ),
+                # The pid is made up and may belong to a real process.
+                patch.object(app, "_kill_shell_process", AsyncMock()),
             ):
                 await app._handle_shell_command("echo secret", incognito=True)
                 worker = app._shell_worker

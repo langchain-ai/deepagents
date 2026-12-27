@@ -302,7 +302,7 @@ class _ConsoleSpinner:
 
 
 async def _terminate_startup_process(proc: Process) -> None:
-    """Terminate and reap a startup command subprocess.
+    """Terminate a startup command and its children, then reap it.
 
     Args:
         proc: Process returned by `asyncio.create_subprocess_shell`.
@@ -319,7 +319,9 @@ async def _terminate_startup_process(proc: Process) -> None:
 
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
         else:
-            proc.kill()
+            from deepagents_code._process import terminate_windows_tree
+
+            await terminate_windows_tree(proc)
     except ProcessLookupError:
         return
     except OSError:

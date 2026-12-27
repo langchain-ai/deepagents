@@ -108,6 +108,7 @@ from deepagents_code._version import CHANGELOG_URL, DOCS_URL
 from deepagents_code.command_registry import (
     COMPACT_CONTEXT,
     CONTEXT_DOCTOR,
+    PROMPTS,
     RECAP,
     RESUME_THREAD,
     resolve_slash_command,
@@ -19781,7 +19782,7 @@ class DeepAgentsApp(App):
                     else "Failed to copy latest assistant message to clipboard."
                 )
                 await self._mount_message(AppMessage(fail_msg))
-        elif cmd == "/prompts":
+        elif cmd == PROMPTS.name:
             # Unlike Ctrl+R, the command cannot silently no-op. `/prompts`
             # carries `BypassTier.IMMEDIATE_UI`, so it runs while the agent is
             # busy -- exactly when an approval is on screen and the clipboard

@@ -19539,7 +19539,7 @@ class DeepAgentsApp(App):
                 "                  (press again for the full-screen view)\n"
                 "  F2              Edit the current thread name\n"
                 "  Ctrl+N          Review pending notifications\n"
-                "  Ctrl+T          Toggle the subagent panel\n"
+                "  Ctrl+T          Toggle the subagent panel (when available)\n"
                 "  Ctrl+\\          Toggle the debug console\n"
                 f"{approval}"
                 "  @filename       Auto-complete files and inject content\n"
@@ -26742,10 +26742,12 @@ class DeepAgentsApp(App):
         await self._mount_message(AppMessage(text))
 
     def action_toggle_subagent_panel(self) -> None:
-        """Expand or collapse the subagent fan-out panel."""
+        """Expand or collapse the subagent fan-out panel when visible."""
         panel = self._get_subagent_panel()
-        if panel is not None:
-            panel.toggle()
+        if panel is None or not panel.display:
+            self.notify("No subagent panel to toggle yet.")
+            return
+        panel.toggle()
 
     async def action_toggle_auto_approve(self) -> None:
         """Cycle Manual → Auto → YOLO (when enabled) after Store acknowledgement.

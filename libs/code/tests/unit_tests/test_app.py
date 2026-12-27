@@ -16143,6 +16143,41 @@ class TestContextDoctorSlashCommand:
 class TestFetchThreadHistoryData:
     """Verify _fetch_thread_history_data handles server-mode resume scenarios."""
 
+    async def test_empty_history_waits_for_sdk_import_lock_off_loop(self) -> None:
+        """A new hosted chat waits for skill discovery before reading metadata."""
+        agent = AsyncMock()
+        agent.aget_state.return_value = None
+        app = DeepAgentsApp(agent=agent, thread_id="t-1")
+        loop = asyncio.get_running_loop()
+        ui_thread = threading.get_ident()
+        waiting_for_lock = asyncio.Event()
+        release = threading.Event()
+
+        @contextlib.contextmanager
+        def blocked_import_lock() -> Iterator[None]:
+            assert threading.get_ident() != ui_thread
+            loop.call_soon_threadsafe(waiting_for_lock.set)
+            assert release.wait(timeout=5)
+            yield
+
+        with (
+            patch("deepagents_code.app._DEEPAGENTS_IMPORT_LOCK", blocked_import_lock()),
+            patch(
+                "deepagents_code.app._warn_discarded_goal_channels",
+                wraps=_warn_discarded_goal_channels,
+            ) as check_channels,
+        ):
+            fetch = asyncio.create_task(app._fetch_thread_history_data("t-1"))
+            try:
+                await asyncio.wait_for(waiting_for_lock.wait(), timeout=5)
+                check_channels.assert_not_called()
+            finally:
+                release.set()
+                payload = await fetch
+
+        check_channels.assert_called_once_with({})
+        assert payload.messages == []
+
     async def test_event_loop_progresses_during_message_preparation(self) -> None:
         """The loop keeps running while a long history is prepared.
 

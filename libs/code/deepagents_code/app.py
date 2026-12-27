@@ -672,12 +672,12 @@ def _restored_cache_tokens(
         Restored token counts, or `(0, 0, 0)` when the breakdown is missing,
         malformed, or unsupported.
     """
+    if not isinstance(breakdown, Mapping):
+        return (0, 0, 0)
+
     from deepagents_code.cost_tracking import COST_BREAKDOWN_VERSION
 
-    if (
-        not isinstance(breakdown, Mapping)
-        or breakdown.get("version") != COST_BREAKDOWN_VERSION
-    ):
+    if breakdown.get("version") != COST_BREAKDOWN_VERSION:
         return (0, 0, 0)
     counts: list[int] = []
     for key in ("input_tokens", "cache_read_tokens", "cache_creation_tokens"):
@@ -16575,8 +16575,6 @@ class DeepAgentsApp(App):
         Returns:
             State update dict for the current goal/rubric metadata.
         """
-        from deepagents_code.resume_state import INHERIT_RUBRIC_MODEL
-
         # Goal-derived fields (`_goal_status`, `_goal_status_note`, `_goal_rubric`)
         # are gated on an active objective so the persisted dict can never
         # express a status or note without the goal they describe.
@@ -16586,22 +16584,13 @@ class DeepAgentsApp(App):
         # must not drive work. `_sticky_rubric` still carries it so it is
         # restored when the goal resumes. The same suppression is mirrored on the
         # per-turn rubric in `_send_to_agent`.
-        return {
+        update: dict[str, Any] = {
             "rubric": (
                 None
                 if self._active_goal and self._goal_status in {"paused", "complete"}
                 else self._active_rubric
             ),
             "_sticky_rubric": self._active_rubric,
-            # Omitted entirely while the thread has no selection, so a resume
-            # falls back to the startup grader model. An explicit clear writes
-            # the sentinel rather than `None`, which would be indistinguishable
-            # from absence on read.
-            **(
-                {"_rubric_model_spec": self._rubric_model or INHERIT_RUBRIC_MODEL}
-                if self._rubric_model_recorded
-                else {}
-            ),
             "_goal_objective": self._active_goal,
             "_goal_status": self._goal_status if self._active_goal else None,
             "_goal_rubric": self._active_rubric if self._active_goal else None,
@@ -16624,6 +16613,14 @@ class DeepAgentsApp(App):
                 else None
             ),
         }
+
+        # An explicit clear writes the sentinel. With no selection, omit the
+        # key and avoid importing the checkpoint schema for a new hosted chat.
+        if self._rubric_model_recorded:
+            from deepagents_code.resume_state import INHERIT_RUBRIC_MODEL
+
+            update["_rubric_model_spec"] = self._rubric_model or INHERIT_RUBRIC_MODEL
+        return update
 
     async def _wait_for_agent_quiescence(self) -> None:
         """Wait until graph execution and checkpoint reconciliation are idle."""
@@ -22098,7 +22095,6 @@ class DeepAgentsApp(App):
         from deepagents_code.config import runtime_state
         from deepagents_code.hooks.client_lifecycle import ClientHookStopError
         from deepagents_code.program_status import TurnOutcome
-        from deepagents_code.resume_state import RUBRIC_RESULT_VALUES
         from deepagents_code.tui.textual_adapter import (
             RubricEvaluationEnd,
             execute_task_textual,
@@ -22125,6 +22121,9 @@ class DeepAgentsApp(App):
 
         def _record_goal_grading_run(event: RubricEvaluationEnd) -> None:
             nonlocal latest_goal_grade
+
+            from deepagents_code.resume_state import RUBRIC_RESULT_VALUES
+
             if event.result in RUBRIC_RESULT_VALUES:
                 latest_goal_grade = event
             else:
@@ -23143,6 +23142,13 @@ class DeepAgentsApp(App):
             Payload containing converted message data, the persisted
             context-token count, and the persisted model spec (if any).
         """
+        hosted = self._hosted_agent()
+        if hosted is not None and hosted.service_thread(thread_id) is None:
+            # Robin creates the thread on the first send. There cannot be a
+            # checkpoint yet, but the caller still needs to reset usage and goals.
+            self._goal_free_thread_id = thread_id
+            return _ThreadHistoryPayload(messages=[], context_tokens=0, model_spec="")
+
         state_values = await self._get_thread_state_values(thread_id)
         # `_ensure_goal_state_notice` gives the same result on this state, so the
         # first turn does not read the thread again. Another process can add
@@ -23156,7 +23162,6 @@ class DeepAgentsApp(App):
         model_spec = raw_spec if isinstance(raw_spec, str) else ""
         raw_params = state_values.get("_model_params")
         model_params = dict(raw_params) if isinstance(raw_params, dict) else None
-        # Even a new /robin chat passes through here with an empty checkpoint.
         # Load resume_state before the metadata helpers import it inline. Skill
         # discovery can hold the import lock, so wait for it off the UI thread.
         await asyncio.to_thread(self._load_resume_state_with_import_lock)

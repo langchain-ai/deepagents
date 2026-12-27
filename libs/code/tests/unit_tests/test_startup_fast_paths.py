@@ -89,6 +89,32 @@ def test_new_robin_chat_defers_run_dependencies() -> None:
     )
 
 
+def test_new_robin_thread_needs_no_checkpoint_schema() -> None:
+    """An unsent chat has no history, even if skill discovery holds the SDK lock."""
+    code = """
+        import asyncio
+        import sys
+        import httpx
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.client.robin import RobinClient
+        from deepagents_code.client.robin_agent import RobinAgent
+
+        async def main():
+            async with httpx.AsyncClient() as http:
+                agent = RobinAgent(RobinClient(http))
+                app = DeepAgentsApp(agent=agent, thread_id="new")
+                await app._load_thread_history()
+                assert app._thread_known_goal_free()
+                assert "deepagents_code.resume_state" not in sys.modules
+                assert "deepagents" not in sys.modules
+
+        asyncio.run(main())
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
 def test_robin_prewarm_does_not_import_the_deepagents_sdk() -> None:
     """Hosted prewarm must not race transcript restore's cold SDK import."""
     code = """

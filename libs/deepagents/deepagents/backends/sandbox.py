@@ -817,7 +817,8 @@ try:
     # line was returned: advance by one so the read still makes progress instead
     # of looping on the same page (that line's tail is unreadable via line
     # offsets).
-    if truncated and returned_lines == 0:
+    first_line_truncated = truncated and returned_lines == 0
+    if first_line_truncated:
         returned_lines = 1
 
     end_line = offset + returned_lines
@@ -835,6 +836,7 @@ try:
         'start_line': offset + 1,
         'end_line': end_line,
         'next_offset': next_offset,
+        'first_line_truncated': first_line_truncated,
     }}))
 except FileNotFoundError:
     print(json.dumps({{'error': 'file_not_found'}}))
@@ -956,6 +958,7 @@ def _parse_read_output(output: str, file_path: str) -> ReadResult:
             end_line=data.get("end_line"),
             next_offset=data.get("next_offset"),
             no_lines_requested=bool(data.get("no_lines_requested")),
+            first_line_truncated=bool(data.get("first_line_truncated")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         return ReadResult(error=f"File '{file_path}': unexpected server response: {exc}")

@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
 
 
+_READ_PREVIEW_CHARS = 4_000
+
+
 def _derive_overflow_clip_threshold_tokens(keep: ContextSize, max_input_tokens: int | None) -> int:
     """Derive a token threshold for tail-ToolMessage clipping from `keep`.
 
@@ -74,23 +77,23 @@ def _build_tool_call_index(messages: list[AnyMessage]) -> dict[str, dict[str, An
 
 
 def _slice_read_file_tm(msg: ToolMessage, original_path: str) -> ToolMessage:
-    """Slice a `read_file` ToolMessage's content to ~4k head chars and append a path-pointer notice.
-
-    `read_file` results don't need a fresh `/large_tool_results/{tcid}` write -- the
-    full file is already on the backend at `original_path`, and the agent can
-    recover with `read_file(file_path=original_path, offset=N, limit=K)`. The
-    truncation notice mirrors `READ_FILE_TRUNCATION_MSG` in shape so the
-    agent encounters a consistent format whether the tool truncated itself
-    or the middleware did.
-    """
+    """Keep a preview without claiming the original page was fully shown."""
     content = _extract_text_from_message(msg)
+    if len(content) <= _READ_PREVIEW_CHARS:
+        return msg
+    preview = content[:_READ_PREVIEW_CHARS]
+    lines = preview.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("@@ lines "):
+            del lines[i]
+            break
     notice = (
         f"\n\n[Output was truncated due to context window size limits. "
         f"The full content is at {original_path}. "
-        f"Use read_file with offset and limit parameters to retrieve specific portions. "
-        f"For example, to read the first 100 lines, call read_file with file_path='{original_path}', offset=0, limit=100.]"
+        f"Repeat the original read_file call by itself with the same arguments before continuing. "
+        f"Use read_file with offset and limit parameters to retrieve specific portions.]"
     )
-    return msg.model_copy(update={"content": content[:4_000] + notice})
+    return msg.model_copy(update={"content": "\n".join(lines) + notice})
 
 
 def _read_file_original_path(msg: ToolMessage, tc_index: dict[str, dict[str, Any]]) -> str | None:

@@ -8,13 +8,16 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain.tools import ToolRuntime
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.store.memory import InMemoryStore
 
 from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.backends.langsmith import LangSmithSandbox
 from deepagents.backends.protocol import BackendProtocol, WriteResult
+from deepagents.backends.sandbox import MAX_OUTPUT_BYTES, TRUNCATION_MSG
 from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
+from deepagents.middleware._overflow_clip import _aclip_overflow_tail, _clip_overflow_tail
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from tests.unit_tests.chat_model import GenericFakeChatModel as FakeChatModel
@@ -119,6 +122,49 @@ def test_multiline_offload_read_resumes_at_next_unshown_line() -> None:
         offset = int(cursor[1])
         assert offset == len(seen)
     assert seen == rows
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_overflow_read_preview_does_not_keep_stale_cursor(*, asynchronous: bool) -> None:
+    backend = _make_store_backend()
+    path = "/large_tool_results/overflow"
+    source = "abcd" * 5000
+    assert backend.write(path, source).error is None
+    reader = next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "read_file")
+    args = {"file_path": path, "offset": 0, "limit": 1, "char_offset": 17}
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+    page = reader.invoke({**args, "runtime": runtime})
+    assert "continue with offset=" in page.text
+    call = AIMessage(content="", tool_calls=[{"name": "read_file", "id": "read", "args": args}])
+    options = {"keep": ("tokens", 1), "max_input_tokens": None, "token_counter": len, "large_tool_results_prefix": "/large_tool_results"}
+    if asynchronous:
+        _, [clipped] = await _aclip_overflow_tail([call, page], backend, **options)
+    else:
+        _, [clipped] = _clip_overflow_tail([call, page], backend, **options)
+    assert "continue with offset=" not in clipped.text
+    assert "Repeat the original read_file call by itself with the same arguments" in clipped.text
+    assert source[17:1017] in clipped.text
+    assert reader.invoke({**args, "runtime": runtime}).text == page.text
+
+
+def test_offload_read_discloses_capped_sandbox_line() -> None:
+    sdk = Mock()
+    sdk.read.return_value = ("x" * (MAX_OUTPUT_BYTES + 100) + "\nfollowing line").encode()
+    backend = LangSmithSandbox(sandbox=sdk)
+    reader = next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "read_file")
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+    args = {"runtime": runtime, "file_path": "/large_tool_results/capped", "limit": 1}
+    page = reader.invoke(args)
+    assert "unavailable through read_file" in page.text
+    assert "continue with offset=0, char_offset=" in page.text
+    assert len(page.text) <= 8000
+
+    prefix_length = MAX_OUTPUT_BYTES - len(TRUNCATION_MSG.encode())
+    last_page = reader.invoke({**args, "char_offset": prefix_length - 10})
+    assert "unavailable through read_file" in last_page.text
+    assert "next offset" not in last_page.text
+    assert "continue with offset=" not in last_page.text
+    assert last_page.text.split("@@\n", 1)[1] == "x" * 10
 
 
 class TestCompositeBackendArtifactsRoot:

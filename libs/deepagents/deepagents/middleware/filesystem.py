@@ -77,7 +77,7 @@ from deepagents.backends.protocol import (
     _supports_delete,
     execute_accepts_timeout,
 )
-from deepagents.backends.sandbox import BaseSandbox
+from deepagents.backends.sandbox import TRUNCATION_MSG, BaseSandbox
 from deepagents.backends.utils import (
     _EXTENSION_TO_FILE_TYPE,
     _GLOB_WILDCARD_CHARS,
@@ -1214,6 +1214,11 @@ READ_FILE_TRUNCATION_MSG = (
 NUM_CHARS_PER_TOKEN = 4
 _OFFLOADED_READ_TOKEN_LIMIT = 2000
 
+_OFFLOADED_READ_BACKEND_CAP_NOTICE = (
+    "[The sandbox capped this line. The remaining tail beyond this prefix is unavailable through read_file. "
+    "Use grep to find specific text or execute, if available, to extract a bounded portion of the original file.]"
+)
+
 
 def _midline_truncated_read(
     body: str,
@@ -2303,10 +2308,14 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
     ) -> ToolMessage:
         """Render the backend's source window without changing line pagination."""
         content = cast("FileData", read_result.file_data)["content"]
-        read_result, body = _prepare_read_window(read_result, content, offset)
         is_offloaded = path.startswith(f"{self._large_tool_results_prefix}/")
         notice = _clamped_offset_notice(offset).strip()
         notices = [notice] if notice else []
+        if is_offloaded and read_result.first_line_truncated:
+            content = content.removesuffix(TRUNCATION_MSG)
+            read_result = replace(read_result, next_offset=None)
+            notices.append(_OFFLOADED_READ_BACKEND_CAP_NOTICE)
+        read_result, body = _prepare_read_window(read_result, content, offset)
         if char_offset:
             if not is_offloaded or char_offset >= len(body.partition("\n")[0]):
                 error = (

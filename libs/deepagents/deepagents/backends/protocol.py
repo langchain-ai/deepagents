@@ -9,7 +9,7 @@ import abc
 import asyncio
 import inspect
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from typing import Final, Literal, NotRequired, Protocol, runtime_checkable
 
@@ -230,6 +230,9 @@ class ReadResult:
     was inspected and is genuinely empty — both otherwise arrive as empty
     content with no pagination metadata.
     """
+
+    first_line_truncated: bool = field(default=False, kw_only=True)
+    """Whether a backend size cap left the first line without a confirmed end."""
 
     def __post_init__(self) -> None:
         """Reject malformed pagination-field combinations at construction.

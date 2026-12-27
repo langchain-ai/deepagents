@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 async def test_chrome_allows_only_the_canonical_stagehand_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", "1")
     extension = tmp_path / "extension"
     extension.mkdir()
     alias = tmp_path / "alias"
@@ -57,6 +58,19 @@ async def test_chrome_allows_only_the_canonical_stagehand_origin(
     spawn.assert_not_awaited()
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_no_launch_without_explicit_host_acknowledgment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, persistent: bool
+) -> None:
+    monkeypatch.setenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", "0")
+    spawn = AsyncMock()
+    monkeypatch.setattr(browser_local.asyncio, "create_subprocess_exec", spawn)
+    lease = browser_local.LocalBrowserLease(tmp_path, persistent=persistent)
+    with pytest.raises(browser_local.LocalBrowserError, match="single-user"):
+        await lease.start("chrome")
+    spawn.assert_not_awaited()
+
+
 async def test_profile_lock_contention_is_a_clean_start_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,6 +95,7 @@ async def test_profile_lock_contention_is_a_clean_start_failure(
 async def test_exec_errors_identifying_the_executable_are_clean_start_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, exists: bool
 ) -> None:
+    monkeypatch.setenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", "1")
     executable = tmp_path / "chrome"
     if exists:
         executable.touch(mode=0o600)

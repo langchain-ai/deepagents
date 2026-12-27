@@ -23,6 +23,16 @@ For `local`, install `deepagents-talon[browser]` and have Chrome or Chromium on
 `PATH` on Linux or macOS (the standard Google Chrome app location also works on
 macOS). `langsmith` is unsupported and never falls back to `local`.
 
+**Use local browsing only on a trusted single-user machine.** Chrome opens an
+unauthenticated control port on loopback. Other local processes can control the
+browser and access signed-in sessions. The extension origin check and separate
+profiles do not protect against local users or untrusted workloads.
+
+To acknowledge this risk, set `DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER=1`
+in the environment that starts Talon and restart it. Without this setting,
+Talon does not register browser tools or launch Main or Public Chrome. This is
+an operator acknowledgment, not a check that the machine is isolated.
+
 The local provider needs a desktop session (X11 or XWayland on Linux) and a
 non-root Talon process. It starts headed Chrome on first use with its sandbox
 left enabled. It never uses an everyday Chrome profile: Main state lives in

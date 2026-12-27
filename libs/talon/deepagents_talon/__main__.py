@@ -339,6 +339,7 @@ async def _agent_runtime(
     from deepagents_talon.browser_config import (  # noqa: PLC0415
         BrowserConfigError,
         load_browser_config,
+        trusted_browser_host,
     )
     from deepagents_talon.runtime import (  # noqa: PLC0415
         DeepAgentRuntime,
@@ -366,7 +367,7 @@ async def _agent_runtime(
     except BrowserConfigError:
         pass
     else:
-        if browser_config.provider == "local":
+        if browser_config.provider == "local" and trusted_browser_host():
             from deepagents_talon.browser_local import LocalBrowserProvider  # noqa: PLC0415
             from deepagents_talon.browser_sessions import BrowserSessionManager  # noqa: PLC0415
 

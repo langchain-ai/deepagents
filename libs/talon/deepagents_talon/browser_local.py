@@ -17,7 +17,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from deepagents_talon.browser_config import _chrome_executable
+from deepagents_talon.browser_config import _chrome_executable, trusted_browser_host
 from deepagents_talon.browser_downloads import (
     BrowserDownloads,
     bounded_volume,
@@ -95,7 +95,8 @@ class LocalBrowserProvider:
     def available(self) -> bool:
         """Check for headed Chrome and the optional SDK without allocating a profile."""
         return (
-            sys.platform in {"linux", "darwin"}
+            trusted_browser_host()
+            and sys.platform in {"linux", "darwin"}
             and os.getuid() != 0
             and (sys.platform != "linux" or bool(os.environ.get("DISPLAY")))
             and find_spec("stagehand") is not None
@@ -195,6 +196,9 @@ class LocalBrowserLease:
 
     async def start(self, executable: str) -> None:
         """Connect Stagehand only to the port file emitted by this child."""
+        if not trusted_browser_host():
+            msg = "Local Chrome requires a trusted single-user host acknowledgment."
+            raise LocalBrowserError(msg)
         from stagehand import Stagehand, local_browser  # noqa: PLC0415
 
         endpoint_file = self.profile / "DevToolsActivePort"

@@ -113,6 +113,9 @@ def test_local_reports_prerequisites_without_launch(tmp_path, monkeypatch):
     spec.return_value = object()
     assert "Install Chrome or Chromium" in browser_status(tmp_path)
     chrome.return_value = "/synthetic/chromium"
+    monkeypatch.delenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", raising=False)
+    assert "DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER=1" in browser_status(tmp_path)
+    monkeypatch.setenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", "1")
     reply = browser_status(tmp_path)
     assert "local prerequisites found (not launched" in reply
     assert "Idle timeout: 17s; handoff timeout: 3600s." in reply
@@ -395,6 +398,9 @@ async def test_tb11_cli_wires_lazy_local_provider_and_redacted_host_status(
     monkeypatch.setattr(
         "deepagents_talon.runtime._resolve_model_from_env", Mock(return_value=model)
     )
+    monkeypatch.delenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", raising=False)
+    assert (await _agent_runtime(config))._browser is None
+    monkeypatch.setenv("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER", "1")
     runtime = await _agent_runtime(config)
     manager, _ = runtime._browser
     assert manager._config.debug is operator_debug

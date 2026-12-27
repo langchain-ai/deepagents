@@ -121,6 +121,11 @@ def _chrome_executable() -> str | None:
     return None
 
 
+def trusted_browser_host() -> bool:
+    """Require operator acknowledgment outside assistant-controlled configuration."""
+    return os.environ.get("DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER") == "1"
+
+
 def _local_prerequisite_error() -> str | None:
     if sys.platform not in {"linux", "darwin"}:
         return "Local requires Linux or macOS. Set provider to disabled here."
@@ -128,6 +133,11 @@ def _local_prerequisite_error() -> str | None:
         return "Install 'deepagents-talon[browser]' in Talon's environment."
     if _chrome_executable() is None:
         return "Install Chrome or Chromium and make it available on PATH."
+    if not trusted_browser_host():
+        return (
+            "Chrome exposes unauthenticated local control. Only on a trusted single-user host, "
+            "set DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER=1 and restart Talon."
+        )
     return None
 
 

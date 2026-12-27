@@ -17,6 +17,7 @@ exec unshare --net --pid --fork --mount --propagation private --mount-proc bash 
     chown nobody:nogroup "$scratch"
     runuser -u nobody -- unshare -Ur true
     runuser -u nobody -- env -i PATH=/usr/sbin:/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" \
+        DEEPAGENTS_TALON_BROWSER_TRUSTED_SINGLE_USER=1 \
         TB09_VOLUME="$scratch/staging" TB11_CHROME="$1" PYTHONDONTWRITEBYTECODE=1 NO_COLOR=1 \
         PYTHONPATH="$PWD/.venv/lib/python3.14/site-packages:$PWD:$PWD/../code:$PWD/../deepagents:$PWD/../acp:$PWD/../partners/quickjs" \
         xvfb-run -a /usr/bin/python3.14 -m pytest -p no:cacheprovider -v \

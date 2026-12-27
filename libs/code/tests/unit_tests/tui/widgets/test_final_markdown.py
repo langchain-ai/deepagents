@@ -14,7 +14,7 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import Markdown, Static
 
-from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
+from deepagents_code.tui.widgets.final_markdown import FinalMarkdown, _widget
 from deepagents_code.tui.widgets.final_markdown._stream import StreamLayout
 from deepagents_code.tui.widgets.messages import AssistantMessage
 
@@ -326,6 +326,57 @@ def _cells(app: App[None], widget: Widget) -> list[list[Segment]]:
         list(Segment.simplify(strip.crop(region.x, region.right)))
         for strip in strips[region.y : region.bottom]
     ]
+
+
+class _OffscreenReplyApp(App[None]):
+    CSS = "#spacer { height: 60; }"
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static("above the reply", id="spacer")
+            yield FinalMarkdown(_CORPUS["fences"], id="reply")
+
+
+@pytest.mark.parametrize("change", ["none", "ansi", "resize", "source"])
+async def test_offscreen_reply_after_palette_switch(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep old heights offscreen, but draw fresh rows and honor geometry changes."""
+    app = _OffscreenReplyApp()
+    async with app.run_test(size=(80, 48)) as pilot:
+        scroller = app.query_one(VerticalScroll)
+        reply = app.query_one("#reply", FinalMarkdown)
+        await pilot.pause()
+        old_height = reply.size.height
+        assert old_height > 0
+        assert reply.region.y >= app.size.height
+        measure = Mock(wraps=_widget.layout)
+        monkeypatch.setattr(_widget, "layout", measure)
+
+        app.theme = "textual-light"
+        app.screen.refresh(layout=True)
+        await pilot.pause()
+        assert reply.size.height == old_height
+        measure.assert_not_called()
+
+        if change == "ansi":
+            app.theme = "ansi-dark"
+        elif change == "resize":
+            await pilot.resize_terminal(40, 48)
+        elif change == "source":
+            reply.update("One line")
+        await pilot.pause()
+
+        fresh = FinalMarkdown(reply.source)
+        await scroller.mount(fresh)
+        await pilot.pause()
+        assert reply.size.height == fresh.size.height
+        assert (reply.size.height == old_height) == (change == "none")
+
+        scroller.scroll_end(animate=False, immediate=True)
+        await pilot.pause()
+        assert _cells(app, reply)
+        assert _cells(app, reply) == _cells(app, fresh)
 
 
 _STREAMS = {

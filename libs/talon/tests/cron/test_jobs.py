@@ -107,6 +107,14 @@ def test_store_prunes_only_expired_completed_jobs(tmp_path) -> None:
     assert {job.id for job in store.list_jobs()} == {fresh.id, active.id}
 
 
+def test_create_job_explains_how_to_save_silence_requests(tmp_path) -> None:
+    cron = CronTools(store=_store(tmp_path), origin=lambda: CronOrigin("chat"))
+    create_job = next(tool for tool in cron.as_langchain_tools() if tool.name == "create_job")
+    assert "notification rules in the job prompt" in create_job.description
+    assert "return exactly [SILENT]" in create_job.description
+    assert "Report errors or blockers" in create_job.description
+
+
 def test_tools_are_scoped_to_current_conversation(tmp_path) -> None:
     store = _store(tmp_path)
     current = CronOrigin(conversation_id="current", channel="whatsapp")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 from types import SimpleNamespace
@@ -107,6 +108,7 @@ class _Robin:
         self.robin_sign_ins = 0
         self.langsmith_sign_ins: list[str | None] = []
         self.chats = 0
+        self.opened = asyncio.Event()
         self.clients = 0
         sync_client, async_client = httpx.Client, httpx.AsyncClient
 
@@ -116,6 +118,11 @@ class _Robin:
             return "robin-session", _WEEK
 
         async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:
+            if agent.pending_connection is not None:
+                self.opened.set()
+                await asyncio.wait({agent.pending_connection})
+                if agent.pending_connection.exception() is not None:
+                    return SimpleNamespace(thread_id=None, relaunch=None)
             self.chats += 1
             # Twice, so a cookie the deployment set would come back if kept.
             await agent._client._http.get("me")
@@ -205,8 +212,6 @@ def test_discovery_access_and_chat_share_one_connection_pool(
 def test_one_interrupt_at_consent_leaves_nothing_shared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     deployment = _Robin(monkeypatch, accepts="tok")
 
     def interrupt(_prompt: str) -> str:
@@ -687,6 +692,42 @@ def test_only_a_browser_sign_in_is_handed_out(profile_file: Path) -> None:
     with pytest.raises(LangSmithSignInError) as refused:
         langsmith_bearer.authorization(session)
     assert "key-1" not in str(refused.value)
+
+
+@pytest.mark.parametrize("quit_early", [False, True])
+def test_cached_access_does_not_block_the_prompt(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, quit_early: bool
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    robin_session.share_langsmith(_API, _LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="tok")
+    checking = asyncio.Event()
+    cancelled = asyncio.Event()
+    answer = deployment._answer
+
+    async def delayed(request: httpx.Request) -> httpx.Response:
+        if not checking.is_set():
+            checking.set()
+            try:
+                await asyncio.wait_for(deployment.opened.wait(), timeout=5)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return answer(request)
+
+    async def quit_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:
+        await asyncio.wait_for(checking.wait(), timeout=5)
+        with pytest.raises(httpx.RequestError, match="Still connecting"):
+            await agent._client._http.post("threads")
+        return SimpleNamespace(thread_id=None, relaunch=None)
+
+    monkeypatch.setattr(deployment, "_answer", delayed)
+    if quit_early:
+        monkeypatch.setattr(dcode_app, "run_textual_app", quit_app)
+    assert _run() == 0
+    assert cancelled.is_set() is quit_early
+    assert deployment.chats == (0 if quit_early else 1)
+    assert len(deployment.requests) == (0 if quit_early else 3)
 
 
 def test_repeat_launch_skips_discovery_when_issuer_is_cached(

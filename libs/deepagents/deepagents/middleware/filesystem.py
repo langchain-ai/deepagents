@@ -1507,7 +1507,8 @@ GREP_GLOB_DESCRIPTION = (
     "containing '/' matches the search-root-relative path (e.g. 'src/**/*.py'). "
     "This is an in-tool file filter, not a call to the separate glob tool. Brace "
     "expansion (e.g. '*.{ts,tsx}') is not supported on all backends; run a "
-    "separate search per extension for reliable results."
+    "separate search per extension for reliable results. To find a dotfile across "
+    "backends, start with a literal dot (use '.env', not '*.env')."
 )
 
 GREP_OUTPUT_MODE_DESCRIPTION = (
@@ -1715,7 +1716,7 @@ Usage:
 - This cannot be undone, so only delete paths you are sure are no longer needed.
 """
 
-GLOB_TOOL_DESCRIPTION = """Find files matching a glob pattern, returning absolute paths.
+GLOB_TOOL_DESCRIPTION = """Find files matching a glob pattern, returning absolute paths. Directory-only patterns like `src/**/` return no files; use `src/**` instead.
 
 Supports `*` (any characters within a path segment), `**` (any directories), `?` (single character), `[abc]` (one character from a set), and `{a,b}` (alternatives), e.g. `*.py`, `src/**/*.py`, `*.{yml,yaml}`.
 

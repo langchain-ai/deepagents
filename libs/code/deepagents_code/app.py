@@ -27995,6 +27995,11 @@ class DeepAgentsApp(App):
         """Open the effort picker immediately, deferring changes while busy."""
         await self._submit_footer_picker("/effort")
 
+    async def action_open_hosted_thread(self) -> None:
+        """Open the current hosted thread from its status badge."""
+        if self._hosted_session() is not None:
+            await self._submit_input("/open", "command")
+
     def _build_model_selector_screen(
         self,
         *,

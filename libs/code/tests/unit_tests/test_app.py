@@ -28,7 +28,9 @@ if TYPE_CHECKING:
     )
 
     from langchain_core.messages import BaseMessage, HumanMessage
+    from rich.console import RenderableType
     from textual.pilot import Pilot
+    from textual.screen import Screen
 
     from deepagents_code.mcp_auth import McpServerSpec
     from deepagents_code.mcp_tools import MCPServerInfo
@@ -35407,6 +35409,39 @@ class TestPromptClipboard:
                 assert chat._text_area.text == (
                     "compare @@(thread:11111111-2222-3333-4444-555555555555) "
                 )
+
+    async def test_prompts_replaces_slash_menu_without_a_blank_frame(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatInput)
+            monkeypatch.setattr(chat, "recent_prompts", lambda: ("Saved prompt",))
+            await pilot.press("solidus", "p", "r")
+            await pilot.pause()
+
+            frames: list[str] = []
+            display = app._display
+
+            def record(screen: Screen, renderable: RenderableType | None) -> None:
+                if renderable is not None and not app._batch_count:
+                    frames.append(
+                        "\n".join(
+                            strip.text for strip in screen._compositor.render_strips()
+                        )
+                    )
+                display(screen, renderable)
+
+            monkeypatch.setattr(app, "_display", record)
+            await pilot.press("enter")
+            await pilot.pause()
+
+            assert frames
+            assert "Saved prompt" in frames[-1]
+            assert all(
+                "Search and reuse a previous prompt" in frame or "Saved prompt" in frame
+                for frame in frames
+            )
 
     async def test_prompts_command_opens_without_awaiting_modal(self) -> None:
         app = DeepAgentsApp()

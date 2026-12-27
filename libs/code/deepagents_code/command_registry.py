@@ -163,6 +163,14 @@ SELECT_MODEL = SlashCommand(
 )
 
 
+PROMPTS = SlashCommand(
+    name="/prompts",
+    description="Search and reuse a previous prompt",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hidden_keywords="history clipboard recent recall submitted",
+)
+
+
 COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/agents",
@@ -278,12 +286,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="plugin marketplace skills mcp enable disable install",
     ),
-    SlashCommand(
-        name="/prompts",
-        description="Search and reuse a previous prompt",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="history clipboard recent recall submitted",
-    ),
+    PROMPTS,
     SELECT_MODEL,
     SlashCommand(
         name="/notifications",

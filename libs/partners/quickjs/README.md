@@ -272,7 +272,7 @@ for event in agent.stream(
 
 This visibility does not route PTC calls through `ToolNode` or add per-call human-in-the-loop approval; the configured PTC allowlist remains the security boundary. The inner calls are not added as synthetic graph messages.
 
-- Tool return values retain JS-native scalar, list, and object shapes where possible. `ToolMessage` and `Command` envelopes are unwrapped at the bridge boundary, and nested non-native Python values are stringified in place. A `Command`'s dict `update` is applied to agent state, except `messages`, and later `tools.*` calls in the same eval read it. A `Command` that eval cannot apply fails it; see `UnsupportedCommand` below.
+- Tool return values retain JS-native scalar, list, and object shapes where possible. `ToolMessage` and `Command` envelopes are unwrapped at the bridge boundary, and nested non-native Python values are stringified in place. Integers outside JavaScript’s safe integer range are returned as exact decimal strings. A `Command`'s dict `update` is applied to agent state, except `messages`, and later `tools.*` calls in the same eval read it. A `Command` that eval cannot apply fails it; see `UnsupportedCommand` below.
 
 ## Configuration reference
 

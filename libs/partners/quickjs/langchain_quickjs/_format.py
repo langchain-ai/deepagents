@@ -114,6 +114,9 @@ def coerce_tool_output(value: Any) -> str:
     return _coerce_message_content(value)
 
 
+_JS_MAX_SAFE_INTEGER = 2**53 - 1
+
+
 # Scalar types the quickjs_rs binding marshals natively. Compound shapes
 # (`dict` / `list` / `tuple`) are walked recursively in
 # `_coerce_for_marshal`; anything else becomes `str(value)` so the JS
@@ -151,7 +154,13 @@ def coerce_tool_output_for_ptc(value: Any) -> Any:
 
 
 def _coerce_for_marshal(value: Any) -> Any:
-    """Convert *value* into a shape the quickjs_rs bridge can marshal."""
+    """Marshal tool values, encoding unsafe JS integers as decimal strings."""
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and abs(value) > _JS_MAX_SAFE_INTEGER
+    ):
+        return str(int(value))
     if isinstance(value, _NATIVE_JS_SCALARS):
         return value
     if isinstance(value, dict):

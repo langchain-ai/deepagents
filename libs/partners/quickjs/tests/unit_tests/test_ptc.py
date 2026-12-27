@@ -1105,6 +1105,24 @@ async def test_pydantic_return_arrives_as_object_matching_schema(
     assert outcome.result == "object:ok:3"
 
 
+async def test_large_tool_result_integers_serialize_exactly(repl: _Slot) -> None:
+    def _limits() -> dict[str, list[int | bool]]:
+        return {"limits": [2**63 - 1, -(2**63), 2**53 - 1, -(2**53 - 1), True]}
+
+    tool = StructuredTool.from_function(
+        name="get_limits",
+        description="Return integer limits.",
+        func=_limits,
+    )
+    install_tools(repl, [tool])
+    outcome = await repl.eval_async("JSON.stringify(await tools.getLimits({}))")
+    assert outcome.error_type is None, outcome.error_message
+    assert outcome.result == (
+        '{"limits":["9223372036854775807","-9223372036854775808",'
+        "9007199254740991,-9007199254740991,true]}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Nested models
 # ---------------------------------------------------------------------------

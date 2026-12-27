@@ -10,12 +10,13 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
 from websockets.asyncio.client import connect as real_connect
 from websockets.asyncio.server import ServerConnection, serve
 
 from deepagents_code.client import robin_terminal
-from deepagents_code.client.robin import RobinError
+from deepagents_code.client.robin import RobinClient, RobinError, dashboard_api
 from deepagents_code.client.robin_terminal import Terminal
 
 if TYPE_CHECKING:
@@ -111,21 +112,42 @@ async def _serving(
             yield
 
 
+@pytest.mark.parametrize("prefix", ["", "/v1/platform/robin"])
 async def test_a_command_runs_in_the_sandbox_and_its_output_comes_back(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
     sandbox = _Sandbox()
-    async with _serving(sandbox, monkeypatch):
-        ran = await robin_terminal.run(
-            _TERMINAL, "echo hello", origin="https://robin.example.com"
+    path = f"{prefix}/dashboard/api/threads/t1/terminal"
+
+    def ticket(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"{path}/connect"
+        return httpx.Response(
+            200,
+            json={
+                "url": f"wss://robin.example.com{path}",
+                "protocol": _PROTOCOL,
+                "ticket": "ticket-1",
+            },
         )
+
+    async with (
+        httpx.AsyncClient(
+            base_url=dashboard_api(f"https://robin.example.com{prefix}"),
+            transport=httpx.MockTransport(ticket),
+        ) as http,
+        _serving(sandbox, monkeypatch),
+    ):
+        client = RobinClient(http)
+        terminal = robin_terminal.terminal_from(await client.terminal("t1"))
+        ran = await robin_terminal.run(terminal, "echo hello", origin=client.origin)
 
     assert ran == ("hello", 0)
     assert sandbox.got == [{"type": "command", "command": "echo hello"}]
     # The ticket goes as a subprotocol, which is how Robin's terminal takes it.
     assert sandbox.opened == [
         (
-            "/dashboard/api/threads/t1/terminal?mode=command",
+            f"{path}?mode=command",
             f"{_PROTOCOL}, ticket-1",
             "https://robin.example.com",
         )

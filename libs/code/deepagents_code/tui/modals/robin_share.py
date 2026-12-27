@@ -51,7 +51,7 @@ class RobinShareScreen(ModalScreen[bool]):
         """Initialize the question.
 
         Args:
-            robin_host: Host of the deployment asking, as it is looked up.
+            robin_host: Deployment asking, including its port and path prefix.
             langsmith_host: Host of the LangSmith whose sign-in it asks for.
         """
         super().__init__()

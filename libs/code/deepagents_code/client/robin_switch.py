@@ -25,10 +25,12 @@ import httpx
 from deepagents_code.client import robin_session
 from deepagents_code.client.robin import (
     RobinError,
+    backend_url,
     dashboard_api,
+    http_origin,
     langsmith_issuer,
     no_cookies,
-    shown_host,
+    shown_backend,
 )
 
 if TYPE_CHECKING:
@@ -112,18 +114,16 @@ def named(typed: str) -> str:
     """Read a deployment's address the way a person types one when asked.
 
     Args:
-        typed: What they typed: a URL, or a bare host name.
+        typed: Deployment address, with or without `https://`.
 
     Returns:
-        The deployment's origin.
+        The deployment's canonical URL.
 
     Raises:
         RobinError: It is not the HTTPS address of a deployment.
-    """  # noqa: DOC502 - raised by `dashboard_api`
+    """  # noqa: DOC502 - raised by `backend_url`
     address = typed.strip()
-    origin = address if "://" in address else f"https://{address}"
-    dashboard_api(origin)
-    return origin.rstrip("/")
+    return backend_url(address if "://" in address else f"https://{address}")
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ class Target:
     """The Robin thread a session is about to move to."""
 
     origin: str
-    """Origin of the Robin deployment."""
+    """URL of the Robin deployment."""
 
     thread: str | None = None
     """Existing thread to open. `None` starts a new one."""
@@ -165,11 +165,10 @@ def target(argument: str, cwd: str | Path, *, origin: str | None = None) -> Targ
     if len(words) > 1:
         raise RobinError(_USAGE)
     word = words[0] if words else ""
-    if _is_origin(word):
-        dashboard_api(word)
-        return Target(word.rstrip("/"), repo=_repository(cwd))
-    origin = origin or robin_session.recent()
     thread = _thread(word)
+    if thread is None and "://" in word:
+        return Target(backend_url(word), repo=_repository(cwd))
+    origin = origin or robin_session.recent()
     if word and not thread and not _REPOSITORY.fullmatch(word):
         # Said before asking where Robin is: an answer would not make this
         # mean anything.
@@ -180,6 +179,7 @@ def target(argument: str, cwd: str | Path, *, origin: str | None = None) -> Targ
         raise UnknownDeploymentError(
             _UNKNOWN_FOR_LINK if thread and "/" in word else _UNKNOWN
         )
+    origin = backend_url(origin)
     if not word:
         return Target(origin, repo=_repository(cwd))
     if thread:
@@ -187,17 +187,19 @@ def target(argument: str, cwd: str | Path, *, origin: str | None = None) -> Targ
     return Target(origin, repo=word)
 
 
-def _is_origin(word: str) -> bool:
-    """Return whether `word` is a URL with no path, as a deployment's is."""
-    parts = urlsplit(word)
-    return bool(parts.scheme and parts.netloc) and parts.path in {"", "/"}
-
-
 def _thread(word: str) -> str | None:
     """Return the thread ID `word` names, bare or at the end of a thread's page."""
-    last = urlsplit(word).path.rstrip("/").rpartition("/")[2]
     try:
-        return str(UUID(last))
+        parts = urlsplit(word)
+        if parts.scheme or parts.netloc or "/" in word:
+            parent, _, word = parts.path.rstrip("/").rpartition("/")
+            if (
+                parts.scheme != "https"
+                or not parts.hostname
+                or parent.rpartition("/")[2] not in {"agents", "threads"}
+            ):
+                return None
+        return str(UUID(word))
     except ValueError:
         return None
 
@@ -235,7 +237,7 @@ def _reaching(origin: str) -> Iterator[httpx.Client]:
     """Open a client on a deployment, reporting a failure to reach it.
 
     Args:
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
 
     Yields:
         A client pointed at the deployment's dashboard API.
@@ -243,17 +245,18 @@ def _reaching(origin: str) -> Iterator[httpx.Client]:
     Raises:
         RobinError: The deployment cannot be reached.
     """
+    api = dashboard_api(origin)
     try:
         with httpx.Client(
-            base_url=dashboard_api(origin),
-            headers={"Origin": origin},
+            base_url=api,
+            headers={"Origin": http_origin(api)},
             cookies=no_cookies(),
             follow_redirects=False,
             timeout=15,
         ) as http:
             yield http
     except httpx.HTTPError as exc:
-        msg = f"Could not reach Robin at {shown_host(origin)}."
+        msg = f"Could not reach Robin at {shown_backend(origin)}."
         raise RobinError(msg) from exc
 
 
@@ -265,7 +268,7 @@ def needs(origin: str) -> Needs:
     that the person is signed in to a different LangSmith.
 
     Args:
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
 
     Returns:
         What has to happen first.
@@ -287,7 +290,7 @@ def agree(origin: str, issuer: str) -> None:
     """Record that the person agreed to give a deployment their LangSmith sign-in.
 
     Args:
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
         issuer: API URL of the LangSmith whose sign-in they agreed to share.
 
     Raises:
@@ -308,7 +311,7 @@ def check_access(origin: str, thread: str | None = None) -> None:
     loop.
 
     Args:
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
         thread: Existing thread the person asked to open, if any. A thread ID
             or page link can come from another deployment, and that has to be
             found out before this session ends.
@@ -350,7 +353,7 @@ def check_access(origin: str, thread: str | None = None) -> None:
         if issuer is None:
             return
         if not robin_session.shares_langsmith(api, issuer):
-            msg = f"your LangSmith sign-in is not shared with {shown_host(origin)}."
+            msg = f"your LangSmith sign-in is not shared with {shown_backend(origin)}."
             raise RobinError(msg)
         session = command.find_langsmith_session(issuer)
         if session is None:
@@ -369,7 +372,7 @@ def _check_thread(response: httpx.Response, origin: str, thread: str) -> None:
     """
     if response.is_success:
         return
-    host = shown_host(origin)
+    host = shown_backend(origin)
     if response.status_code == httpx.codes.NOT_FOUND:
         msg = (
             f"Robin at {host} has no thread {thread}. If it belongs to another "

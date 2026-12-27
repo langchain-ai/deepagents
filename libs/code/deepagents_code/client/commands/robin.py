@@ -21,10 +21,14 @@ from deepagents_code.client.robin import (
     RobinError,
     SignInAuth,
     SignInLostError,
+    backend_from_api,
+    backend_url,
     dashboard_api,
     environment_from,
+    http_origin,
     langsmith_issuer,
     no_cookies,
+    shown_backend,
     shown_host,
     sign_in,
 )
@@ -50,7 +54,7 @@ def _same_origin(api: str) -> dict[str, str]:
     Returns:
         The headers to send with every request.
     """
-    return {"Origin": api.removesuffix("/dashboard/api")}
+    return {"Origin": http_origin(api)}
 
 
 def _as_cookie(session: str) -> dict[str, str]:
@@ -74,20 +78,21 @@ def _agrees_to_share(api: str, issuer: str) -> bool:
     Raises:
         RobinError: Nobody is at a terminal to ask.
     """
-    host = shown_host(api)
+    deployment = shown_backend(backend_from_api(api))
     if not _at_a_terminal():
         msg = (
-            f"{host} asks for your LangSmith sign-in, and nobody is here to "
+            f"{deployment} asks for your LangSmith sign-in, and nobody is here to "
             "agree to that. Run this once in a terminal."
         )
         raise RobinError(msg)
     sys.stdout.write(
-        f"Robin at {host} asks for your LangSmith sign-in ({shown_host(issuer)}).\n"
+        f"Robin at {deployment} asks for your LangSmith sign-in "
+        f"({shown_host(issuer)}).\n"
         "With it, that deployment can act as you across LangSmith, not only in "
         "Robin.\nOnly share it with a deployment you trust.\n"
     )
     try:
-        answer = input(f"Share your LangSmith sign-in with {host}? [y/N] ")
+        answer = input(f"Share your LangSmith sign-in with {deployment}? [y/N] ")
     except EOFError, KeyboardInterrupt:
         sys.stdout.write("\n")
         return False
@@ -111,7 +116,8 @@ def _check_may_share(api: str, issuer: str) -> None:
     if robin_session.shares_langsmith(api, issuer):
         return
     if not _agrees_to_share(api, issuer):
-        msg = f"your LangSmith sign-in was not shared with {shown_host(api)}."
+        deployment = shown_backend(backend_from_api(api))
+        msg = f"your LangSmith sign-in was not shared with {deployment}."
         raise RobinError(msg)
     try:
         robin_session.share_langsmith(api, issuer)
@@ -508,21 +514,21 @@ def _known_backend(backend: str | None) -> str:
     """
     from deepagents_code._invocation import invoked_name
 
-    origin = backend or robin_session.recent() or _asked_where()
-    if origin is None:
+    address = backend or robin_session.recent() or _asked_where()
+    if address is None:
         msg = (
             "pass your Robin deployment's URL once, and it is remembered: "
             f"{invoked_name()} robin https://<your Robin deployment>"
         )
         raise RobinError(msg)
-    return origin.rstrip("/")
+    return backend_url(address)
 
 
 def _asked_where() -> str | None:
     """Ask a person at a terminal where their Robin is.
 
     Returns:
-        The URL they typed, with `https://` in front of a bare host name, or
+        The URL they typed, with `https://` added if no scheme was given, or
             `None` when nobody is there to ask or they typed nothing. It is
             checked like one passed on the command line, and only remembered
             once a chat has started with it.
@@ -534,7 +540,7 @@ def _asked_where() -> str | None:
         "remembered.\n"
     )
     try:
-        answer = input("Robin deployment URL: ").strip()
+        answer = input("Robin HTTPS deployment URL (optional path prefix): ").strip()
     except EOFError, KeyboardInterrupt:
         sys.stdout.write("\n")
         return None
@@ -682,7 +688,7 @@ def run_robin_command(
     session of its own, remembered until it expires.
 
     Args:
-        backend: Trusted Robin deployment origin. `None` uses the one last
+        backend: Trusted Robin HTTPS deployment URL. `None` uses the one last
             chatted with.
         thread: Existing thread ID, if resuming.
         repo: GitHub repository, if starting a new thread with a checkout.

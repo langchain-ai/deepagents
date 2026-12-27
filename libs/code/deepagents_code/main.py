@@ -2396,7 +2396,7 @@ def build_parser() -> argparse.ArgumentParser:
     robin_parser.add_argument(
         "backend",
         nargs="?",
-        help="Trusted HTTPS Robin deployment URL (default: the one last used)",
+        help="Trusted HTTPS Robin URL, with optional path prefix (default: last used)",
     )
     # Set by `/robin` inside a session, so `/local` can lead back to it.
     robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)

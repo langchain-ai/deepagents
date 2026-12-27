@@ -284,6 +284,19 @@ def test_a_deployment_gets_the_sign_in_only_once_the_person_agrees(
     assert _credentials_sent(deployment)
 
 
+def test_consent_names_the_specific_path_prefix(person: _Person) -> None:
+    person.answer = "y"
+    assert robin_command._agrees_to_share(
+        "https://api.smith.example.com/v1/platform/robin/dashboard/api", _LANGSMITH
+    )
+    assert person.asked == [
+        (
+            "Share your LangSmith sign-in with "
+            "api.smith.example.com/v1/platform/robin? [y/N] "
+        )
+    ]
+
+
 def test_someone_who_declines_is_not_sent_to_sign_in(
     monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
 ) -> None:

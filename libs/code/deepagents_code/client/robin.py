@@ -75,35 +75,74 @@ class SignInLostError(httpx.RequestError):
     """
 
 
-def dashboard_api(backend: str) -> str:
-    """Validate an HTTPS Robin origin and build its dashboard API URL.
+_DASHBOARD_API = "/dashboard/api"
+_AUTHORITY = re.compile(r"(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?")
+_PREFIX_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
+
+
+def backend_url(backend: str) -> str:
+    """Validate and canonicalize a Robin HTTPS URL with an optional plain path prefix.
 
     Args:
-        backend: Robin deployment origin.
+        backend: Deployment URL as supplied by the user.
 
     Returns:
-        The dashboard API base URL.
+        The deployment URL without a trailing slash or default port.
 
     Raises:
-        RobinError: The URL is not an HTTPS origin.
+        RobinError: The URL is not a valid Robin deployment address.
     """
-    parts = urlsplit(backend)
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or any(c.isspace() or not c.isprintable() for c in backend)
-        or "\\" in backend
-        or parts.username is not None
-        or parts.path not in {"", "/"}
-        or "?" in backend
-        or "#" in backend
+    msg = "Pass a trusted Robin HTTPS URL, optionally with a plain path prefix."
+    if any(c.isspace() or not c.isprintable() for c in backend) or any(
+        c in backend for c in "\\?#%"
     ):
-        msg = "Pass the trusted Robin deployment's HTTPS origin, without a path."
         raise RobinError(msg)
-    # One spelling per deployment: what is remembered about a deployment is
-    # kept under this URL, so `https://Host:443` and `https://host` must not
-    # be two of them.
-    return f"https://{httpx.URL(backend).netloc.decode('ascii')}/dashboard/api"
+    try:
+        parts = urlsplit(backend)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or "@" in parts.netloc
+            or parts.port == 0
+        ):
+            raise RobinError(msg)
+        netloc = httpx.URL(f"https://{parts.netloc}").netloc.decode("ascii")
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise RobinError(msg) from exc
+    if not _AUTHORITY.fullmatch(netloc):
+        raise RobinError(msg)
+    prefix = parts.path.removesuffix("/")
+    if prefix and any(
+        segment in {".", ".."} or not _PREFIX_SEGMENT.fullmatch(segment)
+        for segment in prefix[1:].split("/")
+    ):
+        raise RobinError(msg)
+    return f"https://{netloc}{prefix}"
+
+
+def dashboard_api(backend: str) -> str:
+    """Return the dashboard API URL for a validated Robin deployment address."""
+    return f"{backend_url(backend)}{_DASHBOARD_API}"
+
+
+def backend_from_api(api: str) -> str:
+    """Return the deployment URL from its canonical dashboard API URL."""
+    return api.rstrip("/").removesuffix(_DASHBOARD_API)
+
+
+def http_origin(url: httpx.URL | str) -> str:
+    """Return only the scheme and authority for the HTTP `Origin` header."""
+    parsed = httpx.URL(url)
+    return f"{parsed.scheme}://{parsed.netloc.decode('ascii')}"
+
+
+def shown_backend(backend: str) -> str:
+    """Format a deployment address for a trust prompt.
+
+    Returns:
+        The ASCII authority and path, without the HTTPS scheme.
+    """
+    return backend_url(backend).removeprefix("https://")
 
 
 def no_cookies() -> CookieJar:
@@ -416,6 +455,7 @@ class RobinClient:
         """Load the run protocol only when resuming or sending a message."""
         from langgraph_sdk.client import LangGraphClient
 
+        # HTTPX appends SDK paths (even with a leading slash) to its base URL.
         return LangGraphClient(self._http)
 
     async def ensure_sdk(self) -> LangGraphClient:
@@ -631,7 +671,7 @@ class RobinClient:
     @property
     def origin(self) -> str:
         """The deployment's origin, as a browser on its own app would send it."""
-        return f"https://{self._http.base_url.netloc.decode('ascii')}"
+        return http_origin(self._http.base_url)
 
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.
@@ -641,10 +681,9 @@ class RobinClient:
 
         Returns:
             The thread's page, under the pages the deployment names or, when it
-                names none, under the deployment's own origin.
+                names none, under the deployment URL.
         """
-        api = str(self._http.base_url).rstrip("/")
-        pages = await self.pages_url() or api.removesuffix("/dashboard/api")
+        pages = await self.pages_url() or backend_from_api(str(self._http.base_url))
         return f"{pages}/agents/{thread}"
 
     async def create_thread(self, prompt: str, repo: str | None) -> str:

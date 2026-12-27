@@ -385,12 +385,15 @@ class WelcomeBanner(Static):
         if self._show_cwd:
             self.update(self._build_banner())
 
-    def update_thread_id(self, thread_id: str) -> None:
+    def update_thread_id(self, thread_id: str | None) -> None:
         """Track a new thread ID and re-render when debug mode is active.
 
         Args:
-            thread_id: The new thread ID.
+            thread_id: The new thread ID, or `None` for an unstarted hosted
+                thread.
         """
+        if self._cli_thread_id == thread_id:
+            return
         self._cli_thread_id = thread_id
         if self._show_thread_id:
             self.update(self._build_banner())
@@ -645,20 +648,30 @@ class WelcomeBanner(Static):
                 rows.append(
                     [("replica:   ", "dim"), (f"'{self._replica_project}'", accent)]
                 )
-        if self._show_thread_id and self._cli_thread_id:
-            thread_row: list[tuple[str, str | TStyle]] = [
-                ("thread:    ", "dim"),
-                (
-                    self._cli_thread_id,
-                    TStyle(dim=True)
-                    + copy_span_style(self._cli_thread_id, _THREAD_COPY_LABEL),
-                ),
-            ]
-            thread_url = self._thread_url()
-            if thread_url:
-                thread_row.extend(
-                    [("  ", "dim"), ("(open in langsmith)", TStyle(link=thread_url))]
-                )
+        if self._show_thread_id and (self._cli_thread_id or self._hosted is not None):
+            thread_row: list[tuple[str, str | TStyle]]
+            if self._cli_thread_id:
+                thread_row = [
+                    ("thread:    ", "dim"),
+                    (
+                        self._cli_thread_id,
+                        TStyle(dim=True)
+                        + copy_span_style(self._cli_thread_id, _THREAD_COPY_LABEL),
+                    ),
+                ]
+                thread_url = self._thread_url()
+                if thread_url:
+                    thread_row.extend(
+                        [
+                            ("  ", "dim"),
+                            ("(open in langsmith)", TStyle(link=thread_url)),
+                        ]
+                    )
+            else:
+                thread_row = [
+                    ("thread:    ", "dim"),
+                    ("(not started)", "dim"),
+                ]
             rows.append(thread_row)
         mcp_row: list[tuple[str, str | TStyle]] = []
         if self._mcp_tool_count > 0:

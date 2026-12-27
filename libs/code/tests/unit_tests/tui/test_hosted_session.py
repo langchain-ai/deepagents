@@ -729,6 +729,7 @@ class TestHostedAgent:
             await _session(app).show_thread()
 
             fields = {field.label: field for field in app._build_debug_snapshot()}
+            labels = [field.label for field in app._build_debug_snapshot()]
             said = {label: field.value for label, field in fields.items()}
             assert said["Agent"] == "Elsewhere"
             assert said["Model"] == "openai:gpt-5 medium"
@@ -736,6 +737,20 @@ class TestHostedAgent:
             assert said["Branch"] == "fix-flaky-test"
             assert said["Trace"] == "https://elsewhere.test/trace/t1"
             assert said["Cost"] == "$0.42"
+            # Shared rows follow the same order as a local session.
+            assert (
+                labels.index("Agent") < labels.index("Model") < labels.index("Thread")
+            )
+            assert (
+                labels.index("Thread")
+                < labels.index("Messages")
+                < labels.index("Session length")
+                < labels.index("Repository")
+                < labels.index("Experimental")
+                < labels.index("Trace")
+                < labels.index("Cost")
+                < labels.index("Debug log")
+            )
             # No link into this machine's LangSmith project, which has no
             # thread by the service's ID.
             assert fields["Thread"].thread_id is None
@@ -770,10 +785,76 @@ class TestHostedAgent:
         assert (said["Thread"], fields["Thread"].copyable) == ("(not started)", False)
         # The service picks a model when none was chosen, and has said nothing
         # yet about a repository, a pull request or a cost.
-        assert said["Model"] == "(chosen by Elsewhere)"
+        assert (said["Model"], fields["Model"].copyable) == (
+            "(chosen by Elsewhere)",
+            False,
+        )
         assert not {"Repository", "Branch", "Pull request", "Trace", "Cost"} & (
             said.keys()
         )
+
+    async def test_the_welcome_banner_tracks_the_hosted_thread_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code._env_vars import DEBUG
+        from deepagents_code.tui.textual_adapter import execute_task_textual
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        first_event_sent = asyncio.Event()
+        finish_turn = asyncio.Event()
+
+        class _StreamingHosted(_Hosted):
+            async def aput_store_item(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+
+            async def describe(self, thread_id: str) -> HostedThread | None:
+                del thread_id
+                return None
+
+            async def astream(
+                self, *_args: Any, **_kwargs: Any
+            ) -> AsyncIterator[tuple[tuple[str, ...], str, Any]]:
+                self.sent = True
+                yield (), "updates", {}
+                first_event_sent.set()
+                await finish_turn.wait()
+
+        monkeypatch.setenv(DEBUG, "1")
+        agent = _StreamingHosted(sent=False)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._ensure_ui_adapter()
+            assert app._ui_adapter is not None
+            app._lc_thread_id = "t1"
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            assert "thread:    (not started)" in banner._build_banner().plain
+
+            turn = asyncio.create_task(
+                execute_task_textual(
+                    user_input="hello",
+                    agent=cast("Any", agent),
+                    assistant_id="assistant",
+                    session_state=TextualSessionState(thread_id="t1"),
+                    adapter=app._ui_adapter,
+                )
+            )
+            try:
+                await asyncio.wait_for(first_event_sent.wait(), timeout=5)
+                await pilot.pause()
+                # Updates mid-turn on the first stream event without relying on
+                # `describe()`.
+                assert not turn.done()
+                assert "thread:    elsewhere-t1" in banner._build_banner().plain
+            finally:
+                finish_turn.set()
+                await turn
+
+            # Also syncs at turn end even when `describe()` returns `None`.
+            app._lc_thread_id = "t2"
+            _session(app).refresh_thread(turn_ended=True)
+            await pilot.pause()
+            assert "thread:    elsewhere-t2" in banner._build_banner().plain
 
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()

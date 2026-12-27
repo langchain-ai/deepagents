@@ -1028,6 +1028,9 @@ class TextualUIAdapter:
         self._on_usage_update: Callable[[], None] | None = None
         """Called after streamed request usage changes."""
 
+        self._on_stream_started: Callable[[str], None] | None = None
+        """Called once when the first event arrives from an agent stream."""
+
         self._on_stream_complete: Callable[[], None] | None = None
         """Called only after the agent stream reaches a clean end."""
 
@@ -2273,10 +2276,20 @@ async def execute_task_textual(
                 config=stream_trace_config(config, stream_input),
                 context=context,
             )
+            first_chunk_seen = False
             async for chunk in _finalize_usage_round(
                 stream,
                 recorded_usage_requests,
             ):
+                if not first_chunk_seen:
+                    first_chunk_seen = True
+                    if adapter._on_stream_started is not None:
+                        try:
+                            adapter._on_stream_started(thread_id)
+                        except Exception:
+                            logger.debug(
+                                "on_stream_started callback failed", exc_info=True
+                            )
                 if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # stream chunk is a 3-tuple (namespace, mode, data)
                     logger.debug("Skipping non-3-tuple chunk: %s", type(chunk).__name__)
                     continue

@@ -19,6 +19,7 @@ from deepagents_code._env_vars import (
 from deepagents_code._version import __version__
 from deepagents_code.config import reset_glyphs_cache
 from deepagents_code.tui.widgets import welcome as welcome_module
+from deepagents_code.tui.widgets._copy_spans import copy_span_target
 from deepagents_code.tui.widgets.welcome import WelcomeBanner, _local_tag_style
 
 _EDITABLE = "deepagents_code.tui.widgets.welcome._is_editable_install"
@@ -316,6 +317,31 @@ class TestHostedSession:
             assert local not in plain
         # The thread can still be copied while debugging.
         assert "abc-123" in plain
+
+    def test_unstarted_hosted_thread_shows_non_copyable_placeholder_in_debug(
+        self,
+    ) -> None:
+        banner = _make_banner(
+            hosted=("Robin", "robin.example.com"),
+            thread_id=None,
+            env={DEBUG: "1"},
+        )
+        content = banner._build_banner()
+        assert "thread:    (not started)" in content.plain
+        assert all(
+            copy_span_target(span.style) is None
+            for span in content.spans
+            if isinstance(span.style, TStyle)
+        )
+
+        banner.update_thread_id("robin-thread-1")
+        started = banner._build_banner()
+        assert "thread:    robin-thread-1" in started.plain
+        assert any(
+            copy_span_target(span.style) == ("robin-thread-1", "Thread ID")
+            for span in started.spans
+            if isinstance(span.style, TStyle)
+        )
 
 
 class _BannerApp(App[None]):

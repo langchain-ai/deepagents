@@ -5619,7 +5619,7 @@ class DeepAgentsApp(App):
                 model_provider=runtime_state.model_provider or "",
                 model_name=runtime_state.model_name or "",
                 cwd=self._cwd,
-                thread_id=self._lc_thread_id,
+                thread_id=self._welcome_banner_thread_id(self._lc_thread_id),
                 mcp_tool_count=self._mcp_tool_count,
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
@@ -6194,6 +6194,7 @@ class DeepAgentsApp(App):
         self._ui_adapter._on_session_cost = self._set_session_cost
         self._ui_adapter._on_provisional_cost = self._add_provisional_cost
         self._ui_adapter._on_usage_update = self._refresh_cache_display
+        self._ui_adapter._on_stream_started = self._on_agent_stream_started
         self._ui_adapter._on_stream_complete = self._mark_thread_turn_completed
 
     async def _post_paint_init(self) -> None:
@@ -19567,7 +19568,9 @@ class DeepAgentsApp(App):
                 await self._carry_rubric_model_to_fresh_thread()
                 try:
                     banner = self.query_one("#welcome-banner", WelcomeBanner)
-                    banner.update_thread_id(new_thread_id)
+                    banner.update_thread_id(
+                        self._welcome_banner_thread_id(new_thread_id)
+                    )
                 except NoMatches:
                     # The banner is composed once and never removed, so a miss
                     # here means it has silently vanished — surface it.
@@ -29888,17 +29891,21 @@ class DeepAgentsApp(App):
         if session is not None:
             # The model, directory, approvals, sandbox, MCP servers and token
             # counts below describe an agent on this machine. A hosted thread
-            # is described by what its service said about it instead.
+            # is described by what its service said about it instead, keeping
+            # shared rows in the same order as a local session.
+            identity, workspace, telemetry = session.debug_snapshot_sections()
             return [
                 version,
                 *([install_path] if install_path.value else []),
-                *session.debug_fields(),
+                *identity,
                 _safe("Messages", _messages),
                 _safe("Session length", _session_length),
+                *workspace,
                 _safe(
                     "Experimental",
                     lambda: "on" if is_env_truthy(EXPERIMENTAL) else "off",
                 ),
+                *telemetry,
                 _log_field(),
             ]
         return [
@@ -33721,9 +33728,31 @@ class DeepAgentsApp(App):
         )
         self.push_screen(screen, handle_result)
 
+    def _on_agent_stream_started(self, thread_id: str) -> None:
+        """Sync hosted welcome banner state once the first stream event arrives.
+
+        A hosted agent creates its service thread when the first message is
+        sent, before `HostedSession.show_thread` runs at turn end.
+        """
+        if thread_id != self._lc_thread_id:
+            return
+        if (session := self._hosted_session()) is not None:
+            session.sync_welcome_banner(thread_id)
+
+    def _welcome_banner_thread_id(self, thread_id: str | None) -> str | None:
+        """Return the thread ID to show in the welcome banner.
+
+        A hosted session displays the hosting service's own thread ID (matching
+        the Debug Console), or `None` before the service has created a thread.
+        """
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            return hosted.service_thread(thread_id)
+        return thread_id
+
     def _update_welcome_banner(
         self,
-        thread_id: str,
+        thread_id: str | None,
         *,
         missing_message: str,
         warn_if_missing: bool,
@@ -33735,14 +33764,15 @@ class DeepAgentsApp(App):
             missing_message: Log message template when banner is missing.
             warn_if_missing: Whether to log missing-banner cases at warning level.
         """
+        banner_thread_id = self._welcome_banner_thread_id(thread_id)
         try:
             banner = self.query_one("#welcome-banner", WelcomeBanner)
-            banner.update_thread_id(thread_id)
+            banner.update_thread_id(banner_thread_id)
         except NoMatches:
             if warn_if_missing:
-                logger.warning(missing_message, thread_id)
+                logger.warning(missing_message, banner_thread_id)
             else:
-                logger.debug(missing_message, thread_id)
+                logger.debug(missing_message, banner_thread_id)
         except ScreenStackError:
             logger.debug("Screen stack empty during thread-id sync", exc_info=True)
 

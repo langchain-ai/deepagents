@@ -690,6 +690,12 @@ class StatusBar(Vertical):
         text-wrap: nowrap;
     }
 
+    StatusBar .status-spacer {
+        width: 1fr;
+        min-width: 0;
+        display: none;
+    }
+
     StatusBar .status-cache-line {
         width: 1fr;
         min-width: 0;
@@ -803,6 +809,7 @@ class StatusBar(Vertical):
             )
             yield CwdLabel(classes="status-cwd", id="cwd-display")
             yield BranchLabel(classes="status-branch", id="branch-display")
+            yield Static("", classes="status-spacer", id="session-spacer")
             yield Static("", classes="status-rubric", id="rubric-display")
             yield ModelLabel(id="model-display")
         with Horizontal(classes="status-metrics"):
@@ -829,6 +836,13 @@ class StatusBar(Vertical):
         with suppress(NoMatches):
             self.query_one("#cwd-display", CwdLabel).display = visible
 
+    def _set_branch_visible(self, visible: bool) -> None:
+        """Show or hide the branch while keeping trailing items right-aligned."""
+        with suppress(NoMatches):
+            self.query_one("#branch-display", BranchLabel).display = visible
+        with suppress(NoMatches):
+            self.query_one("#session-spacer", Static).display = not visible
+
     def on_unmount(self) -> None:
         """Stop timers so they can't tick on a detached widget."""
         self._stop_spinner()
@@ -843,9 +857,7 @@ class StatusBar(Vertical):
             self.watch_approval_mode(self.approval_mode)
         if self._hide_cwd:
             self._set_cwd_visible(False)
-        if self._hide_git_branch:
-            with suppress(NoMatches):
-                self.query_one("#branch-display", BranchLabel).display = False
+        self._set_branch_visible(not self._hide_git_branch)
         # Set initial model display
         label = self.query_one("#model-display", ModelLabel)
         label.provider = runtime_state.model_provider or ""
@@ -964,7 +976,7 @@ class StatusBar(Vertical):
             return
         workspace.path = repository
         checkout.branch = branch
-        checkout.display = not self._hide_git_branch
+        self._set_branch_visible(not self._hide_git_branch)
         self._set_cwd_visible(
             not self._hide_cwd and self.size.width >= self._CWD_WIDTH_THRESHOLD
         )

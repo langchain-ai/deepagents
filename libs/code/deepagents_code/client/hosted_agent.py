@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Mapping
     from datetime import datetime
 
@@ -154,6 +155,12 @@ class HostedAgent(ABC):
     switching, thread management. A hosted agent has none of that, and the
     service hosting it has other clients. So it tells the app which inputs it
     cannot honor, and reports the turns those other clients start.
+    """
+
+    pending_connection: asyncio.Task[None] | None = None
+    """Access check the app must wait for before using this agent.
+
+    The launcher owns the task so it can handle failures outside the TUI.
     """
 
     @property

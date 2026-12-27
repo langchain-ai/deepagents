@@ -1,0 +1,30 @@
+PullRequestSelectorScreen {
+    align: center middle;
+}
+
+PullRequestSelectorScreen > Vertical {
+    width: 94;
+    max-width: 90%;
+    height: auto;
+    max-height: 80%;
+    background: $surface;
+    border: solid $primary;
+    padding: 1 2;
+}
+
+PullRequestSelectorScreen OptionList {
+    height: auto;
+    max-height: 14;
+    background: $background;
+}
+
+PullRequestSelectorScreen .pr-picker-title {
+    text-style: bold;
+    color: $primary;
+    margin-bottom: 1;
+}
+
+PullRequestSelectorScreen .pr-picker-help {
+    color: $text-muted;
+    margin-top: 1;
+}

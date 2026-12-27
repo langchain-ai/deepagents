@@ -34,6 +34,7 @@ from deepagents_code.client.hosted_agent import (
     HostedError,
     HostedModel,
     HostedModelChoice,
+    HostedPullRequest,
     HostedThread,
     HostedThreadEntry,
 )
@@ -1700,6 +1701,46 @@ class TestOpenHostedThread:
             "https://github.test/org/repo/pull/7"
         )
 
+    @pytest.mark.parametrize("selection", ["enter", "escape", "number"])
+    async def test_open_pr_selects_only_the_requested_link(
+        self, selection: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.modals.pull_request_selector import (
+            PullRequestSelectorScreen,
+        )
+        from deepagents_code.tui.widgets.chat_input import ChatInput
+
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+        pulls = (
+            HostedPullRequest("https://github.test/org/repo/pull/8", "#8", title="New"),
+            HostedPullRequest("https://github.test/org/repo/pull/7", "#7", title="Old"),
+        )
+        agent = _Hosted()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(pull_requests=pulls))
+        )
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        async with app.run_test() as pilot:
+            app._lc_thread_id = "t1"
+            await pilot.pause()
+            command = "/open pr 7" if selection == "number" else "/open pr"
+            app.post_message(ChatInput.Submitted(command, "command"))
+            await pilot.pause()
+            if selection == "number":
+                assert not isinstance(app.screen, PullRequestSelectorScreen)
+            else:
+                assert isinstance(app.screen, PullRequestSelectorScreen)
+                browser.assert_not_called()
+                await pilot.press("down", selection)
+                await pilot.pause()
+
+        if selection == "escape":
+            browser.assert_not_called()
+        else:
+            browser.assert_called_once_with(pulls[1].url)
+
     @pytest.mark.parametrize("answer", ["nothing", "never"])
     async def test_a_pull_request_already_pointed_out_opens_when_the_service_is_away(
         self, answer: str, monkeypatch: pytest.MonkeyPatch
@@ -1756,6 +1797,33 @@ class TestOpenHostedThread:
             "This thread has pull request #7. /open pr opens it: "
             "https://github.test/org/repo/pull/7"
         )
+
+    async def test_multiple_pull_requests_are_linked_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        mounted = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mounted)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        pulls = tuple(
+            HostedPullRequest(
+                f"https://github.test/org/repo/pull/{number}", f"#{number}"
+            )
+            for number in (8, 7)
+        )
+        await _session(app).show_thread()
+        monkeypatch.setattr(
+            agent, "describe", AsyncMock(return_value=HostedThread(pull_requests=pulls))
+        )
+        await _session(app).show_thread(turn_ended=True)
+        await _session(app).show_thread(turn_ended=True)
+
+        mounted.assert_awaited_once()
+        note = str(mounted.await_args_list[0].args[0]._content)
+        assert all(pr.url in note for pr in pulls)
+        assert "/open pr to choose" in note
 
     async def test_a_pull_request_opened_by_the_first_turn_of_a_thread_is_pointed_out(
         self, monkeypatch: pytest.MonkeyPatch

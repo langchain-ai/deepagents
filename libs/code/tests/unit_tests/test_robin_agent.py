@@ -2619,3 +2619,40 @@ async def test_a_thread_names_the_pull_request_robin_opened(
 
     assert described is not None
     assert (described.pull_request_url, described.pull_request) == (url, called)
+    assert [pr.url for pr in described.available_pull_requests] == (
+        [url] if url else []
+    )
+
+
+async def test_a_coordinator_lists_distinct_prs_from_readable_workers() -> None:
+    robin = _Robin()
+    assert robin.summary is not None
+    first = {
+        "number": 7,
+        "url": "https://github.com/org/repo/pull/7",
+        "createdAt": "2026-12-26T00:00:00Z",
+    }
+    worker = {
+        "number": 8,
+        "url": "https://github.com/org/other/pull/8",
+        "createdAt": "2026-12-27T00:00:00Z",
+        "repoFullName": "org/other",
+        "title": "Worker fix",
+        "state": "draft",
+    }
+    robin.summary.update(
+        pr=first,
+        pullRequests=[first],
+        taskWorkers=[{"pullRequests": [first, worker, {"url": "file:///etc/passwd"}]}],
+    )
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    listed = described.available_pull_requests
+    assert [pr.url for pr in listed] == [worker["url"], first["url"]]
+    assert (listed[0].label, listed[0].title, listed[0].state) == (
+        "org/other#8",
+        "Worker fix",
+        "draft",
+    )

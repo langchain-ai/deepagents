@@ -4849,10 +4849,12 @@ class DeepAgentsApp(App):
         """
 
         # Lifecycle flags & re-entry guards
-        self._connecting = (
+        hosted = self._hosted_agent() if agent is not None else None
+        self._pending_hosted_connection = hosted.pending_connection if hosted else None
+        self._connecting = self._pending_hosted_connection is not None or (
             server_kwargs is not None and not self._server_startup_deferred
         )
-        """True while the backing server is being started or restarted.
+        """True while starting the server or checking access to a hosted agent.
 
         Gates message handling so user input is queued until the agent is
         actually reachable.
@@ -5751,7 +5753,8 @@ class DeepAgentsApp(App):
         self._start_ripgrep_lookup()
         self.call_after_refresh(self._start_background_workers)
         self.call_after_refresh(self._post_paint_init)
-        self.call_after_refresh(self._maybe_start_external_event_source)
+        if self._pending_hosted_connection is None:
+            self.call_after_refresh(self._maybe_start_external_event_source)
 
         # Non-essential advisory: defer past first paint so it never delays
         # the initial frame.
@@ -6238,9 +6241,12 @@ class DeepAgentsApp(App):
                 group="startup-skill-discovery",
             )
 
-        self.run_worker(
-            self._init_session_state_after_spawn, exclusive=True, group="session-init"
-        )
+        if self._pending_hosted_connection is None:
+            self.run_worker(
+                self._init_session_state_after_spawn,
+                exclusive=True,
+                group="session-init",
+            )
         self.set_interval(1.0, self._check_cache_expiry)
         self.set_interval(1.0, self._check_cache_expiring)
 
@@ -6314,13 +6320,32 @@ class DeepAgentsApp(App):
         if os.environ.get(DEBUG_UPDATE):
             self.call_after_refresh(self._inject_debug_update)
 
-        # Session-start sequence (history -> `--startup-cmd` -> initial prompt/
-        # skill -> queue drain). When connecting, defer until
-        # `on_deep_agents_app_server_ready` fires; otherwise run it now so the
-        # non-connecting path (pre-built agent) also honors `--startup-cmd` and
-        # serializes startup against user input.
-        if not self._connecting and not self._server_startup_deferred:
+        # A local server starts the session on ServerReady. A hosted agent
+        # may still be checking access while the person types the first prompt.
+        if self._pending_hosted_connection is not None:
+            self.run_worker(
+                self._finish_hosted_connection(self._pending_hosted_connection),
+                group="hosted-connection",
+            )
+        elif not self._connecting and not self._server_startup_deferred:
             self.call_after_refresh(self._spawn_session_start_sequence)
+
+    async def _finish_hosted_connection(self, connection: asyncio.Task[None]) -> None:
+        """Start the hosted session only after the launcher confirms access."""
+        # Cancelling this worker on quit must not cancel the launcher's task.
+        await asyncio.wait({connection})
+        if self._exiting or self._exit:
+            return
+        if connection.cancelled() or connection.exception() is not None:
+            # The launcher can prompt for sign-in once Textual gives up the terminal.
+            self.exit()
+            return
+        self._pending_hosted_connection = None
+        self._connecting = False
+        self._connection_ready_event.set()
+        self._sync_status_connection()
+        self._maybe_start_external_event_source()
+        self._spawn_session_start_sequence()
 
     def _notify_hook_feedback(
         self,
@@ -15162,14 +15187,24 @@ class DeepAgentsApp(App):
         always_bypass = ALWAYS_IMMEDIATE | HIDDEN_COMMANDS
         normalized = value.lower().strip()
 
-        if force_bypass or (mode == "command" and normalized in always_bypass):
+        # Even read-only commands such as /threads can contact the service.
+        # Until access is confirmed, only let the person quit immediately.
+        awaiting_access = self._pending_hosted_connection is not None
+        if (not awaiting_access or normalized == "/quit") and (
+            force_bypass or (mode == "command" and normalized in always_bypass)
+        ):
             await self._process_message(value, mode)
             return
 
         # A second `/reload` must reach `_schedule_reload` immediately so it
         # can coalesce with the in-flight reload instead of waiting in the
         # normal queue and starting another destructive refresh afterward.
-        if mode == "command" and normalized == "/reload" and self._reloading:
+        if (
+            not awaiting_access
+            and mode == "command"
+            and normalized == "/reload"
+            and self._reloading
+        ):
             await self._process_message(value, mode)
             return
 
@@ -15199,7 +15234,11 @@ class DeepAgentsApp(App):
             or self._startup_sequence_running
             or self._server_startup_error is not None
         ):
-            if mode == "command" and self._can_bypass_queue(value.lower().strip()):
+            if (
+                not awaiting_access
+                and mode == "command"
+                and self._can_bypass_queue(normalized)
+            ):
                 await self._process_message(value, mode)
                 return
             self._pending_messages.append(

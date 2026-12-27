@@ -856,6 +856,60 @@ class TestHostedAgent:
             await pilot.pause()
             assert "thread:    elsewhere-t2" in banner._build_banner().plain
 
+    async def test_prompt_typed_while_connecting_is_sent_once_after_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.messages import QueuedUserMessage
+
+        connected = asyncio.Event()
+        sent = asyncio.Event()
+
+        async def connect() -> None:
+            await connected.wait()
+
+        agent = _Hosted(sent=False)
+        agent.pending_connection = asyncio.create_task(connect())
+        app = _hosted_app(agent)
+        process = AsyncMock(side_effect=lambda *_: sent.set())
+        monkeypatch.setattr(app, "_process_message", process)
+
+        async with app.run_test() as pilot:
+            await pilot.press("h", "i", "enter")
+            await pilot.pause()
+            process.assert_not_awaited()
+            assert app.query_one(QueuedUserMessage).render().plain.endswith("hi")
+
+            connected.set()
+            await asyncio.wait_for(sent.wait(), timeout=5)
+            await pilot.pause()
+            assert not app.query(QueuedUserMessage)
+            process.assert_awaited_once_with("hi", "normal")
+
+    async def test_refusal_returns_the_terminal_without_sending_queued_input(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refused = asyncio.Event()
+        exited = asyncio.Event()
+
+        async def connect() -> None:
+            await refused.wait()
+            msg = "Access denied"
+            raise PermissionError(msg)
+
+        agent = _Hosted(sent=False)
+        agent.pending_connection = asyncio.create_task(connect())
+        app = _hosted_app(agent)
+        process = AsyncMock()
+        monkeypatch.setattr(app, "_process_message", process)
+        monkeypatch.setattr(app, "exit", exited.set)
+
+        async with app.run_test() as pilot:
+            await pilot.press("h", "i", "enter")
+            await pilot.pause()
+            refused.set()
+            await asyncio.wait_for(exited.wait(), timeout=5)
+            process.assert_not_awaited()
+
     async def test_a_turn_started_elsewhere_arrives_as_a_prompt(self) -> None:
         agent = _Hosted()
         app = _hosted_app(agent)

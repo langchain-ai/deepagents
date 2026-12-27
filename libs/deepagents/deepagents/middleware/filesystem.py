@@ -1212,6 +1212,7 @@ READ_FILE_TRUNCATION_MSG = (
 # Using 4 chars per token as a conservative approximation (actual ratio varies by content)
 # This errs on the high side to avoid premature eviction of content that might fit
 NUM_CHARS_PER_TOKEN = 4
+_OFFLOADED_READ_TOKEN_LIMIT = 2000
 
 
 def _midline_truncated_read(
@@ -1219,17 +1220,20 @@ def _midline_truncated_read(
     read_result: ReadResult,
     threshold: int,
     notices: Sequence[str],
+    *,
+    char_offset: int | None = None,
 ) -> str:
     """Assemble a read cut inside a single source line too long to fit.
 
-    No offset reaches the remainder of such a line, so the header reports how
-    much of it is shown in place of a resume point.
+    Offloaded results can resume within the line; ordinary files still just
+    report how much of the line is shown.
 
     Args:
         body: Verbatim source lines for the window, newline-joined.
         read_result: Backend read result carrying the window metadata.
         threshold: Char budget the assembled result must fit under.
         notices: Bracketed explanations to place above the header.
+        char_offset: Characters already shown on this line, or `None` for ordinary files.
 
     Returns:
         The assembled tool result, cut to the budget.
@@ -1243,7 +1247,10 @@ def _midline_truncated_read(
     )
 
     def fields(shown: int) -> list[str]:
-        return [*_window_fields(clipped), "truncated mid-line", f"{shown} of {oversized} chars"]
+        fields = [*_window_fields(clipped), "truncated mid-line", f"{shown} of {oversized} chars"]
+        if char_offset is not None and clipped.start_line is not None:
+            fields.append(f"continue with offset={clipped.start_line - 1}, char_offset={char_offset + shown}")
+        return fields
 
     # Budget for the widest count it could print; costs 0-2 shown chars, never overshoots.
     reserved = len(_assemble_read("", fields(oversized), notices))
@@ -1258,6 +1265,7 @@ def _truncate_paginated_read(
     token_limit: int | None,
     *,
     notices: Sequence[str] = (),
+    char_offset: int | None = None,
 ) -> str:
     """Truncate a paginated read without skipping undisplayed source lines.
 
@@ -1266,7 +1274,8 @@ def _truncate_paginated_read(
     `next_offset` verbatim would then advertise an offset past those dropped
     lines, so a re-read would silently skip them. This rebuilds the header from
     the last *complete* source line that still fits, and reports
-    `truncated mid-line` with no resume offset when not even one line fits.
+    `truncated mid-line` when not even one line fits. Offloaded results can
+    resume at a character within the line in that case.
 
     Args:
         body: Verbatim source lines for the window, newline-joined.
@@ -1277,6 +1286,8 @@ def _truncate_paginated_read(
             falsy, the untruncated result is returned.
         notices: Bracketed explanations to place above the header, such as an
             offset-clamp disclosure that truncation must not drop.
+        char_offset: Characters already shown on the first line of this offloaded
+            result, or `None` for ordinary files.
 
     Returns:
         The (possibly truncated) result, whose header never overstates which
@@ -1291,7 +1302,7 @@ def _truncate_paginated_read(
     if not token_limit or len(result) < NUM_CHARS_PER_TOKEN * token_limit:
         return result
 
-    truncation_msg = READ_FILE_TRUNCATION_MSG.format(file_path=file_path).strip()
+    truncation_notices = [*notices, READ_FILE_TRUNCATION_MSG.format(file_path=file_path).strip()] if char_offset is None else notices
     threshold = NUM_CHARS_PER_TOKEN * token_limit
     if read_result.start_line is not None and read_result.end_line is not None:
         # Build the safe places where the body can be truncated: one per source
@@ -1326,13 +1337,12 @@ def _truncate_paginated_read(
             candidate = _assemble_read(
                 body[:boundary],
                 [*_window_fields(adjusted_result), "truncated due to size"],
-                [*notices, truncation_msg],
+                truncation_notices,
             )
             if len(candidate) <= threshold:
                 return candidate
 
-    # No complete source line fits, so no offset reaches the remainder.
-    return _midline_truncated_read(body, read_result, threshold, [*notices, truncation_msg])
+    return _midline_truncated_read(body, read_result, threshold, truncation_notices, char_offset=char_offset)
 
 
 def _pad_blank_rows(content: str, start_line: int, end_line: int) -> str | list[str]:
@@ -1501,6 +1511,12 @@ class ReadFileSchema(BaseModel):
     limit: int = Field(
         default=DEFAULT_READ_LIMIT,
         description="Maximum number of lines to read. Use for pagination of large files.",
+    )
+
+    char_offset: int = Field(
+        default=0,
+        ge=0,
+        description="For offloaded tool results only: characters to skip on the first requested line. Use the continuation values returned by read_file.",
     )
 
 
@@ -2277,6 +2293,42 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=LsSchema,
         )
 
+    def _render_text_read(
+        self,
+        read_result: ReadResult,
+        path: str,
+        tool_call_id: str | None,
+        offset: int,
+        char_offset: int,
+    ) -> ToolMessage:
+        """Render the backend's source window without changing line pagination."""
+        content = cast("FileData", read_result.file_data)["content"]
+        read_result, body = _prepare_read_window(read_result, content, offset)
+        is_offloaded = path.startswith(f"{self._large_tool_results_prefix}/")
+        notice = _clamped_offset_notice(offset).strip()
+        notices = [notice] if notice else []
+        if char_offset:
+            if not is_offloaded or char_offset >= len(body.partition("\n")[0]):
+                error = (
+                    "char_offset is outside the first requested line."
+                    if is_offloaded
+                    else "char_offset is only supported for offloaded tool results."
+                )
+                return ToolMessage(content=f"Error: {error}", name="read_file", tool_call_id=tool_call_id, status="error")
+            body = body[char_offset:]
+            notices.append(f"[First line starts at character offset {char_offset}.]")
+        token_limit = self._tool_token_limit_before_evict
+        if is_offloaded:
+            token_limit = min(token_limit or _OFFLOADED_READ_TOKEN_LIMIT, _OFFLOADED_READ_TOKEN_LIMIT)
+        return ToolMessage(
+            content=_truncate_paginated_read(
+                body, path, read_result, token_limit, notices=notices, char_offset=char_offset if is_offloaded else None
+            ),
+            name="read_file",
+            tool_call_id=tool_call_id,
+            status="success",
+        )
+
     def _create_read_file_tool(self) -> BaseTool:  # noqa: C901
         """Create the read_file tool."""
         video_enabled = video_dependencies_available()
@@ -2304,6 +2356,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             tool_call_id: str | None,
             offset: int,
             limit: int,
+            char_offset: int,
         ) -> ToolMessage | Command:
             if read_result.error:
                 return ToolMessage(
@@ -2373,30 +2426,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="success",
                 )
 
-            read_result, body = _prepare_read_window(read_result, content, offset)
-            # `limit` already bounded raw source lines at the backend; do not
-            # re-truncate by row count here, or real source lines would be
-            # pushed off the end of the page (#2453).
-            # The clamp notice sits above the header so truncation cannot cut it.
-            clamp_notice = _clamped_offset_notice(offset).strip()
-            return ToolMessage(
-                content=_truncate_paginated_read(
-                    body,
-                    validated_path,
-                    read_result,
-                    token_limit,
-                    notices=[clamp_notice] if clamp_notice else [],
-                ),
-                name="read_file",
-                tool_call_id=tool_call_id,
-                status="success",
-            )
+            return self._render_text_read(read_result, validated_path, tool_call_id, offset, char_offset)
 
         def sync_read_file(
             file_path: str,
             runtime: ToolRuntime[None, FilesystemState],
             offset: int = DEFAULT_READ_OFFSET,
             limit: int = DEFAULT_READ_LIMIT,
+            *,
+            char_offset: int = 0,
         ) -> ToolMessage | Command:
             """Synchronous wrapper for read_file tool."""
             resolved_backend = self.backend
@@ -2417,13 +2455,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="error",
                 )
             read_result = resolved_backend.read(validated_path, offset=offset, limit=limit)
-            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
+            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit, char_offset)
 
         async def async_read_file(
             file_path: str,
             runtime: ToolRuntime[None, FilesystemState],
             offset: int = DEFAULT_READ_OFFSET,
             limit: int = DEFAULT_READ_LIMIT,
+            *,
+            char_offset: int = 0,
         ) -> ToolMessage | Command:
             """Asynchronous wrapper for read_file tool."""
             resolved_backend = self.backend
@@ -2444,7 +2484,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="error",
                 )
             read_result = await resolved_backend.aread(validated_path, offset=offset, limit=limit)
-            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
+            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit, char_offset)
 
         return StructuredTool.from_function(
             name="read_file",

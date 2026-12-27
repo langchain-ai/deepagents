@@ -1,13 +1,17 @@
 """Tests for artifacts_root parameterization."""
 
+import json
+import re
 from hashlib import sha256
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langgraph.store.memory import InMemoryStore
 
-from deepagents.backends.composite import CompositeBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.backends.protocol import BackendProtocol, WriteResult
 from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
@@ -49,6 +53,72 @@ async def test_eviction_advertises_backend_path(*, asynchronous: bool, routing: 
     expected = requested if routing == "routed" else resolved_path or requested
     assert isinstance(result, ToolMessage)
     assert f"at this path: {expected}" in result.content
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_single_line_offload_read_continues_without_loss(tmp_path: Path, *, asynchronous: bool) -> None:
+    backend = CompositeBackend(default=FilesystemBackend(root_dir=tmp_path, virtual_mode=True), routes={}, artifacts_root="/artifacts")
+    middleware = FilesystemMiddleware(backend=backend)
+    source = json.dumps({"items": [f"item-{i:04}-é" for i in range(5785)]}, ensure_ascii=False, separators=(",", ":"))
+    message = ToolMessage(content=source, tool_call_id="json_result")
+    path = "/artifacts/large_tool_results/json_result"
+    evicted = await middleware._aintercept_large_tool_result(message) if asynchronous else middleware._intercept_large_tool_result(message)
+    assert path in evicted.content
+    reader = next(tool for tool in middleware.tools if tool.name == "read_file")
+    read = reader.ainvoke if asynchronous else reader.invoke
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+
+    offset = char_offset = 0
+    chunks = []
+    for _ in range(20):
+        args = {"runtime": runtime, "file_path": path, "limit": 1, "offset": offset, "char_offset": char_offset}
+        result = await read(args) if asynchronous else read(args)
+        assert result.status == "success"
+        assert len(result.text) <= 8000
+        header, chunk = result.text.split("@@\n", 1)
+        assert chunk
+        chunks.append(chunk)
+        cursor = re.search(r"continue with offset=(\d+), char_offset=(\d+)", header)
+        if cursor is None:
+            break
+        offset, char_offset = map(int, cursor.groups())
+        assert "next offset" not in header
+    assert len(chunks) > 1
+    assert "".join(chunks) == source
+    assert backend.download_files([path])[0].content == source.encode()
+
+    ordinary_path = "/artifacts/large_tool_results_backup/result"
+    assert backend.write(ordinary_path, source).error is None
+    args = {"runtime": runtime, "file_path": ordinary_path, "limit": 1}
+    ordinary = await read(args) if asynchronous else read(args)
+    assert len(ordinary.text) > 75_000
+    assert "char_offset=" not in ordinary.text
+
+
+def test_multiline_offload_read_resumes_at_next_unshown_line() -> None:
+    backend = _make_store_backend()
+    path = "/large_tool_results/multiline_result"
+    rows = [f"row-{i:03} " + "x" * 810 for i in range(110)]
+    middleware = FilesystemMiddleware(backend=backend)
+    evicted = middleware._intercept_large_tool_result(ToolMessage(content="\n".join(rows), tool_call_id="multiline_result"))
+    assert path in evicted.content
+    reader = next(tool for tool in middleware.tools if tool.name == "read_file")
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+
+    offset = 0
+    seen = []
+    for _ in range(20):
+        result = reader.invoke({"runtime": runtime, "file_path": path, "offset": offset, "limit": 100})
+        assert result.status == "success"
+        assert len(result.text) <= 8000
+        header, body = result.text.split("@@\n", 1)
+        seen.extend(body.split("\n"))
+        cursor = re.search(r"next offset (\d+)", header)
+        if cursor is None:
+            break
+        offset = int(cursor[1])
+        assert offset == len(seen)
+    assert seen == rows
 
 
 class TestCompositeBackendArtifactsRoot:

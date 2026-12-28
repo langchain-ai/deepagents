@@ -179,6 +179,11 @@ async def test_owner_queue_survives_restart_with_deferred_question_and_pending_a
         await chat.say("db", "/goal defer")
         await until(lambda: bool(chat.prompts("report", "send_report")))
         assert "accounting" in chat.prompts("report", "send_report")[0]
+        control = host.goals.control(
+            chat, ChannelMessage("report", "Approve it", "alice"), "test:report"
+        )
+        assert control is not None
+        assert "original tool approval" in await control("answer", 1, "approve")
         assert not agent.decisions
 
     chat.sent.clear()

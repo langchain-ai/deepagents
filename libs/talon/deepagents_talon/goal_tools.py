@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import ToolCall
     from langgraph.types import Command
 
+CHAT_CHANGES = frozenset({"create", "direct", "resume", "answer", "pause", "clear"})
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
 OBSERVE_TOOL: ContextVar[Callable[[ToolMessage, str], None] | None] = ContextVar(
     "talon_observe_tool", default=None
@@ -55,7 +56,7 @@ _LOCAL_TOOLS = {
 
 
 class GoalHandoff(str):
-    """Receipt for work transferred to a goal after creation or amendment."""
+    """Receipt for work transferred to a goal after a successful chat action."""
 
     __slots__ = ()
 
@@ -169,10 +170,10 @@ def _final(response: ModelResponse) -> AIMessage | None:
 
 def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
     if not _EXECUTION.get() and any(
-        item["name"] == "manage_goal" and item["args"].get("action") in {"create", "direct"}
+        item["name"] == "manage_goal" and item["args"].get("action") in CHAT_CHANGES
         for item in batch.tool_calls
     ):
-        return "Call manage_goal(create or direct) on its own. Leave execution to the goal."
+        return "Call goal changes on their own. Leave execution to the goal."
     if _EXECUTION.get() and (
         call["name"] == "ask_user"
         or (call["name"] == "manage_goal" and call["args"].get("action") == "wait")
@@ -183,7 +184,9 @@ def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
 
 @tool
 async def manage_goal(
-    action: Literal["list", "create", "direct", "pause", "resume", "clear", "stop_files", "wait"],
+    action: Literal[
+        "list", "create", "direct", "pause", "resume", "clear", "answer", "stop_files", "wait"
+    ],
     goal_id: int | None = None,
     text: str = "",
     seconds: int | None = None,
@@ -201,24 +204,26 @@ async def manage_goal(
     Check the source for live status; never infer completion from the list.
     When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
     for a standing preference covering all their goals here, even if also saving it in memory.
-    Only the owner can send /goal pause, /goal resume, /goal answer or /goal clear.
+    Pause, resume or clear a specific goal when requested. Clear removes it permanently;
+    never infer clear from a request to pause. Use answer only for an explicit owner
+    answer to a pending question, never for tool approvals. Call each change alone.
     On background delivery, direct with an explicit ID only records an advisory note.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, create, direct or stop_files. During goal
-            work: wait for an external change.
+        action: In chat: list, create, direct, pause, resume, clear, answer or stop_files.
+            During goal work: wait for an external change.
         goal_id: Conversation-local number. Omit for create, wait or a unique target.
-        text: New objective, owner direction or worker finding. For wait, identify the
-            pending condition and next permitted check. To defer a check, quote
-            the owner's hold or known future event verbatim in double quotes.
+        text: New objective, owner direction, explicit answer or worker finding.
+            For wait, identify the pending condition and next permitted check.
+            To defer, quote the owner's hold or known future event verbatim in double quotes.
         seconds: Positive delay for wait only. Talon resumes automatically.
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
         return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
-    if action in {"create", "direct", "wait"} and not text.strip():
+    if action in {"create", "direct", "answer", "wait"} and not text.strip():
         return f"Provide text for {action}."
     if action == "wait":
         if seconds is None or seconds <= 0:

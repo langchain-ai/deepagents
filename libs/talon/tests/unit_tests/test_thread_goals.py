@@ -20,6 +20,7 @@ from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessag
 from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, StubBackground, _config
+from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
@@ -1001,9 +1002,16 @@ async def test_failed_owner_direction_pauses_old_goal(
     assert script.turns.empty()
 
 
+def _intent(script: Script, monkeypatch: pytest.MonkeyPatch, *, requested: bool) -> ToolRecorder:
+    model = ToolRecorder(responses=[call("GoalIntent", requested=requested)])
+    monkeypatch.setattr(script, "goal_model", lambda *_: model)
+    return model
+
+
 async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
-    script: Script,
+    script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    model = _intent(script, monkeypatch, requested=False)
     await script.send("/goal Verify PR 42 is ready")
     work = await script.next_turn()
     work.finish("PR 42 was draft at the last check")
@@ -1015,31 +1023,40 @@ async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
     assert "Talon goal ledger snapshot" in listing
     assert "not live external status" in listing
     assert "PR 42 was draft at the last check" in listing
-    assert "/goal clear 1" in await chat.act("clear", "", 1)
+    assert "unchanged" in await chat.act("clear", "", 1)
+    assert "Is PR 42 ready now?" in model.seen[-1][-1].text
     assert script.statuses() == {1: "waiting"}
     chat.finish("I need to check GitHub for current status.")
     assert "cleared" in await script.send("/goal clear 1")
     assert not script.statuses()
 
 
-async def test_pause_and_resume_require_owner_commands(script: Script) -> None:
+async def test_chat_pause_resume_and_clear(script: Script, monkeypatch: pytest.MonkeyPatch) -> None:
+    _intent(script, monkeypatch, requested=True)
     await script.send("/goal Check export")
     running = await script.next_turn()
-    await script.send("Check the status")
+    await script.send("Pause goal 1")
     chat = await script.next_turn()
-    assert "/goal pause 1" in await chat.act("pause", "", 1)
-    assert not running.result.done()
-    chat.finish("Running")
-    await script.send("/goal pause 1")
-    await script.send("Check again")
-    chat = await script.next_turn()
-    assert "/goal resume 1" in await chat.act("resume", "", 1)
+    chat.finish(await chat.act("pause", "", 1))
+    await _until(running.result.cancelled)
     assert script.statuses() == {1: "paused"}
-    chat.finish("Paused")
-    assert "active" in await script.send("/goal resume 1")
+    await script.send("Resume it")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("resume", ""))
+    resumed = await script.next_turn()
+    assert resumed.request.conversation_id == running.request.conversation_id
+    await script.send("Clear goal 1")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("clear", "", 1))
+    await _until(resumed.result.cancelled)
+    assert not script.statuses()
+    assert script.drafts == ["Check export"]
 
 
-async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
+async def test_chat_control_requires_owner_and_unambiguous_target(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _intent(script, monkeypatch, requested=True)
     await script.send("/goal export")
     export = await script.next_turn()
     await script.send("/goal import")
@@ -1050,6 +1067,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     assert "export" in await ambiguous.act("list", "")
     clarification = await ambiguous.act("direct", "change fixture")
     assert "which goal" in clarification.lower()
+    assert "Which goal" in await ambiguous.act("clear", "")
     assert not export.result.done()
     assert not other.result.done()
     ambiguous.finish(clarification)
@@ -1058,6 +1076,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
         await script.send("Redirect goal 1", owner=owner, chat=room)
         wrong = await script.next_turn()
         assert "No matching goal" in await wrong.act("direct", "wrong fixture", 1)
+        assert "No matching goal" in await wrong.act("pause", "", 1)
         assert "export" not in await wrong.act("list", "")
         wrong.finish("Not my goal")
         assert script.config.goal_state_path.read_bytes() == before
@@ -1077,12 +1096,9 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     await _until(lambda: script.statuses()[1] == "blocked")
     await script.send("For goal 1 use csv-v2")
     answer = await script.next_turn()
-    if answer.request.metadata.get("trigger") != "goal":
-        assert "/goal answer 1" in await answer.act("answer", "csv-v2", 1)
-        assert script.statuses()[1] == "blocked"
-        answer.finish("Reply to the question")
-        await script.send("/goal answer 1 csv-v2")
-        answer = await script.next_turn()
+    answer.finish(await answer.act("answer", "csv-v2", 1))
+    assert "Which fixture should I use?" in model.seen[-1][-1].text
+    answer = await script.next_turn()
     assert answer.request.conversation_id == export.request.conversation_id
     assert "csv-v2" in answer.request.text
     assert "wrong fixture" not in answer.request.text

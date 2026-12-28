@@ -232,6 +232,31 @@ async def test_chat_saves_criteria_without_another_prompt(
         assert "- CI passes" not in saved
 
 
+async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Drafting) -> None:
+    chat, model, _ = drafting
+    model.responses.extend(
+        [
+            call("GoalProposal", objective="Check CI", criteria="- CI passes"),
+            call("manage_goal", action="wait", text="Check CI", seconds=3600),
+            AIMessage("Should I delete goal 1?"),
+            call("manage_goal", action="clear", goal_id=1),
+            call("GoalIntent", requested=True),
+            AIMessage("Cleared."),
+        ]
+    )
+    await chat.say("room", "/goal Check CI")
+    await until(lambda: len(model.seen) >= 2)
+    await chat.say("room", "We no longer need this build.")
+    await until(lambda: bool(chat.prompts("room", "Should I delete goal 1?")))
+    await chat.say("room", "Yes, please.")
+    await until(lambda: bool(chat.prompts("room", "Cleared.")))
+    review = model.seen[4][-1].text
+    assert "Should I delete goal 1?" in review
+    assert "Yes, please." in review
+    await chat.say("room", "/goal list all")
+    assert chat.prompts("room", "No goals")
+
+
 @pytest.mark.parametrize("action", ["create", "direct"])
 async def test_ambiguous_chat_change_preserves_saved_goal_without_draft_reads(
     drafting: Drafting, tmp_path: Path, action: str
@@ -305,6 +330,7 @@ async def test_whatsapp_file_based_update_requires_an_owner_resume(
             call("read_file", file_path="/guide.md"),
             call("GoalProposal", objective="Check build", criteria="- Build 42 passes"),
             call("manage_goal", action="resume", goal_id=1),
+            call("GoalIntent", requested=False),
             AIMessage("Waiting for review"),
         ]
     )
@@ -318,7 +344,7 @@ async def test_whatsapp_file_based_update_requires_an_owner_resume(
     assert chat.prompts("room", "Review these file-derived criteria")
     await chat.say("room", "Check on goal 1")
     await until(lambda: bool(chat.prompts("room", "Waiting for review")))
-    assert any(isinstance(m, ToolMessage) and "/goal resume 1" in m.text for m in model.seen[-1])
+    assert any(isinstance(m, ToolMessage) and "Goal unchanged" in m.text for m in model.seen[-1])
     await chat.say("room", "/goal show 1")
     assert "Goal 1 (paused)" in chat.sent[-1][1]
 

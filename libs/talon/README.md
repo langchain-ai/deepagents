@@ -650,15 +650,19 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
 fixture." When you clearly request a new goal, change its requirements, or
 approve a specific proposal, Talon saves the goal and its updated testing
-criteria without asking again. Use `/goal direct 2 Use the CSV fixture` to send the direction
+criteria without asking again. You can also say "pause goal 2", "resume goal 2",
+"clear goal 2", or "for goal 2, my answer is CSV". Tool approvals still require
+a response to the original approval prompt.
+
+Use `/goal direct 2 Use the CSV fixture` to send the direction
 straight to the background goal without starting a chat turn. A direction
 updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
 to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
 
-A background report can add a note to a goal. Only you can act on it with
-`/goal pause` or `/goal direct`. File delivery settings also apply to breakout
+A background report can add a note to a goal, but it cannot change the goal.
+File delivery settings also apply to breakout
 threads started by the goal.
 
 ### Execution and completion

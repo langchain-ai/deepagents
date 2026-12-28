@@ -613,7 +613,6 @@ class Goals:
         rubric = None
         if chat_request:
             # Unlike a slash command, a chat proposal is not authorized until drafting succeeds.
-            status = goal.status
             try:
                 rubric = await self._draft_amendment(
                     goal, objective, owner_text="", chat_request=chat_request
@@ -622,7 +621,7 @@ class Goals:
                 return redact_credentials(str(error))
             if (
                 self.items.get(goal.thread) is not goal
-                or goal.status != status
+                or goal.status not in {"active", "waiting"}
                 or not self.authorized(channel, goal)
             ):
                 return "Goal changed while drafting. Try again."

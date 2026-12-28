@@ -858,8 +858,8 @@ async def test_explicit_direction_reaches_waiting_goal_without_chat_writer(scrip
     assert len(script.requests) == 2
 
 
-@pytest.mark.parametrize("intervention", ["resume", "pause"])
-async def test_direction_draft_does_not_restart_old_work_or_override_pause(
+@pytest.mark.parametrize("intervention", ["resume", "pause", "wait", "wake", "complete"])
+async def test_chat_draft_survives_polling_but_not_pause_or_completion(
     script: Script, monkeypatch: pytest.MonkeyPatch, intervention: str
 ) -> None:
     drafting = asyncio.Event()
@@ -876,23 +876,34 @@ async def test_direction_draft_does_not_restart_old_work_or_override_pause(
     monkeypatch.setattr(goals, "criteria", criteria)
     await script.send("/goal export")
     original = await script.next_turn()
+    if intervention == "wake":
+        await original.act("wait", "60 Pending")
     await script.send("For goal 1, use the approved receipt")
     chat = await script.next_turn()
     draft = asyncio.create_task(chat.act("direct", "Use the approved receipt", 1))
     try:
         await asyncio.wait_for(drafting.wait(), 3)
-        assert not original.result.done()
-        await script.send(f"/goal {intervention} 1")
-        assert script.statuses() == {1: "paused" if intervention == "pause" else "active"}
+        if intervention == "wake":
+            await script.tick(60)
+            original = await script.next_turn()
+        elif intervention == "wait":
+            await original.act("wait", "60 Pending")
+        elif intervention == "complete":
+            original.finish("verified: export")
+            await _until(lambda: script.statuses()[1] == "completed")
+        else:
+            assert not original.result.done()
+            await script.send(f"/goal {intervention} 1")
         assert script.turns.empty()
     finally:
         finish.set()
         response = await draft
         chat.finish(response)
-    await _until(original.result.cancelled)
-    if intervention == "pause":
+    if intervention not in {"wait", "complete"}:
+        await _until(original.result.cancelled)
+    if intervention in {"pause", "complete"}:
         assert "Goal changed while drafting" in response
-        assert script.statuses() == {1: "paused"}
+        assert script.statuses() == {1: "paused" if intervention == "pause" else "completed"}
         assert script.turns.empty()
     else:
         revised = await script.next_turn()

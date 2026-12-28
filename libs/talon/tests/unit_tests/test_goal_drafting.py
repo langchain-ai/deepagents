@@ -238,6 +238,7 @@ async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Dra
         [
             call("GoalProposal", objective="Check CI", criteria="- CI passes"),
             call("manage_goal", action="wait", text="Check CI", seconds=3600),
+            call("manage_goal", action="list"),
             AIMessage("Should I delete goal 1?"),
             call("manage_goal", action="clear", goal_id=1),
             AIMessage("Cleared."),

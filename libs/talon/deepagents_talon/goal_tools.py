@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import ToolCall
     from langgraph.types import Command
 
+GOAL_PROPOSAL = re.compile(r"should i (pause|resume|clear|delete) goal #?([0-9]{1,9})\?")
 CHAT_CHANGES = frozenset({"create", "direct", "resume", "answer", "pause", "clear"})
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
 OBSERVE_TOOL: ContextVar[Callable[[ToolMessage, str], None] | None] = ContextVar(
@@ -93,7 +95,7 @@ class GoalSuspensionMiddleware(AgentMiddleware):
             tools = [t for t in request.tools if getattr(t, "name", None) == "manage_goal"]
             return await handler(request.override(tools=tools))
         response = await handler(request)
-        if not chat or not chat.listed or chat.checked or not _final(response):
+        if not chat or not chat.listed or chat.checked or not _status_reply(response):
             return response
         if chat.prompted:
             return AIMessage("I couldn't verify the current status. Use /goal for saved progress.")
@@ -103,7 +105,7 @@ class GoalSuspensionMiddleware(AgentMiddleware):
             "Otherwise summarize only what was recorded, in the past tense."
         )
         retry = await handler(request.override(messages=[*request.messages, reminder]))
-        if reply := _final(retry):
+        if reply := _status_reply(retry):
             return AIMessage(f"Saved goal history. External status is unverified.\n\n{reply.text}")
         return retry
 
@@ -164,9 +166,12 @@ def _result_message(result: ToolMessage | Command, call: ToolCall) -> ToolMessag
     return None
 
 
-def _final(response: ModelResponse) -> AIMessage | None:
+def _status_reply(response: ModelResponse) -> AIMessage | None:
     last = response.result[-1] if response.result else None
-    return last if isinstance(last, AIMessage) and not last.tool_calls else None
+    if not isinstance(last, AIMessage) or last.tool_calls:
+        return None
+    # A standalone goal confirmation makes no external status claim.
+    return None if GOAL_PROPOSAL.fullmatch(last.text.strip().lower()) else last
 
 
 def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:

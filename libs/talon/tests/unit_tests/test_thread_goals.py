@@ -1126,7 +1126,12 @@ async def test_chat_pause_resume_and_clear(script: Script) -> None:
     assert script.drafts == ["Check export"]
 
 
-async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
+@pytest.mark.parametrize(
+    "instruction", ["For goal 1 use csv-v2", "For goal 1, my answer is csv-v2."]
+)
+async def test_chat_control_requires_owner_and_unambiguous_target(
+    script: Script, instruction: str
+) -> None:
     await script.send("/goal export")
     export = await script.next_turn()
     await script.send("/goal import")
@@ -1164,7 +1169,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
         )
     export.result.set_exception(suspended.value)
     await _until(lambda: script.statuses()[1] == "blocked")
-    await script.send("For goal 1 use csv-v2")
+    await script.send(instruction)
     answer = await script.next_turn()
     assert "unchanged" in await answer.act("answer", "csv-v1", 1)
     assert script.statuses()[1] == "blocked"

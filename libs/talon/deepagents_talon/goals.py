@@ -37,7 +37,13 @@ from deepagents_talon.goal_grading import (
     retain,
 )
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
-from deepagents_talon.goal_tools import CHAT_CHANGES, OBSERVE_TOOL, GoalHandoff, GoalSuspendedError
+from deepagents_talon.goal_tools import (
+    CHAT_CHANGES,
+    GOAL_PROPOSAL,
+    OBSERVE_TOOL,
+    GoalHandoff,
+    GoalSuspendedError,
+)
 from deepagents_talon.goal_verification import VerificationChecks, evidence_search, named_files
 from deepagents_talon.host import (
     _CANCEL_TIMEOUT_SECONDS,
@@ -145,7 +151,7 @@ def _requested(message: str, goal: Goal, action: str, text: str, *, unique: bool
             command,
             re.IGNORECASE | re.DOTALL,
         )
-        return bool(match and match[1] == text)
+        return bool(match and match[1] in {text, f"{text}.", f"{text}!"})
     command = " ".join(command.lower().split()).rstrip(".!")
     if action in {"pause", "resume"} and command == f"{action} it":
         return unique and not goal.review_pending
@@ -180,10 +186,7 @@ class Goals:
     def record_proposal(self, root: str, owner: str | None, reply: str) -> None:
         """Bind a delivered, standalone question to one owner and goal until the next turn."""
         self._proposals.pop(root, None)
-        match = re.fullmatch(
-            r"should i (pause|resume|clear|delete) goal #?([0-9]{1,9})\?",
-            reply.strip().lower(),
-        )
+        match = GOAL_PROPOSAL.fullmatch(reply.strip().lower())
         if owner and match:
             goal = self._target(root, owner, int(match[2]))
             if isinstance(goal, Goal) and not goal.review_pending:

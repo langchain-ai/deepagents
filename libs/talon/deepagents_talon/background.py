@@ -38,6 +38,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalTimeoutError,
     normalize_goal,
 )
+from deepagents_talon.mcp_auth import _mcp_failure
 from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, SubagentControl
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
@@ -215,6 +216,9 @@ def _failure_summary(exc: BaseException, subagent_name: str) -> str:
                     f"HTTP {status} ({hint})."
                 )
         pending.extend(error for error in (current.__context__, current.__cause__) if error)
+    if failure := _mcp_failure(exc, tool_call=False):
+        kind, reason = failure
+        return f"Subagent {subagent_name} failed ({kind}): {reason}"
     return _FAILED_RESULT
 
 

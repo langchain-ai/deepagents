@@ -1517,3 +1517,11 @@ def test_failure_summary_keeps_generic_fallback(status):
     error.status_code = status
     error.__context__ = error
     assert _failure_summary(error, "researcher") == _FAILED_RESULT
+
+
+def test_failure_summary_reports_wrapped_mcp_connection_failure() -> None:
+    error = RuntimeError("worker failed")
+    error.__cause__ = RuntimeError("Client failed to connect: private URL")
+    assert _failure_summary(error, "researcher") == (
+        "Subagent researcher failed (RuntimeError): Could not connect to the MCP server."
+    )

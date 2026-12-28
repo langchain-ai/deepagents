@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections import Counter
 from contextvars import ContextVar
@@ -25,7 +26,13 @@ from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel
 from referencing import Registry
 
-from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
+from deepagents_talon.mcp import (
+    _has_error,
+    _MCPLoginRequiredError,
+    _normalize_mcp_arguments,
+    _run_authorized,
+)
+from deepagents_talon.mcp_auth import MCPLoginRequiredError, _mcp_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -306,17 +313,29 @@ class TalonMCPMiddleware(AgentMiddleware):
                 lambda: handler(request),
             )
         except MCPError as exc:
-            return ToolMessage(
-                content=f"MCP protocol error {exc.code}: {exc.message}",
-                name=request.tool_call["name"],
-                tool_call_id=request.tool_call["id"],
-                status="error",
-            )
-        if isinstance(result.content, list):
-            return result.model_copy(
-                update={"content": [_decode_text_attachment(block) for block in result.content]}
-            )
-        return result
+            error = f"MCP protocol error {exc.code}: {exc.message}"
+        except Exception as exc:
+            if _has_error(
+                exc, asyncio.CancelledError, MCPLoginRequiredError, _MCPLoginRequiredError
+            ):
+                raise
+            failure = _mcp_failure(exc)
+            if failure is None:
+                raise
+            server = (tool.metadata or {}).get("_deepagents_talon_mcp_server", "unknown")
+            error = f"MCP server {server!r}: {failure[1]}"
+        else:
+            if isinstance(result.content, list):
+                return result.model_copy(
+                    update={"content": [_decode_text_attachment(block) for block in result.content]}
+                )
+            return result
+        return ToolMessage(
+            content=error,
+            name=request.tool_call["name"],
+            tool_call_id=request.tool_call["id"],
+            status="error",
+        )
 
 
 def talon_mcp_middleware() -> AgentMiddleware:

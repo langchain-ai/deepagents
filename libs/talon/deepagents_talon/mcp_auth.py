@@ -20,7 +20,7 @@ from langchain_core._security._exceptions import SSRFBlockedError
 from langchain_core._security._policy import SSRFPolicy
 from langchain_core._security._ssrf_protection import validate_safe_url
 from langchain_core._security._transport import SSRFSafeTransport
-from mcp.client.auth import OAuthClientProvider
+from mcp.client.auth import OAuthClientProvider, OAuthFlowError
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
     build_protected_resource_metadata_discovery_urls,
@@ -57,7 +57,7 @@ from deepagents_talon.mcp_config import warn_agent_workspace_path
 from deepagents_talon.mcp_oauth import MCPOAuthConfig
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 
     from mcp.client.auth.oauth2 import OAuthContext
 
@@ -1217,6 +1217,41 @@ async def _preseed_slack_client_info(storage: FileTokenStorage) -> None:
         token_endpoint_auth_method="none",  # noqa: S106
     )
     await storage.set_client_info(client_info)
+
+
+def _exception_chain(
+    exc: BaseException, *, include_suppressed_context: bool = True
+) -> Iterator[BaseException]:
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        failure = pending.pop()
+        if id(failure) in seen:
+            continue
+        seen.add(id(failure))
+        yield failure
+        if isinstance(failure, BaseExceptionGroup):
+            pending.extend(failure.exceptions)
+        cause = failure.__cause__
+        if cause is None and (include_suppressed_context or not failure.__suppress_context__):
+            cause = failure.__context__
+        if cause is not None:
+            pending.append(cause)
+
+
+def _mcp_failure(exc: BaseException, *, tool_call: bool = True) -> tuple[str, str] | None:
+    for failure in _exception_chain(exc):
+        if isinstance(failure, RuntimeError) and str(failure).startswith(
+            "Client failed to connect"
+        ):
+            return type(failure).__name__, "Could not connect to the MCP server."
+        if isinstance(failure, (OAuthFlowError, MCPAuthorizationError)):
+            return type(failure).__name__, "MCP OAuth authorization failed."
+        if isinstance(failure, httpx2.HTTPError) or (
+            tool_call and isinstance(failure, (httpx.HTTPError, ConnectionError, TimeoutError))
+        ):
+            return type(failure).__name__, "MCP network request failed."
+    return None
 
 
 def _authorization_remedy(exc: BaseException | None) -> str | None:

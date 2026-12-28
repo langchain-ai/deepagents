@@ -49,6 +49,7 @@ from deepagents_talon.mcp_auth import (
     FileTokenStorage,
     MCPAuthorizationError,
     MCPLoginRequiredError,
+    _exception_chain,
     build_oauth_provider,
     format_login_error,
     prepare_oauth_login,
@@ -150,23 +151,10 @@ def _has_error(
     *error_types: type[BaseException],
     include_suppressed_context: bool = True,
 ) -> bool:
-    pending = [exc]
-    seen: set[int] = set()
-    while pending:
-        failure = pending.pop()
-        if id(failure) in seen:
-            continue
-        seen.add(id(failure))
-        if isinstance(failure, error_types):
-            return True
-        if isinstance(failure, BaseExceptionGroup):
-            pending.extend(failure.exceptions)
-        cause = failure.__cause__
-        if cause is None and (include_suppressed_context or not failure.__suppress_context__):
-            cause = failure.__context__
-        if cause is not None:
-            pending.append(cause)
-    return False
+    return any(
+        isinstance(failure, error_types)
+        for failure in _exception_chain(exc, include_suppressed_context=include_suppressed_context)
+    )
 
 
 @dataclass(frozen=True, slots=True)

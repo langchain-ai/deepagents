@@ -140,8 +140,8 @@ async def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
 
 
 async def test_goal_help_is_discoverable_and_never_starts_work(script: Script) -> None:
-    assert "/goal help" in await script.send("/help")
-    help_text = await script.send("/goal help")
+    assert "/help goal" in await script.send("/help")
+    help_text = await script.send("/help goal")
     for usage in (
         "<objective>",
         "list",
@@ -160,7 +160,9 @@ async def test_goal_help_is_discoverable_and_never_starts_work(script: Script) -
         "files all off",
     ):
         assert f"/goal {usage}" in help_text
-    assert await script.send("/goal HELP direct") == help_text
+    assert await script.send("/HELP@TestBot GOAL") == help_text
+    assert await script.send("/goal help") == help_text
+    assert script.turns.empty()
     assert not script.drafts
     assert not script.statuses()
 

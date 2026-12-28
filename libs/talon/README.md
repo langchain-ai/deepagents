@@ -623,7 +623,7 @@ automatically, and starts work. Talon can read named workspace files while
 drafting only in a confirmed private chat. A successful read pauses the goal
 for your review. Check the proposed criteria and send `/goal resume ID` to
 accept them or `/goal amend ID <objective>` to revise them. On Slack, use `/talon goal <objective>` in a
-DM or `@Talon /goal <objective>` in a thread. Use `/goal help` for all commands.
+DM or `@Talon /goal <objective>` in a thread. Use `/help goal` for all goal commands.
 For recurring monitoring, use [cron](#cron-schedules).
 
 IDs are local to the conversation. Only the operator who started a goal can

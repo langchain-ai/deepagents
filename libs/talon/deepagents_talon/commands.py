@@ -70,7 +70,7 @@ class ChatCommand:
 
 
 CHAT_COMMANDS: tuple[ChatCommand, ...] = (
-    ChatCommand("help", "Show this guide."),
+    ChatCommand("help", "Show this guide.", argument="Use goal for detailed goal commands."),
     ChatCommand("new", "Start a fresh conversation without stopping goals."),
     ChatCommand("stop", "Stop the current turn without stopping goals."),
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
@@ -93,8 +93,8 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ),
     ChatCommand(
         "goal",
-        "Operator only: start or manage goals here. See /goal help for commands.",
-        argument="An objective or a command. Use /goal help for details.",
+        "Operator only: start or manage goals here. See /help goal for commands.",
+        argument="An objective or a command. Use /help goal for details.",
     ),
     ChatCommand(
         "privacy",

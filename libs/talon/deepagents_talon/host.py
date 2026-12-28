@@ -611,9 +611,9 @@ class TalonHost:
         )
         if command == chat_commands.HELP:
             self.goals.take_proposal(conversation_root, message)
-            await send_with_retry(
-                lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
-            )
+            topic = _command_argument(message.text).lower()
+            guide = chat_commands.GOAL_HELP if topic == "goal" else _HELP_MESSAGE
+            await send_with_retry(lambda: channel.send_message(channel_conversation_id, guide))
             return
         if not provider and (self._privacy or command == chat_commands.PRIVACY):
             reply = "Could not verify privacy for this channel. Please retry."

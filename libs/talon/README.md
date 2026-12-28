@@ -623,8 +623,8 @@ automatically, and starts work. Talon can read named workspace files while
 drafting only in a confirmed private chat. A successful read pauses the goal
 for your review. Check the proposed criteria and send `/goal resume ID` to
 accept them or `/goal amend ID <objective>` to revise them. On Slack, use `/talon goal <objective>` in a
-DM or `@Talon /goal <objective>` in a thread. Ordinary messages never create
-goals. For recurring monitoring, use [cron](#cron-schedules).
+DM or `@Talon /goal <objective>` in a thread. Use `/goal help` for all commands.
+For recurring monitoring, use [cron](#cron-schedules).
 
 IDs are local to the conversation. Only the operator who started a goal can
 change it or answer its requests. Omit an optional ID only when the target is
@@ -642,13 +642,15 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
 | `/goal clear [ID]` | Cancel work and remove the goal from the list. |
 | `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
-| `/goal answer ID <answer>` | Answer a clarification for that goal. |
+| `/goal answer [ID] <answer>` | Answer a clarification for that goal. |
 | `/goal files [ID] on` or `/goal files [ID] off` | Allow or stop file delivery for that goal. Delivery is off by default. |
 | `/goal files all off` | Stop file delivery for all your goals here, including running ones. |
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
 You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
-fixture." Talon asks you to confirm the proposed wording. Use `/goal direct 2 Use the CSV fixture` to send the direction
+fixture." When you clearly request a new goal, change its requirements, or
+approve a specific proposal, Talon saves the goal and its updated testing
+criteria without asking again. Use `/goal direct 2 Use the CSV fixture` to send the direction
 straight to the background goal without starting a chat turn. A direction
 updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
 to replace the objective instead. Talon asks which
@@ -663,8 +665,8 @@ threads started by the goal.
 
 Each goal starts from a snapshot of the conversation and runs in its own
 thread with the chat's model, reasoning, skills, tools, and normal permissions.
-Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
-create child goals or rewrite the rubric. **Only a passing grade on that goal's
+Goals can run concurrently and delegate bounded tasks to Workers.
+Goal runs and Workers can't create child goals or rewrite the rubric. **Only a passing grade on that goal's
 own evidence against its current rubric completes it.** Grading requires a
 nonempty, successful tool result from the current revision. Talon excludes raw
 `fetch_url` and `web_search` results from grading. A claim of success,

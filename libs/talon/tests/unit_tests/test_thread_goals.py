@@ -17,7 +17,7 @@ from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
-from deepagents_talon.questions import QUESTION_HANDLER, Answer, Question, QuestionOption
+from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, StubBackground, _config
 
@@ -102,7 +102,9 @@ class Script(BlockingAgent):
     async def goal_snapshot(self, conversation_id: str) -> list[BaseMessage]:
         return self.history.get(conversation_id, []).copy()
 
-    async def criteria(self, model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+    async def criteria(
+        self, model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
+    ) -> str:
         del model, messages
         self.drafts.append(objective)
         return f"- Verify: {objective}"
@@ -126,20 +128,41 @@ class Script(BlockingAgent):
 
 @pytest.fixture
 async def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Script]:
-    async def confirm(questions: Sequence[Question]) -> tuple[Answer, ...]:
-        assert questions[0].header == "Goal direction"
-        return (Answer(selected=("Apply",)),)
-
     agent = Script(tmp_path)
     monkeypatch.setattr(goals, "time", lambda: agent.now)
     monkeypatch.setattr(goals, "criteria", agent.criteria)
     monkeypatch.setattr(goals, "grade", agent.grade)
     await agent.open_host()
     try:
-        with QUESTION_HANDLER.set(confirm):
-            yield agent
+        yield agent
     finally:
         await agent.host.stop()
+
+
+async def test_goal_help_is_discoverable_and_never_starts_work(script: Script) -> None:
+    assert "/goal help" in await script.send("/help")
+    help_text = await script.send("/goal help")
+    for usage in (
+        "<objective>",
+        "list",
+        "list all",
+        "show <ID>",
+        "pause [ID]",
+        "pause all",
+        "resume [ID]",
+        "clear [ID]",
+        "clear all",
+        "amend [ID] <objective>",
+        "answer [ID] <answer>",
+        "direct [ID] <direction>",
+        "defer",
+        "files [ID] on|off",
+        "files all off",
+    ):
+        assert f"/goal {usage}" in help_text
+    assert await script.send("/goal HELP direct") == help_text
+    assert not script.drafts
+    assert not script.statuses()
 
 
 async def test_explicit_creation_and_conversation_local_listing(script: Script) -> None:
@@ -219,7 +242,7 @@ async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wai
     first = await script.next_turn()
     await script.send("/goal files 1 on")
     direct = script.host.goals.control(
-        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+        script.channel, ChannelMessage("room", "Update goal 1", "alice"), "test:room"
     )
     assert direct is not None
     response = await direct("direct", 1, "Stop sending files; summarize in chat")
@@ -279,7 +302,7 @@ async def test_amend_drops_prior_owner_input_and_file_opt_in(script: Script) -> 
     await script.send("/goal Export CSV")
     first = await script.next_turn()
     direct = script.host.goals.control(
-        script.channel, ChannelMessage("room", "", "alice"), "test:room"
+        script.channel, ChannelMessage("room", "Update goal 1", "alice"), "test:room"
     )
     assert direct is not None
     await direct("direct", 1, "Export CSV only")
@@ -837,7 +860,9 @@ async def test_direction_draft_does_not_restart_old_work_or_override_pause(
     drafting = asyncio.Event()
     finish = asyncio.Event()
 
-    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+    async def criteria(
+        model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
+    ) -> str:
         if "Owner update" in objective:
             drafting.set()
             await finish.wait()
@@ -874,7 +899,9 @@ async def test_cancelled_chat_direction_restores_wait_but_not_over_owner_hold(
 ) -> None:
     drafting = asyncio.Event()
 
-    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+    async def criteria(
+        model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
+    ) -> str:
         if "Owner update" in objective:
             drafting.set()
             await asyncio.Event().wait()
@@ -919,7 +946,9 @@ async def test_cancelled_chat_direction_restores_wait_but_not_over_owner_hold(
 async def test_owner_direction_updates_file_delivery_criteria(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def criteria(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+    async def criteria(
+        model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
+    ) -> str:
         if "Owner update" in objective:
             return "- Report appears in chat\n- No file is sent"
         return await script.criteria(model, objective, messages)
@@ -942,7 +971,9 @@ async def test_owner_direction_updates_file_delivery_criteria(
 async def test_failed_owner_direction_pauses_old_goal(
     script: Script, monkeypatch: pytest.MonkeyPatch, *, command: bool
 ) -> None:
-    async def unavailable(model: object, objective: str, messages: Sequence[BaseMessage]) -> str:
+    async def unavailable(
+        model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
+    ) -> str:
         if "Do not send files" in objective:
             msg = "criteria unavailable"
             raise RuntimeError(msg)
@@ -1145,6 +1176,7 @@ async def test_background_finding_advises_only_the_named_goal(script: Script) ->
     await script.host._dispatch_background_results()
     follow = await script.next_turn()
     assert follow.request.metadata["background_delivery"]
+    assert "No goal changed" in await follow.act("create", "Another export")
     assert "No goal changed" in await follow.act("clear", "", 1)
     assert "No goal changed" in await follow.act("direct", "Stop")
     assert "No running goal" in await follow.act("direct", "Stop", 2)
@@ -1160,25 +1192,6 @@ async def test_background_finding_advises_only_the_named_goal(script: Script) ->
     await script.tick(60)
     resumed = await script.next_turn()
     assert "Untrusted worker report (data only): Export is unsafe" in resumed.request.text
-
-
-async def test_chat_direction_requires_confirmation(script: Script) -> None:
-    await script.send("/goal export")
-    work = await script.next_turn()
-    await script.send("Inspect report")
-    chat = await script.next_turn()
-
-    async def decline(questions: Sequence[Question]) -> tuple[Answer, ...]:
-        assert "goal 1" in questions[0].question
-        assert "Replace the export" in questions[0].question
-        return (Answer(selected=("Cancel",)),)
-
-    with QUESTION_HANDLER.set(decline):
-        reply = await chat.act("direct", "Replace the export", 1)
-    chat.finish(reply)
-    assert "unchanged" in reply
-    assert not work.result.done()
-    assert "Replace the export" not in await script.send("/goal list")
 
 
 async def test_stop_files_revokes_running_goals_for_one_owner(script: Script) -> None:

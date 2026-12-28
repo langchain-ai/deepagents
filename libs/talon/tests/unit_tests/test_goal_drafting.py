@@ -180,6 +180,53 @@ async def test_draft_reads_only_files_named_in_the_owner_request(
     assert not chat.prompts("room", "Unrelated record")
 
 
+@pytest.mark.parametrize("update", [False, True], ids=["create", "revise"])
+async def test_chat_approval_saves_criteria_without_another_prompt(
+    drafting: Drafting, *, update: bool
+) -> None:
+    chat, model, _ = drafting
+    if update:
+        model.responses.extend(
+            [
+                call("GoalProposal", objective="Check CI", criteria="- CI passes"),
+                call("manage_goal", action="wait", text="Check CI", seconds=3600),
+            ]
+        )
+        await chat.say("room", "/goal Check CI")
+        await until(lambda: len(model.seen) >= 2)
+    objective = "Require build 42 to pass"
+    proposal = f"{'Update goal 1' if update else 'Start a goal'}: {objective}?"
+    model.responses.extend(
+        [
+            AIMessage(proposal),
+            call("manage_goal", action="direct" if update else "create", text=objective),
+            call("GoalProposal", objective=objective, criteria="- Build 42 passes"),
+            AIMessage("Saved."),
+            AIMessage("Checking."),
+        ]
+    )
+    await chat.say("room", "What would you suggest?")
+    await until(lambda: bool(chat.prompts("room", proposal)))
+    await chat.say("room", "Yes, do that")
+    await until(
+        lambda: any(
+            "- Build 42 passes" in row[-1].text
+            and "talon_goal_revision" in row[-1].additional_kwargs
+            for row in model.seen
+        )
+    )
+    await chat.say("room", "/goal show 1")
+    saved = chat.sent[-1][1]
+    assert objective in saved
+    assert "- Build 42 passes" in saved
+    draft = next(row[-1].text for row in model.seen if "<chat_request>" in row[-1].text)
+    assert "Yes, do that" in draft
+    assert proposal in draft
+    if update:
+        assert "- CI passes" in draft
+        assert "- CI passes" not in saved
+
+
 async def test_chat_model_cannot_authorize_new_draft_reads(drafting: Drafting) -> None:
     chat, model, _ = drafting
     model.responses.extend(
@@ -196,10 +243,11 @@ async def test_chat_model_cannot_authorize_new_draft_reads(drafting: Drafting) -
         lambda: any("talon_goal_revision" in row[-1].additional_kwargs for row in model.seen)
     )
     await chat.say("room", "Update goal 1 to check the other build")
-    await until(lambda: bool(chat.prompts("room", "Apply this direction to goal 1?")))
-    await chat.say("room", "1")
     await until(lambda: bool(chat.prompts("room", "Which build?")))
     assert all("read_file" not in tools for tools in model.schemas if "GoalProposal" in tools)
+    await chat.say("room", "/goal show 1")
+    assert chat.prompts("room", "Goal 1 (waiting until")
+    assert not chat.prompts("room", "unrelated.md")
 
 
 async def test_exhausted_reads_retry_without_tools_before_starting(drafting: Drafting) -> None:

@@ -1243,39 +1243,38 @@ class VimController:
         lo, hi = _order_span(start, result.target)
         if result.inclusive and hi[1] < len(lines[hi[0]]):
             hi = (hi[0], hi[1] + 1)
+        record = _RecordedChange(
+            kind="op_motion",
+            count=count,
+            operator=op,
+            motion=motion,
+            motion_arg=arg,
+        )
         if lo == hi:
+            # A change with nothing to remove still starts Insert mode, except
+            # `cb` at the start of the text, where the motion itself fails.
+            if op == "c" and motion not in {"b", "B"}:
+                self._enter_insert(lo, record=record)
             return
 
-        self._apply_char_range_operator(
-            op,
-            lo,
-            hi,
-            record=_RecordedChange(
-                kind="op_motion",
-                count=count,
-                operator=op,
-                motion=motion,
-                motion_arg=arg,
-            ),
-        )
+        self._apply_char_range_operator(op, lo, hi, record=record)
 
     def _apply_text_object_operator(self, op: str, *, around: bool, obj: str) -> None:
         lines = self._lines()
         loc = _clamp_normal(lines, self._text_area.cursor_location)
         span = _text_object_range(lines, loc, around=around, obj=obj)
-        if span is None:
-            return
-        self._apply_char_range_operator(
-            op,
-            span[0],
-            span[1],
-            record=_RecordedChange(
-                kind="op_text_obj",
-                operator=op,
-                text_obj_around=around,
-                text_obj=obj,
-            ),
+        record = _RecordedChange(
+            kind="op_text_obj",
+            operator=op,
+            text_obj_around=around,
+            text_obj=obj,
         )
+        if span is None:
+            # A blank line has no word to remove, but `ciw` still starts typing.
+            if op == "c" and obj in {"w", "W"}:
+                self._enter_insert(loc, record=record)
+            return
+        self._apply_char_range_operator(op, span[0], span[1], record=record)
 
     def _apply_char_range_operator(
         self,

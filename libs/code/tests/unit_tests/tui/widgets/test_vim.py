@@ -243,6 +243,46 @@ class TestVimOperatorsAndEditing:
             await pilot.press("X")
             assert ta.text == "ad"
 
+    async def test_change_on_blank_line_starts_insert(self, tmp_path: Path) -> None:
+        app = _ChatInputHost(tmp_path / "history.jsonl", vim_mode=True)
+        async with app.run_test() as pilot:
+            ta = app.query_one(ChatTextArea)
+            ta.focus()
+            await pilot.pause()
+            await pilot.press("escape")
+
+            # Staying in Normal mode would run the typed words as commands.
+            for keys in ("C", "cw", "cW", "c$", "c0", "ch", "cl", "ciw", "ciW"):
+                for text, row, expected in (
+                    ("one\n\ntwo", 1, "one\nadd\ntwo"),
+                    ("", 0, "add"),
+                ):
+                    ta.text = text
+                    ta.move_cursor((row, 0))
+                    await pilot.press(*keys)
+                    assert ta.vim_mode == VimMode.INSERT, (keys, text)
+                    await pilot.press("a", "d", "d", "escape")
+                    assert ta.text == expected, (keys, text)
+
+            # `.` repeats the change on another blank line.
+            ta.text = "\n\nend"
+            ta.move_cursor((0, 0))
+            await pilot.press("c", "w", "h", "i", "escape", "j", "full_stop")
+            assert ta.text == "hi\nhi\nend"
+
+            # Nothing was removed, so the last yank is still there to paste.
+            ta.text = "keep\n"
+            ta.move_cursor((0, 0))
+            await pilot.press("y", "w", "j", "C", "escape", "p")
+            assert ta.text == "keep\nkeep"
+
+            # Like Vim, `cb` has nowhere to go at the start and does nothing.
+            ta.text = "one"
+            ta.move_cursor((0, 0))
+            await pilot.press("c", "b")
+            assert ta.vim_mode == VimMode.NORMAL
+            assert ta.text == "one"
+
     async def test_linewise_dd_yy_cc_join_and_put(self, tmp_path: Path) -> None:
         app = _ChatInputHost(tmp_path / "history.jsonl", vim_mode=True)
         async with app.run_test() as pilot:

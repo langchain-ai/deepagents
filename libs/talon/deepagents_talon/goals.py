@@ -384,13 +384,12 @@ class Goals:
         objective: str,
         *,
         owner_text: str,
-        chat_request: str = "",
+        rubric: str | None = None,
     ) -> str:
         task = self.tasks.get(goal.thread)
         previous = goal.model_copy(update={"files_enabled": False})
         goal = self._invalidate(channel, goal)
-        if not chat_request:
-            goal.files_enabled = False
+        goal.files_enabled = False
         self._drafting[goal.thread] = goal
         try:
             self.save()
@@ -402,7 +401,15 @@ class Goals:
                     )
             if self.items.get(goal.thread) is not goal:
                 return "Goal changed while drafting. Try again."
-            return await self._draft_amendment(goal, previous, objective, owner_text, chat_request)
+            if rubric is None:
+                rubric = await self._draft_amendment(goal, objective, owner_text=owner_text)
+            if self.items.get(goal.thread) is not goal:
+                return "Goal changed while drafting. Try again."
+            goal.revise(objective, rubric)
+            goal.verification_files = named_files(owner_text) if goal.is_dm else []
+            return self._save_draft(goal, rubric)
+        except DraftDeclinedError as error:
+            return self._amend_failed(goal, previous, redact_credentials(str(error)))
         except asyncio.CancelledError:
             self._restore_amendment(goal, previous)
             raise
@@ -427,31 +434,23 @@ class Goals:
         return f"{reason} Goal paused."
 
     async def _draft_amendment(
-        self, goal: Goal, previous: Goal, objective: str, owner_text: str, chat_request: str
+        self, goal: Goal, objective: str, *, owner_text: str, chat_request: str = ""
     ) -> str:
         try:
             history = await self.agent.goal_snapshot(goal.thread)
-            rubric = await self._criteria(
+            return await self._criteria(
                 (goal.model, goal.effort),
                 objective,
                 history or goal.seed,
                 owner_text=owner_text if goal.is_dm else "",
                 chat_request=chat_request,
             )
-        except DraftDeclinedError as error:
-            if chat_request:
-                previous.files_enabled = goal.files_enabled
-                self._restore_amendment(goal, previous)
-                return redact_credentials(str(error))
-            return self._amend_failed(goal, previous, redact_credentials(str(error)))
-        except Exception:
+        except DraftDeclinedError:
+            raise
+        except Exception as error:
             logger.exception("Goal amendment failed")
-            return self._amend_failed(goal, previous, "Could not generate criteria.")
-        if self.items.get(goal.thread) is not goal:
-            return "Goal changed while drafting. Try again."
-        goal.revise(objective, rubric)
-        goal.verification_files = named_files(owner_text) if goal.is_dm else []
-        return self._save_draft(goal, rubric)
+            msg = "Could not generate criteria."
+            raise DraftDeclinedError(msg) from error
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
         # Replacement invalidates even a grading coroutine that swallows cancellation.
@@ -611,13 +610,23 @@ class Goals:
         objective = (
             f"{goal.objective}\nOwner update (supersedes conflicting earlier instructions): {text}"
         )
-        return await self._amend(
-            channel,
-            goal,
-            objective,
-            owner_text=owner_text,
-            chat_request=chat_request,
-        )
+        rubric = None
+        if chat_request:
+            # Unlike a slash command, a chat proposal is not authorized until drafting succeeds.
+            status = goal.status
+            try:
+                rubric = await self._draft_amendment(
+                    goal, objective, owner_text="", chat_request=chat_request
+                )
+            except DraftDeclinedError as error:
+                return redact_credentials(str(error))
+            if (
+                self.items.get(goal.thread) is not goal
+                or goal.status != status
+                or not self.authorized(channel, goal)
+            ):
+                return "Goal changed while drafting. Try again."
+        return await self._amend(channel, goal, objective, owner_text=owner_text, rubric=rubric)
 
     def _snapshot(self, root: str, owner: str) -> str:
         listing = self._list(root, owner, completed=True)

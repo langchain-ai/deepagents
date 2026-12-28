@@ -90,7 +90,8 @@ class GoalSuspensionMiddleware(AgentMiddleware):
         """Let chat report all results after handoff without starting another writer."""
         chat = _CHAT.get()
         if chat and chat.handoff:
-            return await handler(request.override(tools=[]))
+            tools = [t for t in request.tools if getattr(t, "name", None) == "manage_goal"]
+            return await handler(request.override(tools=tools))
         response = await handler(request)
         if not chat or not chat.listed or chat.checked or not _final(response):
             return response
@@ -117,9 +118,9 @@ class GoalSuspensionMiddleware(AgentMiddleware):
 
         call = request.tool_call
         chat = _CHAT.get()
-        if chat and chat.handoff:
+        if chat and chat.handoff and call["name"] != "manage_goal":
             return ToolMessage(
-                "The goal owns this work. Report the results without calling more tools.",
+                "Leave execution to the goal. Only other requested goal changes are allowed.",
                 name=call["name"],
                 tool_call_id=call["id"] or "",
                 status="error",
@@ -206,7 +207,8 @@ async def manage_goal(
     for a standing preference covering all their goals here, even if also saving it in memory.
     Pause, resume or clear a specific goal when requested. Clear removes it permanently;
     never infer clear from a request to pause. Use answer only for an explicit owner
-    answer to a pending question, never for tool approvals. Call each change alone.
+    answer to a pending question, never for tool approvals. Apply multiple requested
+    changes one at a time, then report the results.
     On background delivery, direct with an explicit ID only records an advisory note.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.

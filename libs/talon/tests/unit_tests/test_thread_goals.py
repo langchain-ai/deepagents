@@ -881,14 +881,15 @@ async def test_direction_draft_does_not_restart_old_work_or_override_pause(
     draft = asyncio.create_task(chat.act("direct", "Use the approved receipt", 1))
     try:
         await asyncio.wait_for(drafting.wait(), 3)
+        assert not original.result.done()
         await script.send(f"/goal {intervention} 1")
-        assert script.statuses() == {1: "paused"}
+        assert script.statuses() == {1: "paused" if intervention == "pause" else "active"}
         assert script.turns.empty()
     finally:
         finish.set()
         response = await draft
         chat.finish(response)
-    assert original.result.cancelled()
+    await _until(original.result.cancelled)
     if intervention == "pause":
         assert "Goal changed while drafting" in response
         assert script.statuses() == {1: "paused"}
@@ -972,33 +973,38 @@ async def test_owner_direction_updates_file_delivery_criteria(
     assert goal.rubric in revised.request.text
 
 
-@pytest.mark.parametrize("command", [False, True])
-async def test_failed_owner_direction_pauses_old_goal(
-    script: Script, monkeypatch: pytest.MonkeyPatch, *, command: bool
+@pytest.mark.parametrize("failure", ["ambiguous", "unavailable", "slash"])
+async def test_rejected_chat_direction_does_not_interrupt_running_work(
+    script: Script, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    async def unavailable(
-        model: object, objective: str, messages: Sequence[BaseMessage], **_kwargs: object
-    ) -> str:
-        if "Do not send files" in objective:
-            msg = "criteria unavailable"
-            raise RuntimeError(msg)
-        return await script.criteria(model, objective, messages)
-
-    monkeypatch.setattr(goals, "criteria", unavailable)
     await script.send("/goal Send the report as a file")
     original = await script.next_turn()
     await script.send("/goal files 1 on")
-    if command:
+    before = script.config.goal_state_path.read_bytes()
+
+    async def unavailable(*_args: object, **_kwargs: object) -> str:
+        if failure == "ambiguous":
+            msg = "Which report?"
+            raise goals.DraftDeclinedError(msg)
+        msg = "criteria unavailable"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(goals, "criteria", unavailable)
+    if failure == "slash":
         result = await script.send("/goal amend 1 Do not send files; put the report in chat")
+        assert "Goal paused" in result
+        assert original.result.cancelled()
+        assert script.statuses() == {1: "paused"}
+        assert not next(iter(script.host.goals.items.values())).files_enabled
     else:
-        await script.send("For goal 1, do not send files")
+        await script.send("Maybe send the other report?")
         chat = await script.next_turn()
-        result = await chat.act("direct", "Do not send files", 1)
+        result = await chat.act("direct", "Send the other report", 1)
         chat.finish(result)
-    assert "Goal paused" in result
-    assert original.result.cancelled()
-    assert script.statuses() == {1: "paused"}
-    assert not next(iter(script.host.goals.items.values())).files_enabled
+        expected = "Which report?" if failure == "ambiguous" else "Could not generate criteria."
+        assert result == expected
+        assert not original.result.done()
+        assert script.config.goal_state_path.read_bytes() == before
     assert script.turns.empty()
 
 

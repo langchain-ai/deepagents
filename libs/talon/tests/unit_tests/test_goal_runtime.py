@@ -394,7 +394,7 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
         await runtime.stop()
 
 
-async def test_chat_direction_prevents_parallel_and_subsequent_writes(
+async def test_chat_handoff_allows_more_goal_changes_but_not_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     effects: list[str] = []
@@ -408,8 +408,9 @@ async def test_chat_direction_prevents_parallel_and_subsequent_writes(
     direct = call("manage_goal", action="direct", goal_id=1, text="Use the approved receipt")
     batch = AIMessage(content="", tool_calls=[*direct.tool_calls, *call("write_report").tool_calls])
     direct.tool_calls = [{**direct.tool_calls[0], "id": "direct-alone"}]
-    reply = "Goal updated. The other report is ready."
-    model = ToolRecorder(responses=[batch, direct, call("write_report"), AIMessage(reply)])
+    resume = call("manage_goal", action="resume", goal_id=2)
+    reply = "Updated goal 1 and resumed goal 2."
+    model = ToolRecorder(responses=[batch, direct, resume, call("write_report"), AIMessage(reply)])
     monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
     runtime = DeepAgentRuntime(
         model="test:goal",
@@ -421,17 +422,19 @@ async def test_chat_direction_prevents_parallel_and_subsequent_writes(
     )
 
     async def direct_goal(action: str, number: int | None, text: str) -> str:
-        assert (action, number, text) == ("direct", 1, "Use the approved receipt")
-        effects.append("goal updated")
+        effects.append(f"{action} {number} {text}".strip())
         return GoalHandoff("Goal updated")
 
     await runtime.start()
     try:
         request = AgentRequest(
-            "chat", "Direct goal 1 and summarize the other report", goal_handler=direct_goal
+            "chat",
+            "For goal 1 use the approved receipt, then resume goal 2",
+            goal_handler=direct_goal,
         )
         assert (await runtime.invoke(request)).text == reply
-        assert effects == ["goal updated"]
+        assert effects == ["direct 1 Use the approved receipt", "resume 2"]
+        assert model.schemas[2] == ["manage_goal"]
     finally:
         await runtime.stop()
 

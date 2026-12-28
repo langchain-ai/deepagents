@@ -8,6 +8,8 @@ instead of re-encoding the pinned version + checksum table in bash.
 `dcode tools list` prints the tools available to the agent, grouped by source
 (built-in tools, then per-server MCP tools), enumerated from the real tool
 objects the agent binds so the output never drifts from what the model sees.
+When MCP tools are connected it also says whether they are deferred, predicted
+from the model a launch would use.
 
 Help rendering for `dcode tools -h` / `dcode tools install -h` /
 `dcode tools list -h` is served by `ui.show_tools_help` /
@@ -73,6 +75,8 @@ def _run_tools_list(args: argparse.Namespace) -> int:
     (`--no-mcp`, `--mcp-config`, `--trust-project-mcp`) control MCP discovery.
     Those are top-level flags, so
     they must precede the subcommand (e.g. `dcode --no-mcp tools list`).
+    `--model`, or else the saved default model, predicts whether MCP tools are
+    deferred; with no resolvable model the listing says nothing about it.
 
     MCP discovery is best-effort: the built-in tools always render. Servers that
     errored, need login, or are disabled are still reported (not hidden) so a
@@ -90,7 +94,7 @@ def _run_tools_list(args: argparse.Namespace) -> int:
     Args:
         args: Parsed CLI namespace. Reads `output_format`, `agent`,
             `interpreter`, `sandbox`, `allow_fs_tools`, `no_mcp`, `mcp_config`,
-            and `trust_project_mcp`.
+            `trust_project_mcp`, and `model`.
 
     Returns:
         `0` on success (including best-effort MCP degradation); `1` when an
@@ -121,6 +125,7 @@ def _run_tools_list(args: argparse.Namespace) -> int:
         include_mcp=not getattr(args, "no_mcp", False),
         mcp_config_path=mcp_config_path,
         trust_project_mcp=_tools_list_project_mcp_trust(args),
+        model_spec=_tools_list_model_spec(args),
     )
 
     # A failed *explicit* --mcp-config is a failed user request → non-zero exit;
@@ -152,6 +157,7 @@ def _run_tools_list(args: argparse.Namespace) -> int:
                     for server in catalog.unavailable
                 ],
                 "mcp_error": catalog.mcp_error,
+                "mcp_tool_search": catalog.mcp_mode,
             },
         )
         return exit_code
@@ -175,16 +181,45 @@ def _tools_list_project_mcp_trust(args: argparse.Namespace) -> bool | None:
     return None
 
 
+def _tools_list_model_spec(args: argparse.Namespace) -> str | None:
+    """Return the `provider:model` spec a launch with these args would use.
+
+    Only predicts how MCP tools are exposed, so an unresolvable model is not an
+    error: the listing then simply omits that prediction.
+
+    Args:
+        args: Parsed CLI namespace.
+
+    Returns:
+        The spec from `--model` or the saved default, or `None` when no model
+        or provider can be resolved.
+    """
+    from deepagents_code.config import _get_default_model_spec, detect_provider
+    from deepagents_code.model_config import ModelSpec
+
+    try:
+        spec = getattr(args, "model", None) or _get_default_model_spec()
+    except Exception:  # noqa: BLE001  # prediction only; a launch reports this
+        return None
+    if not spec:
+        return None
+    if ModelSpec.try_parse(spec):
+        return spec
+    provider = detect_provider(spec)
+    return f"{provider}:{spec}" if provider else None
+
+
 def _print_catalog(catalog: ToolCatalog) -> None:
     """Render a tool catalog to the console.
 
-    Prints the count header, the tool groups, then any unavailable MCP servers
-    and a discovery-failure notice.
+    Prints the count header, a note when MCP tools are deferred, the tool
+    groups, then any unavailable MCP servers and a discovery-failure notice.
 
     Args:
         catalog: Collected groups, unavailable servers, and discovery status.
     """
     from deepagents_code.config import console, get_glyphs
+    from deepagents_code.tool_catalog import MCP_DEFERRED_NOTES
 
     ellipsis = get_glyphs().ellipsis
     total = sum(len(group.tools) for group in catalog.groups)
@@ -192,6 +227,12 @@ def _print_catalog(catalog: ToolCatalog) -> None:
 
     console.print()
     console.print(f"{total} {noun} available", highlight=False)
+    has_mcp_tools = any(
+        group.source == "mcp" and group.tools for group in catalog.groups
+    )
+    note = MCP_DEFERRED_NOTES.get(catalog.mcp_mode)
+    if has_mcp_tools and note:
+        console.print(note, markup=False, highlight=False)
 
     for group in catalog.groups:
         if not group.tools:

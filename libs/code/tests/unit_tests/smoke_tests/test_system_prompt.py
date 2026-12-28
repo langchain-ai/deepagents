@@ -278,24 +278,14 @@ def test_composed_prompt_respects_interaction_and_memory_modes(
     assert memory_content in prompt
     assert "Never store API keys, access tokens, passwords" in prompt
     assert ("Automatic memory saving is disabled" in prompt) is not memory_auto_save
-    if interactive:
-        assert "ask the user what to do" in prompt
-        assert "rejected by the user" in prompt
-        assert ("explicitly ask the user for this information" in prompt) is (
-            memory_auto_save
-        )
-    else:
-        for instruction in (
-            "explicitly ask the user for this information",
-            "It is preferred for you to ask for information",
-            "Only ask when genuinely blocked",
-            "Don't substitute without asking",
-            "ask the user what to do",
-            "ask the user for help",
-            "what's your google account email?",
-            "rejected by the user",
-        ):
-            assert instruction not in prompt
+    clarification = (
+        "Ask a focused question when a missing decision prevents useful progress"
+    )
+    human_approval = "If the user rejects an action, respect their decision"
+    assert (clarification in prompt) is interactive
+    assert (human_approval in prompt) is interactive
+    if not interactive:
+        assert "No human is available to answer follow-up questions" in prompt
         assert "report the blocker and any completed work" in prompt
         assert ("persist verified preferences" in prompt) is memory_auto_save
         assert "Do not invent required identifiers or permissions" in prompt

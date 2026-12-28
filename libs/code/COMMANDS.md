@@ -8,7 +8,7 @@ Regenerate this file with `make commands-catalog` after changing command names,
 aliases, descriptions, visibility, or hidden-command metadata.
 
 
-## Public (46)
+## Public (51)
 
 | Command | Aliases | Description |
 | --- | --- | --- |
@@ -19,6 +19,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/btw` |  | Ask a side question without changing the conversation |
 | `/changelog` |  | Open the changelog in a browser |
 | `/clear` |  | Start a fresh thread |
+| `/compact` | `/offload` | Summarize older messages or choose the summarization model |
 | `/context` |  | Show current context window usage |
 | `/context-doctor` |  | Audit what a session injects and its estimated token cost |
 | `/copy` |  | Copy the latest assistant message to clipboard |
@@ -33,23 +34,26 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/help` |  | Show help and available commands |
 | `/install` |  | Install an optional integration |
 | `/line-numbers` |  | Show or hide line numbers in file diffs |
+| `/local` |  | Leave a Robin thread for a session on this machine |
 | `/manual` |  | Switch to Manual approval mode |
 | `/mcp` |  | Manage MCP servers and authentication |
 | `/model` |  | Switch models or edit model settings |
 | `/notifications` |  | Review notifications and configure warning settings |
-| `/offload` | `/compact` | Offload older messages or choose the summarization model |
+| `/open` |  | Open this Robin thread or a pull request outside the terminal |
 | `/plugins` |  | Manage plugins |
 | `/prompts` |  | Search and reuse a previous prompt |
 | `/quit` | `/q` | Exit app |
+| `/recap` |  | Summarize this session and its next step |
 | `/reload` |  | Reload environment and config |
 | `/remember` |  | Save useful context to memory or skills |
-| `/rename` |  | Name this thread or generate a suggested name |
+| `/rename` |  | Rename this thread with a supplied or generated name |
 | `/restart` |  | Restart the agent server |
+| `/resume` | `/threads` | Browse and resume past threads |
+| `/robin` |  | Move this session to a Robin thread in the cloud |
 | `/rubric` | `/criteria` | Set explicit acceptance criteria for rubric grading |
 | `/scrollbar` |  | Show or hide the chat scrollbar |
 | `/skill-creator` |  | Create or refine agent skills |
 | `/theme` |  | Change color theme |
-| `/threads` | `/resume` | Browse and resume past threads |
 | `/timestamps` |  | Show or hide message timestamps |
 | `/tokens` |  | Show token usage |
 | `/tools` |  | List the tools available to the agent |
@@ -57,6 +61,7 @@ aliases, descriptions, visibility, or hidden-command metadata.
 | `/uninstall` |  | Remove an installed optional extra |
 | `/update` |  | Check for and install updates |
 | `/version` | `/about` | Show version information |
+| `/vim` |  | Toggle Vim keybindings for input prompts |
 | `/yolo` |  | Switch to YOLO approval mode (no review) |
 
 ## Hidden (2)

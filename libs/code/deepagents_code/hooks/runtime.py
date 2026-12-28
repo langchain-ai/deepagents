@@ -126,7 +126,10 @@ class HooksRuntime:
         store = TranscriptStore(
             transcript_root
             if transcript_root is not None
-            else DEFAULT_CONFIG_DIR / "transcripts"
+            else DEFAULT_CONFIG_DIR / "transcripts",
+            # Only a hook command reads the transcript. With no configured
+            # hook, this session has no reader.
+            defer_projection=not snapshot.configured_events(),
         )
         engine = HookEngine(snapshot)
         return cls(
@@ -172,6 +175,15 @@ class HooksRuntime:
         agent_id: str | None = None,
     ) -> None:
         """Buffer conversation messages into the client transcript store.
+
+        The store decides when it projects a message. The store that `create`
+        builds projects each message now if a hook is configured. A hook then
+        sees the message as it was appended, and no hook pays for a backlog.
+        With no configured hook, that store defers the projection (see
+        `TranscriptStore.defer_messages`).
+
+        Each append goes through `TranscriptStore.append_messages`, so a store
+        subclass that overrides the method sees every message.
 
         Args:
             thread_id: Conversation thread identifier.

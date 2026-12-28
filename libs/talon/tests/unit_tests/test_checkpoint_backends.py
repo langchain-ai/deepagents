@@ -7,9 +7,9 @@ import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 
-from deepagents_talon import checkpoint_backends
-from deepagents_talon.checkpoint_backends import open_checkpointer
 from deepagents_talon.config import TalonConfig, TalonConfigError
+from deepagents_talon.history import checkpoints
+from deepagents_talon.history.checkpoints import open_checkpointer
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -40,7 +40,7 @@ async def test_custom_backend_cleanup(tmp_path, monkeypatch):
             closed.append(True)
 
     monkeypatch.setattr(
-        checkpoint_backends,
+        checkpoints,
         "entry_points",
         lambda **_kwargs: [SimpleNamespace(load=lambda: factory)],
     )
@@ -79,7 +79,7 @@ async def test_startup_error_sanitized(tmp_path, monkeypatch):
         yield
 
     monkeypatch.setattr(
-        checkpoint_backends,
+        checkpoints,
         "entry_points",
         lambda **_kwargs: [SimpleNamespace(load=lambda: factory)],
     )

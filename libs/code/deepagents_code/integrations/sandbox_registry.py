@@ -53,7 +53,7 @@ BUILTIN_METADATA: dict[str, SandboxProviderMetadata] = {
     "langsmith": SandboxProviderMetadata(
         name="langsmith",
         working_dir="/root",  # `$HOME` in the LangSmith sandbox
-        # Bundled with `deepagents-code` via `langsmith[sandbox]`; no extra.
+        # Bundled with `deepagents-code` via `langsmith`; no extra.
         supports_snapshot_name=True,
     ),
     "modal": SandboxProviderMetadata(

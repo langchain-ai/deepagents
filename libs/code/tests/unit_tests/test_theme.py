@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from _typeshed import SupportsRead
+    from rich.color import Color as RichColor
+    from rich.console import RenderableType
+    from textual.app import ComposeResult
+    from textual.pilot import Pilot
+    from textual.screen import Screen
 
 from deepagents_code import theme
 from deepagents_code.theme import (
@@ -130,6 +135,72 @@ class TestResolveThemeName:
     """Direct unit tests for the shared theme-name resolver."""
 
 
+_TERMINAL = "Apple_Terminal"
+
+_USER_CONFIG_STATES = [
+    pytest.param(None, id="missing"),
+    pytest.param('[ui]\ntheme = "ansi-light"\n', id="usable"),
+    pytest.param("this is not valid toml [[[", id="corrupt"),
+]
+"""A user `config.toml` that is absent, sets its own theme, or cannot parse."""
+
+
+def _terminal_mapping(name: str) -> str:
+    """Return a config that maps the test terminal to theme `name`."""
+    return f'[ui.terminal_themes]\n"{_TERMINAL}" = "{name}"\n'
+
+
+def _clear_theme_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop the inherited theme override and terminal identity."""
+    monkeypatch.delenv(THEME, raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+
+
+def _count_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the name of every file handed to the TOML parser.
+
+    Returns:
+        A list that grows by one path per parse.
+    """
+    import tomllib
+
+    parses: list[str] = []
+    original_load = tomllib.load
+
+    def counting_load(file: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        parses.append(getattr(file, "name", ""))
+        return original_load(file, **kwargs)
+
+    monkeypatch.setattr(tomllib, "load", counting_load)
+    return parses
+
+
+def _reload_config(start_path: Path) -> None:
+    """Advance the config generation the way `/reload` does."""
+    from deepagents_code.config import Credentials
+
+    Credentials.from_environment(start_path=start_path).reload_from_environment(
+        start_path=start_path
+    )
+
+
+def _write_user_and_managed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    user: str | None,
+    managed: str,
+) -> None:
+    """Write the user file, when given, and install `managed` as policy."""
+    from unit_tests.conftest import redirect_managed_config
+
+    if user is not None:
+        (tmp_path / "config.toml").write_text(user, encoding="utf-8")
+    managed_path = tmp_path / "managed_config.toml"
+    managed_path.write_text(managed, encoding="utf-8")
+    redirect_managed_config(monkeypatch, managed_path)
+
+
 class TestLoadTerminalDefault:
     """Direct unit tests for `_load_terminal_default`."""
 
@@ -147,11 +218,82 @@ class TestLoadTerminalDefault:
         monkeypatch.setattr("deepagents_code.model_config.DEFAULT_CONFIG_PATH", config)
         monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
 
-        with caplog.at_level("WARNING", logger="deepagents_code.app"):
+        with caplog.at_level("WARNING"):
             assert _load_terminal_default() is None
         assert any(
-            "terminal theme default" in record.getMessage() for record in caplog.records
+            str(config) in record.getMessage() and record.levelno == logging.WARNING
+            for record in caplog.records
         )
+
+    def test_repeated_reads_do_not_parse_the_file_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Opening the theme picker again does not parse the file again."""
+        from deepagents_code.app import _load_terminal_default
+
+        config = tmp_path / "config.toml"
+        config.write_text(_terminal_mapping("langchain-light"), encoding="utf-8")
+        monkeypatch.setenv("TERM_PROGRAM", _TERMINAL)
+        parses = _count_parses(monkeypatch)
+        assert _load_terminal_default() == "langchain-light"
+        assert str(config) in parses
+        primed = len(parses)
+
+        for _ in range(5):
+            assert _load_terminal_default() == "langchain-light"
+
+        assert len(parses) == primed
+
+    def test_hand_edit_applies_after_reload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Config files are not watched, so a hand edit waits for `/reload`."""
+        from deepagents_code.app import _load_terminal_default
+
+        config = tmp_path / "config.toml"
+        config.write_text(_terminal_mapping("langchain-light"), encoding="utf-8")
+        monkeypatch.setenv("TERM_PROGRAM", _TERMINAL)
+        assert _load_terminal_default() == "langchain-light"
+
+        config.write_text(_terminal_mapping("ansi-light"), encoding="utf-8")
+
+        assert _load_terminal_default() == "langchain-light"
+        _reload_config(tmp_path)
+        assert _load_terminal_default() == "ansi-light"
+
+    def test_saved_mapping_is_read_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A default saved from the theme picker shows on the next open."""
+        from deepagents_code.app import (
+            _load_terminal_default,
+            save_terminal_theme_mapping,
+        )
+
+        monkeypatch.setenv("TERM_PROGRAM", _TERMINAL)
+        assert _load_terminal_default() is None
+
+        assert save_terminal_theme_mapping(_TERMINAL, "langchain-light") is True
+
+        assert _load_terminal_default() == "langchain-light"
+
+    @pytest.mark.parametrize("user_config", _USER_CONFIG_STATES)
+    def test_managed_mapping_applies_whatever_the_user_file_holds(
+        self,
+        user_config: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An administrator's mapping does not depend on the user's file."""
+        from deepagents_code.app import _load_terminal_default
+
+        _write_user_and_managed(
+            tmp_path,
+            monkeypatch,
+            user=user_config,
+            managed=_terminal_mapping("langchain-light"),
+        )
+        monkeypatch.setenv("TERM_PROGRAM", _TERMINAL)
+
+        assert _load_terminal_default() == "langchain-light"
 
 
 class TestLoadThemePreference:
@@ -166,6 +308,121 @@ class TestLoadThemePreference:
         config.write_text("this is not valid toml [[[")
         monkeypatch.setattr("deepagents_code.model_config.DEFAULT_CONFIG_PATH", config)
         assert _load_theme_preference() == DEFAULT_THEME
+
+    def test_repeated_reads_do_not_parse_the_file_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Resolving the theme again does not parse the file again."""
+        from deepagents_code.app import _load_theme_preference
+
+        config = tmp_path / "config.toml"
+        config.write_text('[ui]\ntheme = "langchain-light"\n', encoding="utf-8")
+        _clear_theme_env(monkeypatch)
+        parses = _count_parses(monkeypatch)
+        assert _load_theme_preference() == "langchain-light"
+        assert str(config) in parses
+        primed = len(parses)
+
+        for _ in range(5):
+            assert _load_theme_preference() == "langchain-light"
+
+        assert len(parses) == primed
+
+    def test_hand_edit_applies_after_reload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Config files are not watched, so a hand edit waits for `/reload`."""
+        from deepagents_code.app import _load_theme_preference
+
+        config = tmp_path / "config.toml"
+        config.write_text('[ui]\ntheme = "langchain-light"\n', encoding="utf-8")
+        _clear_theme_env(monkeypatch)
+        assert _load_theme_preference() == "langchain-light"
+
+        config.write_text('[ui]\ntheme = "ansi-light"\n', encoding="utf-8")
+
+        assert _load_theme_preference() == "langchain-light"
+        _reload_config(tmp_path)
+        assert _load_theme_preference() == "ansi-light"
+
+    def test_reload_of_a_broken_file_keeps_the_saved_theme(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A reload that cannot parse `config.toml` does not reset the theme.
+
+        Every other setting keeps its last usable value in that case. The theme
+        read the file on its own and came back with the default, so a typo
+        anywhere in the file switched the app's colors.
+        """
+        from deepagents_code.app import _load_theme_preference
+
+        config = tmp_path / "config.toml"
+        config.write_text('[ui]\ntheme = "langchain-light"\n', encoding="utf-8")
+        _clear_theme_env(monkeypatch)
+        assert _load_theme_preference() == "langchain-light"
+
+        config.write_text("this is not valid toml [[[", encoding="utf-8")
+        _reload_config(tmp_path)
+
+        assert _load_theme_preference() == "langchain-light"
+
+    def test_saved_theme_is_read_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A theme saved from the picker is what the next read returns."""
+        from deepagents_code.app import _load_theme_preference, save_theme_preference
+
+        _clear_theme_env(monkeypatch)
+        assert _load_theme_preference() == DEFAULT_THEME
+
+        assert save_theme_preference("langchain-light") is True
+
+        assert _load_theme_preference() == "langchain-light"
+
+    @pytest.mark.parametrize("user_config", _USER_CONFIG_STATES)
+    def test_managed_theme_applies_whatever_the_user_file_holds(
+        self,
+        user_config: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An administrator's theme does not depend on the user's file."""
+        from deepagents_code.app import _load_theme_preference
+
+        _write_user_and_managed(
+            tmp_path,
+            monkeypatch,
+            user=user_config,
+            managed='[ui]\ntheme = "langchain-light"\n',
+        )
+        _clear_theme_env(monkeypatch)
+        monkeypatch.setenv(THEME, "ansi-light")
+
+        assert _load_theme_preference() == "langchain-light"
+
+    def test_env_var_outranks_the_saved_theme(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.app import _load_theme_preference
+
+        (tmp_path / "config.toml").write_text(
+            '[ui]\ntheme = "langchain-light"\n', encoding="utf-8"
+        )
+        _clear_theme_env(monkeypatch)
+        monkeypatch.setenv(THEME, "ansi-light")
+
+        assert _load_theme_preference() == "ansi-light"
+
+    def test_unknown_env_theme_falls_through_to_the_saved_theme(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.app import _load_theme_preference
+
+        (tmp_path / "config.toml").write_text(
+            '[ui]\ntheme = "langchain-light"\n', encoding="utf-8"
+        )
+        _clear_theme_env(monkeypatch)
+        monkeypatch.setenv(THEME, "no-such-theme")
+
+        assert _load_theme_preference() == "langchain-light"
 
 
 class TestTerminalThemeMapping:
@@ -453,8 +710,119 @@ def _register_lc_light_theme(app: object) -> None:
     )
 
 
+async def _wait_for_theme_preview(pilot: Pilot[None]) -> None:
+    from deepagents_code.tui.widgets.theme_selector import _PREVIEW_DELAY
+
+    await pilot.pause(_PREVIEW_DELAY + 0.05)
+
+
 class TestThemeSelectorScreen:
     """ThemeSelectorScreen widget tests."""
+
+    async def test_rapid_navigation_previews_only_the_final_theme(self) -> None:
+        from textual.app import App
+        from textual.widgets import OptionList
+
+        from deepagents_code.tui.widgets.theme_selector import ThemeSelectorScreen
+
+        class SyncApp(App[None]):
+            synced: list[str]
+
+            def sync_terminal_background(self) -> None:
+                self.synced.append(self.theme)
+
+        app = SyncApp()
+        app.synced = []
+        async with app.run_test() as pilot:
+            _register_lc_theme(app)
+            _register_lc_light_theme(app)
+            screen = ThemeSelectorScreen(current_theme=app.theme)
+            await app.push_screen(screen)
+            await pilot.pause()
+
+            options = screen.query_one(OptionList)
+            options.action_cursor_down()
+            options.action_cursor_down()
+            await _wait_for_theme_preview(pilot)
+
+            assert app.theme == "textual-dark"
+            assert app.synced == ["textual-dark"]
+
+    @pytest.mark.parametrize(
+        ("key", "result"), [("enter", "langchain-light"), ("escape", None)]
+    )
+    async def test_dismiss_while_preview_is_pending(
+        self, key: str, result: str | None
+    ) -> None:
+        from textual.app import App
+
+        from deepagents_code.tui.widgets.theme_selector import ThemeSelectorScreen
+
+        app = App[None]()
+        results: list[tuple[str | None, str]] = []
+
+        def on_result(selected: str | None) -> None:
+            results.append((selected, app.theme))
+            if selected is not None:
+                app.theme = selected
+
+        async with app.run_test() as pilot:
+            _register_lc_theme(app)
+            _register_lc_light_theme(app)
+            screen = ThemeSelectorScreen(current_theme=app.theme)
+            await app.push_screen(screen, on_result)
+            await pilot.press("down", key)
+            await _wait_for_theme_preview(pilot)
+
+            assert results == [(result, "langchain")]
+            assert app.theme == (result or "langchain")
+
+    async def test_preview_repaints_chat_through_picker(self) -> None:
+        from textual.app import App
+        from textual.color import Color
+        from textual.widgets import OptionList, Static
+
+        from deepagents_code.tui.widgets.theme_selector import ThemeSelectorScreen
+
+        class ChatApp(App[None]):
+            CSS = "#transcript-line { color: $primary; }"
+            displayed_colors: list[RichColor | None]
+
+            def compose(self) -> ComposeResult:
+                yield Static("Transcript line", id="transcript-line")
+
+            def _display(
+                self, screen: Screen, renderable: RenderableType | None
+            ) -> None:
+                # Observe the screen update that would be sent to the terminal.
+                if isinstance(screen, ThemeSelectorScreen) and renderable is not None:
+                    for segment in self.console.render(renderable):
+                        if segment.text == "Transcript line" and segment.style:
+                            self.displayed_colors.append(segment.style.color)
+                super()._display(screen, renderable)
+
+        app = ChatApp()
+        app.displayed_colors = []
+        async with app.run_test() as pilot:
+            _register_lc_theme(app)
+            _register_lc_light_theme(app)
+            screen = ThemeSelectorScreen(current_theme=app.theme)
+            await app.push_screen(screen)
+            await pilot.pause()
+
+            options = screen.query_one(OptionList)
+            registry = list(theme.get_registry())
+            for target in ("textual-dark", "langchain-light", "ansi-dark"):
+                app.displayed_colors.clear()
+                options.highlighted = registry.index(target)
+                await _wait_for_theme_preview(pilot)
+
+                assert app.theme == target
+                assert app.displayed_colors
+                assert (
+                    app.displayed_colors[-1]
+                    == Color.parse(app.get_css_variables()["primary"]).rich_color
+                )
 
     async def test_escape_restores_original_theme(self) -> None:
         from textual.app import App
@@ -517,7 +885,7 @@ class TestThemeSelectorScreen:
             await pilot.pause()
 
             await pilot.press("down")
-            await pilot.pause()
+            await _wait_for_theme_preview(pilot)
             await pilot.press("escape")
             await pilot.pause()
 
@@ -571,7 +939,7 @@ class TestThemeSelectorScreen:
                 logging.WARNING, logger="deepagents_code.tui.widgets.theme_selector"
             ):
                 await pilot.press("down")
-                await pilot.pause()
+                await _wait_for_theme_preview(pilot)
 
             target = next(key for key in theme.get_registry() if key != "langchain")
             assert app.synced[-2:] == [target, "langchain"]
@@ -866,7 +1234,7 @@ class TestThemeSelectorScreen:
             await pilot.pause()
 
             await pilot.press("down")
-            await pilot.pause()
+            await _wait_for_theme_preview(pilot)
             await pilot.press("escape")
             await pilot.pause()
 
@@ -962,7 +1330,7 @@ class TestThemeSelectorScreen:
 
             # Preview a different, registered theme without pressing `t`.
             option_list.highlighted = registry.index("textual-light")
-            await pilot.pause()
+            await _wait_for_theme_preview(pilot)
             assert app.theme == "textual-light"
 
             await pilot.press("escape")
@@ -999,7 +1367,7 @@ class TestThemeSelectorScreen:
             registry = list(theme.get_registry())
             option_list = screen.query_one("#theme-options", OptionList)
             option_list.highlighted = registry.index("langchain-light")
-            await pilot.pause()
+            await _wait_for_theme_preview(pilot)
             assert app.theme == "langchain-light"
 
             await pilot.press("t")
@@ -1052,7 +1420,8 @@ class TestThemeSelectorScreen:
 
             # Move off the saved theme, then pull it out from under Esc.
             option_list.highlighted = registry.index("langchain")
-            await pilot.pause()
+            await _wait_for_theme_preview(pilot)
+            assert app.theme == "langchain"
             app.unregister_theme("langchain-light")
 
             await pilot.press("escape")

@@ -47,6 +47,17 @@ def _questions(*raw: dict[str, object]) -> list[Question]:
     return [Question.model_validate(item) for item in raw]
 
 
+def test_question_tool_advertises_when_not_to_ask() -> None:
+    guidance = ask_user.description
+
+    assert "Do not ask again for a choice the user already made." in guidance
+    assert (
+        "If no answer would unblock permitted work, explain the blocker promptly instead."
+        in guidance
+    )
+    assert "Answers are not approval: gated tools still ask for approval separately." in guidance
+
+
 def test_prompt_lists_recommendation_first_and_always_offers_other() -> None:
     prompt = QuestionSession(_questions(DATABASE)).prompt()
 
@@ -60,12 +71,16 @@ def test_prompt_lists_recommendation_first_and_always_offers_other() -> None:
     ("raw", "text", "expected"),
     [
         (DATABASE, "1", Answer(("Postgres",))),
+        (DATABASE, "85721", Answer(other="85721")),
+        (DATABASE, "3 85721", Answer(other="85721")),
+        (DATABASE, "1 2026 rollout", Answer(("Postgres",), note="2026 rollout")),
         (DATABASE, "2 - keep it local", Answer(("SQLite",), note="keep it local")),
         (DATABASE, "3 MySQL", Answer(other="MySQL")),
         (DATABASE, "other: MySQL", Answer(other="MySQL")),
         (DATABASE, "whatever the team uses", Answer(other="whatever the team uses")),
         (FEATURES, "1, 3 ship fast", Answer(("Auth", "Search"), note="ship fast")),
         (FEATURES, "2 4 SSO", Answer(("Billing",), other="SSO")),
+        (FEATURES, "2 4 00123", Answer(("Billing",), other="00123")),
     ],
 )
 def test_reply_parses_choices_notes_and_custom_answers(

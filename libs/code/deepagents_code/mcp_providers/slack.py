@@ -12,13 +12,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
-from mcp.shared.auth import (
-    AnyUrl,
-    OAuthClientInformationFull,
-    OAuthClientMetadata,
-)
+from mcp.shared.auth import AnyUrl, OAuthClientMetadata
 
-from deepagents_code.mcp_providers.base import LoginResult, OAuthProvider
+from deepagents_code.mcp_providers.base import (
+    LoginResult,
+    OAuthProvider,
+    preseed_client_info,
+)
 
 if TYPE_CHECKING:
     from deepagents_code.mcp_auth import FileTokenStorage
@@ -91,16 +91,12 @@ async def _preseed_slack_client_info(
     client_secret: str | None = None,
 ) -> None:
     """Persist the selected Slack app registration when it changes."""
-    client_info = OAuthClientInformationFull(
+    await preseed_client_info(
+        storage,
         client_id=client_id,
         client_secret=client_secret,
-        redirect_uris=[AnyUrl(_SLACK_REDIRECT_URI)],
-        grant_types=["authorization_code", "refresh_token"],
-        response_types=["code"],
-        token_endpoint_auth_method="client_secret_post" if client_secret else "none",
+        redirect_uri=_SLACK_REDIRECT_URI,
     )
-    if await storage.get_client_info() != client_info:
-        await storage.set_client_info(client_info)
 
 
 class SlackProvider(OAuthProvider):

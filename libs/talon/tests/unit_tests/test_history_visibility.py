@@ -8,12 +8,12 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, conver
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 
-from deepagents_talon.archive_saver import ConversationSaver
-from deepagents_talon.history_backends import _sqlite_store
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.backends import _sqlite_store
+from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.host import TalonHost, _Turn
 from deepagents_talon.interfaces import AgentRequest, AgentResult, SendResult
 from deepagents_talon.runtime import DeepAgentRuntime
-from deepagents_talon.store_archive import StoreConversationArchive
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config
 from tests.unit_tests.test_history_content import CountingEmbeddings, reopen
@@ -171,7 +171,7 @@ async def test_policy_upgrade_removes_old_vectors_without_losing_keyword_history
                 root = await archive.records.root()
                 root.pop("semantic_policy")
                 await archive.records.commit([(str(entry["cursor"]), record), ("root", root)])
-            assert await archive.vectors.archive.semantic(SCOPE, [str(entry["cursor"])]) == []
+            assert await archive.semantic_candidates(SCOPE, [str(entry["cursor"])]) == []
         async with reopen(tmp_path / "archive.sqlite", store) as archive:
             await settled(archive)
             assert not await store.asearch(namespace)

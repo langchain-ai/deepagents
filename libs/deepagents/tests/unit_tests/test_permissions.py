@@ -1,6 +1,7 @@
 """Unit tests for filesystem permission enforcement in `FilesystemMiddleware`."""
 
 import json
+import os
 import threading
 
 import pytest
@@ -18,7 +19,7 @@ from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import EditResult, ExecuteResponse, GlobResult, ReadResult, SandboxBackendProtocol, WriteResult
 from deepagents.backends.sandbox import _parse_glob_output
 from deepagents.backends.utils import _glob_anchor, _paths_overlap
-from deepagents.graph import create_deep_agent
+from deepagents.graph import _apply_custom_middleware, create_deep_agent
 from deepagents.middleware import filesystem as filesystem_module
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions, _make_fs_when_predicate
 from deepagents.middleware.filesystem import (
@@ -547,6 +548,25 @@ class TestFilesystemPermission:
         rule = FilesystemPermission(operations=["read", "write"], paths=["/secrets/**"], mode="deny")
         assert "read" in rule.operations
         assert "write" in rule.operations
+
+    @pytest.mark.parametrize("mode", ["Deny", "block", ""])
+    def test_invalid_mode_raises(self, mode: str) -> None:
+        with pytest.raises(ValueError, match="Permission mode must be 'allow', 'deny', or 'interrupt'"):
+            FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode=mode)
+
+    @pytest.mark.parametrize("operations", [["ls"], ["Read"], ["read", "ls"], ["write", ""]])
+    def test_invalid_operation_raises(self, operations: list[str]) -> None:
+        with pytest.raises(ValueError, match="Permission operation must be 'read' or 'write'"):
+            FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
+
+    @pytest.mark.parametrize("operations", ["read", "write", ""])
+    def test_string_operations_raises(self, operations: str) -> None:
+        with pytest.raises(TypeError, match="Permission operations must be a list, not a string"):
+            FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
+
+    def test_empty_operations_raises(self) -> None:
+        with pytest.raises(ValueError, match="Permission operations must not be empty"):
+            FilesystemPermission(operations=[], paths=["/secrets/**"], mode="deny")
 
     def test_path_without_leading_slash_raises(self):
         with pytest.raises(ValueError, match="Permission path must start with '/'"):
@@ -1144,6 +1164,43 @@ class TestCheckFsPermissionGlobbing:
         ]
         assert _check_fs_permission(rules, "read", "/secrets/key.txt") == "deny"
 
+    @pytest.mark.parametrize(
+        "pattern",
+        ["/private/**/", "/private/**//", r"/private/**\/", "/{private/**/,team/**}", "/private/{*,notes}*/"],
+    )
+    def test_terminal_globstar_keeps_covering_files_without_a_trailing_slash(self, pattern):
+        rules = [FilesystemPermission(operations=["read", "write"], paths=[pattern], mode="deny")]
+        path = "/private/.nested/report.txt"
+        assert _check_fs_permission(rules, "read", path) == "deny"
+        assert _filter_paths_by_permission(rules, "read", [path, "/public/report.txt"]) == ["/public/report.txt"]
+        assert _find_delete_deny_patterns(rules, path, has_descendants=False) == [pattern]
+
+    @pytest.mark.parametrize(
+        ("pattern", "path"),
+        [
+            ("/private/*/", "/private/report.txt"),
+            ("/private/***/", "/private/report.txt"),
+            (r"/private/\**/", "/private/*folder"),
+            ("/{private/**/,public/*/}", "/public/report.txt"),
+        ],
+    )
+    def test_other_trailing_slashes_still_only_match_directories(self, pattern, path):
+        rules = [FilesystemPermission(operations=["read"], paths=[pattern], mode="deny")]
+        assert _check_fs_permission(rules, "read", path) == "allow"
+
+    @pytest.mark.skipif(os.name != "nt", reason="wcmatch only treats escaped backslashes as separators on Windows")
+    def test_terminal_globstar_with_windows_separators(self):
+        rules = [FilesystemPermission(operations=["read"], paths=[r"/private\\**\\"], mode="deny")]
+        assert _check_fs_permission(rules, "read", "/private/nested/report.txt") == "deny"
+        assert _check_fs_permission(rules, "read", "/public/report.txt") == "allow"
+
+    def test_terminal_globstar_preserves_first_match(self):
+        allow_rule = FilesystemPermission(operations=["read"], paths=["/workspace/share/**/"], mode="allow")
+        deny_rule = FilesystemPermission(operations=["read"], paths=["/workspace/**/"], mode="deny")
+        path = "/workspace/share/report.txt"
+        assert _check_fs_permission([allow_rule, deny_rule], "read", path) == "allow"
+        assert _check_fs_permission([deny_rule, allow_rule], "read", path) == "deny"
+
     def test_no_rules_returns_allow(self):
         assert _check_fs_permission([], "read", "/anything/goes.txt") == "allow"
         assert _check_fs_permission([], "write", "/anything/goes.txt") == "allow"
@@ -1695,6 +1752,33 @@ class TestCustomFilesystemPermissions:
                 subagents=[] if target == "main" else [{"name": target, "description": "test", "middleware": [middleware]}],
             )
 
+    def test_renamed_filesystem_middleware_inherits_agent_rules(self):
+        class RenamedFilesystemMiddleware(FilesystemMiddleware):
+            @property
+            def name(self) -> str:
+                return "RenamedFilesystemMiddleware"
+
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        base = [FilesystemMiddleware(permissions=rules)]
+
+        merged = _apply_custom_middleware(base, [RenamedFilesystemMiddleware()])
+
+        assert merged[0] is base[0]
+        assert isinstance(merged[1], RenamedFilesystemMiddleware)
+        assert merged[1]._permissions == rules
+
+    def test_renamed_filesystem_middleware_rejects_conflicting_rules(self):
+        class RenamedFilesystemMiddleware(FilesystemMiddleware):
+            @property
+            def name(self) -> str:
+                return "RenamedFilesystemMiddleware"
+
+        base = [FilesystemMiddleware(permissions=[FilesystemPermission(operations=["write"], paths=["/secrets/**"], mode="deny")])]
+        renamed = RenamedFilesystemMiddleware(permissions=[FilesystemPermission(operations=["read"], paths=["/other/**"], mode="deny")])
+
+        with pytest.raises(ValueError, match="FilesystemMiddleware permissions conflict"):
+            _apply_custom_middleware(base, [renamed])
+
     def test_private_alias_warns_and_still_enforces_rules(self):
         rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
         with pytest.warns(LangChainDeprecationWarning, match="_permissions"):
@@ -1981,3 +2065,88 @@ class TestResolvedPathPermissions:
         backend = FilesystemBackend(root_dir=str(root), virtual_mode=True)
         result = _invoke_with_permissions(self._tool(backend, "read_file"), {"file_path": "/escape/x"}, list(self._DENY_READ), backend=backend)
         assert "cannot resolve /escape/x" in str(result)
+
+
+class TestHiddenPathPermissions:
+    """Wildcard rules must cover leading-dot path components.
+
+    Permission matching uses `DOTGLOB`, so `*`/`**` match hidden files and
+    directories. Otherwise a `/**` deny would block `/normal.txt` but let
+    `/.hidden.txt` through.
+    """
+
+    _HIDDEN_PATHS = ("/.hidden.txt", "/secrets/.env", "/.private/key.txt", "/a/.b/.c/d.txt")
+
+    @pytest.mark.parametrize("path", _HIDDEN_PATHS)
+    @pytest.mark.parametrize("mode", ["deny", "interrupt", "allow"])
+    def test_globstar_rule_matches_hidden_paths(self, path, mode):
+        rules = [FilesystemPermission(operations=["read", "write"], paths=["/**"], mode=mode)]
+        assert _check_fs_permission(rules, "read", path) == mode
+        assert _check_fs_permission(rules, "write", path) == mode
+
+    @pytest.mark.parametrize(
+        ("pattern", "path"),
+        [
+            ("/*", "/.env"),
+            ("/secrets/*", "/secrets/.env"),
+            ("/secrets/**", "/secrets/.ssh/id_rsa"),
+            ("/**/*.txt", "/.private/key.txt"),
+            ("/**/key.txt", "/.private/key.txt"),
+        ],
+    )
+    def test_wildcards_match_hidden_components(self, pattern, path):
+        rules = [FilesystemPermission(operations=["read"], paths=[pattern], mode="deny")]
+        assert _check_fs_permission(rules, "read", path) == "deny"
+
+    def test_hidden_paths_outside_rule_still_allowed(self):
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        assert _check_fs_permission(rules, "read", "/workspace/.env") == "allow"
+
+    @pytest.mark.parametrize("file_path", ["/normal.txt", "/.hidden.txt"])
+    def test_write_file_denied_for_hidden_and_regular_paths(self, file_path):
+        backend = _make_backend()
+        write_tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "write_file")
+        rules = [FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")]
+        result = _invoke_with_permissions(write_tool, {"file_path": file_path, "content": "x"}, rules, backend=backend)
+        assert "permission denied" in result
+        assert backend.read(file_path).error is not None
+
+    def test_read_file_denied_for_hidden_file_under_denied_dir(self):
+        backend = _make_backend({"/secrets/.env": "API_KEY=1"})
+        read_tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "read_file")
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        result = _invoke_with_permissions(read_tool, {"file_path": "/secrets/.env"}, rules, backend=backend)
+        assert "permission denied" in result
+        assert "API_KEY" not in result
+
+    def test_edit_file_denied_for_hidden_file(self):
+        backend = _make_backend({"/.config": "old"})
+        edit_tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "edit_file")
+        rules = [FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")]
+        args = {"file_path": "/.config", "old_string": "old", "new_string": "new"}
+        result = _invoke_with_permissions(edit_tool, args, rules, backend=backend)
+        assert "permission denied" in result
+
+    def test_grep_results_filter_hidden_files(self):
+        backend = _make_backend({"/secrets/.env": "TOKEN=abc", "/workspace/notes.txt": "TOKEN=public"})
+        grep_tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "grep")
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        result = _invoke_with_permissions(grep_tool, {"pattern": "TOKEN", "output_mode": "content"}, rules, backend=backend)
+        assert "abc" not in result
+        assert "public" in result
+
+    def test_filter_paths_drops_hidden_paths(self):
+        rules = [FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode="deny")]
+        kept = _filter_paths_by_permission(rules, "read", ["/secrets/.env", "/secrets/.ssh/key", "/workspace/.env"])
+        assert kept == ["/workspace/.env"]
+
+    def test_delete_denied_for_hidden_paths(self):
+        assert _find_delete_deny_patterns([FilesystemPermission(operations=["write"], paths=["/data/*"], mode="deny")], "/data/.hidden") == [
+            "/data/*"
+        ]
+
+    @pytest.mark.parametrize("file_path", ["/normal.txt", "/.hidden.txt", "/dir/.env"])
+    def test_interrupt_predicate_fires_for_hidden_paths(self, file_path):
+        rule = FilesystemPermission(operations=["write"], paths=["/**"], mode="interrupt")
+        when = _make_fs_when_predicate([rule], "write", "file_path", "exact")
+        assert when(_FakeReq({"file_path": file_path})) is True

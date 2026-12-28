@@ -332,6 +332,22 @@ class TestAuthPromptScreen:
             await pilot.pause()
             assert app.screen.query_one("#auth-prompt-input", Input).password is True
 
+    async def test_key_input_never_copies_or_cuts_its_value(self) -> None:
+        """Ctrl+C and Ctrl+X leave the clipboard and the key untouched."""
+        app = _AuthHostApp()
+        async with app.run_test() as pilot:
+            app.show_prompt("anthropic", "ANTHROPIC_API_KEY")
+            await pilot.pause()
+            field = app.screen.query_one("#auth-prompt-input", Input)
+            field.value = "sk-secret"
+            field.focus()
+            field.action_select_all()
+            await pilot.press("ctrl+c", "ctrl+x")
+            value = field.value
+
+        assert app.clipboard == ""
+        assert value == "sk-secret"
+
     async def test_provider_instructions_precede_advanced_details(self) -> None:
         """The default prompt starts with acquisition guidance, not env precedence."""
         app = _AuthHostApp()
@@ -1638,9 +1654,14 @@ api_key_url = "javascript:alert(1)"
             app.show_prompt("langsmith", "LANGSMITH_API_KEY")
             await pilot.pause()
             assert not app.screen.query("#auth-prompt-endpoint-env-notice")
-            (tmp_path / ".env").write_text(
+            # The global `.env`: a project `.env` cannot set endpoints.
+            global_env = tmp_path / "global.env"
+            global_env.write_text(
                 "LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com\n"
             )
+            import deepagents_code.config as config_mod
+
+            monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
             monkeypatch.chdir(tmp_path)
             await pilot.press("ctrl+r")
             await pilot.pause()
@@ -3101,6 +3122,52 @@ enabled = false
                 if results:
                     break
         assert results == [False]
+
+    async def test_codex_success_posts_credential_saved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ChatGPT sign-in counts as a saved credential, like an API key."""
+        from datetime import datetime, timedelta
+
+        from deepagents_code.integrations import openai_codex as codex_integration
+        from deepagents_code.model_config import clear_caches
+
+        async def _signed_in(  # noqa: RUF029  # async signature dictated by protocol
+            *_args: object, **_kwargs: object
+        ) -> codex_integration.CodexAuthStatus:
+            return codex_integration.CodexAuthStatus(
+                logged_in=True,
+                store_path=tmp_path / "missing.json",
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+
+        monkeypatch.setattr(codex_integration, "run_browser_login", _signed_in)
+        monkeypatch.setattr(
+            codex_integration, "default_store_path", lambda: tmp_path / "missing.json"
+        )
+        clear_caches()
+        closed: list[bool | None] = []
+        app = _AuthHostApp()
+        async with app.run_test() as pilot:
+            app.show_manager(initial_provider="openai_codex")
+            await pilot.pause()
+            manager = cast("AuthManagerScreen", app.screen)
+            on_closed = manager._on_codex_closed
+
+            def _record(result: bool | None) -> None:
+                closed.append(result)
+                on_closed(result)
+
+            monkeypatch.setattr(manager, "_on_codex_closed", _record)
+            await pilot.press("enter")
+            for _ in range(50):
+                await pilot.pause()
+                if closed:
+                    break
+            await pilot.pause()
+
+        assert closed == [True]
+        assert app.credential_saved_count == 1
 
     async def test_codex_selection_when_signed_in_shows_signout_overlay(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

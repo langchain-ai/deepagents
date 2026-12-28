@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from deepagents_talon import history_adapters
-from deepagents_talon.history_backends import _postgres_store
+from deepagents_talon.history import embeddings
+from deepagents_talon.history.backends import _postgres_store
 from tests.store_archive_contract import StaticEmbeddings, assert_store_archive_contract
 
 pytestmark = [
@@ -20,12 +20,12 @@ pytestmark = [
 
 
 async def test_postgres_archive_contract(tmp_path, monkeypatch):
-    embeddings = StaticEmbeddings()
+    embed = StaticEmbeddings()
 
     async def adapter(*_args: object):
-        return embeddings
+        return embed
 
-    monkeypatch.setattr(history_adapters, "_adapter", adapter)
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
     postgres = pytest.importorskip("langgraph.store.postgres.aio")
     psycopg = pytest.importorskip("psycopg")
     port = int(os.environ.get("TALON_TEST_POSTGRES_PORT", "5440"))

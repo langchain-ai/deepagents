@@ -739,8 +739,8 @@ class TestRunMCPLogin:
     async def test_login_http_error_returns_exit_1(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Login raising `httpx.HTTPError` is caught (not propagated as a crash)."""
-        import httpx
+        """Login raising `httpx2.HTTPError` is caught (not propagated as a crash)."""
+        import httpx2
 
         from deepagents_code.client.commands.mcp import run_mcp_login
 
@@ -752,7 +752,7 @@ class TestRunMCPLogin:
 
         async def _boom(**_: Any) -> None:
             msg = "tls handshake failed"
-            raise httpx.ConnectError(msg)
+            raise httpx2.ConnectError(msg)
 
         with patch("deepagents_code.mcp_auth.login", _boom):
             exit_code = await run_mcp_login(

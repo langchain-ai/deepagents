@@ -9,8 +9,8 @@ from langgraph.store.base import PutOp
 from langgraph.store.memory import InMemoryStore
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 
-from deepagents_talon.archive import ArchiveCursorError
-from deepagents_talon.store_archive import StoreConversationArchive
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.records import ArchiveCursorError
 from tests.store_archive_contract import (
     OTHER,
     SCOPE,
@@ -41,7 +41,7 @@ async def test_legacy_slack_session_accepts_parent_scope_without_moving_history(
             await archive.record_delivery(parent, "legacy", "car reply")
             async with asyncio.timeout(2):
                 while True:
-                    if not await archive.vectors.archive.pending(legacy):
+                    if not await archive.index_pending(legacy):
                         break
                     await asyncio.sleep(0)
             page = await archive.search_page(legacy, query="automobile")
@@ -103,8 +103,7 @@ async def test_legacy_scope_compatibility_rejects_other_scopes_and_deleting_sess
     scope = {**legacy, "talon_history_chat": requested}
     await archive.append(legacy, "session", "before", [HumanMessage("private")])
     if deleting:
-        async with archive.records.access():
-            await archive.mark_deleted("session")
+        await archive.mark_deleted("session")
     with pytest.raises(ValueError, match="another scope or is being deleted"):
         await archive.append(scope, "session", "after", [HumanMessage("rejected")])
     assert await archive.entries(scope) == []
@@ -225,7 +224,7 @@ async def test_hybrid_search_ranks_partial_candidates_beyond_the_scan_budget():
         )
         async with asyncio.timeout(5):
             while True:
-                if not await archive.vectors.archive.pending(SCOPE):
+                if not await archive.index_pending(SCOPE):
                     break
                 await asyncio.sleep(0)
         async with archive.vectors.lock:
@@ -268,7 +267,7 @@ async def test_completed_deletion_markers_leave_the_outstanding_deletion_chain()
             await archive.delete_session(f"session-{index}")
         # One deletion is still outstanding, so every poll re-reads the marker chain.
         metadata.reads = 0
-        assert await archive.vectors.archive.rows("", indexing=True, limit=4)
+        assert await archive.index_rows("", indexing=True, limit=4)
         assert metadata.reads <= 10  # Journal, root, the one live marker and its session.
         vectors.blocked = ()
         await archive.delete_session("stuck")
@@ -386,6 +385,7 @@ async def test_remote_message_chunks_and_exclusions():
         SystemMessage("excluded"),
         HumanMessage("A" * 4500, id="human"),
         ToolMessage("excluded", name="search_conversations", tool_call_id="search"),
+        ToolMessage("old Planner result", name="list_planner_history", tool_call_id="legacy"),
     ]
     await archive.append(SCOPE, "session", "time", messages)
     await archive.append(SCOPE, "session", "time", messages)

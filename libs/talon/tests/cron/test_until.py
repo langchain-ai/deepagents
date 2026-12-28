@@ -79,17 +79,6 @@ def test_parse_until_rejects_dates_past_the_supported_range() -> None:
         parse_until("9999-12-31 23:59 America/New_York")
 
 
-def test_until_is_rejected_on_one_shot_schedules(tmp_path) -> None:
-    with pytest.raises(CronJobError, match="only valid for recurring"):
-        _store(tmp_path).create_job(
-            prompt="once",
-            schedule=CronSchedule.parse("in 30m"),
-            origin=ORIGIN,
-            until=NOON + timedelta(days=1),
-            now=NOON,
-        )
-
-
 def test_until_before_the_first_run_is_rejected(tmp_path) -> None:
     with pytest.raises(CronJobError, match="would never run"):
         _hourly_until(_store(tmp_path), NOON + timedelta(minutes=30))
@@ -242,7 +231,7 @@ async def test_failed_final_run_is_kept_with_its_error(tmp_path) -> None:
 
     kept = store.get_job(job.id)
     assert kept is not None
-    assert kept.last_error == "boom"
+    assert "Outcome unknown" in (kept.last_error or "")
 
 
 async def test_finished_job_given_a_new_schedule_is_not_removed(tmp_path) -> None:
@@ -286,10 +275,13 @@ async def test_run_interrupted_after_its_claim_is_kept_until_retention(tmp_path)
     # The claim is written, then the process stops before recording an outcome.
     store.advance_next_run(job.id, now=NOON + timedelta(minutes=1))
 
+    assert not store.prune_completed(retain_for=timedelta(0), now=NOON + timedelta(minutes=2))
+
     await _tick(store, _Runner(), NOON + timedelta(minutes=2))
     kept = store.get_job(job.id)
     assert kept is not None
-    assert kept.claimed_at == NOON + timedelta(minutes=1)
+    assert kept.claimed_at is None
+    assert "Outcome unknown" in (kept.last_error or "")
 
     store.prune_completed(retain_for=timedelta(days=1), now=NOON + timedelta(days=2))
     assert store.get_job(job.id) is None

@@ -90,6 +90,9 @@ class MessageType(StrEnum):
     TOOL_GROUP = "tool_group"
     """Lazy summary retaining completed tool rows as data until expanded."""
 
+    ROBIN_REPLY = "robin_reply"
+    """Robin channel reply (`slack_reply` / `linear_comment`) shown as a message."""
+
     SKILL = "skill"
     """Record of a skill invocation, carrying its SKILL.md body and metadata."""
 
@@ -319,8 +322,9 @@ class MessageData:
     height_hint: int | None = None
     """Cached rendered widget height in terminal rows, or None if unmeasured.
 
-    Measured after layout by `_measure_message_heights` in `app.py` and stored
-    via `set_height_hint`. Consumed by `estimate_height`/`range_height` to size
+    Measured after layout by `_measure_message_heights`, and again before a
+    prune by `_measure_mounted_rows`, both in `app.py`. Stored via
+    `set_height_hint`. Consumed by `estimate_height`/`range_height` to size
     the transcript spacers and to keep the scroll anchor stable across
     hydrate-above/below. When None (not yet measured), `estimate_height` falls
     back to `DEFAULT_HEIGHT_HINT`. Always `>= MIN_HEIGHT_HINT` once set, except
@@ -335,8 +339,11 @@ class MessageData:
                 has no detail rows, a SKILL message is missing `skill_name`, or a
                 RUBRIC message is missing `rubric_details`.
         """
-        if self.type == MessageType.TOOL and not self.tool_name:
-            msg = "TOOL messages must have a tool_name"
+        if (
+            self.type in {MessageType.TOOL, MessageType.ROBIN_REPLY}
+            and not self.tool_name
+        ):
+            msg = f"{self.type.name} messages must have a tool_name"
             raise ValueError(msg)
         if self.type == MessageType.TOOL_GROUP and not self.tool_group_messages:
             msg = "TOOL_GROUP messages must have detail rows"
@@ -443,6 +450,21 @@ class MessageData:
                     id=self.id,
                 )
                 widget._deferred_expanded = self.tool_group_expanded
+                return widget
+
+            case MessageType.ROBIN_REPLY:
+                from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
+
+                widget = RobinReplyMessage(
+                    self.tool_name or "slack_reply",
+                    self.tool_args,
+                    body=self.content,
+                    id=self.id,
+                )
+                if self.tool_status is not None:
+                    widget._status = self.tool_status.value
+                widget._output = self.tool_output or ""
+                widget._reject_reason = self.tool_reject_reason
                 return widget
 
             case MessageType.SKILL:
@@ -562,6 +584,31 @@ class MessageData:
                 id=widget_id,
                 is_streaming=widget._streaming,
                 reasoning_expanded=widget._expanded,
+            )
+
+        from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
+
+        if isinstance(widget, RobinReplyMessage):
+            reply_status: ToolStatus | None = None
+            if widget._status:
+                try:
+                    reply_status = ToolStatus(widget._status)
+                except ValueError:
+                    logger.warning(
+                        "Unknown tool status %r for widget %s",
+                        widget._status,
+                        widget_id,
+                    )
+
+            return cls(
+                type=MessageType.ROBIN_REPLY,
+                content=widget.reply_text,
+                id=widget_id,
+                tool_name=widget._tool_name,
+                tool_args=widget._args,
+                tool_status=reply_status,
+                tool_output=widget._output,
+                tool_reject_reason=widget._reject_reason,
             )
 
         if isinstance(widget, ToolCallMessage):

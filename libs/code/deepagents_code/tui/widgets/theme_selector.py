@@ -15,12 +15,14 @@ from textual.widgets.option_list import Option
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
+    from textual.timer import Timer
 
 from deepagents_code import theme
 from deepagents_code.config import get_glyphs, is_ascii_mode
 from deepagents_code.tui.key_hints import modal_navigation_hint
 
 logger = logging.getLogger(__name__)
+_PREVIEW_DELAY = 0.1
 
 
 @runtime_checkable
@@ -34,11 +36,10 @@ class _TerminalBackgroundSyncApp(Protocol):
 class ThemeSelectorScreen(ModalScreen[str | None]):
     """Modal dialog for theme selection with live preview.
 
-    Displays available themes in an `OptionList`. Navigating the option list
-    applies a live preview by swapping the app theme. Returns the selected
-    theme name on Enter, or `None` on Esc. Esc normally restores the original
-    theme, but if a per-terminal default was saved with `t` this session, Esc
-    keeps that theme active instead of reverting.
+    Displays available themes in an `OptionList`. The highlighted theme is
+    previewed once the cursor settles. Returns the selected theme name on
+    Enter, or `None` on Esc. Esc restores the original theme unless a
+    per-terminal default was saved with `t` this session.
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -116,10 +117,13 @@ class ThemeSelectorScreen(ModalScreen[str | None]):
         self._terminal_default = terminal_default
         self._session_terminal_default: str | None = None
         self._cancel_kept_terminal_default: str | None = None
+        self._preview_timer: Timer | None = None
         self._show_keys = False
 
-    def _sync_terminal_background(self) -> None:
-        """Ask the app to sync terminal background after preview changes."""
+    def _apply_theme(self, name: str) -> None:
+        if self.app.theme == name:
+            return
+        self.app.theme = name
         if isinstance(self.app, _TerminalBackgroundSyncApp):
             self.app.sync_terminal_background()
 
@@ -188,28 +192,36 @@ class ThemeSelectorScreen(ModalScreen[str | None]):
         Args:
             event: The option highlighted event.
         """
+        self._cancel_preview()
         name = event.option.id
-        if name is not None and name in theme.get_registry():
+        if name is not None and name != self.app.theme:
+            # Textual restyles every mounted message on each theme change, so
+            # skip over themes the user is just moving past.
+            self._preview_timer = self.set_timer(
+                _PREVIEW_DELAY, lambda: self._preview_theme(name)
+            )
+
+    def _cancel_preview(self) -> None:
+        if self._preview_timer is not None:
+            self._preview_timer.stop()
+            self._preview_timer = None
+
+    def _preview_theme(self, name: str) -> None:
+        self._preview_timer = None
+        if self.app.screen is not self or name not in theme.get_registry():
+            return
+        try:
+            self._apply_theme(name)
+        except Exception:
+            logger.warning("Failed to preview theme '%s'", name, exc_info=True)
             try:
-                self.app.theme = name
-                self._sync_terminal_background()
-                # refresh_css only repaints the active (modal) screen's layout;
-                # force the screen beneath us to repaint so the user sees the
-                # preview through the transparent scrim.
-                stack = self.app.screen_stack
-                if len(stack) > 1:
-                    stack[-2].refresh(layout=True)
+                self._apply_theme(self._original_theme)
             except Exception:
-                logger.warning("Failed to preview theme '%s'", name, exc_info=True)
-                try:
-                    self.app.theme = self._original_theme
-                    self._sync_terminal_background()
-                except Exception:
-                    logger.warning(
-                        "Failed to restore original theme '%s'",
-                        self._original_theme,
-                        exc_info=True,
-                    )
+                logger.warning(
+                    "Failed to restore original theme '%s'",
+                    self._original_theme,
+                    exc_info=True,
+                )
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         """Commit the selected theme.
@@ -217,6 +229,7 @@ class ThemeSelectorScreen(ModalScreen[str | None]):
         Args:
             event: The option selected event.
         """
+        self._cancel_preview()
         name = event.option.id
         if name is not None and name in theme.get_registry():
             self.dismiss(name)
@@ -236,13 +249,13 @@ class ThemeSelectorScreen(ModalScreen[str | None]):
         `[ui].theme` write. Without a `t` press — or after a failed save — Esc
         restores the theme that was active when the picker opened.
         """
+        self._cancel_preview()
         keep = self._session_terminal_default
         if keep is not None:
             self._cancel_kept_terminal_default = keep
         target = keep if keep is not None else self._original_theme
         try:
-            self.app.theme = target
-            self._sync_terminal_background()
+            self._apply_theme(target)
         except Exception:
             # A theme can be unregistered mid-session; never trap the user in
             # the modal. Log and dismiss regardless so Esc always closes.
@@ -261,8 +274,7 @@ class ThemeSelectorScreen(ModalScreen[str | None]):
         if self.app.theme != name:
             return
         try:
-            self.app.theme = self._original_theme
-            self._sync_terminal_background()
+            self._apply_theme(self._original_theme)
         except Exception:
             logger.warning(
                 "Failed to restore original theme '%s' after terminal save failure",

@@ -9,6 +9,12 @@ Lag semantics:
     Stop/SubagentStop. `materialize()` flushes pending records immediately before
     returning a path so hooks see a consistent snapshot of what the store has
     accepted so far, not a live tail of the server checkpoint.
+
+Deferred projection:
+    Projecting a message (redaction and validation) is the expensive step, and
+    only a hook command reads the result. A store created with
+    `defer_projection=True` queues the messages that `append_messages()` gets.
+    They are projected only if `materialize()` or `revision()` is called.
 """
 
 from __future__ import annotations
@@ -147,6 +153,10 @@ class TranscriptHandle:
 class _TranscriptBuffer:
     records: list[TranscriptRecord] = field(default_factory=list)
     record_ids: set[str] = field(default_factory=set)
+    deferred: list[BaseMessage] = field(default_factory=list)
+    """Messages that no reader has needed yet, in arrival order."""
+    deferred_ids: set[str] = field(default_factory=set)
+    """Message IDs in `deferred`, so that a repeated message is not kept twice."""
     dirty: bool = False
     revision: str = _EMPTY_REVISION
 
@@ -159,6 +169,7 @@ class TranscriptStore:
         root: Path,
         *,
         retention_revisions: int = DEFAULT_RETENTION_REVISIONS,
+        defer_projection: bool = False,
     ) -> None:
         """Create a store rooted at `root`.
 
@@ -166,6 +177,9 @@ class TranscriptStore:
             root: Directory that will contain per-thread transcript files.
             retention_revisions: Maximum prior `.bak-*` revisions retained per
                 transcript after each rewrite.
+            defer_projection: Make `append_messages` queue its messages, as
+                `defer_messages` does. Set it for a session that has no
+                transcript reader.
 
         Raises:
             ValueError: If `retention_revisions` is negative.
@@ -175,6 +189,7 @@ class TranscriptStore:
             raise ValueError(msg)
         self.root = root.expanduser().resolve()
         self.retention_revisions = retention_revisions
+        self._defer_projection = defer_projection
         self._buffers: dict[tuple[str, str | None], _TranscriptBuffer] = {}
         self._lock = threading.RLock()
         _ensure_private_directories(self.root, self.root)
@@ -216,32 +231,53 @@ class TranscriptStore:
     ) -> None:
         """Append redacted message projections to the in-memory buffer.
 
+        A store created with `defer_projection=True` queues the messages
+        instead (see `defer_messages`).
+
         Args:
             thread_id: Conversation thread identifier.
             messages: LangChain messages to project.
             agent_id: Optional subagent scope.
         """
+        if self._defer_projection:
+            self.defer_messages(thread_id, messages, agent_id=agent_id)
+            return
+        with self._lock:
+            buffer = self._buffer(thread_id, agent_id)
+            # Deferred messages arrived first, so their records come first.
+            _project_deferred(buffer, thread_id=thread_id, agent_id=agent_id)
+            for message in messages:
+                _append_record(buffer, message, thread_id=thread_id, agent_id=agent_id)
+
+    def defer_messages(
+        self,
+        thread_id: str,
+        messages: Sequence[BaseMessage],
+        *,
+        agent_id: str | None = None,
+    ) -> None:
+        """Queue messages and project them on the first read.
+
+        Projection redacts and validates every message, and a resumed thread
+        appends its whole history at once. Deferral skips that work until
+        `materialize` or `revision` needs the records. Those records then match
+        the records that `append_messages` produces for the same messages.
+
+        Two differences from `append_messages` remain. The store holds each
+        message by reference until the first read, so a later change to a
+        message shows in its record. An invalid message cannot raise here, so
+        the first read logs and skips it. Until that read it keeps its ID, so
+        the store drops a later message with the same ID as a repeat.
+
+        Args:
+            thread_id: Conversation thread identifier.
+            messages: LangChain messages to project later.
+            agent_id: Optional subagent scope.
+        """
         with self._lock:
             buffer = self._buffer(thread_id, agent_id)
             for message in messages:
-                if _is_local_context_message(message):
-                    continue
-                record = _record_from_message(
-                    message,
-                    thread_id=thread_id,
-                    agent_id=agent_id,
-                    sequence=len(buffer.records),
-                )
-                if record is None:
-                    continue
-                if (
-                    record.message_id is not None
-                    and record.record_id in buffer.record_ids
-                ):
-                    continue
-                buffer.records.append(record)
-                buffer.record_ids.add(record.record_id)
-                buffer.dirty = True
+                _defer_message(buffer, message)
 
     def materialize(
         self,
@@ -265,6 +301,7 @@ class TranscriptStore:
         """
         with self._lock:
             buffer = self._buffer(thread_id, agent_id)
+            _project_deferred(buffer, thread_id=thread_id, agent_id=agent_id)
             path = (
                 self.agent_path(thread_id, agent_id)
                 if agent_id is not None
@@ -303,6 +340,7 @@ class TranscriptStore:
         """
         with self._lock:
             buffer = self._buffer(thread_id, agent_id)
+            _project_deferred(buffer, thread_id=thread_id, agent_id=agent_id)
             if buffer.dirty:
                 return _revision_for_records(buffer.records)
             return buffer.revision
@@ -580,6 +618,92 @@ def _is_local_context_message(message: object) -> bool:
     )
 
 
+def _message_role(
+    message: BaseMessage,
+) -> Literal["user", "assistant", "tool", "system"] | None:
+    """Return the transcript role of a message, or `None` when it has none."""
+    if isinstance(message, HumanMessage):
+        return "user"
+    if isinstance(message, AIMessage):
+        return "assistant"
+    if isinstance(message, ToolMessage):
+        return "tool"
+    if isinstance(message, SystemMessage):
+        return "system"
+    return None
+
+
+def _append_record(
+    buffer: _TranscriptBuffer,
+    message: BaseMessage,
+    *,
+    thread_id: str,
+    agent_id: str | None,
+) -> None:
+    """Project one message into `buffer` unless it is internal or a duplicate."""
+    if _is_local_context_message(message):
+        return
+    record = _record_from_message(
+        message,
+        thread_id=thread_id,
+        agent_id=agent_id,
+        sequence=len(buffer.records),
+    )
+    if record is None:
+        return
+    if record.message_id is not None and record.record_id in buffer.record_ids:
+        return
+    buffer.records.append(record)
+    buffer.record_ids.add(record.record_id)
+    buffer.dirty = True
+
+
+def _defer_message(buffer: _TranscriptBuffer, message: BaseMessage) -> None:
+    """Queue one message unless `_append_record` is sure to drop it.
+
+    The cheap checks of `_append_record` run here, at the time of the append.
+    Thus a thread that is loaded again does not queue its whole history again,
+    and the queue stays as small as the records it stands for.
+    """
+    # A message that never becomes a record must not reserve its ID. A later
+    # message with the same ID is still the first one that can be recorded.
+    if _is_local_context_message(message) or _message_role(message) is None:
+        return
+    # A malformed message must fail at projection, where it is logged, and
+    # not here, where the stream that carries it would stop.
+    message_id = getattr(message, "id", None)
+    if isinstance(message_id, str) and message_id:
+        if message_id in buffer.record_ids or message_id in buffer.deferred_ids:
+            return
+        buffer.deferred_ids.add(message_id)
+    buffer.deferred.append(message)
+
+
+def _project_deferred(
+    buffer: _TranscriptBuffer,
+    *,
+    thread_id: str,
+    agent_id: str | None,
+) -> None:
+    """Project the deferred messages into `buffer`, in arrival order.
+
+    The caller that deferred a message has returned, so there is no one to
+    raise to. An invalid message is logged and skipped.
+    """
+    if not buffer.deferred:
+        return
+    deferred, buffer.deferred = buffer.deferred, []
+    buffer.deferred_ids.clear()
+    for message in deferred:
+        try:
+            _append_record(buffer, message, thread_id=thread_id, agent_id=agent_id)
+        except TypeError, ValueError:
+            logger.warning(
+                "Skipping invalid deferred transcript message",
+                exc_info=True,
+            )
+
+
 def _record_from_message(
     message: BaseMessage,
     *,
@@ -587,15 +711,8 @@ def _record_from_message(
     agent_id: str | None,
     sequence: int,
 ) -> TranscriptRecord | None:
-    if isinstance(message, HumanMessage):
-        role: Literal["user", "assistant", "tool", "system"] = "user"
-    elif isinstance(message, AIMessage):
-        role = "assistant"
-    elif isinstance(message, ToolMessage):
-        role = "tool"
-    elif isinstance(message, SystemMessage):
-        role = "system"
-    else:
+    role = _message_role(message)
+    if role is None:
         return None
 
     raw = message.model_dump(mode="json")

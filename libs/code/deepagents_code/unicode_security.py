@@ -226,6 +226,12 @@ def is_safe_file_path(path: str) -> bool:
     Returns:
         Whether the path can be displayed and inserted verbatim safely.
     """
+    if path.isascii():
+        # Every deceptive code point and both line separators are outside
+        # ASCII. An ASCII path is thus unsafe only when it holds a control
+        # character, and `isprintable` rejects exactly those. Most paths are
+        # ASCII, so a large file listing skips the per-character scan below.
+        return path.isprintable()
     return (
         sanitize_control_chars(path, collapse_whitespace=False) == path
         and "\u2028" not in path
@@ -324,8 +330,17 @@ def check_url_safety(url: str) -> UrlSafetyResult:
             f"URL contains hidden Unicode characters ({summarize_issues(issues)})"
         )
 
-    parsed = urlparse(url)
-    hostname = parsed.hostname
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        warnings.append("URL could not be parsed")
+        return UrlSafetyResult(
+            safe=False,
+            decoded_domain=None,
+            warnings=tuple(warnings),
+            issues=tuple(issues),
+        )
     if not hostname:
         return UrlSafetyResult(
             safe=not suspicious,

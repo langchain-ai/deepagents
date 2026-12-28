@@ -105,6 +105,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from copy import copy
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
 
     from deepagents.backends.protocol import BackendProtocol
+    from deepagents.middleware.filesystem import FilesystemPermission
 
 from typing import NotRequired, TypedDict
 
@@ -136,25 +138,23 @@ from langchain.agents.middleware.types import (
 )
 from langgraph.types import Command, Overwrite
 
-from deepagents.backends.protocol import FILE_NOT_FOUND, FileDownloadResponse, LsResult
-from deepagents.backends.utils import to_posix_path
+from deepagents.backends.protocol import FILE_NOT_FOUND, FileDownloadResponse, FileInfo, LsResult
+from deepagents.backends.utils import to_posix_path, validate_path
 from deepagents.middleware._skill_tools import (
     _INCLUDE_TOOLS_KEY,
     _SKILL_TOOLS_DISCLOSED_KEY,
     _acall_resolver,
-    _bind_disclosures,
     _call_resolver,
-    _discard_rejected_schemas,
     _disclosed_record,
     _find_skill_reads,
-    _inline_block_builder,
-    _insert_disclosures,
     _normalize_skill_tools,
     _plan_disclosure,
     _SkillRead,
     _unclaimed_include_names,
 )
+from deepagents.middleware._tool_disclosure import disclose_tools
 from deepagents.middleware._utils import append_to_system_message
+from deepagents.middleware.filesystem import _check_fs_permission, _permission_error, supports_execution
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +362,8 @@ class SkillsState(AgentState):
     file later doesn't change it, and naming the skill again appends a new copy.
 
     Names only, matched exactly against `skills_metadata`. A name that isn't
-    loaded, or whose file can't be read, is skipped without an error. The key is
+    loaded, whose file can't be read, or whose file the filesystem permission
+    rules don't let `read_file` read, is skipped without an error. The key is
     cleared once consumed, so a later run pins nothing unless it names skills
     again. Writes in the same step add up, so parallel tool calls can each
     pin skills.
@@ -684,6 +685,13 @@ def _format_skills_source_error(source_path: str, error: str) -> str:
     return f"Cannot load skills from '{source_path}': {error}"
 
 
+def _skill_dirs(items: Sequence[FileInfo], source_path: str) -> list[str]:
+    for item in items:
+        if not item.get("is_dir") and PurePosixPath(to_posix_path(item["path"])).name == "SKILL.md":
+            return [source_path]
+    return [item["path"] for item in items if item.get("is_dir")]
+
+
 def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tuple[list[SkillMetadata], str | None]:
     """List all skills from a backend source.
 
@@ -716,13 +724,7 @@ def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tupl
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result
 
-    # Find all skill directories (directories containing SKILL.md)
-    skill_dirs = []
-    for item in items or []:
-        if not item.get("is_dir"):
-            continue
-        skill_dirs.append(item["path"])
-
+    skill_dirs = _skill_dirs(items or [], source_path)
     if not skill_dirs:
         return [], source_error
 
@@ -782,13 +784,7 @@ async def _alist_skills_with_errors(backend: BackendProtocol, source_path: str) 
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result
 
-    # Find all skill directories (directories containing SKILL.md)
-    skill_dirs = []
-    for item in items or []:
-        if not item.get("is_dir"):
-            continue
-        skill_dirs.append(item["path"])
-
+    skill_dirs = _skill_dirs(items or [], source_path)
     if not skill_dirs:
         return [], source_error
 
@@ -827,6 +823,22 @@ def _skills_to_pin(names: Sequence[str], skills: Sequence[SkillMetadata]) -> lis
         else:
             resolved.append(skill)
     return resolved
+
+
+def _pin_read_error(rules: list[FilesystemPermission], backend: BackendProtocol, path: str) -> str | None:
+    """Return why `rules` stop the agent from reading `path` as `read_file` would, or `None` if they don't.
+
+    A path that needs approval to read is refused too, since pinning can't ask for it.
+    """
+    try:
+        validated = validate_path(path)
+    except ValueError as e:
+        return str(e)
+    if (error := _permission_error(rules, "read", backend, validated)) is not None:
+        return error
+    if _check_fs_permission(rules, "read", validated) == "interrupt":
+        return f"reading {validated} needs approval"
+    return None
 
 
 def _pinned_skill_body(skill: SkillMetadata, response: FileDownloadResponse) -> str | None:
@@ -874,8 +886,6 @@ You have access to a skills library that provides specialized capabilities and d
 
 {skills_locations}{skills_load_warnings}
 
-Sources labeled "Deepagents" are specific to this agent tool; sources labeled "Agents" are shared across all agent tools on this machine.
-
 **Available Skills:**
 
 {skills_list}
@@ -886,9 +896,10 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 
 1. **Recognize when a skill applies**: Check if the user's task matches a skill's description
 2. **Read the skill's full instructions**: Use `read_file` on the path shown in the skill list above.
-    Pass `limit=1000` since the default of 100 lines is too small for most skill files.
+    Read the entire file, continuing with `offset`/`limit` if the result is truncated.
 3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
-4. **Access supporting files**: Skills may include helper scripts, configs, or reference docs - use absolute paths
+4. **Access supporting files**: Resolve relative paths in a skill's instructions against the directory containing its SKILL.md.
+    Use the resolved paths to read helper scripts, configs, or reference docs
 
 **When to Use Skills:**
 
@@ -896,8 +907,8 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 - You need specialized knowledge or structured workflows
 - A skill provides proven patterns for complex tasks
 
-**Executing Skill Scripts:**
-Skills may contain Python scripts or other executable files. Always use absolute paths from the skill list.
+**Skill Scripts:**
+Skills may contain Python scripts or other executable files. {skill_script_usage}
 
 **Example Workflow:**
 
@@ -906,7 +917,7 @@ User: "Can you research the latest developments in quantum computing?"
 1. Check available skills -> See "web-research" skill with its path
 2. Read the full skill file: `read_file(file_path="...", limit=1000)`
 3. Follow the skill's research workflow (search -> organize -> synthesize)
-4. Use any helper scripts with absolute paths
+4. Resolve supporting file paths against the skill's directory before using them
 
 Remember: Skills make you more capable and consistent. When in doubt, check if a skill exists for the task!"""
 
@@ -986,13 +997,22 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
     (`extras={"defer_loading": True}`), reading or pinning the skill
     discloses it automatically.
 
+    ## Customizing the skills listing
+
+    Subclass and override `format_skills_locations` or `format_skills_list`
+    to change the `{skills_locations}` or `{skills_list}` text that fills the
+    `system_prompt` template. Pass a matching `system_prompt` if the new
+    listing changes how the model should find a skill's `SKILL.md`.
+
     ## Placement
 
     `create_deep_agent` places this middleware for you. When composing
     `create_agent` by hand, include `FilesystemMiddleware`, whose `read_file`
     the model uses to read skills. Put this middleware after summarization and
     any model fallback or routing middleware, so it sees the compacted
-    conversation and the model actually called, and before prompt caching:
+    conversation and the model actually called, and before prompt caching.
+    A middleware that removes tools from the request, such as client-side tool
+    search, goes after this one, or a skill can't disclose a tool it removed:
 
     ```python
     create_agent(
@@ -1030,6 +1050,7 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         sources: Sequence[SkillSource],
         system_prompt: str | None = SKILLS_SYSTEM_PROMPT,
         tools: Sequence[BaseTool | Callable[..., Any]] | SkillToolResolver | None = None,
+        permissions: Sequence[FilesystemPermission] | None = None,
     ) -> None:
         """Initialize the skills middleware.
 
@@ -1044,8 +1065,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
                 (do not include the trailing `Skills` in your label).
             system_prompt: System-prompt fragment template. Must contain
                 `{skills_locations}`, `{skills_load_warnings}`, and
-                `{skills_list}` slots for runtime substitution. Pass `None`
-                to skip appending entirely (skills are still loaded into
+                `{skills_list}` slots for runtime substitution. The optional
+                `{skill_script_usage}` slot describes backend execution support.
+                Pass `None` to skip appending entirely (skills are still loaded into
                 `state["skills_metadata"]`).
             tools: Tools the model sees only after reading a skill that
                 lists them in `metadata.include_tools`.
@@ -1053,6 +1075,11 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
                 A list of tools, or a `SkillToolResolver` that returns the tools
                 for a name. Plain functions in a list are converted to tools, as
                 `create_agent` does.
+            permissions: Filesystem permission rules to apply when pinning a skill.
+
+                A skill named in `pinned_skills` is pinned only if these rules let
+                `read_file` read its `SKILL.md`. Pass the same rules as the agent's
+                `FilesystemMiddleware`; `create_deep_agent` does this for you.
 
         Raises:
             TypeError: If a tuple entry in `sources` is not exactly a
@@ -1082,9 +1109,18 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         # registers those with the tool node, which would make skill tools
         # callable without their skill.
         self._skill_tool_resolver = _normalize_skill_tools(tools)
+        self._permissions: list[FilesystemPermission] = list(permissions or [])
 
-    def _format_skills_locations(self) -> str:
-        """Format skills locations for display in system prompt."""
+    def format_skills_locations(self) -> str:
+        """Render the `{skills_locations}` slot of the system prompt.
+
+        Override to change how skill sources are described, for example to
+        state once how a skill's `SKILL.md` path is built so that
+        `format_skills_list` can leave it out of each entry.
+
+        Returns:
+            Text for the `{skills_locations}` slot.
+        """
         locations = []
         last = len(self.sources) - 1
 
@@ -1094,8 +1130,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
 
         return "\n".join(locations)
 
-    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
-        """Format skills metadata for display in system prompt."""
+    def format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        """Render the `{skills_list}` slot of the system prompt.
+
+        Override to change how skills are listed, for example to group them
+        by source or shorten their descriptions. Each skill's full
+        instructions are at `skill["path"]`.
+
+        Args:
+            skills: Skills to list, after later sources have overridden
+                earlier ones. May be empty.
+
+        Returns:
+            Text for the `{skills_list}` slot.
+        """
         if not skills:
             paths = [f"{source_path}" for source_path in self.sources]
             return f"(No skills available yet. You can create skills in {' or '.join(paths)})"
@@ -1112,6 +1160,14 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             lines.append(f"  -> Read `{skill['path']}` for full instructions")
 
         return "\n".join(lines)
+
+    # Older subclasses override these private names, so `modify_request` calls
+    # them and they defer to the public hooks.
+    def _format_skills_locations(self) -> str:
+        return self.format_skills_locations()
+
+    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        return self.format_skills_list(skills)
 
     def _format_skills_load_warnings(self, errors: list[str]) -> str:
         """Format skill loading warnings for display in system prompt."""
@@ -1157,6 +1213,12 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             skills_locations=skills_locations,
             skills_load_warnings=skills_load_warnings,
             skills_list=skills_list,
+            skill_script_usage=(
+                "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible "
+                "to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
+                if supports_execution(self._backend)
+                else "Read scripts with `read_file`; this backend does not support execution."
+            ),
         )
 
         new_system_message = append_to_system_message(request.system_message, skills_section)
@@ -1217,8 +1279,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         (from a prior turn or checkpointed session, even if empty), the load
         is skipped and `None` is returned.
 
-        Skills are loaded in source order with later sources overriding
-        earlier ones if they contain skills with the same name (last one wins).
+        Sources are listed concurrently and merged in source order, with later
+        sources overriding earlier ones if they contain skills with the same
+        name (last one wins).
 
         Args:
             state: Current agent state.
@@ -1237,10 +1300,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         all_skills: dict[str, SkillMetadata] = {}
         skills_load_errors: list[str] = []
 
-        # Load skills from each source in order
+        # Sources are independent, so list them together: a backend that makes a
+        # round trip per call then costs the slowest source, not their sum.
+        listed = await asyncio.gather(
+            *(_alist_skills_with_errors(backend, source_path) for source_path in self.sources),
+            return_exceptions=True,
+        )
+
+        # Merge in source order
         # Later sources override earlier ones (last one wins)
-        for source_path in self.sources:
-            source_skills, source_error = await _alist_skills_with_errors(backend, source_path)
+        for outcome in listed:
+            if isinstance(outcome, BaseException):
+                # The failure a source-by-source load would have raised first
+                raise outcome
+            source_skills, source_error = outcome
             if source_error is not None:
                 skills_load_errors.append(source_error)
             for skill in source_skills:
@@ -1254,6 +1327,30 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         skills = list(all_skills.values())
         # Always write the errors so warnings from an earlier load are cleared
         return SkillsStateUpdate(skills_metadata=skills, skills_load_errors=skills_load_errors)
+
+    def _with_permissions(self, permissions: Sequence[FilesystemPermission]) -> SkillsMiddleware[ContextT, ResponseT]:
+        """Copy the middleware with the agent's filesystem permission rules."""
+        configured = copy(self)
+        configured._permissions = list(permissions)
+        return configured
+
+    def _readable_skills(self, skills: Sequence[SkillMetadata]) -> tuple[list[SkillMetadata], list[str]]:
+        """Return the skills whose `SKILL.md` the permission rules let the agent read, and the paths to download.
+
+        `skills_metadata` can come from the run's input, so a skill's path is checked
+        the way `read_file` checks it rather than trusted.
+        """
+        if not self._permissions:
+            return list(skills), [skill["path"] for skill in skills]
+        readable: list[SkillMetadata] = []
+        paths: list[str] = []
+        for skill in skills:
+            if (error := _pin_read_error(self._permissions, self._backend, skill["path"])) is not None:
+                logger.debug("Not pinning skill '%s': %s", skill["name"], error)
+                continue
+            readable.append(skill)
+            paths.append(validate_path(skill["path"]))
+        return readable, paths
 
     def before_model(self, state: SkillsState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
         """Pin the skills named in `pinned_skills` before the model call (synchronous).
@@ -1273,8 +1370,8 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         names = state.get("pinned_skills")
         if not names:
             return None
-        skills = _skills_to_pin(names, state.get("skills_metadata") or [])
-        responses = self._backend.download_files([skill["path"] for skill in skills]) if skills else []
+        skills, paths = self._readable_skills(_skills_to_pin(names, state.get("skills_metadata") or []))
+        responses = self._backend.download_files(paths) if skills else []
         return _pin_update(skills, responses)
 
     async def abefore_model(self, state: SkillsState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
@@ -1295,8 +1392,8 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         names = state.get("pinned_skills")
         if not names:
             return None
-        skills = _skills_to_pin(names, state.get("skills_metadata") or [])
-        responses = await self._backend.adownload_files([skill["path"] for skill in skills]) if skills else []
+        skills, paths = self._readable_skills(_skills_to_pin(names, state.get("skills_metadata") or []))
+        responses = await self._backend.adownload_files(paths) if skills else []
         return _pin_update(skills, responses)
 
     def _disclose_skill_tools(
@@ -1308,14 +1405,8 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             The request to send, and the record of the gated skill tools it discloses.
         """
         disclosure = _plan_disclosure(reads, request.tools, resolved)
-        _discard_rejected_schemas(disclosure, request.model)
-        record = disclosure.record()
-        if not disclosure.anchors:
-            return request, record
-        build = _inline_block_builder(request.model)
-        if build is None:
-            return request.override(tools=_bind_disclosures(request.tools, disclosure)), record
-        return request.override(messages=_insert_disclosures(request.messages, disclosure, build)), record
+        request = disclose_tools(request, disclosure)
+        return request, disclosure.record()
 
     def wrap_model_call(
         self,

@@ -194,10 +194,10 @@ class LocalSubprocessSandbox(BaseSandbox):
             result.error = self._to_virtual_path(result.error)
         return result
 
-    def grep(self, pattern: str, path: str | None = None, glob: str | None = None) -> GrepResult:
+    def grep(self, pattern: str, path: str | None = None, glob: str | None = None, *, ignore_case: bool = False) -> GrepResult:  # ty: ignore[invalid-method-override]  # Test helper omits `max_count`.
         """Run grep against mapped real paths and return virtual paths."""
         mapped_path = self._to_real_path(path) if path is not None else None
-        result = super().grep(pattern, path=mapped_path, glob=glob)
+        result = super().grep(pattern, path=mapped_path, glob=glob, ignore_case=ignore_case)
         if result.error is not None:
             result.error = self._to_virtual_path(result.error)
         if result.matches is not None:
@@ -1237,6 +1237,21 @@ class TestLocalSandboxOperations:
         assert len(result) == 1
         assert "test.py" in result[0]["path"]
 
+    @pytest.mark.parametrize("glob", [None, "docs/*.txt"], ids=["grep-route", "path-glob-route"])
+    def test_grep_ignore_case(self, sandbox: LocalSubprocessSandbox, glob: str | None) -> None:
+        """`ignore_case` matches every capitalization on both command routes."""
+        base_dir = "/tmp/test_sandbox_ops/grep_ignore_case"
+        sandbox.execute(f"mkdir -p {base_dir}/docs")
+        sandbox.write(f"{base_dir}/docs/terms.txt", "break costs\nBreak Costs\nBREAK COSTS\nunrelated")
+
+        exact = sandbox.grep("Break Costs", path=base_dir, glob=glob).matches
+        folded = sandbox.grep("Break Costs", path=base_dir, glob=glob, ignore_case=True).matches
+
+        assert exact is not None
+        assert [m["text"] for m in exact] == ["Break Costs"]
+        assert folded is not None
+        assert [m["text"] for m in folded] == ["break costs", "Break Costs", "BREAK COSTS"]
+
     def test_grep_no_matches(self, sandbox: LocalSubprocessSandbox) -> None:
         """Test grep when no matches are found."""
         base_dir = "/tmp/test_sandbox_ops/grep_empty"
@@ -1963,7 +1978,7 @@ class TestBinaryContentOffload:
         result = agent.invoke({"messages": [HumanMessage(content="Read the image")]})
 
         tool_message = next(m for m in result["messages"] if m.type == "tool")
-        assert tool_message.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": digest}]
+        assert tool_message.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": digest}}]
         listing = self.sandbox.execute(f"sha256sum {VIRTUAL_SANDBOX_ROOT}/blobs/{digest}")
         assert listing.output.split()[0] == digest
         sent = next(m for m in model.call_history[1]["messages"] if m.type == "tool")

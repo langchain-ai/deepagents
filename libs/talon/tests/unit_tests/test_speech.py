@@ -1,7 +1,9 @@
 """Exercise local speech loading and generation without downloading a model."""
 
 import shutil
+import threading
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -10,6 +12,33 @@ from deepagents_talon.config import TalonConfig
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_local_pipeline_reloads_after_idle_eviction(tmp_path: Path, monkeypatch) -> None:
+    evicted = threading.Event()
+    evict = speech._evict
+
+    def signal_eviction(key) -> None:
+        evict(key)
+        evicted.set()
+
+    loader = Mock(return_value=lambda _: {"text": "hello"})
+    monkeypatch.setattr(speech, "_load_local_pipeline", loader)
+    monkeypatch.setattr(speech, "_evict", signal_eviction)
+    monkeypatch.setattr(speech, "_local_pipelines", {})
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    short = TalonConfig.from_env(
+        {"DEEPAGENTS_TALON_VOICE_TRANSCRIPTION_IDLE_TTL_SECONDS": "0.01"}, base_home=tmp_path
+    )
+    path = tmp_path / "voice.wav"
+    assert speech._run_local_pipeline(path, model="test", device="cpu", config=config) == "hello"
+    assert speech._run_local_pipeline(path, model="test", device="cpu", config=short) == "hello"
+    loader.assert_called_once()
+    assert evicted.wait(2)
+    evicted.clear()
+    assert speech._run_local_pipeline(path, model="test", device="cpu", config=short) == "hello"
+    assert loader.call_count == 2
+    assert evicted.wait(2)
 
 
 def test_local_pipeline_transcribes_with_local_only_loading(

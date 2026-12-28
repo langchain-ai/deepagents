@@ -151,6 +151,16 @@ def _validate_category_map_keys(category_map: dict[str, dict]) -> None:
 _validate_category_map_keys(CATEGORY_MAP)
 ALL_GRAPHS = _load_registry_graphs(_LANGGRAPH_JSON)
 KNOWN_AGENT_IMPLS, CODE_AGENT_IMPLS = derive_impl_sets(ALL_GRAPHS, CATEGORY_MAP)
+# Providers each native harness is known to run. Other providers still run,
+# with a warning, since the model input is free text and a pairing may work.
+HARBOR_AGENT_PROVIDERS = {
+    "codex": {"openai", "fireworks"},
+    "claude-code": {"anthropic", "fireworks"},
+    "pi": {"openai", "anthropic", "fireworks"},
+    "copilot-cli": {"openai", "anthropic", "fireworks"},
+}
+CODE_AGENT_IMPLS |= HARBOR_AGENT_PROVIDERS.keys()
+KNOWN_AGENT_IMPLS |= HARBOR_AGENT_PROVIDERS.keys()
 
 # A CATEGORY_MAP agent_impl that is not a registered graph would route a category
 # to a nonexistent harness. Validate at import; raise (not assert) so `python -O`
@@ -480,6 +490,9 @@ def build_flat_matrix(
                 groups.append((cat, impl, tasks))
         else:
             groups.append((cat, cm["agent_impl"], tasks))
+            for impl in code_impls:
+                if impl in HARBOR_AGENT_PROVIDERS:
+                    groups.append((cat, impl, tasks))
 
     counts = {(cat, impl): len(tasks) for cat, impl, tasks in groups}
     total = sum(counts.values())
@@ -588,6 +601,18 @@ def main(argv: list[str] | None = None) -> int:
         model_specs = models._resolve_models("harbor", selection)
     except ValueError as exc:
         raise SystemExit(str(exc))
+
+    native_impls = set(code_impls) & HARBOR_AGENT_PROVIDERS.keys()
+    if native_impls and branches != ["current"]:
+        raise SystemExit("Native Harbor agents require no branches_to_compare")
+    for model in model_specs:
+        for impl in native_impls:
+            if provider_of(model) not in HARBOR_AGENT_PROVIDERS[impl]:
+                known = ", ".join(sorted(HARBOR_AGENT_PROVIDERS[impl]))
+                print(f"::warning::{impl} is known to run {known} models, not {model}; it may fail")
+    no_minimal = sorted(native_impls & {"claude-code", "copilot-cli"})
+    if no_minimal and os.environ.get("UNIFIED_REASONING_EFFORT") == "minimal":
+        raise SystemExit(f"{', '.join(no_minimal)} does not support reasoning_effort=minimal")
 
     # Resolve the per-category task lists.
     if profile == "lite":

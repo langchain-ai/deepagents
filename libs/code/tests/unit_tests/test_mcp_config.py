@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from deepagents_code.mcp_config import resolve_mcp_server_env
+from deepagents_code.config import use_environment
+from deepagents_code.mcp_config import preview_env_interpolation, resolve_mcp_server_env
 
 
 class TestResolveMcpServerEnv:
@@ -84,6 +85,7 @@ class TestResolveMcpServerEnv:
             {"client_id": "app", "client_secret": ""},
             {"client_id": "app", "client_secret": "private\nvalue"},
             {"client_id": "app", "unknown": "private-value"},
+            {"client_id": "app", "callback_url": "http://localhost:8765/callback"},
         ],
     )
     def test_rejects_invalid_slack_credentials(self, oauth: object) -> None:
@@ -100,16 +102,74 @@ class TestResolveMcpServerEnv:
         assert "private" not in str(error.value)
 
     @pytest.mark.parametrize(
-        "url", ["https://example.com/mcp", "https://slack.com.evil.test/mcp"]
+        "callback_url",
+        [
+            "http://example.com:8765/callback",
+            "http://localhost/callback",
+            "http://localhost:0/callback",
+            "http://localhost:65536/callback",
+            "http://127.0.0.1:8765/other",
+            "http://localhost:8765/callback?private=value",
+        ],
     )
-    def test_rejects_app_credentials_for_other_hosts(self, url: str) -> None:
-        """Slack-specific app settings cannot affect another provider."""
-        with pytest.raises(ValueError, match="only for Slack"):
+    def test_rejects_unsupported_callback(self, callback_url: str) -> None:
+        with pytest.raises(ValueError, match="callback_url") as error:
             resolve_mcp_server_env(
                 "server",
                 {
-                    "url": url,
+                    "url": "https://example.com/mcp",
+                    "auth": "oauth",
+                    "oauth": {"client_id": "app", "callback_url": callback_url},
+                },
+            )
+        assert callback_url not in str(error.value)
+
+    def test_rejects_client_without_oauth_auth(self) -> None:
+        """A client ID only applies to servers configured for OAuth."""
+        with pytest.raises(ValueError, match="requires auth: oauth"):
+            resolve_mcp_server_env(
+                "server",
+                {"url": "https://example.com/mcp", "oauth": {"client_id": "app"}},
+            )
+
+    def test_rejects_client_for_github(self) -> None:
+        """GitHub signs in with its own device-flow app."""
+        with pytest.raises(ValueError, match="not supported for GitHub"):
+            resolve_mcp_server_env(
+                "github",
+                {
+                    "url": "https://api.githubcopilot.com/mcp/",
                     "auth": "oauth",
                     "oauth": {"client_id": "app"},
                 },
             )
+
+
+class TestPreviewEnvInterpolation:
+    """Display-only interpolation for the project MCP approval prompt."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("${CMD} serve", "/bin/docs serve"),
+            ("${MISSING:-fallback}", "fallback"),
+            ("${EMPTY}", ""),
+            ("${MISSING}", "<unset MISSING>"),
+            ("--auth ${API_TOKEN}", "--auth <API_TOKEN>"),
+            (
+                "https://${HOST}/mcp?key=${MY_API_KEY}",
+                "https://h.test/mcp?key=<MY_API_KEY>",
+            ),
+            ("$CMD ${BAD", "$CMD ${BAD"),
+        ],
+    )
+    def test_renders_effective_values(self, raw: str, expected: str) -> None:
+        env = {
+            "CMD": "/bin/docs",
+            "EMPTY": "",
+            "API_TOKEN": "hunter2",
+            "MY_API_KEY": "hunter3",
+            "HOST": "h.test",
+        }
+        with use_environment(env):
+            assert preview_env_interpolation(raw) == expected

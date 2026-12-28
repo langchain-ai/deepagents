@@ -15,7 +15,7 @@ from deepagents_code._env_vars import NO_TERMINAL_ESCAPE, is_env_truthy
 from deepagents_code._invocation import invoked_name
 
 logger = logging.getLogger(__name__)
-DEFAULT_TERMINAL_TAB_TITLE = "{app_name} - {thread_name}"
+DEFAULT_TERMINAL_TAB_TITLE = "{thread_name}"
 _FIELDS = frozenset({"app_name", "thread_name", "cwd", "branch"})
 
 
@@ -95,8 +95,7 @@ class TerminalTitle:
     def update(self, *, thread_name: str = "", cwd: str = "", branch: str = "") -> None:
         """Write the rendered title when it differs from the last one.
 
-        The default template drops ` - {thread_name}` while the thread has no
-        name. Any template that renders blank shows the app name instead.
+        Any template that renders blank shows the app name instead.
 
         Args:
             thread_name: Active thread's assigned name, or empty when unnamed.
@@ -115,11 +114,8 @@ class TerminalTitle:
 
     def _render(self, *, thread_name: str, cwd: str, branch: str) -> str:
         """Return the sanitized, bounded title for the current state."""
-        template = self._template
-        if template == DEFAULT_TERMINAL_TAB_TITLE and not thread_name:
-            template = "{app_name}"
         app_name = invoked_name()
-        title = template.format(
+        title = self._template.format(
             app_name=app_name, thread_name=thread_name, cwd=cwd, branch=branch
         )
         title = "".join(char for char in title if char.isprintable())[:512]

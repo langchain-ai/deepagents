@@ -101,7 +101,7 @@ class GoalReviewTextArea(InlinePromptTextArea):
         """Posted when Escape should leave goal criteria edit mode."""
 
     async def _on_key(self, event: events.Key) -> None:
-        if event.key == "escape":
+        if event.key == "escape" and not self.vim_wants_escape():
             event.prevent_default()
             event.stop()
             self.post_message(self.CancelEdit())

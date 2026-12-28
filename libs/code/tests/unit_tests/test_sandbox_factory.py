@@ -734,21 +734,101 @@ class TestLangSmithSnapshotResolution:
 
     @pytest.fixture
     def mock_client(self) -> MagicMock:
-        """Mock SandboxClient that yields a ready sandbox from create_sandbox."""
+        """Mock Sandboxes client that yields a ready sandbox from create_sandbox."""
         client = MagicMock()
         client.create_sandbox.return_value = self._make_ready_sandbox()
         return client
 
     @pytest.fixture
     def provider(self, mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch):
-        """Build `_LangSmithProvider` with its SandboxClient patched."""
+        """Build `_LangSmithProvider` with its LangSmith client patched."""
         monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
-        with patch("langsmith.sandbox.SandboxClient", return_value=mock_client):
+        with (
+            patch("langsmith.Client", return_value=MagicMock()),
+            patch("langsmith.sandbox.Sandboxes", return_value=mock_client),
+        ):
             from deepagents_code.integrations.sandbox_factory import (
                 _LangSmithProvider,
             )
 
             return _LangSmithProvider()
+
+
+class TestLangSmithProviderAuth:
+    """Main LangSmith SDK client wiring and credential resolution."""
+
+    def test_uses_main_client_with_resolved_api_key(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`_LangSmithProvider` wraps `langsmith.Client` in `Sandboxes`."""
+        monkeypatch.setenv("LANGSMITH_API_KEY", "general-key")
+        monkeypatch.setenv("LANGSMITH_SANDBOX_API_KEY", "sandbox-key")
+        mock_ls_client = MagicMock()
+        mock_sandboxes = MagicMock()
+        with (
+            patch("langsmith.Client", return_value=mock_ls_client) as client_cls,
+            patch(
+                "langsmith.sandbox.Sandboxes",
+                return_value=mock_sandboxes,
+            ) as sandboxes_cls,
+        ):
+            from deepagents_code.integrations.sandbox_factory import (
+                _LangSmithProvider,
+            )
+
+            provider = _LangSmithProvider()
+
+        client_cls.assert_called_once_with(
+            api_key="sandbox-key",
+            auto_batch_tracing=False,
+        )
+        sandboxes_cls.assert_called_once_with(client=mock_ls_client)
+        assert provider._client is mock_sandboxes
+
+    def test_allows_langsmith_profile_credentials_without_api_key(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A `langsmith auth login` profile satisfies credentials with no env key."""
+        monkeypatch.delenv("LANGSMITH_SANDBOX_API_KEY", raising=False)
+        monkeypatch.delenv("DEEPAGENTS_CODE_LANGSMITH_SANDBOX_API_KEY", raising=False)
+        mock_ls_client = MagicMock()
+        mock_sandboxes = MagicMock()
+        with (
+            patch(f"{_FACTORY}.has_langsmith_profile_credentials", return_value=True),
+            patch("langsmith.Client", return_value=mock_ls_client) as client_cls,
+            patch(
+                "langsmith.sandbox.Sandboxes",
+                return_value=mock_sandboxes,
+            ) as sandboxes_cls,
+        ):
+            from deepagents_code.integrations.sandbox_factory import (
+                _LangSmithProvider,
+            )
+
+            provider = _LangSmithProvider()
+
+        client_cls.assert_called_once_with(api_key=None, auto_batch_tracing=False)
+        sandboxes_cls.assert_called_once_with(client=mock_ls_client)
+        assert provider._client is mock_sandboxes
+
+    def test_raises_without_api_key_or_profile(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Missing env keys and profile credentials raises a clear ValueError."""
+        from deepagents_code.integrations.sandbox_factory import (
+            _LangSmithProvider,
+        )
+
+        monkeypatch.delenv("LANGSMITH_SANDBOX_API_KEY", raising=False)
+        monkeypatch.delenv("DEEPAGENTS_CODE_LANGSMITH_SANDBOX_API_KEY", raising=False)
+        with (
+            patch(f"{_FACTORY}.has_langsmith_profile_credentials", return_value=False),
+            pytest.raises(ValueError, match="auth login"),
+        ):
+            _LangSmithProvider()
 
 
 class TestDaytonaSnapshotResolution:

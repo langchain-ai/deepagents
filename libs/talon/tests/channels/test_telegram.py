@@ -4,13 +4,16 @@ import asyncio
 import json
 import logging
 import os
+import traceback
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import TYPE_CHECKING, Literal, cast
 
+import httpcore
+import httpx
 import pytest
+from httpcore._backends.auto import AutoBackend
 
-import deepagents_talon.channels.telegram as telegram_module
 from deepagents_talon.channels.base import (
     DEFAULT_MAX_MEDIA_BYTES,
     ChannelExposure,
@@ -20,8 +23,6 @@ from deepagents_talon.channels.base import (
 from deepagents_talon.channels.telegram import (
     TelegramChannel,
     TelegramChannelConfig,
-    _download_file,
-    _encode_multipart_form,
     _load_offset,
     _save_offset,
     _TelegramError,
@@ -30,19 +31,8 @@ from deepagents_talon.channels.telegram import (
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, ChannelReaction
 
-
-class JsonResponse:
-    def __init__(self, payload: object) -> None:
-        self.payload = payload
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return json.dumps(self.payload).encode()
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 class RecordingTransport:
@@ -55,6 +45,7 @@ class RecordingTransport:
         self.updates = list(updates) if updates else []
         self.calls: list[tuple[str, dict[str, object]]] = []
         self.uploads: list[tuple[str, str, Path, dict[str, object]]] = []
+        self.downloads: list[str] = []
         self._get_me_called = False
 
     async def call(self, method: str, **params: object) -> object:  # noqa: C901  # test mock dispatch
@@ -97,6 +88,12 @@ class RecordingTransport:
     ) -> object:
         self.uploads.append((method, file_field, file_path, dict(params)))
         return {"message_id": 42}
+
+    async def download(self, file_path: str, destination: Path, *, max_bytes: int) -> None:
+        content = b"media-bytes"
+        assert len(content) <= max_bytes
+        self.downloads.append(file_path)
+        await asyncio.to_thread(destination.write_bytes, content)
 
 
 class ErrorOnFirstSuccessTransport:
@@ -214,20 +211,6 @@ def _make_config(
         poll_timeout_seconds=1,
         allowed_user_ids=allowed_user_ids or frozenset(),
     )
-
-
-def _stub_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    def download(
-        _url: str,
-        destination: Path,
-        _timeout: float,
-        _max_bytes: int,
-    ) -> None:
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        destination.write_bytes(b"media-bytes")
-        destination.chmod(0o600)
-
-    monkeypatch.setattr(telegram_module, "_download_file", download)
 
 
 async def _run_channel_once(
@@ -365,7 +348,7 @@ def test_config_accepts_telegram_bot_token_alias(tmp_path: Path) -> None:
     assert telegram.bot_token == "alias-token"  # noqa: S105  # inert test token
 
 
-def test_config_defaults_outbound_media_dir_to_cwd(
+def test_config_stages_outbound_media_in_assistant_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -381,7 +364,8 @@ def test_config_defaults_outbound_media_dir_to_cwd(
 
     telegram = TelegramChannelConfig.from_talon_config(config)
 
-    assert telegram.outbound_media_dir == tmp_path
+    assert telegram.outbound_media_dir == config.outbound_media_dir
+    assert config.outbound_media_dir == config.home / "media" / "outbound"
 
 
 def test_config_requires_operator_for_self_exposure(tmp_path: Path) -> None:
@@ -806,6 +790,79 @@ async def test_channel_identifies_bot_on_start(tmp_path: Path) -> None:
     assert channel._bot_username == "test_bot"
 
 
+async def test_owned_client_is_closed_after_inflight_poll_is_cancelled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    polling = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"username": "test_bot"}})
+        assert request.url.path.endswith("/getUpdates")
+        polling.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    channel = TelegramChannel(_make_config(tmp_path))
+    monkeypatch.setattr(channel._transport, "_http_transport", httpx.MockTransport(respond))
+    await channel.start()
+    client = channel._transport._client
+    try:
+        async with asyncio.timeout(1):
+            await polling.wait()
+        assert (await channel.status()).connected
+    finally:
+        await channel.stop()
+
+    assert cancelled.is_set()
+    assert client is not None
+    assert client.is_closed
+    assert not (await channel.status()).connected
+
+
+async def test_owned_client_is_closed_after_startup_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = TelegramChannel(_make_config(tmp_path))
+    clients: list[httpx.AsyncClient] = []
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        client = channel._transport._client
+        assert client is not None
+        clients.append(client)
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    monkeypatch.setattr(channel._transport, "_http_transport", httpx.MockTransport(respond))
+    with pytest.raises(_TelegramError, match="missing result"):
+        await channel.start()
+
+    assert len(clients) == 1
+    assert clients[0].is_closed
+    assert not (await channel.status()).connected
+    await channel.stop()
+
+
+async def test_stop_before_start_does_not_open_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected(_transport: _TelegramTransport) -> httpx.AsyncClient:
+        msg = "unstarted channel must not allocate a client"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(_TelegramTransport, "_new_client", unexpected)
+    channel = TelegramChannel(_make_config(tmp_path))
+    await channel.stop()
+
+    assert not (await channel.status()).connected
+
+
 # --- Outbound text tests ---
 
 
@@ -864,61 +921,145 @@ async def test_send_message_chunks_long_text(tmp_path: Path) -> None:
     assert len(cast("str", send_calls[1][1]["text"])) <= 4096
 
 
-async def test_transport_rejects_bot_api_error_envelopes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:  # noqa: ARG001
-        return JsonResponse({"ok": False, "description": "bad request"})
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    transport = _TelegramTransport(
-        api_base="https://api.telegram.org",
+def _make_http_transport(
+    transport: httpx.AsyncBaseTransport,
+    *,
+    api_base: str = "https://api.telegram.org",
+) -> _TelegramTransport:
+    return _TelegramTransport(
+        api_base=api_base,
         token="test-token",  # noqa: S106  # inert test token
         timeout=1,
+        http_transport=transport,
     )
 
-    with pytest.raises(_TelegramError, match="bad request"):
-        await transport.call("sendMessage", chat_id="123", text="hello")
+
+async def test_transport_preserves_json_parameters_and_returns_result() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url == httpx.URL("https://api.telegram.org/bottest-token/getUpdates")
+        assert request.headers["content-type"] == "application/json"
+        assert request.content == json.dumps(params).encode()
+        assert request.extensions["timeout"]["read"] == 1
+        return httpx.Response(200, json={"ok": True, "result": ["update"]})
+
+    params = {"offset": 7, "allowed_updates": ["message", "reaction"], "text": "café"}
+    transport = _make_http_transport(httpx.MockTransport(respond))
+
+    assert await transport.call("getUpdates", **params) == ["update"]
 
 
-async def test_transport_wraps_connection_interruptions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:  # noqa: ARG001
-        msg = "connection lost during sleep"
-        raise ConnectionResetError(msg)
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    transport = _TelegramTransport(
-        api_base="https://api.telegram.org",
-        token="test-token",  # noqa: S106  # inert test token
-        timeout=1,
+@pytest.mark.parametrize(
+    ("status", "envelope", "retry_after"),
+    [
+        (200, {"ok": False, "description": "bad request"}, None),
+        (200, {"ok": False, "retry_after": 2}, 2),
+        (429, {"ok": False, "parameters": {"retry_after": 3}}, 3),
+        (500, {"ok": True, "result": "bogus success"}, None),
+    ],
+)
+async def test_transport_rejects_bot_api_errors(status, envelope, retry_after) -> None:
+    transport = _make_http_transport(
+        httpx.MockTransport(lambda _: httpx.Response(status, json=envelope)),
     )
 
-    with pytest.raises(_TelegramError, match="request failed") as exc_info:
+    with pytest.raises(_TelegramError, match="Telegram Bot API error: getUpdates") as caught:
+        await transport.call("getUpdates")
+
+    assert caught.value.retry_after == retry_after
+
+
+async def test_transport_wraps_connection_interruptions_without_leaking_token() -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError(str(request.url))
+
+    transport = _make_http_transport(httpx.MockTransport(fail))
+
+    with pytest.raises(_TelegramError, match="request failed") as caught:
         await transport.call("getUpdates", offset=0)
 
-    assert isinstance(exc_info.value.__cause__, ConnectionResetError)
+    assert caught.value.error_type == "ReadError"
+    assert "test-token" not in "".join(traceback.format_exception(caught.value))
 
 
-async def test_transport_rejects_upload_error_envelopes(
-    tmp_path: Path,
+async def test_transport_does_not_follow_api_redirects() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.telegram.org"
+        return httpx.Response(307, headers={"location": "https://example.org/redirect"})
+
+    transport = _make_http_transport(httpx.MockTransport(respond))
+
+    with pytest.raises(_TelegramError, match="request redirected"):
+        await transport.call("getUpdates")
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "file:///tmp/bot",
+        "//api.telegram.org/bot",
+        "https://user:embedded-secret@api.telegram.org",
+        "https://@api.telegram.org",
+        "https://api.telegram.org/base?",
+        "https://api.telegram.org/base#fragment",
+        "https://api.telegram.org:invalid",
+    ],
+)
+def test_transport_validates_api_base(base) -> None:
+    with pytest.raises(ValueError, match="absolute HTTP") as caught:
+        _make_http_transport(httpx.MockTransport(lambda _: httpx.Response(200)), api_base=base)
+
+    assert base not in "".join(traceback.format_exception(caught.value))
+
+
+async def test_telegram_http_logs_are_suppressed_without_affecting_other_requests(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:  # noqa: ARG001
-        return JsonResponse({"ok": False, "description": "upload rejected"})
+    request_started = asyncio.Event()
+    request_can_finish = asyncio.Event()
+    payload = b'{"ok": true, "result": "accepted"}'
 
-    image = tmp_path / "image.png"
-    image.write_bytes(b"image-data")
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    class Stream(httpcore.AsyncNetworkStream):
+        async def read(self, _max_bytes: int, **_kwargs: object) -> bytes:
+            await request_can_finish.wait()
+            return (
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                b"X-Echo: http://telegram/bottest-token/getMe\r\n"
+                + f"Content-Length: {len(payload)}\r\n\r\n".encode()
+                + payload
+            )
+
+        async def write(self, buffer: bytes, **_kwargs: object) -> None:
+            if b"POST /bottest-token/getMe " in buffer:
+                request_started.set()
+
+        async def aclose(self) -> None:
+            pass
+
+    async def connect_tcp(_backend, host, port, **_kwargs: object) -> Stream:
+        assert (host, port) == ("telegram", 80)
+        return Stream()
+
+    monkeypatch.setattr(AutoBackend, "connect_tcp", connect_tcp)
     transport = _TelegramTransport(
-        api_base="https://api.telegram.org",
+        api_base="http://telegram",
         token="test-token",  # noqa: S106  # inert test token
         timeout=1,
     )
+    with caplog.at_level(logging.DEBUG):
+        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+            telegram_request = group.create_task(transport.call("getMe"))
+            await request_started.wait()
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _: httpx.Response(200)),
+            ) as unrelated:
+                await unrelated.get("https://example.org/unrelated")
+            request_can_finish.set()
 
-    with pytest.raises(_TelegramError, match="upload rejected"):
-        await transport.upload("sendPhoto", file_field="photo", file_path=image, chat_id="123")
+    assert telegram_request.result() == "accepted"
+    assert "https://example.org/unrelated" in caplog.text
+    assert "test-token" not in caplog.text
 
 
 # --- Outbound media tests ---
@@ -973,22 +1114,36 @@ async def test_send_media_sends_long_caption_as_text_before_upload(tmp_path: Pat
     assert transport.uploads == [("sendPhoto", "photo", image, {"chat_id": "123"})]
 
 
-def test_multipart_form_encodes_local_file_upload(tmp_path: Path) -> None:
-    image = tmp_path / "image.png"
+async def test_transport_sends_native_multipart_and_handles_upload_errors(tmp_path: Path) -> None:
+    def reject(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/bottest-token/sendPhoto"
+        assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+        assert b'name="chat_id"\r\n\r\n123' in request.content
+        assert b'name="caption"\r\n\r\nhello' in request.content
+        assert b'name="notify"\r\n\r\nfalse' in request.content
+        assert b'name="extra"\r\n\r\n[1, 2]' in request.content
+        assert b'name="omitted"' not in request.content
+        assert b'name="photo"; filename="image.png"' in request.content
+        assert b"Content-Type: image/png\r\n\r\nimage-data" in request.content
+        return httpx.Response(400, json={"ok": False, "description": "bad test-token"})
+
+    image = tmp_path / "im\nage.png"
     image.write_bytes(b"image-data")
+    transport = _make_http_transport(httpx.MockTransport(reject))
 
-    body = _encode_multipart_form(
-        {"chat_id": "123", "caption": "hello"},
-        file_field="photo",
-        file_path=image,
-        boundary="test-boundary",
-    )
+    with pytest.raises(_TelegramError, match=r"sendPhoto \(HTTP 400\)") as caught:
+        await transport.upload(
+            "sendPhoto",
+            file_field="photo",
+            file_path=image,
+            chat_id="123",
+            caption="hello",
+            notify=False,
+            extra=[1, 2],
+            omitted=None,
+        )
 
-    assert b'name="chat_id"\r\n\r\n123' in body
-    assert b'name="caption"\r\n\r\nhello' in body
-    assert b'name="photo"; filename="image.png"' in body
-    assert b"Content-Type: image/png" in body
-    assert b"image-data" in body
+    assert "test-token" not in "".join(traceback.format_exception(caught.value))
 
 
 def _patch_file_size(
@@ -1075,11 +1230,7 @@ async def test_edit_message_uses_plain_text(tmp_path: Path) -> None:
 # --- Inbound media parsing tests ---
 
 
-async def test_channel_parses_inbound_media(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_download(monkeypatch)
+async def test_channel_parses_inbound_media(tmp_path: Path) -> None:
     cases: tuple[tuple[str, dict[str, object], dict[str, object]], ...] = (
         (
             "photo",
@@ -1230,10 +1381,7 @@ async def test_channel_parses_inbound_media(
         assert await asyncio.to_thread(media_path.read_bytes) == b"media-bytes"
 
 
-async def test_channel_skips_oversized_inbound_media_from_get_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_channel_skips_oversized_inbound_media_from_get_file(tmp_path: Path) -> None:
     class OversizedGetFileTransport(RecordingTransport):
         async def call(self, method: str, **params: object) -> object:
             if method == "getFile":
@@ -1245,7 +1393,6 @@ async def test_channel_skips_oversized_inbound_media_from_get_file(
                 }
             return await super().call(method, **params)
 
-    _stub_download(monkeypatch)
     transport = OversizedGetFileTransport(
         updates=[
             _make_update(
@@ -1284,38 +1431,75 @@ async def test_channel_skips_oversized_inbound_media_from_get_file(
     assert "media_error" in received[0].metadata
     assert "media_paths" not in received[0].metadata
     assert _load_offset(config.offset_file) == 11
+    assert transport.downloads == []
 
 
-def test_download_file_aborts_when_stream_exceeds_cap(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+class _MediaStream(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"abc"
+        yield b"def"
+
+
+@pytest.mark.parametrize("max_bytes", [5, 6])
+async def test_inbound_media_uses_bounded_download_on_configured_base(
+    tmp_path: Path, max_bytes
 ) -> None:
-    class ChunkedResponse:
-        def __init__(self) -> None:
-            self.headers: dict[str, str] = {}
-            self.chunks = [b"abc", b"def"]
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "telegram"
+        if request.method == "POST":
+            assert request.url.path == "/api/bottest-token/getFile"
+            assert request.content == b'{"file_id": "test-file"}'
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "docs/file.pdf"}})
+        assert request.method == "GET"
+        assert request.url.path == "/api/file/bottest-token/docs/file.pdf"
+        return httpx.Response(200, stream=_MediaStream())
 
-        def __enter__(self) -> Self:
-            return self
+    api_base = "http://telegram:8081/api/"
+    transport = _make_http_transport(httpx.MockTransport(respond), api_base=api_base)
+    config = replace(_make_config(tmp_path), api_base=api_base, max_media_bytes=max_bytes)
+    channel = TelegramChannel(config, transport=transport)
+    media_dir = tmp_path / "telegram" / "media"
 
-        def __exit__(self, *args: object) -> None:
-            return None
+    if max_bytes == 5:
+        with pytest.raises(ChannelMediaError, match="too large"):
+            await channel._download_inbound_media(
+                "test-file", media_type="document", message_id="../unsafe"
+            )
+        assert list(media_dir.iterdir()) == []
+    else:
+        destination = await channel._download_inbound_media(
+            "test-file", media_type="document", message_id="../unsafe"
+        )
+        assert destination == media_dir / "unsafe_test-file.pdf"
+        assert destination.read_bytes() == b"abcdef"
+        assert destination.stat().st_mode & 0o777 == 0o600
 
-        def read(self, size: int = -1) -> bytes:  # noqa: ARG002  # urllib-compatible fake
-            if not self.chunks:
-                return b""
-            return self.chunks.pop(0)
 
-    def fake_urlopen(request: object, *, timeout: float) -> ChunkedResponse:  # noqa: ARG001
-        return ChunkedResponse()
+@pytest.mark.parametrize(
+    "file_path",
+    [
+        "https://example.org/file.pdf",
+        "//example.org/file.pdf",
+        "/etc/passwd",
+        "photos/../file.pdf",
+        "documents/%2e%2e/file.pdf",
+        "docs\\file.pdf",
+        "file.pdf?secret=value",
+        pytest.param("a" * (1 << 16), id="oversized-url"),
+    ],
+)
+async def test_transport_rejects_untrusted_file_paths(tmp_path: Path, file_path) -> None:
+    def unexpected(request: httpx.Request) -> httpx.Response:
+        msg = f"unexpected request for {request.method}"
+        raise AssertionError(msg)
 
-    destination = tmp_path / "media.bin"
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    transport = _make_http_transport(httpx.MockTransport(unexpected))
 
-    with pytest.raises(ChannelMediaError, match="exceeds 5"):
-        _download_file("https://example.com/file", destination, 1, 5)
+    with pytest.raises(ChannelMediaError, match="invalid relative file_path") as caught:
+        await transport.download(file_path, tmp_path / "media.bin", max_bytes=5)
 
-    assert not destination.exists()
+    assert file_path not in str(caught.value)
+    assert await asyncio.to_thread(os.listdir, tmp_path) == []
 
 
 # --- Offset persistence tests (ticket 23) ---

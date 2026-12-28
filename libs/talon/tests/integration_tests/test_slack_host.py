@@ -9,12 +9,20 @@ from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.channels.slack import (
     SlackChannel,
     SlackChannelConfig,
+    _message_metadata,
     _SlackInboundCommand,
     _SlackInboundMessage,
+    _SlackInboundReaction,
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, AgentResult, ToolApprovalRequest
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+    ChannelReaction,
+    ToolApprovalRequest,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,8 +73,9 @@ class StubGateway:
         self.handle_command = None
 
     async def start(self, *, handle_message, handle_reaction, handle_connection, handle_command):
-        del handle_reaction, handle_connection
+        del handle_connection
         self.handle_message = handle_message
+        self.handle_reaction = handle_reaction
         self.handle_command = handle_command
 
     async def stop(self):
@@ -104,7 +113,9 @@ async def _drain() -> None:
         await asyncio.sleep(0)
 
 
-def _host(tmp_path: Path) -> tuple[TalonHost, StubGateway]:
+def _host(
+    tmp_path: Path, *, allowed_user_ids: frozenset[str] = frozenset()
+) -> tuple[TalonHost, StubGateway]:
     config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "assistant"}, base_home=tmp_path)
     gateway = StubGateway()
     channel = SlackChannel(
@@ -113,6 +124,7 @@ def _host(tmp_path: Path) -> tuple[TalonHost, StubGateway]:
             app_token="xapp-test",  # noqa: S106  # inert test token
             inbound_media_dir=tmp_path / "inbound",
             exposure=ChannelExposure(mode=ExposureMode.SELF, operator_ids=frozenset({"UOP"})),
+            allowed_user_ids=allowed_user_ids,
         ),
         gateway=gateway,
     )
@@ -232,25 +244,83 @@ async def test_thread_context_does_not_interfere_with_commands(
         await host.stop()
 
 
-@pytest.mark.parametrize(("reply", "decision"), [("yes", "approve"), ("no", "reject")])
-async def test_thread_context_does_not_interfere_with_approval_replies(
-    tmp_path: Path, reply: str, decision: str
+@pytest.mark.parametrize(("reaction", "decision"), [("+1", "approve"), ("-1", "reject")])
+async def test_approval_inside_slack_thread_uses_reactions(
+    tmp_path: Path, reaction: str, decision: str
 ) -> None:
-    host, gateway = _host(tmp_path)
+    host, gateway = _host(tmp_path, allowed_user_ids=frozenset({"UNONOP"}))
     host.agent = ApprovalAgent()
+    channel = host.channels[0]
+    assert isinstance(channel, SlackChannel)
+    thread_ts, prompt_ts = "1700000000.000100", "1700000100.000001"
     gateway.context = [("UOP", "an earlier request")]
     await host.start()
     try:
-        await gateway.handle_message(
-            _mention("1700000000.000200", thread_ts="1700000000.000100", text="run"),
-        )
+        await gateway.handle_message(_mention("1700000000.000200", thread_ts=thread_ts, text="run"))
         await _drain()
-        assert "Tool approval required." in gateway.posts[0][1]
-        await gateway.handle_message(
-            _mention("1700000000.000300", thread_ts="1700000000.000100", text=reply),
+        assert "React to this message" in gateway.posts[0][1]
+        assert "Reply" not in gateway.posts[0][1]
+        reply = _mention("1700000000.000300", thread_ts=thread_ts, text="approve")
+        root = host._conversation_root("slack", reply.conversation_id)
+        assert not await host._intercept_tool_approval_reply(
+            channel,
+            ChannelMessage(
+                reply.conversation_id,
+                reply.text,
+                reply.sender_id,
+                metadata=_message_metadata(reply),
+            ),
+            host._agent_conversation_id(root),
+            root,
         )
+        for _ in range(1025):
+            await channel.send_message("DOTHER", "Unrelated outbound message")
+
+        await gateway.handle_reaction(_SlackInboundReaction("C1", prompt_ts, "UNONOP", "+1"))
+        await _drain()
+        assert len(gateway.posts) == 1026
+
+        await gateway.handle_reaction(_SlackInboundReaction("C1", prompt_ts, "UOP", reaction))
         await _drain()
         assert len(host.agent.requests) == 1
-        assert gateway.posts[-1] == ("C1", f"decision:{decision}", "1700000000.000100")
+        assert gateway.posts[-1] == ("C1", f"decision:{decision}", thread_ts)
+
+        received: list[ChannelReaction] = []
+
+        async def record(event: ChannelReaction) -> None:
+            received.append(event)
+
+        channel.set_reaction_handler(record)
+        await gateway.handle_reaction(_SlackInboundReaction("C1", prompt_ts, "UOP", reaction))
+        assert received[0].conversation_id == f"C1:{prompt_ts}"
+    finally:
+        await host.stop()
+
+
+async def test_slack_approval_route_is_replaced_on_resend_and_cleared_on_stop(
+    tmp_path: Path,
+) -> None:
+    host, gateway = _host(tmp_path)
+    host.agent = ApprovalAgent()
+    channel = host.channels[0]
+    assert isinstance(channel, SlackChannel)
+
+    def dm(ts: str, text: str) -> _SlackInboundMessage:
+        return _SlackInboundMessage("D1", ts, None, "UOP", text, is_dm=True)
+
+    await host.start()
+    try:
+        await gateway.handle_message(dm("1700000000.000100", "run"))
+        await _drain()
+        assert channel._approval_threads == {("D1", "1700000100.000001"): "D1"}
+
+        await gateway.handle_message(dm("1700000000.000200", "invalid decision"))
+        assert channel._approval_threads == {("D1", "1700000100.000002"): "D1"}
+        await gateway.handle_reaction(_SlackInboundReaction("D1", "1700000100.000001", "UOP", "+1"))
+        await _drain()
+        assert len(gateway.posts) == 2
+
+        await gateway.handle_message(dm("1700000000.000300", "/stop"))
+        assert not channel._approval_threads
     finally:
         await host.stop()

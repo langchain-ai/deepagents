@@ -180,8 +180,6 @@ def test_save_fails_open_on_lock_timeout(
     """A lock-wait timeout returns False without raising (fail open)."""
     from filelock import Timeout
 
-    from deepagents_code import approval_mode
-
     path = tmp_path / "approval.json"
 
     class _TimingOutLock:
@@ -194,7 +192,7 @@ def test_save_fails_open_on_lock_timeout(
         def __exit__(self, *_exc: object) -> bool:
             return False
 
-    monkeypatch.setattr(approval_mode, "FileLock", _TimingOutLock)
+    monkeypatch.setattr("filelock.FileLock", _TimingOutLock)
 
     assert save_auto_mode_notice(path) is False
     assert save_yolo_acknowledgement(path) is False

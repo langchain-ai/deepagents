@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import logging
+import sqlite3
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
@@ -14,7 +17,6 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.types import Command
 
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.authorization import (
     current_authorization_handler,
     reset_authorization_handler,
@@ -30,12 +32,15 @@ from deepagents_talon.background import (
     _SCHEDULED_TURN,
     _TIMED_OUT_RESULT,
     BackgroundSubagents,
+    _failure_summary,
     _track_consumed_results,
 )
 from deepagents_talon.cron import CronOrigin
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.runtime import _CRON_ORIGIN, _HISTORY_SCOPE, DeepAgentRuntime
+from deepagents_talon.subagent_control import _MAX_EVENTS
 from tests.conftest import RecordingChannel
 from tests.test_host import _config
 
@@ -643,7 +648,12 @@ async def test_background_timeout_is_reported_separately_from_failure(monkeypatc
     @tool
     async def task() -> str:
         """Never return."""
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            error = RuntimeError("secret provider message")
+            error.status_code = 402
+            raise error from None
         return "done"
 
     background = BackgroundSubagents()
@@ -865,7 +875,12 @@ async def test_inline_fan_out_queues_beyond_the_slot_limit(monkeypatch):
 
 async def test_inline_timeout_is_reported_separately_from_failure():
     async def handler(_request):
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            error = RuntimeError("secret provider message")
+            error.status_code = 402
+            raise error from None
 
     @tool
     async def task() -> str:
@@ -916,15 +931,22 @@ async def test_inline_failure_is_reported_without_arguments(caplog):
     assert "sk-secret-arg" not in caplog.text
 
 
-@pytest.fixture(params=["blocks", "string", "empty", "long"])
+_ANSWER_KINDS = ["blocks", "string", "empty", "long"]
+
+
+@pytest.fixture(params=_ANSWER_KINDS)
 def answer_content(request):
-    text = "answer" * 20_000 if request.param == "long" else "answer"
-    if request.param == "string":
+    return _answer_content(request.param)
+
+
+def _answer_content(kind: str) -> tuple[str | list[dict[str, str]], str]:
+    text = "answer" * 20_000 if kind == "long" else "answer"
+    if kind == "string":
         return text, text
     blocks = [{"type": "reasoning", "encrypted_content": "encrypted" * 20_000}]
-    if request.param != "empty":
+    if kind != "empty":
         blocks.append({"type": "text", "text": text})
-    expected = "Subagent returned no result." if request.param == "empty" else text
+    expected = "Subagent returned no result." if kind == "empty" else text
     return blocks, expected[:_MAX_RESULT_CHARACTERS]
 
 
@@ -1043,19 +1065,30 @@ async def test_scheduled_run_does_not_consume_background_capacity():
     assert await background.cancel("chat")
 
 
+@pytest.fixture(params=[*_ANSWER_KINDS, "truncated", "malformed"])
+def remote_answer(request):
+    if request.param in _ANSWER_KINDS:
+        content, expected = _answer_content(request.param)
+        return {"content": content}, expected
+    message = {
+        "content": "",
+        "invalid_tool_calls": [{"name": "search", "args": "{", "id": "broken"}],
+    }
+    if request.param == "truncated":
+        message["response_metadata"] = {"finish_reason": "length"}
+        return message, "Worker failed because it reached its output limit."
+    return message, "Worker failed because it generated a malformed tool call."
+
+
 @pytest.mark.parametrize("scheduled", [False, True])
-async def test_start_async_task_streams_plain_remote_results(
-    monkeypatch, answer_content, scheduled
-):
+async def test_start_async_task_streams_plain_remote_results(monkeypatch, remote_answer, scheduled):
     """The SDK tool would hand back a task id this turn has no way to resolve."""
     created = []
-    content, expected = answer_content
+    message, expected = remote_answer
 
     async def stream(*_args: object, **kwargs: object):
         assert kwargs["on_disconnect"] == "cancel"
-        yield SimpleNamespace(
-            event="values", data={"messages": [{"role": "assistant", "content": content}]}
-        )
+        yield SimpleNamespace(event="values", data={"messages": [{"role": "assistant", **message}]})
 
     def client(**_kwargs: object):
         return SimpleNamespace(
@@ -1147,6 +1180,9 @@ async def test_scheduled_prompt_replaces_the_background_instructions():
         _SCHEDULED_TURN.reset(token)
 
     assert _SCHEDULED_INSTRUCTIONS in captured["system"]
+    assert "Talon posts your final reply" in captured["system"]
+    assert "return exactly [SILENT]" in captured["system"]
+    assert "requested reports and real errors" in captured["system"]
     assert _INSTRUCTIONS not in captured["system"]
     # Both could only ever report nothing on a run that owns no jobs.
     assert captured["tools"] == ["researcher_tool"]
@@ -1272,9 +1308,10 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
             assert running[0]["status"] == "running"
             unchanged = await listing.ainvoke({"runtime": runtime})
             assert isinstance(unchanged, str)
-            assert len(unchanged) < 160
+            assert len(unchanged) < 180
             assert "automatically" in unchanged
-            assert "independent work or end your turn" in unchanged
+            assert "If no independent work remains, end your turn" in unchanged
+            assert "Don't poll, sleep, check the clock, or redo delegated work" in unchanged
             release.set()
             await asyncio.gather(*(job.worker for job in background._jobs.values()))
             finished = await listing.ainvoke({"runtime": runtime})
@@ -1285,8 +1322,9 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
             updated = await listing.ainvoke({"runtime": runtime})
             assert "inspect_subagent" in updated[0]["result"]
             assert "research result" not in updated[0]["result"]
-            detail = await inspect.ainvoke({"runtime": runtime, "task_id": finished[0]["task_id"]})
-            assert detail["result"] == "research result"
+            inputs = {"runtime": runtime, "task_id": finished[0]["task_id"]}
+            assert (await inspect.ainvoke(inputs))["result"] == "research result"
+            assert "result" not in await inspect.ainvoke(inputs)
         with _track_consumed_results("chat", {}):
             assert (await listing.ainvoke({"runtime": runtime}))[0]["result"] == "research result"
     finally:
@@ -1294,7 +1332,57 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
         await background.cancel()
 
 
-async def test_listing_state_is_isolated_between_concurrent_turns():
+async def test_inspection_suppresses_repeats_until_worker_state_changes():
+    release = asyncio.Event()
+
+    @tool
+    async def task() -> str:
+        """Wait for research."""
+        await release.wait()
+        return "research result"
+
+    background = BackgroundSubagents()
+    request = _request("chat", task)
+    listing, _, inspect, _ = background.tools
+    try:
+        await background.awrap_tool_call(request, _unused_handler)
+        task_id, job = next(iter(background._jobs.items()))
+        inputs = {"task_id": task_id, "runtime": request.runtime, "limit": 1}
+        with _track_consumed_results("chat", {}):
+            assert (await inspect.ainvoke(inputs))["status"] == "running"
+            await listing.ainvoke({"runtime": request.runtime})
+            repeat = await inspect.ainvoke(inputs)
+            assert repeat["task_id"] == task_id
+            assert "events" not in repeat
+            assert "Results arrive automatically" in repeat["message"]
+            assert "end your turn" in repeat["message"]
+
+            for _ in range(_MAX_EVENTS):
+                job.control.record("model_started")
+            assert (await inspect.ainvoke(inputs))["events"][0]["event"] == "model_started"
+            job.control.record("model_finished")
+            assert (await inspect.ainvoke(inputs))["events"][0]["event"] == "model_finished"
+            assert len((await inspect.ainvoke({**inputs, "limit": 2}))["events"]) == 2
+            assert await inspect.ainvoke(inputs) == repeat
+
+            receipt = job.control.enqueue("Summarize findings")
+            assert (await inspect.ainvoke(inputs))["messages"] == [receipt]
+            job.control.messages[-1]["status"] = "consumed"
+            assert (await inspect.ainvoke(inputs))["messages"] == [
+                {**receipt, "status": "consumed"}
+            ]
+
+            release.set()
+            await job.worker
+            finished = await inspect.ainvoke(inputs)
+            assert finished["status"] == "finished"
+            assert finished["result"] == "research result"
+    finally:
+        release.set()
+        await background.cancel()
+
+
+async def test_listing_and_inspection_state_is_isolated_between_concurrent_turns():
     release = asyncio.Event()
 
     @tool
@@ -1304,7 +1392,7 @@ async def test_listing_state_is_isolated_between_concurrent_turns():
         return "done"
 
     background = BackgroundSubagents()
-    listing = background.tools[0]
+    listing, _, inspect, _ = background.tools
     ready = asyncio.Barrier(2)
 
     async def poll(owner):
@@ -1313,15 +1401,119 @@ async def test_listing_state_is_isolated_between_concurrent_turns():
             assert await listing.ainvoke({"runtime": runtime}) == []
             assert await listing.ainvoke({"runtime": runtime}) == []
             await background.awrap_tool_call(_request(owner, task), _unused_handler)
-            assert len(await listing.ainvoke({"runtime": runtime})) == 1
+            jobs = await listing.ainvoke({"runtime": runtime})
+            assert len(jobs) == 1
+            inputs = {"runtime": runtime, "task_id": jobs[0]["task_id"]}
             await ready.wait()
+            assert "events" in await inspect.ainvoke(inputs)
+            assert "events" not in await inspect.ainvoke(inputs)
             assert isinstance(await listing.ainvoke({"runtime": runtime}), str)
             with _track_consumed_results("other", {}):
                 assert len(await listing.ainvoke({"runtime": runtime})) == 1
+                assert "events" in await inspect.ainvoke(inputs)
+                assert "events" in await inspect.ainvoke(inputs)
             assert isinstance(await listing.ainvoke({"runtime": runtime}), str)
+            assert "events" not in await inspect.ainvoke(inputs)
+        with _track_consumed_results(owner, {}):
+            assert "events" in await inspect.ainvoke(inputs)
 
     try:
         await asyncio.gather(poll("one"), poll("two"))
     finally:
         release.set()
         await background.cancel()
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize(
+    ("status", "hint"),
+    [
+        (401, "authentication or permission"),
+        (402, "billing/payment"),
+        (404, "model not found"),
+        (429, "rate limited"),
+        (500, "transient"),
+    ],
+)
+async def test_provider_failure_is_actionable_without_sensitive_data(scheduled, status, hint):
+    @tool
+    async def task(description: str) -> str:
+        """Fail with a provider status."""
+        assert description
+        error = RuntimeError("secret exception message")
+        error.status_code = status
+        raise error
+
+    async def handler(request):
+        return await request.tool.ainvoke(request.tool_call)
+
+    background = BackgroundSubagents()
+    token = _SCHEDULED_TURN.set(scheduled)
+    try:
+        result = await background.awrap_tool_call(
+            _request("chat", task, subagent_type="researcher", description="secret task"), handler
+        )
+        if scheduled:
+            summary = result.content
+            assert result.status == "error"
+        else:
+            await asyncio.gather(*(job.worker for job in background._jobs.values()))
+            (job,) = background._jobs.values()
+            summary = job.result
+        assert f"HTTP {status}" in summary
+        assert hint in summary
+        assert "researcher" in summary
+        assert "secret" not in summary
+        if status == 402:
+            assert "retrying will not help" in summary
+            assert "tell the operator" in summary
+    finally:
+        _SCHEDULED_TURN.reset(token)
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        sqlite3.OperationalError("database or disk is full: secret"),
+        OSError("Disk is full: secret"),
+        OSError("No space left on device: secret"),
+        OSError(errno.ENOSPC, "secret"),
+    ],
+)
+def test_failure_summary_finds_wrapped_disk_full_without_payload(
+    link: str, error: Exception
+) -> None:
+    wrapper = RuntimeError("secret wrapper")
+    setattr(wrapper, link, error)
+    summary = _failure_summary(wrapper, "researcher")
+    assert "local storage is full" in summary
+    assert "researcher" in summary
+    assert "Tell the operator" in summary
+    assert "avoid retrying until space is freed" in summary
+    assert "secret" not in summary
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+def test_failure_summary_finds_wrapped_http_response_without_payload(link):
+    response = httpx.Response(
+        402, text="secret response body", request=httpx.Request("GET", "https://example.com/secret")
+    )
+    provider = httpx.HTTPStatusError(
+        "secret exception message", request=response.request, response=response
+    )
+    wrapper = RuntimeError("secret wrapper")
+    setattr(wrapper, link, provider)
+    provider.__context__ = wrapper
+    summary = _failure_summary(wrapper, "researcher")
+    assert "HTTP 402" in summary
+    assert "billing/payment" in summary
+    assert "secret" not in summary
+
+
+@pytest.mark.parametrize("status", ["402", 400])
+def test_failure_summary_keeps_generic_fallback(status):
+    error = RuntimeError("secret exception message")
+    error.status_code = status
+    error.__context__ = error
+    assert _failure_summary(error, "researcher") == _FAILED_RESULT

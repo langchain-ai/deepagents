@@ -88,6 +88,20 @@ class Layout:
         """
         return [self.block(node, max(width, 1), depth) for node in nodes]
 
+    def top_level(self, node: Node, width: int) -> Block:
+        """Lay out a top-level block of a reply.
+
+        Only top-level paragraphs get a bottom margin (`Markdown >
+        MarkdownParagraph`).
+
+        Returns:
+            The block's rows and margins.
+        """
+        block = self.block(node, max(width, 1), 0)
+        if node.kind == "paragraph":
+            block.bottom = 1
+        return block
+
     def block(self, node: Node, width: int, depth: int) -> Block:
         """Lay out one block.
 
@@ -270,18 +284,16 @@ def _bullet(rows: list[Row], symbol: str) -> list[Row]:
 def layout(nodes: list[Node], width: int, theme: Theme) -> list[Row]:
     """Lay out a whole reply.
 
-    Only top-level paragraphs get a bottom margin (`Markdown >
-    MarkdownParagraph`). `AssistantMessage` sets `margin-bottom: 0` on the
-    last block so a reply has no trailing blank row. In Textual that rule
-    replaces the whole margin, so the last block loses its top margin too.
+    The last block has no margins, so a reply has no trailing blank row. This
+    is the look of a `margin-bottom: 0` rule on the last block of a Textual
+    `Markdown`: the rule replaces the whole margin, so the last block loses
+    its top margin too.
 
     Returns:
         The reply's rows.
     """
-    blocks = Layout(theme).blocks(nodes, width)
-    for node, block in zip(nodes, blocks, strict=True):
-        if node.kind == "paragraph":
-            block.bottom = 1
+    maker = Layout(theme)
+    blocks = [maker.top_level(node, width) for node in nodes]
     if blocks:
         blocks[-1].top = blocks[-1].bottom = 0
     return stack(blocks)

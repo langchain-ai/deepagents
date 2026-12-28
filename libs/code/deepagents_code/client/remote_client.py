@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cost_tracking import CostBreakdown
+    from deepagents_code.launch_status import LaunchStatusSnapshot
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.model_metadata import ModelMetadata, ModelPurpose
@@ -421,6 +422,26 @@ class RemoteAgent:
             raise RuntimeError(msg) from exc
         return ModelMetadata.from_payload(response)
 
+    async def aget_launch_status(self) -> LaunchStatusSnapshot:
+        """Read launch runtime and MCP discovery progress from the server.
+
+        Returns:
+            The parsed status snapshot.
+
+        Raises:
+            RuntimeError: If the status request times out.
+        """
+        from deepagents_code.launch_status import LaunchStatusSnapshot
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_graph().client.http.get("/dcode/mcp/status"), timeout=10
+            )
+        except TimeoutError as exc:
+            msg = "MCP status request timed out."
+            raise RuntimeError(msg) from exc
+        return LaunchStatusSnapshot.from_payload(response)
+
     async def aget_model_catalog(
         self,
         config: Mapping[str, Any],
@@ -443,7 +464,7 @@ class RemoteAgent:
         from deepagents_code.model_catalog import ModelCatalog
 
         async def discover() -> ModelCatalog:
-            workspace = await self._workspace_for_thread(config)
+            workspace = await self._workspace_for_thread(config, model_only=True)
             thread_id = _require_thread_id(config)
             payload = await self._get_graph().client.http.post(
                 f"/dcode/threads/{thread_id}/models",
@@ -485,7 +506,7 @@ class RemoteAgent:
         from deepagents_code.model_metadata import ModelMetadata
 
         async def resolve() -> ModelMetadata:
-            workspace = await self._workspace_for_thread(config)
+            workspace = await self._workspace_for_thread(config, model_only=True)
             thread_id = _require_thread_id(config)
             try:
                 response = await self._get_graph().client.http.post(
@@ -611,6 +632,18 @@ class RemoteAgent:
             Last known usage, or `None` when no accounting has been received.
         """
         return self._cost_tracker(_require_thread_id(config)).snapshot()
+
+    def get_cached_side_cost(self, config: Mapping[str, Any]) -> float:
+        """Read the side-question and thread-naming spend included in the total.
+
+        Args:
+            config: Config with `configurable.thread_id`.
+
+        Returns:
+            Last known side-request spend in USD, or `0.0` before any is reported.
+        """
+        side = self._cost_tracker(_require_thread_id(config)).side_breakdown
+        return side["total_cost_usd"] if side is not None else 0.0
 
     async def aget_session_cost(
         self,
@@ -846,13 +879,15 @@ class RemoteAgent:
         subgraphs: bool = False,
         config: Mapping[str, Any] | None = None,
         context: Any | None = None,  # noqa: ANN401
-        durability: str | None = None,  # noqa: ARG002
     ) -> AsyncIterator[tuple[tuple[str, ...], str, Any]]:
         """Stream agent execution, yielding tuples matching Pregel's format.
 
         Delegates to `RemoteGraph.astream` (which handles `messages-tuple`
         negotiation, SSE routing, and namespace parsing) and converts the raw
         message dicts into LangChain message objects for the adapter.
+
+        The request sets no durability mode. The server then uses its default,
+        `"async"`, and stores a checkpoint after each step of the run.
 
         Args:
             input: The input to send (messages dict or Command).
@@ -861,7 +896,6 @@ class RemoteAgent:
             config: LangGraph config with `configurable.thread_id`, etc.
             context: Runtime context (e.g. `CLIContext`) forwarded to the
                 server via the SDK's `context=` parameter.
-            durability: Ignored (server manages durability).
 
         Yields:
             3-tuples of `(namespace, stream_mode, data)`.
@@ -1180,6 +1214,8 @@ class RemoteAgent:
     async def _workspace_for_thread(
         self,
         config: Mapping[str, Any],
+        *,
+        model_only: bool = False,
     ) -> dict[str, Any]:
         thread_id = _require_thread_id(config)
         workspace = self._workspaces.get(thread_id)
@@ -1188,6 +1224,12 @@ class RemoteAgent:
         if self._workspace_cwd is None:
             msg = "RemoteAgent workspace is not configured."
             raise RuntimeError(msg)
+        if model_only:
+            # Do not cache a model-only binding as a completed run preflight.
+            workspace, _ = await self._request_workspace(
+                config, self._workspace_cwd, model_only=True
+            )
+            return workspace
         return await self.abind_workspace(config, self._workspace_cwd)
 
     async def _request_workspace(
@@ -1195,10 +1237,13 @@ class RemoteAgent:
         config: Mapping[str, Any],
         cwd: str,
         *,
+        model_only: bool = False,
         validate_only: bool = False,
     ) -> tuple[dict[str, Any], list[MCPServerInfo] | None]:
         thread_id = _require_thread_id(config)
         payload: dict[str, Any] = {"cwd": cwd}
+        if model_only:
+            payload["model_only"] = True
         if validate_only:
             payload["validate_only"] = True
         if self._workspace_config is not None:
@@ -1233,6 +1278,7 @@ class RemoteAgent:
                         error=item.get("error"),
                         pending_reconnect=item.get("pending_reconnect", False),
                         uses_oauth=item.get("uses_oauth", False),
+                        duration_ms=_optional_int(item.get("duration_ms")),
                     )
                     for item in raw_mcp
                 ]
@@ -1739,3 +1785,12 @@ def _convert_message_data(data: dict[str, Any]) -> Any:  # noqa: ANN401
         return converter(data)
     logger.warning("Unknown message type in stream: %s", msg_type)
     return None
+
+
+def _optional_int(value: object) -> int | None:
+    """Return `value` when it is a plain integer, otherwise `None`.
+
+    Returns:
+        The integer, or `None` for missing, boolean or non-integer values.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

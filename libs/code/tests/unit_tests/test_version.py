@@ -102,23 +102,42 @@ def test_cli_version_flag() -> None:
     assert "###" not in result.stdout
 
 
-async def test_version_slash_command_update_hint_when_auto_update_disabled() -> None:
-    """Verify `/version` points to `/update` when auto-update is disabled."""
+@pytest.mark.parametrize(
+    ("windows", "auto_update"), [(False, False), (True, False), (True, True)]
+)
+async def test_version_slash_command_update_hint(
+    *, windows: bool, auto_update: bool
+) -> None:
+    """Verify `/version` gives actionable guidance for the current install."""
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.tui.widgets.messages import AppMessage
 
+    command = 'uv tool install -U "deepagents-code==99.99.99"'
     app = DeepAgentsApp()
     async with app.run_test() as pilot:
         await pilot.pause()
         app._update_available = (True, "99.99.99")
         with (
+            patch("deepagents_code.update_check._is_windows", return_value=windows),
+            patch(
+                "deepagents_code.update_check._target_python",
+                return_value=(None, False),
+            ),
+            patch(
+                "deepagents_code.update_check.release_requires_prereleases",
+                return_value=False,
+            ),
+            patch(
+                "deepagents_code.update_check.upgrade_install_command",
+                return_value=command,
+            ),
             patch(
                 "deepagents_code.update_check.detect_install_method",
                 return_value="uv",
             ),
             patch(
                 "deepagents_code.update_check.is_auto_update_enabled",
-                return_value=False,
+                return_value=auto_update,
             ),
         ):
             await app._handle_command("/version")
@@ -127,11 +146,13 @@ async def test_version_slash_command_update_hint_when_auto_update_disabled() -> 
         app_msgs = [m for m in app.query(AppMessage) if not m._is_markdown]
         content = str(app_msgs[-1]._content)
         assert "Update available: v99.99.99" in content
+        assert "automatically" not in content
+    if windows:
+        assert command in content
+        assert "Quit every dcode session" in content
+    else:
         assert "/update" in content
         assert "dcode update" in content
-        # The manual hint must not falsely promise an automatic install.
-        assert "automatically" not in content
-        assert "uv tool install" not in content
 
 
 async def test_version_slash_command_does_not_promise_unsupported_update() -> None:
@@ -174,6 +195,7 @@ async def test_version_slash_command_falls_back_when_preference_lookup_fails() -
         await pilot.pause()
         app._update_available = (True, "99.99.99")
         with (
+            patch("deepagents_code.update_check._is_windows", return_value=False),
             patch(
                 "deepagents_code.update_check.detect_install_method",
                 return_value="uv",
@@ -219,6 +241,33 @@ def _editable_exact_pin_version_report(cli_metadata: str = "0.1.40") -> VersionR
         sdk_requirement=Requirement("deepagents==0.7.0a7"),
         sdk_requirement_satisfied=True,
     )
+
+
+def test_build_version_text_does_not_offer_a_release_to_a_git_install() -> None:
+    """`--version` names the git source instead of a release to install.
+
+    A cached release can come from a released dcode sharing the state
+    directory; its upgrade command would replace the git source.
+    """
+    from deepagents_code.main import build_version_text
+
+    source = "git+https://github.com/langchain-ai/deepagents@main"
+    with (
+        patch("deepagents_code.config._is_editable_install", return_value=False),
+        patch("deepagents_code.config._get_vcs_install_source", return_value=source),
+        patch(
+            "deepagents_code.update_check.is_update_check_enabled", return_value=True
+        ),
+        patch(
+            "deepagents_code.update_check.get_cached_update_available",
+            return_value=(True, "99.99.99"),
+        ) as cached_mock,
+    ):
+        text = build_version_text()
+
+    assert f"Installed from {source}" in text
+    assert "Update available" not in text
+    cached_mock.assert_not_called()
 
 
 def test_build_version_text_reports_editable_drift_and_newer_sdk_pin() -> None:
@@ -306,6 +355,46 @@ async def test_update_slash_command_editable_install_short_circuits() -> None:
         app_msgs = [m for m in app.query(AppMessage) if not m._is_markdown]
         content = str(app_msgs[-1]._content)
         assert "Updates are not available for editable installs" in content
+        assert f"Currently on v{__version__}" in content
+
+
+async def test_update_slash_command_version_control_install_short_circuits() -> None:
+    """A git install must not invoke `perform_upgrade` from the TUI.
+
+    An upgrade would replace the chosen branch or commit with the published
+    release; the user is told why, and how to update either way.
+    """
+    from deepagents_code.app import DeepAgentsApp
+    from deepagents_code.tui.widgets.messages import AppMessage
+
+    source = "git+https://github.com/langchain-ai/deepagents@main"
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        with (
+            patch(
+                "deepagents_code.config._is_editable_install",
+                return_value=False,
+            ),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=source,
+            ),
+            patch("deepagents_code.update_check.is_update_available") as is_update_mock,
+            patch(
+                "deepagents_code.update_check.perform_upgrade",
+                new_callable=AsyncMock,
+            ) as perform_upgrade_mock,
+        ):
+            await app._handle_command("/update")
+            await pilot.pause()
+
+        is_update_mock.assert_not_called()
+        perform_upgrade_mock.assert_not_awaited()
+        app_msgs = [m for m in app.query(AppMessage) if not m._is_markdown]
+        content = str(app_msgs[-1]._content)
+        assert f"dcode was installed from {source}" in content
+        assert "release updates are turned off" in content
         assert f"Currently on v{__version__}" in content
 
 

@@ -25,6 +25,7 @@ from deepagents_code.client.commands.config import (
     _source_label,
     run_config_command,
 )
+from deepagents_code.config import _PROJECT_DOTENV_DENIED_ENV_KEYS
 from deepagents_code.config_manifest import (
     MCP_TOOL_TIMEOUT_CEILING,
     MCP_TOOL_TIMEOUT_FLOOR,
@@ -47,6 +48,39 @@ if TYPE_CHECKING:
 # config file, or built-in defaults; adding the env var here would hide the
 # config/default cases these tests are trying to verify.
 pytestmark = pytest.mark.self_managed_update_check
+
+
+@pytest.mark.parametrize(
+    ("env_value", "toml_value", "expected"),
+    [
+        ("12", None, (12.0, "env (DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)")),
+        ("0", None, (30.0, "default")),
+        ("nan", None, (30.0, "default")),
+        (None, None, (30.0, "default")),
+        # `dcode config` reports the fallback, not a rejected value.
+        ("999", 45.0, (45.0, "config.toml")),
+    ],
+)
+def test_mcp_startup_timeout_resolves_env_and_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    toml_value: float | None,
+    expected: tuple[float, str],
+) -> None:
+    """Out-of-range discovery deadlines fall through to the next source."""
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout_with_source
+
+    if env_value is None:
+        monkeypatch.delenv(_env_vars.MCP_STARTUP_TIMEOUT, raising=False)
+    else:
+        monkeypatch.setenv(_env_vars.MCP_STARTUP_TIMEOUT, env_value)
+    toml = {"mcp": {"startup_timeout": toml_value}} if toml_value else {}
+
+    assert resolve_mcp_startup_timeout_with_source(toml_data=toml) == (
+        pytest.approx(expected[0]),
+        expected[1],
+    )
+    assert _env_vars.MCP_STARTUP_TIMEOUT in _PROJECT_DOTENV_DENIED_ENV_KEYS
 
 
 def test_mcp_tool_timeout_resolves_env_and_bounds(
@@ -177,6 +211,27 @@ def _resolve_manifest_option(
 # --- Drift / coverage -------------------------------------------------------
 
 
+def test_manifest_cli_flags_are_registered() -> None:
+    """Every advertised settings flag exists in the CLI parser."""
+    from deepagents_code.main import build_parser
+
+    parsers = [build_parser()]
+    flags: set[str] = set()
+    while parsers:
+        for action in parsers.pop()._actions:
+            flags.update(action.option_strings)
+            if isinstance(action, argparse._SubParsersAction):
+                for subparser in action.choices.values():
+                    assert isinstance(subparser, argparse.ArgumentParser)
+                    parsers.append(subparser)
+    missing = {
+        option.key: option.cli_flag
+        for option in get_config_options()
+        if option.cli_flag and option.cli_flag not in flags
+    }
+    assert not missing, f"Settings advertise unregistered CLI flags: {missing}"
+
+
 def test_manifest_covers_every_provider_credential() -> None:
     """Every provider in `PROVIDER_API_KEY_ENV` must have a credential option."""
     manifest_env_vars = {opt.env_var for opt in get_config_options() if opt.env_var}
@@ -188,9 +243,8 @@ def test_manifest_covers_every_provider_credential() -> None:
 
 _UI_READER_ALLOWLIST: frozenset[str] = frozenset(
     {
-        # Terminal-default inspection and the theme provider retain bespoke
-        # terminal-program mapping semantics.
-        "app.py:_load_terminal_default",
+        # The theme provider retains bespoke terminal-program mapping
+        # semantics.
         "providers.py:ranked_theme_toml_value",
         # Reads `[ui]` only to repair and rewrite it; not a value reader.
         "app.py:_replace_malformed_ui",
@@ -1077,7 +1131,14 @@ def test_run_get_json_non_credential_omits_store_error(stored_auth_dir, capsys):
 def test_run_get_pairs_values_and_health_from_one_managed_snapshot(
     monkeypatch, capsys
 ) -> None:
-    """A config invocation refreshes managed provider state exactly once."""
+    """A config invocation refreshes managed provider state exactly once.
+
+    Bootstrap is marked done first: `_ensure_bootstrap` reads the managed
+    snapshot itself (without a refresh) only on the first call in the process,
+    so without the pin this list depends on which tests ran earlier in the
+    same worker.
+    """
+    from deepagents_code import config as config_mod
     from deepagents_code.configuration import service
     from deepagents_code.configuration.types import (
         ProviderHealth,
@@ -1096,6 +1157,7 @@ def test_run_get_pairs_values_and_health_from_one_managed_snapshot(
         calls.append(refresh)
         return snapshot
 
+    monkeypatch.setattr(config_mod._bootstrap_state, "done", True)
     monkeypatch.setattr(service, "get_managed_snapshot", get_snapshot)
 
     assert _run_get("display.show_header", "json") == 0
@@ -1149,8 +1211,16 @@ def test_run_get_text_warns_on_unreadable_store(stored_auth_dir, capsys):
 
 @pytest.mark.usefixtures("stored_auth_dir")
 def test_run_config_reads_store_once(monkeypatch):
-    """`config` parses the credential store once, not once per option."""
-    from deepagents_code import auth_store
+    """`config` parses the credential store once, not once per option.
+
+    Bootstrap is marked done first: `_ensure_bootstrap` applies stored
+    LangSmith auth (more store reads) only on the first call in the process,
+    so without the pin this count depends on which tests ran earlier in the
+    same worker.
+    """
+    from deepagents_code import auth_store, config as config_mod
+
+    monkeypatch.setattr(config_mod._bootstrap_state, "done", True)
 
     calls = 0
     real_load = auth_store.load_credentials

@@ -77,6 +77,20 @@ Values outside 1-900 seconds are ignored in favor of the next config source.
 Also settable via `[mcp].tool_timeout` in config.toml.
 """
 
+MCP_STARTUP_TIMEOUT = "DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT"
+"""Seconds one MCP server may take to connect and list its tools.
+
+Counted per server from when it starts connecting. A per-server `startupTimeout`
+in the MCP config overrides it. Values outside 1-600 seconds are ignored in
+favor of the next config source. Also settable via `[mcp].startup_timeout` in
+config.toml.
+
+Interactive launches don't wait for discovery, so any value is honored there.
+Headless, sandbox and extension launches still wait up to 60 seconds for the
+agent, and a remote workspace bind waits up to 300 seconds, so longer limits
+only help interactive sessions.
+"""
+
 ASK_ABOUT_SELECTION = "DEEPAGENTS_CODE_ASK_ABOUT_SELECTION"
 """Show "Ask about this" when conversation text is selected.
 
@@ -352,6 +366,9 @@ HIDE_GIT_BRANCH = "DEEPAGENTS_CODE_HIDE_GIT_BRANCH"
 HIDE_LANGSMITH_TRACING = "DEEPAGENTS_CODE_HIDE_LANGSMITH_TRACING"
 """Hide LangSmith tracing project/thread info in the startup splash when enabled."""
 
+DISABLE_MOUSE_CONTROLS = "DEEPAGENTS_CODE_DISABLE_MOUSE_CONTROLS"
+"""Hide mouse-only composer controls and their startup tip in incompatible terminals."""
+
 HIDE_SPLASH_TIPS = "DEEPAGENTS_CODE_HIDE_SPLASH_TIPS"
 """Hide the startup tip shown above the chat input when enabled."""
 
@@ -496,6 +513,7 @@ Set to a truthy value to bring the standalone integrations screen back into the
 flow. Parsed by `is_env_truthy`: accepts `1`, `true`, `yes`, `on` as enabled.
 """
 
+MCP_TOOL_SEARCH_DISPATCH = "DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH"
 PROVIDER_TOOL_SEARCH = "DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH"
 """Toggle native MCP tool discovery on verified endpoints (defaults to on)."""
 
@@ -593,6 +611,16 @@ Disabled by default and enabled by default in experimental or debug mode. An
 explicit boolean (`1`/`true`/`yes`/`on`, or `0`/`false`/`no`/`off`) overrides
 that mode-dependent default, as does an empty value, which reads as false. Also
 settable as `[features].resume_term_program` in config.toml.
+"""
+
+ROBIN = "DEEPAGENTS_CODE_ROBIN"
+"""Turn on chatting with Robin from dcode (`dcode robin`).
+
+Experimental and off by default; parsed by `is_env_truthy`. Also settable as
+`[features].robin` in config.toml.
+
+Set only through the launching shell or global `~/.deepagents/.env`; a project
+`.env` cannot set it.
 """
 
 RIPGREP_INSTALLER = "DEEPAGENTS_CODE_RIPGREP_INSTALLER"
@@ -736,6 +764,18 @@ UI_CHARSET_MODE = "DEEPAGENTS_CODE_UI_CHARSET_MODE"
 
 USER_ID = "DEEPAGENTS_CODE_USER_ID"
 """Attach a user identifier to LangSmith trace metadata."""
+
+VIM_MODE = "DEEPAGENTS_CODE_VIM_MODE"
+"""Enable Vim keybindings for input prompts when enabled.
+
+Off by default; use the `/vim` slash command or `[ui].vim_mode` in config.toml
+to toggle. Parsed by `classify_env_bool` (an unrecognized or empty value falls
+through to the config value rather than forcing the default).
+
+When set, this env var takes precedence over the persisted `[ui].vim_mode`
+config value on launch, so a `/vim` toggle will not appear to "stick" across
+restarts while the env var remains set.
+"""
 
 YOLO_SWITCHER = "DEEPAGENTS_CODE_YOLO_SWITCHER"
 """Include YOLO in the Shift+Tab approval-mode cycle.

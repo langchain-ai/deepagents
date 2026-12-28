@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import aiosqlite
 import pytest
@@ -12,17 +13,17 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.store.memory import InMemoryStore
 
-from deepagents_talon.archive import (
+from deepagents_talon.config import TalonConfig
+from deepagents_talon.history.archive import StoreConversationArchive, conversation_tools
+from deepagents_talon.history.records import (
     CHUNK_SIZE,
+    PLANNER_GOALS_SOURCE,
     ArchiveScope,
     ScanLimitError,
     TranscriptFilter,
-    conversation_tools,
 )
-from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
-from deepagents_talon.store_archive import StoreConversationArchive
 from tests.archive_helpers import make_runtime, make_saver
 from tests.conftest import RecordingChannel
 
@@ -57,6 +58,31 @@ async def test_archive_persists_across_resets_and_isolates_chats(tmp_path):
         assert (await saver.archive.search_page(WHATSAPP, query='orchard" OR "Telegram'))[
             "results"
         ] == []
+
+
+async def test_goals_snapshot_is_checkpointed_without_appearing_in_transcript(tmp_path):
+    async with make_saver(tmp_path / "history.sqlite", InMemorySaver) as saver:
+        checkpoint = empty_checkpoint()
+        checkpoint["channel_values"] = {
+            "messages": [
+                HumanMessage("Check progress", id="opener"),
+                HumanMessage(
+                    "<planner_goals>Private goals</planner_goals>",
+                    id="goals",
+                    additional_kwargs={"talon_history_source": PLANNER_GOALS_SOURCE},
+                ),
+            ],
+        }
+        checkpoint["channel_versions"] = {"messages": "1"}
+        config = {
+            "configurable": {"thread_id": "whatsapp:chat", "checkpoint_ns": ""},
+            "metadata": WHATSAPP,
+        }
+        saved = await saver.aput(config, checkpoint, {}, checkpoint["channel_versions"])
+        assert (await saver.aget(saved))["channel_values"]["messages"][-1].id == "goals"
+        assert [entry["text"] for entry in await saver.archive.entries(WHATSAPP)] == [
+            "Check progress",
+        ]
 
 
 async def test_long_transcripts_are_completely_readable_with_bounded_pages(tmp_path):
@@ -138,7 +164,7 @@ async def test_tools_enforce_scope_and_paginate_search(tmp_path):
         assert first["semantic_status"] == "disabled"
         assert not second["has_more"]
         assert second["next_after"] is None
-        assert await read.ainvoke({"session_id": "secret"}) == []
+        assert await read.ainvoke({"session_id": "secret"}) == "No more results for this request."
 
 
 def _graph_factory(**kwargs: object):
@@ -170,7 +196,7 @@ async def _send(host, channel, text):
 
 
 @pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
-async def test_host_new_recall_and_reset_all_history(tmp_path, monkeypatch, backend):
+async def test_host_new_and_recall(tmp_path, monkeypatch, backend):
     monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory)
     config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test"}, base_home=tmp_path)
     config.ensure_home()
@@ -188,12 +214,6 @@ async def test_host_new_recall_and_reset_all_history(tmp_path, monkeypatch, back
             assert whatsapp.sent[-1] == ("chat", "sessions:2")
             await _send(host, telegram, "recall")
             assert telegram.sent[-1] == ("chat", "found:0")
-            await _send(host, whatsapp, "/reset-all-history@TestBot")
-            assert "Cleared all conversation history" in whatsapp.sent[-1][1]
-            await _send(host, whatsapp, "recall")
-            assert whatsapp.sent[-1] == ("chat", "found:0")
-            assert (await saver.archive.search_page(WHATSAPP, query="orchard"))["results"] == []
-            assert await saver.archive.entries(TELEGRAM)
         finally:
             await host.stop()
 
@@ -213,45 +233,6 @@ async def test_failed_archive_deletion_retains_registration_for_retry(tmp_path):
         await saver.clear_history(WHATSAPP)
         assert await saver.archive.sessions(WHATSAPP) == []
         assert await saver.archive.entries(WHATSAPP) == []
-
-
-@pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
-async def test_reset_cancels_active_turn_before_deleting_history(tmp_path, monkeypatch, backend):
-    entered = asyncio.Event()
-
-    def factory(**kwargs: object):
-        async def reply(_state):
-            entered.set()
-            await asyncio.Event().wait()
-
-        graph = StateGraph(MessagesState)
-        graph.add_node("reply", reply)
-        graph.add_edge(START, "reply")
-        graph.add_edge("reply", END)
-        return graph.compile(checkpointer=kwargs["checkpointer"])
-
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", factory)
-    config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test"}, base_home=tmp_path)
-    config.ensure_home()
-    channel = RecordingChannel("whatsapp")
-    async with make_saver(str(config.checkpoint_path), backend) as saver:
-        runtime = make_runtime(saver, tmp_path)
-        host = TalonHost(config=config, agent=runtime, channels=[channel])
-        await host.start()
-        try:
-            await host.receive_message(channel, ChannelMessage("chat", "orchard"))
-            await entered.wait()
-            await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-            assert channel.sent == [
-                (
-                    "chat",
-                    "Cleared all conversation history for this chat. Started a fresh conversation.",
-                )
-            ]
-            assert await saver.archive.entries(WHATSAPP) == []
-            assert await saver.aget({"configurable": {"thread_id": "whatsapp:chat"}}) is None
-        finally:
-            await host.stop()
 
 
 @pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
@@ -335,29 +316,64 @@ async def test_list_conversations_is_scoped_paginated_and_readable(tmp_path):
         assert second[0]["message_count"] == 1
         assert second[0]["preview"] == ("orchard " * 2000)[:300]
         assert second[0]["started_at"] <= second[0]["updated_at"]
-        assert await listing.ainvoke({"after": second[0]["cursor"]}) == []
+        assert await listing.ainvoke({"after": second[0]["cursor"]}) == (
+            "No more results for this request."
+        )
         transcript = await tools["read_conversation"].ainvoke({"session_id": "old", "limit": 20})
         assert "".join(chunk["text"] for chunk in transcript) == (
             "orchard " * 2000 + "edited orchard"
         )
         await saver.clear_history(WHATSAPP)
-        assert await listing.ainvoke({}) == []
+        assert await listing.ainvoke({}) == "No more results for this request."
         assert [item["session_id"] for item in await saver.archive.conversations(TELEGRAM)] == [
             "secret"
         ]
 
 
-async def test_listing_past_the_scan_budget_returns_a_tool_error(tmp_path):
-    async with make_saver(str(tmp_path / "history.sqlite")) as saver:
-        for index in range(501):
-            await saver.archive.append(WHATSAPP, str(index), "time", [])
-        tools = {tool.name: tool for tool in conversation_tools(saver.archive, lambda: WHATSAPP)}
-        result = await tools["list_conversations"].ainvoke(
-            {"name": "list_conversations", "args": {}, "id": "call", "type": "tool_call"}
+@pytest.mark.parametrize("partial", [False, True])
+async def test_filtered_listing_resumes_past_the_scan_budget(partial):
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("filtered",))
+    await archive.append(WHATSAPP, "oldest", "2026-11-12T09:00:00Z", [HumanMessage("oldest")])
+    for index in range(501):
+        await archive.append(
+            WHATSAPP, str(index), "2026-11-12T10:00:00Z", [HumanMessage("outside window")]
         )
-        assert isinstance(result, ToolMessage)
-        assert result.status == "error"
-        assert "search_conversations" in result.text
+    if partial:
+        await archive.append(WHATSAPP, "newest", "2026-11-12T09:30:00Z", [HumanMessage("newest")])
+    listing = _review_tools(archive)["list_conversations"]
+    filters = {"until": "2026-11-12T09:30:00Z"}
+    page = await listing.ainvoke(
+        {"name": "list_conversations", "args": filters, "id": "call", "type": "tool_call"}
+    )
+    if partial:
+        assert page.status == "success"
+        first = await listing.ainvoke(filters)
+        assert [item["session_id"] for item in first] == ["newest"]
+        filters = {**filters, "after": first[-1]["cursor"]}
+        page = await listing.ainvoke(
+            {"name": "list_conversations", "args": filters, "id": "next", "type": "tool_call"}
+        )
+    assert page.status == "error"
+    resume = re.search(r"after=(\d+)", page.text)
+    assert resume is not None
+    last = await listing.ainvoke({**filters, "after": int(resume[1])})
+    assert [item["session_id"] for item in last] == ["oldest"]
+
+
+async def test_listing_without_resume_suggests_search(monkeypatch):
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("filtered",))
+
+    async def exhausted(*_args: object, **_kwargs: object) -> None:
+        msg = "scan budget exhausted"
+        raise ScanLimitError(msg)
+
+    monkeypatch.setattr(archive, "conversations", exhausted)
+    listing = _review_tools(archive)["list_conversations"]
+    result = await listing.ainvoke(
+        {"name": "list_conversations", "args": {}, "id": "call", "type": "tool_call"}
+    )
+    assert result.status == "error"
+    assert "search_conversations" in result.text
 
 
 @pytest.mark.parametrize(("after", "limit"), [(-1, 5), (0, 0), (0, 21)])
@@ -417,6 +433,28 @@ async def _review_archive():
         WHATSAPP, "other", "2026-11-12T10:00:00+00:00", [HumanMessage("other", id="o1")]
     )
     return archive
+
+
+async def test_empty_history_pages_render_the_same_visible_end_marker():
+    archive = await _review_archive()
+    await archive.append(OTHER, "private", "2026-11-12T09:00:00Z", [HumanMessage("hidden")])
+    tools = _review_tools(archive)
+    entries = await archive.entries(WHATSAPP, session_id="day", limit=20)
+    sessions = await archive.conversations(WHATSAPP)
+    for name, args in (
+        ("read_conversation", {"session_id": "day", "after": entries[-1]["cursor"]}),
+        ("read_conversation", {"session_id": "day", "since": "2026-11-13T00:00:00Z"}),
+        ("read_conversation", {"session_id": "missing"}),
+        ("read_conversation", {"session_id": "private"}),
+        ("list_conversations", {"after": sessions[-1]["cursor"]}),
+        ("list_conversations", {"since": "2026-11-13T00:00:00Z"}),
+    ):
+        message = await tools[name].ainvoke(
+            {"name": name, "args": args, "id": "page", "type": "tool_call"}
+        )
+        assert isinstance(message, ToolMessage)
+        assert message.status == "success"
+        assert message.text == "No more results for this request."
 
 
 async def test_read_conversation_filters_a_review_window_by_role():

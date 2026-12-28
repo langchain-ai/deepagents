@@ -7,6 +7,8 @@ import concurrent.futures
 import contextlib
 import contextvars
 import mimetypes
+import os
+import re
 import threading
 import uuid
 import warnings
@@ -14,9 +16,11 @@ from binascii import Error as BinasciiError
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, Literal, NotRequired, cast
 
+import bracex
 import wcmatch.glob as wcglob
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -33,11 +37,20 @@ from langchain.agents.middleware.types import (
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.exceptions import ModelInvalidRequestError
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage, add_notification_metadata
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    ToolMessage,
+    add_notification_metadata,
+    get_notification_metadata,
+)
 from langchain_core.messages.content import ContentBlock
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -63,7 +76,8 @@ from deepagents.backends.protocol import (
     SandboxBackendProtocol,
     WriteResult,
     _apply_grep_max_count,
-    _method_accepts_max_count,
+    _grep_call_kwargs,
+    _method_accepts_ignore_case,
     _supports_delete,
     execute_accepts_timeout,
 )
@@ -161,8 +175,53 @@ def __getattr__(name: str) -> str:
     raise AttributeError(msg)
 
 
-_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR
-"""wcmatch flags enabling brace expansion and `**` globstar recursion."""
+_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
+"""wcmatch flags for permission matching: brace expansion, `**` recursion, and dotfiles.
+
+`DOTGLOB` makes `*` and `**` match leading-dot names, so a rule like `/**` also covers
+`/.env` and `/secrets/.ssh/key`. Without it, hidden paths would slip past wildcard
+`deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
+semantics (see `backends/utils.py`), where a leading wildcard does not match a leading dot.
+"""
+
+_PERMISSION_GLOB_LIMIT = 1000
+_PERMISSION_GLOBSTAR_END = re.compile(r"\*\*(?:\\?/|\\\\)+\Z" if os.name == "nt" else r"\*\*(?:\\?/)+\Z")
+
+
+def _normalize_permission_globstar(pattern: str) -> str:
+    tail = _PERMISSION_GLOBSTAR_END.search(pattern)
+    if tail is None:
+        return pattern
+    prefix = pattern[: tail.start()]
+    if prefix and not prefix.endswith("/"):
+        # In Windows-style wcmatch patterns, an escaped backslash is also a
+        # separator. An odd run of backslashes escapes the first star instead.
+        backslashes = len(prefix) - len(prefix.rstrip("\\"))
+        if os.name != "nt" or not backslashes or backslashes % 2:
+            return pattern
+    return pattern[: tail.start() + 2]
+
+
+@lru_cache(maxsize=256)
+def _compile_permission_glob(pattern: str) -> wcglob.WcMatcher[str]:
+    """Preserve permission matching for terminal `/**/` after upgrading wcmatch.
+
+    wcmatch 13 only matches `/**/` against paths with a trailing separator, but
+    permission checks use canonical paths. Keep the old interpretation of `/**/`
+    as `/**` for permissions only. Expand braces first so the same rule applies
+    to each alternative, without changing regular directory-only patterns.
+    """
+    if "**" in pattern or "{" in pattern:
+        try:
+            expanded = bracex.expand(pattern, keep_escapes=True, limit=_PERMISSION_GLOB_LIMIT, return_empty=True)
+        except bracex.ExpansionLimitException as exc:
+            msg = f"Permission path pattern exceeds the {_PERMISSION_GLOB_LIMIT} expansion limit: {pattern!r}"
+            raise ValueError(msg) from exc
+        normalized = [_normalize_permission_globstar(alt) for alt in expanded]
+        if normalized != expanded:
+            return wcglob.compile(normalized, flags=_FS_WCMATCH_FLAGS & ~wcglob.BRACE, limit=_PERMISSION_GLOB_LIMIT)
+    return wcglob.compile(pattern, flags=_FS_WCMATCH_FLAGS, limit=_PERMISSION_GLOB_LIMIT)
+
 
 _SYNC_GLOB_WORKERS = 4
 """Thread-pool size for synchronous glob operations."""
@@ -270,13 +329,20 @@ def _replace_rejected_file_content(messages: list[AnyMessage]) -> list[AnyMessag
     """Replace only multimodal reads since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
-        message.model_copy(update={"content": "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."})
+        _without_media(message)
         if index > last_response
-        and (_is_read_file_media_result(message) or (isinstance(message, ToolMessage) and message.name == "read_file"))
+        and (_is_read_file_media_result(message) or isinstance(message, ToolMessage))
         and any(block["type"] in _MULTIMODAL_BLOCK_TYPES for block in message.content_blocks)
         else message
         for index, message in enumerate(messages)
     ]
+
+
+def _without_media(message: AnyMessage) -> AnyMessage:
+    """Replace media with a notice, keeping a tool result's other blocks."""
+    notice = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    kept = [block for block in message.content_blocks if block["type"] not in _MULTIMODAL_BLOCK_TYPES] if isinstance(message, ToolMessage) else []
+    return message.model_copy(update={"content": [*kept, {"type": "text", "text": notice}] if kept else notice})
 
 
 def _handle_video_read(
@@ -400,7 +466,20 @@ class FilesystemPermission:
     """
 
     def __post_init__(self) -> None:
-        """Validate permission path patterns."""
+        """Validate permission modes, operations, and path patterns."""
+        if self.mode not in ("allow", "deny", "interrupt"):
+            msg = f"Permission mode must be 'allow', 'deny', or 'interrupt': {self.mode!r}"
+            raise ValueError(msg)
+        if isinstance(self.operations, str):
+            msg = "Permission operations must be a list, not a string; use ['read'] or ['write']"
+            raise TypeError(msg)
+        if not self.operations:
+            msg = "Permission operations must not be empty"
+            raise ValueError(msg)
+        for operation in self.operations:
+            if operation not in ("read", "write"):
+                msg = f"Permission operation must be 'read' or 'write': {operation!r}"
+                raise ValueError(msg)
         for path in self.paths:
             if not path.startswith("/"):
                 msg = f"Permission path must start with '/': {path!r}"
@@ -422,7 +501,7 @@ def _check_fs_permission(
     for rule in rules:
         if operation not in rule.operations:
             continue
-        if any(wcglob.globmatch(path, pattern, flags=_FS_WCMATCH_FLAGS) for pattern in rule.paths):
+        if any(_compile_permission_glob(pattern).match(path) for pattern in rule.paths):
             return rule.mode
     return "allow"
 
@@ -565,7 +644,7 @@ def _wildcard_delete_overlap(pattern: str, anchor: str, target: str) -> bool:
     if anchor == "/":
         return True
     # Target directly matches the glob: block.
-    if wcglob.globmatch(target, pattern, flags=_FS_WCMATCH_FLAGS):
+    if _compile_permission_glob(pattern).match(target):
         return True
     # Anchor is inside the delete subtree: recursive delete would remove
     # matching descendants — block.
@@ -589,14 +668,8 @@ def _wildcard_delete_overlap(pattern: str, anchor: str, target: str) -> bool:
     # matches the glob. If so, the target is inside a denied directory's
     # subtree.
     target_parts = PurePosixPath(target).parts
-    return any(
-        wcglob.globmatch(
-            str(PurePosixPath(*target_parts[:depth])),
-            pattern,
-            flags=_FS_WCMATCH_FLAGS,
-        )
-        for depth in range(len(anchor_parts), len(target_parts))
-    )
+    compiled = _compile_permission_glob(pattern)
+    return any(compiled.match(str(PurePosixPath(*target_parts[:depth]))) for depth in range(len(anchor_parts), len(target_parts)))
 
 
 def _leaf_from_parent_listing(ls_result: LsResult, target: str) -> bool:
@@ -668,7 +741,7 @@ def _find_delete_deny_patterns_for_leaf(rules: list[FilesystemPermission], targe
     for rule in rules:
         if "write" not in rule.operations:
             continue
-        matched = [pattern for pattern in rule.paths if wcglob.globmatch(target, pattern, flags=_FS_WCMATCH_FLAGS)]
+        matched = [pattern for pattern in rule.paths if _compile_permission_glob(pattern).match(target)]
         if not matched:
             continue
         return matched if rule.mode == "deny" else []
@@ -839,12 +912,12 @@ def _grep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `grep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "grep"):
-        result = backend.grep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = backend.grep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
+    result = backend.grep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -854,12 +927,12 @@ async def _agrep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `agrep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "agrep"):
-        result = await backend.agrep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = await backend.agrep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
+    result = await backend.agrep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -871,7 +944,7 @@ match instead, so one hit can't return the whole line.
 """
 
 
-def _clip_grep_line(text: str, pattern: str) -> str:
+def _clip_grep_line(text: str, pattern: str, *, ignore_case: bool = False) -> str:
     """Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`.
 
     Falls back to the head of the line when `pattern` isn't found in it, as for
@@ -879,7 +952,8 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     """
     if len(text) <= GREP_LINE_CHAR_LIMIT:
         return text
-    center = max(text.find(pattern), 0) + len(pattern) // 2
+    position = text.lower().find(pattern.lower()) if ignore_case else text.find(pattern)
+    center = max(position, 0) + len(pattern) // 2
     start = min(max(center - GREP_LINE_CHAR_LIMIT // 2, 0), len(text) - GREP_LINE_CHAR_LIMIT)
     end = start + GREP_LINE_CHAR_LIMIT
     before = f"[{start} chars clipped] " if start else ""
@@ -887,13 +961,13 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     return f"{before}{text[start:end]}{after}"
 
 
-def _clip_grep_match(match: GrepMatch, pattern: str) -> GrepMatch:
+def _clip_grep_match(match: GrepMatch, pattern: str, *, ignore_case: bool = False) -> GrepMatch:
     """Return `match` with its line and context lines clipped by `_clip_grep_line`."""
-    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern)}
+    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern, ignore_case=ignore_case)}
     if "context_before" in match:
-        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_before"]]
+        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_before"]]
     if "context_after" in match:
-        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_after"]]
+        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_after"]]
     return clipped
 
 
@@ -903,6 +977,7 @@ def _format_grep_tool_result(
     pattern: str,
     *,
     backend_had_matches: bool,
+    ignore_case: bool = False,
 ) -> tuple[str, Literal["success", "error"]]:
     """Format a backend grep result for the tool boundary.
 
@@ -916,7 +991,7 @@ def _format_grep_tool_result(
     not when matches existed but were all redacted by read permissions (a
     redaction miss has nothing to do with regex syntax).
     """
-    matches = [_clip_grep_match(match, pattern) for match in result.matches or []]
+    matches = [_clip_grep_match(match, pattern, ignore_case=ignore_case) for match in result.matches or []]
     if result.error and not matches:
         return result.error, "error"
 
@@ -1159,7 +1234,7 @@ def _discard_task_result(task: asyncio.Future[Any]) -> None:
 
 
 DEFAULT_READ_OFFSET = 0
-DEFAULT_READ_LIMIT = 100
+DEFAULT_READ_LIMIT = 1000
 # Template for truncation message in read_file
 # {file_path} will be filled in at runtime
 READ_FILE_TRUNCATION_MSG = (
@@ -1432,7 +1507,8 @@ GREP_GLOB_DESCRIPTION = (
     "containing '/' matches the search-root-relative path (e.g. 'src/**/*.py'). "
     "This is an in-tool file filter, not a call to the separate glob tool. Brace "
     "expansion (e.g. '*.{ts,tsx}') is not supported on all backends; run a "
-    "separate search per extension for reliable results."
+    "separate search per extension for reliable results. To find a dotfile across "
+    "backends, start with a literal dot (use '.env', not '*.env')."
 )
 
 GREP_OUTPUT_MODE_DESCRIPTION = (
@@ -1521,17 +1597,18 @@ class GlobSchema(BaseModel):
             "Glob pattern to match files (e.g., '*.py', '**/*.py', '/subdir/**/*.md'). "
             "A pattern without '/' matches the file name at any depth; a pattern containing "
             "'/' matches the search-root-relative path; a leading '/' anchors to the search "
-            "root ('/*.py' matches only top-level files). Leading-dot names are excluded "
-            "unless the pattern segment starts with '.', so prefer the bare form '*.py' over "
-            "'**/*.py' -- '**' will not descend into dot-directories like '.github'."
+            "root ('/*.py' matches only top-level files). Wildcards never match a leading dot, "
+            "so write the dot to reach such names ('.env', '.github/**/*.yml'), and prefer the "
+            "bare form '*.py' over '**/*.py' -- '**' will not descend into dot-directories "
+            "like '.github'."
         )
     )
 
     path: str | None = Field(default=None, description="Base directory to search from. Defaults to the backend's default root.")
 
 
-class GrepSchema(BaseModel):
-    """Input schema for the `grep` tool."""
+class _CaseSensitiveGrepSchema(BaseModel):
+    """Input schema for the `grep` tool on backends without `ignore_case` support."""
 
     pattern: str = Field(description="Text pattern to search for (literal string, not regex).")
 
@@ -1555,6 +1632,18 @@ class GrepSchema(BaseModel):
     )
 
 
+class GrepSchema(_CaseSensitiveGrepSchema):
+    """Input schema for the `grep` tool."""
+
+    ignore_case: bool = Field(
+        default=False,
+        description=(
+            "Match the pattern case-insensitively. Use it when you don't know how the text "
+            "is capitalized, such as terms in prose or documents you haven't read."
+        ),
+    )
+
+
 class ExecuteSchema(BaseModel):
     """Input schema for the `execute` tool."""
 
@@ -1566,15 +1655,12 @@ class ExecuteSchema(BaseModel):
     )
 
 
-LIST_FILES_TOOL_DESCRIPTION = """Lists all files in a directory.
-
-This is useful for exploring the filesystem and finding the right file to read or edit.
-You should almost ALWAYS use this tool before using the read_file or edit_file tools."""
+LIST_FILES_TOOL_DESCRIPTION = "Lists the entries in a directory."
 
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
 Usage:
-- {first_line}. Use `offset`/`limit` to page through large files instead of reading them whole.
+- {first_line}.
 - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
 - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
 - An empty file returns a system-reminder warning in place of contents.
@@ -1593,15 +1679,15 @@ _IMAGE_PDF_PAGINATION_BULLET = "- For images and PDFs, pagination via `offset`/`
 """Multimodal bullet shared by both `read_file` descriptions (images/PDFs are not paginated)."""
 
 READ_FILE_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="By default, it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"By default, it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=_IMAGE_PDF_PAGINATION_BULLET,
 )
 
 READ_FILE_VIDEO_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="For text files, by default it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"For text files, by default it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=(
         f"{_IMAGE_PDF_PAGINATION_BULLET}\n"
-        "- For videos, `offset`/`limit` are interpreted as seconds (default window 100 s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
+        f"- For videos, `offset`/`limit` are interpreted as seconds (default window {DEFAULT_READ_LIMIT} s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
     ),
 )
 
@@ -1630,17 +1716,17 @@ Usage:
 - This cannot be undone, so only delete paths you are sure are no longer needed.
 """
 
-GLOB_TOOL_DESCRIPTION = """Find files matching a glob pattern, returning absolute paths.
+GLOB_TOOL_DESCRIPTION = """Find files matching a glob pattern, returning absolute paths. Directory-only patterns like `src/**/` return no files; use `src/**` instead.
 
 Supports `*` (any characters within a path segment), `**` (any directories), `?` (single character), `[abc]` (one character from a set), and `{a,b}` (alternatives), e.g. `*.py`, `src/**/*.py`, `*.{yml,yaml}`.
 
 A pattern without `/` matches the file name at any depth under the search root (`*.py` matches `src/app/main.py`). A pattern containing `/` matches the search-root-relative path (`src/**/*.py`). A leading `/` anchors to the search root (`/*.py` matches only top-level Python files).
 
-Leading-dot names are only matched when the pattern segment itself starts with `.` (use `.env`, or `.github/**/*.yml`). Because `**` will not descend into dot-directories, the bare form `*.yml` is *broader* than `**/*.yml` and is usually what you want."""
+To match a leading dot, start the pattern segment with a literal dot. Use `.env` or `.*env` to find `.env`; `*.env` only finds names like `prod.env`. Because `**` will not descend into dot-directories, the bare form `*.yml` is *broader* than `**/*.yml` and is usually what you want. Use `.github/**/*.yml` to search explicitly inside `.github`."""
 
 # Carries its own leading newline so the empty-string substitution below drops
 # the whole line cleanly, with no blank line left behind.
-_GREP_REGEX_EXECUTE_FALLBACK = "\n- If you genuinely need regex, use the execute tool with `rg '<regex>'` instead."
+_GREP_REGEX_EXECUTE_FALLBACK = "\n- For regex search, use the execute tool with `rg '<regex>'`, or `grep -E '<regex>'` if `rg` is not installed."
 
 _GREP_TOOL_DESCRIPTION_TEMPLATE = """Search for a LITERAL text pattern across files (NOT regex).
 
@@ -1651,42 +1737,29 @@ Returns matching files or content per `output_mode`. Offloaded large tool result
 GREP_TOOL_DESCRIPTION = _GREP_TOOL_DESCRIPTION_TEMPLATE.format(execute_fallback=_GREP_REGEX_EXECUTE_FALLBACK)
 _GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE = _GREP_TOOL_DESCRIPTION_TEMPLATE.format(execute_fallback="")
 
-_EXECUTE_SEARCH_GUIDANCE = "You MUST avoid using search commands like find and grep. Instead use the grep, glob tools to search. "
-_EXECUTE_GREP_SEARCH_GUIDANCE = "You MUST avoid using shell grep for searches. Instead use the grep tool to search text. "
-_EXECUTE_GLOB_SEARCH_GUIDANCE = "You MUST avoid using shell find for searches. Instead use the glob tool to find files. "
-_EXECUTE_GLOB_BAD_EXAMPLE = "\n    - execute(command=\"find . -name '*.py'\")  # Use glob tool instead"
-_EXECUTE_GREP_BAD_EXAMPLE = "\n    - execute(command=\"grep -r 'pattern' .\")  # Use grep tool instead"
+_EXECUTE_GREP_SEARCH_GUIDANCE = "\n- The grep tool searches literal text."
+_EXECUTE_GLOB_SEARCH_GUIDANCE = "\n- The glob tool finds files by path pattern."
 
+# Only shown to the model when the backend implements SandboxBackendProtocol
+# (see `supports_execution`); otherwise `execute` is removed from the tool list.
 _EXECUTE_TOOL_DESCRIPTION_TEMPLATE = """Executes a shell command in an isolated sandbox and returns combined stdout/stderr with the exit code (truncated if very large).
 
 Usage:
 - Quote paths containing spaces (e.g. cd "/path/with spaces").
 - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
 - Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default.
-- {search_guidance}Use read_file rather than cat/head/tail.{glob_bad_example}{grep_bad_example}
-
-Only available on backends implementing SandboxBackendProtocol; otherwise it returns an error."""
+- Use read_file rather than cat/head/tail.{search_guidance}"""
 
 EXECUTE_TOOL_DESCRIPTION = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
-    search_guidance=_EXECUTE_SEARCH_GUIDANCE,
-    glob_bad_example=_EXECUTE_GLOB_BAD_EXAMPLE,
-    grep_bad_example=_EXECUTE_GREP_BAD_EXAMPLE,
+    search_guidance=_EXECUTE_GREP_SEARCH_GUIDANCE + _EXECUTE_GLOB_SEARCH_GUIDANCE,
 )
 _EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
     search_guidance=_EXECUTE_GREP_SEARCH_GUIDANCE,
-    glob_bad_example="",
-    grep_bad_example=_EXECUTE_GREP_BAD_EXAMPLE,
 )
 _EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
     search_guidance=_EXECUTE_GLOB_SEARCH_GUIDANCE,
-    glob_bad_example=_EXECUTE_GLOB_BAD_EXAMPLE,
-    grep_bad_example="",
 )
-_EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
-    search_guidance="",
-    glob_bad_example="",
-    grep_bad_example="",
-)
+_EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(search_guidance="")
 
 FsToolName = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
 """Names of the built-in filesystem tools that can be passed to `FilesystemMiddleware(tools=...)`."""
@@ -2018,17 +2091,19 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 in any list. Backend capability checks for `execute` and
                 `delete` still apply; listing them when the backend does not
                 support them is a no-op.
-            offload_binary_content: Keep binary `read_file` content and inline
-                `HumanMessage` media out of message history.
+            offload_binary_content: Keep inline media in human messages and
+                tool results out of message history.
 
                 Payloads are written to `blobs/` under the artifacts root and
                 state keeps a content-addressed reference; model requests are
-                rehydrated from the backend. Inline `HumanMessage` media and
-                `read_file` results anywhere in the history, including imported
-                conversations, are replaced at the next model call. The original
-                input write stays in checkpoint history.
-                Useful with sandbox backends. Has no effect when `blobs/`
-                routes to a `StateBackend`.
+                rehydrated from the backend. Tool results are offloaded as they
+                are returned; inline media in human and tool messages anywhere in
+                the history, including imported conversations, is replaced at the
+                next model call. Media is inline when a block carries `base64` or
+                a base64 `data:` URL. The original input write stays in
+                checkpoint history. Useful with sandbox backends; route `blobs/`
+                to another backend with `CompositeBackend` to keep blobs
+                elsewhere. Has no effect when `blobs/` routes to a `StateBackend`.
             permissions: Filesystem rules enforced by this middleware's tools.
                 `create_deep_agent` supplies its rules when this list is empty;
                 conflicting non-empty rule lists raise `ValueError`.
@@ -2781,6 +2856,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
             try:
                 glob_result = future.result()
+            except GraphBubbleUp:
+                # Interrupts and parent commands are control flow, not a failed search.
+                raise
             except Exception as e:  # noqa: BLE001  # tool boundary: surface backend errors, never let them escape
                 # run_glob's finally already released the slot before the
                 # exception propagated, so do not release again here.
@@ -2859,6 +2937,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
             try:
                 glob_result = task.result()
+            except GraphBubbleUp:
+                # Interrupts and parent commands are control flow, not a failed search.
+                raise
             except Exception as e:  # noqa: BLE001  # tool boundary: surface backend errors, never let them escape
                 return ToolMessage(
                     content=f"Error: glob failed: {e}",
@@ -2912,6 +2993,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Synchronous wrapper for grep tool."""
             if path is not None:
@@ -2933,7 +3016,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2942,6 +3025,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -2959,6 +3043,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Asynchronous wrapper for grep tool."""
             if path is not None:
@@ -2980,7 +3066,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2989,6 +3075,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -3005,7 +3092,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             func=sync_grep,
             coroutine=async_grep,
             infer_schema=False,
-            args_schema=GrepSchema,
+            args_schema=GrepSchema if _method_accepts_ignore_case(type(self.backend), "grep") else _CaseSensitiveGrepSchema,
         )
 
     def _grep_tool_description(self, *, include_execution: bool) -> str:
@@ -3513,7 +3600,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             model request (content in state is unchanged).
         2. If the most recent message is an untagged HumanMessage exceeding the
             eviction threshold, its content is written to the backend and the
-            message is tagged in state via `ExtendedModelResponse`.
+            message is tagged in state via `ExtendedModelResponse`. The same
+            applies to the HumanMessage before any trailing notifications.
 
         Args:
             request: The model request being processed.
@@ -3694,67 +3782,83 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
     def _check_eviction_needed(
         self,
         messages: list[AnyMessage],
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, list[int]]:
         """Check whether any message processing is needed.
+
+        A new eviction is considered for the last message and, when that is a
+        notification (see `add_notification_metadata`), for each human message
+        before it up to and including the first one that is not a notification.
+        Harnesses save notifications after the user's prompt (context refreshes,
+        reminders), and the prompt must still be evicted then.
 
         Args:
             messages: The message list to inspect.
 
         Returns:
-            Tuple of `(has_tagged, new_eviction_needed)`.
+            Tuple of `(has_tagged, evict_indices)`, where `evict_indices` are
+                the positions of oversized human messages that are not evicted
+                yet, in list order.
         """
         if not self._human_message_token_limit_before_evict:
-            return False, False
+            return False, []
 
         threshold = NUM_CHARS_PER_TOKEN * self._human_message_token_limit_before_evict
         has_tagged = any(isinstance(msg, HumanMessage) and msg.additional_kwargs.get("lc_evicted_to") for msg in messages)
-        new_eviction_needed = False
-        if messages and isinstance(messages[-1], HumanMessage):
-            last = messages[-1]
-            if not last.additional_kwargs.get("lc_evicted_to") and len(_extract_text_from_message(last)) > threshold:
-                new_eviction_needed = True
-        return has_tagged, new_eviction_needed
+        evict_indices: list[int] = []
+        for index in range(len(messages) - 1, -1, -1):
+            msg = messages[index]
+            if not isinstance(msg, HumanMessage):
+                break
+            if not msg.additional_kwargs.get("lc_evicted_to") and len(_extract_text_from_message(msg)) > threshold:
+                evict_indices.append(index)
+            if get_notification_metadata(msg) is None:
+                break
+        evict_indices.reverse()
+        return has_tagged, evict_indices
 
     @staticmethod
     def _apply_eviction_and_truncate(
         messages: list[AnyMessage],
-        write_result: WriteResult | None,
-        file_path: str | None,
+        evicted: dict[int, str],
     ) -> tuple[list[AnyMessage], Command | None]:
-        """Tag a newly evicted message and truncate all tagged messages.
+        """Tag newly evicted messages and truncate all tagged messages.
 
         When a new eviction fires, emits a `Command` whose messages update
-        contains only the tagged `HumanMessage`. Because `ensure_message_ids`
+        contains only the tagged `HumanMessage`s. Because `ensure_message_ids`
         stamps a stable UUID onto the original write before it is checkpointed,
-        the tagged copy (which reuses that ID) is deduped in-place by the
+        each tagged copy (which reuses that ID) is deduped in-place by the
         `DeltaChannel` reducer — no `REMOVE_ALL_MESSAGES` sentinel is needed.
         Using a sentinel would also clobber the `AIMessage` that the model node
         writes in the same super-step.
 
         Args:
-            messages: The message list (may be modified if write succeeded).
-            write_result: Result of the backend write, or `None` if no new
-                eviction was attempted.
-            file_path: Path the content was written to.
+            messages: The message list.
+            evicted: Path each newly evicted message was written to, keyed by
+                the message's position in `messages`. Empty if no new eviction
+                succeeded.
 
         Returns:
             Tuple of `(processed_messages, state_command)`.
         """
         state_command: Command | None = None
 
-        if write_result is not None and file_path is not None and not write_result.error:
-            last = messages[-1]
-            tagged = last.model_copy(
-                update={
-                    "id": last.id if last.id is not None else str(uuid.uuid4()),
-                    "additional_kwargs": {
-                        **last.additional_kwargs,
-                        "lc_evicted_to": file_path,
-                    },
-                }
-            )
-            state_command = Command(update={"messages": [tagged]})
-            messages = [*messages[:-1], tagged]
+        if evicted:
+            messages = list(messages)
+            tagged_messages: list[AnyMessage] = []
+            for index, file_path in evicted.items():
+                original = messages[index]
+                tagged = original.model_copy(
+                    update={
+                        "id": original.id if original.id is not None else str(uuid.uuid4()),
+                        "additional_kwargs": {
+                            **original.additional_kwargs,
+                            "lc_evicted_to": file_path,
+                        },
+                    }
+                )
+                messages[index] = tagged
+                tagged_messages.append(tagged)
+            state_command = Command(update={"messages": tagged_messages})
 
         processed: list[AnyMessage] = []
         for msg in messages:
@@ -3769,11 +3873,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         self,
         request: ModelRequest[ContextT],
     ) -> tuple[list[AnyMessage], Command | None] | None:
-        """Evict a new oversized `HumanMessage` and truncate all tagged messages.
+        """Evict new oversized `HumanMessage`s and truncate all tagged messages.
 
         Returns `None` if no messages needed processing (fast path). Otherwise
         returns `(processed_messages, command)` where `command` is a state
-        update tagging the newly evicted message, or `None` if only
+        update tagging the newly evicted messages, or `None` if only
         previously-tagged messages were truncated.
 
         Args:
@@ -3783,18 +3887,18 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tuple of `(messages, command)` if any processing occurred, else `None`.
         """
         messages = list(request.messages)
-        has_tagged, new_eviction_needed = self._check_eviction_needed(messages)
-        if not has_tagged and not new_eviction_needed:
+        has_tagged, evict_indices = self._check_eviction_needed(messages)
+        if not has_tagged and not evict_indices:
             return None
 
-        write_result: WriteResult | None = None
-        file_path: str | None = None
-        if new_eviction_needed:
-            backend = self.backend
+        evicted: dict[int, str] = {}
+        for index in evict_indices:
             file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = backend.write(file_path, _extract_text_from_message(messages[-1]))
+            write_result = self.backend.write(file_path, _extract_text_from_message(messages[index]))
+            if not write_result.error:
+                evicted[index] = file_path
 
-        return self._apply_eviction_and_truncate(messages, write_result, file_path)
+        return self._apply_eviction_and_truncate(messages, evicted)
 
     async def _aevict_and_truncate_messages(
         self,
@@ -3809,18 +3913,18 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tuple of `(messages, command)` if any processing occurred, else `None`.
         """
         messages = list(request.messages)
-        has_tagged, new_eviction_needed = self._check_eviction_needed(messages)
-        if not has_tagged and not new_eviction_needed:
+        has_tagged, evict_indices = self._check_eviction_needed(messages)
+        if not has_tagged and not evict_indices:
             return None
 
-        write_result: WriteResult | None = None
-        file_path: str | None = None
-        if new_eviction_needed:
-            backend = self.backend
+        evicted: dict[int, str] = {}
+        for index in evict_indices:
             file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = await backend.awrite(file_path, _extract_text_from_message(messages[-1]))
+            write_result = await self.backend.awrite(file_path, _extract_text_from_message(messages[index]))
+            if not write_result.error:
+                evicted[index] = file_path
 
-        return self._apply_eviction_and_truncate(messages, write_result, file_path)
+        return self._apply_eviction_and_truncate(messages, evicted)
 
     @staticmethod
     def _unwrap_command_messages(update: Mapping[str, Any]) -> tuple[Any, bool]:
@@ -3961,7 +4065,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = _offload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:
@@ -3991,7 +4095,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = await handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = await _aoffload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:

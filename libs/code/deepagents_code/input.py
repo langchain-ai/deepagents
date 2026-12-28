@@ -15,6 +15,8 @@ from deepagents_code.config import console
 from deepagents_code.unicode_security import is_safe_file_path
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from deepagents_code.media_utils import ImageData, VideoData
 
 logger = logging.getLogger(__name__)
@@ -428,6 +430,9 @@ class MediaTracker:
         if not (0 <= start < end <= len(previous_text)):
             return None
 
+        if previous_text == text:
+            return span
+
         matcher = SequenceMatcher(a=previous_text, b=text, autojunk=False)
         for tag, old_start, old_end, new_start, _new_end in matcher.get_opcodes():
             if tag == "equal" and old_start <= start and end <= old_end:
@@ -568,28 +573,24 @@ def parse_pasted_file_paths(text: str) -> list[Path]:
     if not payload:
         return []
 
-    tokens: list[str] = []
+    # Most prompts fail on the first word. Don't shell-split the rest of a
+    # large paste before checking whether that word names a file.
+    paths: list[Path] = []
     for raw_line in payload.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        line_tokens = _split_paste_line(line)
-        if not line_tokens:
+        try:
+            for token in _paste_tokens(line):
+                path = _token_to_path(token)
+                if path is None:
+                    return []
+                resolved = _resolve_existing_pasted_path(path)
+                if resolved is None:
+                    return []
+                paths.append(resolved)
+        except ValueError:  # Unbalanced quotes or a trailing escape.
             return []
-        tokens.extend(line_tokens)
-
-    if not tokens:
-        return []
-
-    paths: list[Path] = []
-    for token in tokens:
-        path = _token_to_path(token)
-        if path is None:
-            return []
-        resolved = _resolve_existing_pasted_path(path)
-        if resolved is None:
-            return []
-        paths.append(resolved)
 
     return paths
 
@@ -781,10 +782,13 @@ def normalize_pasted_path(text: str) -> Path | None:
     if posix_path is not None:
         return posix_path
 
-    parts = _split_paste_line(payload)
-    if len(parts) != 1:
+    tokens = _paste_tokens(payload)
+    try:
+        token = next(tokens, None)
+        if token is None or next(tokens, None) is not None:
+            return None
+    except ValueError:
         return None
-    token = parts[0]
     path = _token_to_path(token)
     if path is None:
         return None
@@ -794,20 +798,19 @@ def normalize_pasted_path(text: str) -> Path | None:
     return path
 
 
-def _split_paste_line(line: str) -> list[str]:
-    """Split a single pasted line into path-like tokens.
+def _paste_tokens(line: str) -> Iterator[str]:
+    """Yield tokens as `shlex.split(line, posix=True)` would."""
+    if not any(char in line for char in "'\"\\"):
+        # shlex builds long tokens one character at a time. Match its four
+        # separators exactly: nonbreaking spaces can be part of a filename.
+        for match in re.finditer(r"[^ \t\r\n]+", line):
+            yield match.group()
+        return
 
-    Args:
-        line: A single line from the paste payload.
-
-    Returns:
-        Parsed shell-like tokens, or an empty list when parsing fails.
-    """
-    try:
-        return shlex.split(line, posix=True)
-    except ValueError:
-        # Unbalanced quotes or other tokenization errors: treat as plain text.
-        return []
+    lexer = shlex.shlex(line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    yield from lexer
 
 
 def _token_to_path(token: str) -> Path | None:
@@ -1047,6 +1050,9 @@ def _resolve_existing_pasted_path(path: Path) -> Path | None:
     if _safe_is_file(resolved):
         return resolved
 
+    # Without a space there is no alternate spelling to look up.
+    if not any(space in str(path) for space in (" ", "\u00a0", "\u202f")):
+        return None
     fuzzy = _resolve_with_unicode_space_variants(path)
     if fuzzy is None:
         return None

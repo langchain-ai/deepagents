@@ -4,10 +4,12 @@ An `eval` tool is available. It runs JavaScript in a persistent REPL.
 
 - State (variables, functions) persists across tool calls and across multiple turns for this conversation thread.
 - Top-level `await` works; Promises resolve before the call returns.
+- Make one `eval` call at a time: a call made while another runs fails. For parallel work, use `Promise.allSettled` inside one call.
 - Runtime sandbox: no built-in filesystem, network, stdlib, or wall-clock APIs (`fetch`, `require`, `fs`, `process`, real `Date.now()` are unavailable or stubbed).
 - The REPL has no access to host tools, files, or the network: it is pure computation. Return values to communicate results.
 - Timeout: 5.0s per call. Memory: 64 MB total.
 - `console.log` output is captured and returned alongside the result.
+- The returned value and the console output are each cut at 40,000 characters, ending in a `[truncated N chars]` marker. Return or print only what you need: slice, summarize, or select fields in JS.
 
 ### Dispatching Subagents with `task`
 
@@ -80,8 +82,9 @@ scope (see "Reuse what earlier evals left in scope" below).
 
 #### Fan out with bounded concurrency
 
-Dispatch independent work in parallel with `Promise.all`. Batches around 10 are
-a conservative recommendation, not a required limit; use larger batches when
+Dispatch independent work in parallel with `Promise.allSettled`, so one failed
+dispatch doesn't lose the rest of the batch. Batches around 10 are a
+conservative recommendation, not a required limit; use larger batches when
 appropriate for the workload and its admission controls. The bridge enforces
 a per-REPL cap of 32 concurrent subagent calls; excess
 calls wait for capacity.
@@ -92,7 +95,7 @@ const batchSize = 10;
 const reviewed = [];
 for (let i = 0; i < files.length; i += batchSize) {
   const batch = files.slice(i, i + batchSize);
-  reviewed.push(...(await Promise.all(batch.map(async (file) => {
+  const outcomes = await Promise.allSettled(batch.map(async (file) => {
     const result = await task({
       description: "Read " + file + " and review it for SQL injection. " +
         "Cite line numbers.",
@@ -117,8 +120,12 @@ for (let i = 0; i < files.length; i += batchSize) {
       },
     });
     return { file, ...result };
-  }))));
+  }));
+  reviewed.push(...outcomes.map((outcome, j) => outcome.status === "fulfilled"
+    ? outcome.value
+    : { file: batch[j], error: String(outcome.reason) }));
 }
+reviewed;
 ```
 
 #### Explore with your own tools first, then distribute
@@ -157,12 +164,13 @@ path if it is large). Assemble the results in JS.
 
 #### Compose multiple stages
 
-Filter the array in JS between passes. For example: first ask subagents for a
-cheap classification, filter to the risky items, then dispatch deeper reviews
-only for those items.
+Filter the fulfilled results in JS between passes. For example: first ask
+subagents for a cheap classification, filter to the risky items, then dispatch
+deeper reviews only for those items. Keep failed dispatches next to their
+inputs so they can be reported or retried.
 
 ```javascript
-const tagged = await Promise.all(files.map((file) =>
+const tagged = await Promise.allSettled(files.map((file) =>
   task({
     description: "Read " + file + " and classify it as handler, util, " +
       "test, or config.",
@@ -172,40 +180,43 @@ const tagged = await Promise.all(files.map((file) =>
       properties: { kind: { type: "string" }, risky: { type: "boolean" } },
       required: ["kind", "risky"],
     },
-  }).then((tag) => ({ file, ...tag }))
+  })
 ));
 
-const riskyHandlers = tagged.filter((it) => it.kind === "handler" && it.risky);
-const deepReviews = await Promise.all(riskyHandlers.map((it) =>
+const failed = files.filter((_, i) => tagged[i].status === "rejected");
+const riskyHandlers = files.filter((_, i) => tagged[i].status === "fulfilled" &&
+  tagged[i].value.kind === "handler" && tagged[i].value.risky);
+const reviews = await Promise.allSettled(riskyHandlers.map((file) =>
   task({
-    description: "Deep security review of " + it.file + ". Cite line numbers.",
+    description: "Deep security review of " + file + ". Cite line numbers.",
     subagentType: "reviewer",
-  }).then((review) => ({ ...it, review }))
+  })
 ));
+const deepReviews = reviews.map((outcome, i) =>
+  ({ file: riskyHandlers[i], ...outcome }));
+({ deepReviews, failed });
 ```
 
-#### Return results via the last expression, not `console.log`
+#### Return results via the last expression
 
 The value of the last expression in an `eval` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
-`console.log` is only for incidental debugging: its output is capped and
-truncated, while the returned value is not, so never `console.log` your
-actual results.
+Use `console.log` only for incidental debugging.
 
-Keep large intermediate sets in JS variables and return only a compact
-summary or a small slice, not the entire dataset. To persist full output,
-have a subagent write it, or write it with your own file tool outside the
-`eval` call.
+Keep large data in a JS variable rather than returning it; it lasts as long
+as REPL state does (see the state rule above). Write output to a file only
+when it must outlive REPL state or another tool must read it.
+For that, have a subagent write it, or write it with your own file tool once
+the `eval` call returns.
 
 #### Reuse what earlier evals left in scope
 
-The REPL is persistent within a turn: every top-level variable, function, and
-class you declare is kept and is available in your next `eval` call
-(each is hoisted to global scope). So if a later step needs something an
-earlier eval produced or bound, **reference that variable by name** — do not
-write a new literal that re-types data a previous eval already returned or
-computed.
+While REPL state lasts (see the state rule above), every top-level variable,
+function, and class you declare is kept and is available in your next
+`eval` call. So if a later step needs something an earlier eval
+produced or bound, **reference that variable by name** — do not write a new
+literal that re-types data a previous eval already returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.
@@ -213,19 +224,22 @@ Re-typing prior results as a fresh literal wastes tokens and drifts from what
 actually ran.
 
 ```javascript
-// An earlier eval bound this:
-//   const auditResults = await Promise.all(files.map(/* ...audit... */));
+// An earlier eval bound these:
+//   const auditOutcomes = await Promise.allSettled(files.map(/* ...audit... */));
 
-// A later eval — reference it; do NOT paste the findings back in as a literal:
-const findings = auditResults.flatMap((r) =>
-  r.findings.map((f) => ({ ...f, file: r.file }))
+// A later eval — reference them; do NOT paste the findings back in as a literal:
+const findings = auditOutcomes.flatMap((outcome, i) =>
+  outcome.status === "fulfilled"
+    ? outcome.value.findings.map((f) => ({ ...f, file: files[i] }))
+    : []
 );
-const verified = await Promise.all(findings.map((f) =>
+const verified = await Promise.allSettled(findings.map((f) =>
   task({
     description: "Verify this finding: " + f.evidence,
     subagentType: "verifier",
-  }).then((v) => ({ ...f, ...v }))
+  })
 ));
+verified.map((outcome, i) => ({ finding: findings[i], ...outcome }));
 ```
 
 #### When the user asks for a "workflow"

@@ -37,6 +37,7 @@ from deepagents_code.config import Glyphs, get_glyphs, is_ascii_mode
 from deepagents_code.model_config import (
     CODEX_PROVIDER,
     MANAGED_CONFIG_SOURCE,
+    RECOMMENDED_MODELS as _RECOMMENDED_MODELS,
     ModelConfig,
     ModelProfileEntry,
     ModelSpec,
@@ -72,85 +73,6 @@ _RECENT_SECTION_LABEL = "Recent"
 Recent picks are surfaced regardless of the recommended-only toggle —
 they're a personal signal that outweighs curation — and de-duplicated
 from the per-provider sections below.
-"""
-
-
-_RECOMMENDED_MODELS: dict[str, str] = {
-    "anthropic:claude-fable-5-2": "Claude Fable 5.2",
-    "anthropic:claude-opus-5-5": "Claude Opus 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "baseten:deepseek-ai/DeepSeek-V4-Pro-0813": "DeepSeek V4 Pro 0813",
-    "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek V4.1 Flash 1017",
-    "baseten:meta-models/muse-spark-open": "Muse Spark Open",
-    "baseten:moonshotai/Kimi-K3.1-Pro": "Kimi K3.1 Pro",
-    "baseten:nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B": "Nemotron 3 Ultra 550B A55B",
-    "baseten:zai-org/GLM-5.3": "GLM 5.3",
-    "baseten:zai-org/GLM-5.3-Flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017": (
-        "DeepSeek V4.1 Flash 1017"
-    ),
-    "fireworks:accounts/fireworks/models/glm-5p3": "GLM 5.3",
-    "fireworks:accounts/fireworks/models/glm-5p3-flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/kimi-k3p1-pro": "Kimi K3.1 Pro",
-    "fireworks:accounts/fireworks/models/minimax-m3p1-flash": "MiniMax M3.1 Flash",
-    "fireworks:accounts/fireworks/models/muse-spark-open": "Muse Spark Open",
-    "fireworks:accounts/fireworks/models/qwen3p8-max": "Qwen 3.8 Max",
-    "google_genai:gemini-4-argon": "Gemini 4 Argon",
-    "google_genai:gemini-4-carbon": "Gemini 4 Carbon",
-    "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
-    "meta:muse-spark-1.3": "Muse Spark 1.3",
-    "ollama:deepseek-v4-pro:0813-cloud": "DeepSeek V4 Pro 0813",
-    "ollama:deepseek-v4.1-flash:1017-cloud": "DeepSeek V4.1 Flash 1017",
-    "ollama:glm-5.3-flash:cloud": "GLM 5.3 Flash",
-    "ollama:glm-5.3:cloud": "GLM 5.3",
-    "ollama:minimax-m3.1-flash:cloud": "MiniMax M3.1 Flash",
-    "ollama:mistral-large-4:cloud": "Mistral Large 4",
-    "ollama:muse-spark-open:cloud": "Muse Spark Open",
-    "openai:gpt-6-astra": "GPT-6 Astra",
-    "openai:gpt-6-luna": "GPT-6 Luna",
-    "openai:gpt-6.1-sol": "GPT-6.1 Sol",
-    "openai:gpt-6.1-terra": "GPT-6.1 Terra",
-    "openai:gpt-6.2-astra": "GPT-6.2 Astra",
-    "openai:gpt-6.2-sol": "GPT-6.2 Sol",
-    "openai_codex:gpt-6-astra": "GPT-6 Astra",
-    "openai_codex:gpt-6-luna": "GPT-6 Luna",
-    "openai_codex:gpt-6.1-sol": "GPT-6.1 Sol",
-    "openai_codex:gpt-6.1-terra": "GPT-6.1 Terra",
-    "openai_codex:gpt-6.2-astra": "GPT-6.2 Astra",
-    "openai_codex:gpt-6.2-sol": "GPT-6.2 Sol",
-    "openrouter:anthropic/claude-fable-5.2": "Claude Fable 5.2",
-    "openrouter:anthropic/claude-opus-5.5": "Claude Opus 5.5",
-    "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
-    "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
-    "openrouter:deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
-    "openrouter:google/gemini-4-argon": "Gemini 4 Argon",
-    "openrouter:google/gemini-4-carbon": "Gemini 4 Carbon",
-    "openrouter:google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
-    "openrouter:meta/muse-spark-open": "Muse Spark Open",
-    "openrouter:minimax/minimax-m3.1-flash": "MiniMax M3.1 Flash",
-    "openrouter:mistralai/mistral-large-4-0": "Mistral Large 4",
-    "openrouter:nvidia/nemotron-3-ultra-550b-a55b": "Nemotron 3 Ultra 550B A55B",
-    "openrouter:qwen/qwen3.8-max-0902": "Qwen 3.8 Max",
-    "openrouter:z-ai/glm-5.3": "GLM 5.3",
-    "openrouter:z-ai/glm-5.3-flash": "GLM 5.3 Flash",
-    "xai:grok-4.7": "Grok 4.7",
-}
-"""Hand-curated stable models promoted across the UI, mapped to a
-human-readable display name.
-
-Used by the onboarding picker (`curated=True`) and by the in-`/model`
-"Recommended only" toggle (Ctrl+R). Membership tests and iteration operate on
-the spec keys; the names are a display fallback for `_get_model_display_name`
-when a provider package (and thus its profile `name`) is not installed — the
-common case for uninstalled recommendations and onboarding, where the raw
-model id (e.g. `accounts/fireworks/models/kimi-k3`) would otherwise
-show. When a profile is available its upstream `name` wins, so these stay a
-safety net rather than a second source of truth.
-
-Same model IDs may appear under multiple providers (e.g. GLM 5.2 via
-`baseten`, `fireworks`, `ollama`, and `openrouter`) and are listed under each
-provider intentionally so the user can pick whichever provider they have
-credentials for.
 """
 
 
@@ -547,6 +469,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         catalog_loader: Callable[[Sequence[str], str | None], Awaitable[ModelCatalog]]
         | None = None,
         resolve_model: Callable[[str], Awaitable[ModelMetadata]] | None = None,
+        accept_selection: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         """Initialize the ModelSelectorScreen.
 
@@ -563,6 +486,8 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             curated: Whether to show a short, profile-ranked model subset.
             recommended_models: Optional `provider:model` to display-name mapping
                 that replaces the standard recommendation set for this selector.
+                An empty mapping means the picker has one list and no
+                shortlist of it, so Ctrl+R and its hints are not offered.
             include_recent_models: Whether recent main-model picks should be
                 included in the recommended view.
             title: Optional title override for the selector.
@@ -583,6 +508,10 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             catalog_loader: Load discovery and readiness from the inference host.
                 Without it, use the shared loader in the current process.
             resolve_model: Validate and normalize a choice before persisting it.
+            accept_selection: Accept a chosen spec before the selector closes,
+                for example by validating and saving it. Returns an error to
+                show in the footer, keeping the selector open, or `None` to
+                close with the choice.
         """
         super().__init__()
         self._current_model = current_model
@@ -602,9 +531,14 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         self._result_callback = result_callback
         self._catalog_loader = catalog_loader
         self._resolve_model = resolve_model
+        self._accept_selection = accept_selection
+        self._accept_worker: Worker[None] | None = None
         self._catalog: ModelCatalog | None = None
         self._catalog_config: ModelConfig | None = None
         self._recommended_only = not curated
+        # A picker handed an empty recommendation set has one list. There is
+        # nothing for Ctrl+R to switch between, so it is not offered.
+        self._has_shortlist = bool(self._recommended_models)
         # Rows show friendly display names by default; Ctrl+N flips every row
         # to its raw `provider:model` spec (mirrors the `/theme` picker's
         # label/key toggle) so a user can read or copy the canonical id.
@@ -663,7 +597,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
 
     def _update_info_line(self) -> None:
         """Refresh the standard selector info line."""
-        if self._curated:
+        if self._curated or not self._has_shortlist:
             return
         info = self.query_one("#model-selector-info", Static)
         info.update(self._info_line_content())
@@ -705,10 +639,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             names_hint = "Ctrl+N names" if self._show_specs else "Ctrl+N IDs"
             if self._default_scope is not None:
                 parts.append(f"Ctrl+S {self._default_scope.hint}")
-            recommendations_hint = (
-                "Ctrl+R all models" if self._recommended_only else "Ctrl+R recommended"
-            )
-            parts.extend((recommendations_hint, names_hint, "Esc close"))
+            if self._has_shortlist:
+                parts.append(
+                    "Ctrl+R all models"
+                    if self._recommended_only
+                    else "Ctrl+R recommended"
+                )
+            parts.extend((names_hint, "Esc close"))
         sep = f" {glyphs.bullet} "
         return sep.join(parts)
 
@@ -718,10 +655,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Returns:
             Index of the current model, or 0 if not found.
         """
-        if not self._current_model or not self._current_provider:
+        if self._current_model and self._current_provider:
+            current_spec = f"{self._current_provider}:{self._current_model}"
+        elif self._current_spec:
+            current_spec = self._current_spec
+        else:
             return 0
 
-        current_spec = f"{self._current_provider}:{self._current_model}"
         for i, (model_spec, _) in enumerate(self._filtered_models):
             if model_spec == current_spec:
                 return i
@@ -768,7 +708,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
                     classes="model-selector-description",
                 )
 
-            if not self._curated:
+            if not self._curated and self._has_shortlist:
                 yield Static(
                     self._info_line_content(),
                     classes="model-selector-info",
@@ -886,7 +826,10 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             )
             stored_default = None
         return _ModelData(
-            [(spec, spec.split(":", 1)[0]) for spec in catalog.models],
+            [
+                (spec, spec.partition(":")[0] if ":" in spec else "")
+                for spec in catalog.models
+            ],
             stored_default,
             catalog.profile_entries(),
             recent_specs,
@@ -1194,10 +1137,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         # masquerade as "no matches".
         haystacks: list[tuple[str, str, str]] = []
         for spec, provider in search_models:
-            label = provider_labels.get(provider)
-            if label is None:
-                label = provider_display_name(provider, config)
-                provider_labels[provider] = label
+            if not provider:
+                label = ""
+            else:
+                label = provider_labels.get(provider)
+                if label is None:
+                    label = provider_display_name(provider, config)
+                    provider_labels[provider] = label
             haystacks.append(
                 (spec, provider, f"{spec} {self._get_model_display_name(spec)} {label}")
             )
@@ -1470,9 +1416,11 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         selected_widget: ModelOption | None = None
 
         # Build current model spec for comparison
-        current_spec = None
-        if self._current_model and self._current_provider:
-            current_spec = f"{self._current_provider}:{self._current_model}"
+        current_spec = (
+            f"{self._current_provider}:{self._current_model}"
+            if self._current_model and self._current_provider
+            else self._current_spec
+        )
 
         # Collect all widgets first, then batch-mount once to avoid
         # individual DOM mutations per widget
@@ -1527,25 +1475,28 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         config = self._presentation_config()
 
         for provider, model_entries in by_provider.items():
-            # Provider header; auth/readiness indicator appended only when non-empty.
+            # Provider header; omitted for providerless options (such as Auto).
             auth_status = auth_statuses[provider]
-            provider_label = provider_display_name(provider, config)
-            if provider in self._install_extras:
-                auth_indicator = self._install_indicator()
-            else:
-                auth_indicator = self._format_auth_indicator(auth_status, glyphs)
-            if auth_indicator:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold] [dim]$auth[/dim]",
-                    provider=provider_label,
-                    auth=auth_indicator,
+            if provider:
+                provider_label = provider_display_name(provider, config)
+                if provider in self._install_extras:
+                    auth_indicator = self._install_indicator()
+                else:
+                    auth_indicator = self._format_auth_indicator(auth_status, glyphs)
+                if auth_indicator:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold] [dim]$auth[/dim]",
+                        provider=provider_label,
+                        auth=auth_indicator,
+                    )
+                else:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold]",
+                        provider=provider_label,
+                    )
+                all_widgets.append(
+                    Static(header_content, classes="model-provider-header")
                 )
-            else:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold]",
-                    provider=provider_label,
-                )
-            all_widgets.append(Static(header_content, classes="model-provider-header"))
 
             for model_spec, _prov in model_entries:
                 is_current = model_spec == current_spec
@@ -1877,6 +1828,14 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             if cap_parts
             else Content("")
         )
+
+        description = profile.get("description")
+        if (
+            isinstance(description, str)
+            and description
+            and not (ctx_parts or modality_parts or cap_parts)
+        ):
+            return Content.assemble(Content.styled(description, "dim"), "\n\n\n")
 
         # Line 4: Override notice
         displayed_keys = {k for k, _ in token_keys + modality_keys + capability_keys}
@@ -2483,7 +2442,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Preserves the highlighted model when it survives the toggle and
         falls back to the current/default/first model otherwise.
         """
-        if self._curated or not self._loaded:
+        if self._curated or not self._has_shortlist or not self._loaded:
             return
 
         prev_spec: str | None = None
@@ -2574,8 +2533,40 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         """Cancel the selection."""
         self._dismiss_with_result(None)
 
+    def _show_selection_error(self, message: str) -> None:
+        """Show a rejected selection in the footer until the next restore."""
+        self._stop_help_restore_timer()
+        self.query_one(".model-selector-help", Static).update(
+            Content.styled(message, f"bold {theme.get_theme_colors(self).error}")
+        )
+        self._help_error_shown = True
+
     def _dismiss_with_result(self, result: tuple[str, str] | None) -> None:
         """Dismiss the selector and notify an optional direct result callback."""
+        if result is not None and self._accept_selection is not None:
+            # One check at a time: each may construct a model or refresh a token.
+            if self._accept_worker is None or self._accept_worker.is_finished:
+                self._accept_worker = self.run_worker(self._accept_then_dismiss(result))
+            return
+        if self._accept_worker is not None:
+            self._accept_worker.cancel()
+        self._finish_dismiss(result)
+
+    async def _accept_then_dismiss(self, result: tuple[str, str]) -> None:
+        """Close with `result` once `accept_selection` takes it; else show why not."""
+        if self._accept_selection is None:
+            return
+        self.query_one(".model-selector-help", Static).update(
+            Content.from_markup("Checking [bold]$spec[/bold]…", spec=result[0])
+        )
+        problem = await self._accept_selection(result[0])
+        if problem is not None:
+            self._show_selection_error(problem)
+            return
+        self._finish_dismiss(result)
+
+    def _finish_dismiss(self, result: tuple[str, str] | None) -> None:
+        """Notify the direct result callback and dismiss with `result`."""
         if self._result_callback is not None:
             self._result_callback(result)
         self.dismiss(result)

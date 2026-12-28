@@ -267,7 +267,7 @@ async def run_mcp_login(*, server: str, config_path: str | None) -> int:
         print(selection.message, file=sys.stderr)  # noqa: T201
         return 1
 
-    import httpx
+    import httpx2
     from mcp.shared.exceptions import MCPError
     from pydantic import ValidationError
 
@@ -294,7 +294,7 @@ async def run_mcp_login(*, server: str, config_path: str | None) -> int:
     except (
         ValueError,
         RuntimeError,
-        httpx.HTTPError,
+        httpx2.HTTPError,
         ValidationError,
         KeyError,
         OSError,

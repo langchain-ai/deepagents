@@ -809,3 +809,33 @@ async def test_store_backend_adelete_treats_wildcard_as_literal_key() -> None:
 
     missing = await be.adelete("*")
     assert missing.error is not None and "not found" in missing.error
+
+
+def test_store_backend_edit_accepts_read_text_on_crlf_file() -> None:
+    """The LF text `read` returns edits a CRLF file, which keeps its line endings."""
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    be.write("/main.py", "def main():\r\n    print('hi')\r\n    return 0\r\n")
+    shown = be.read("/main.py").file_data["content"]
+
+    result = be.edit("/main.py", shown, shown.replace("hi", "bye"))
+
+    assert result.error is None
+    assert result.occurrences == 1
+    stored = mem_store.get(("filesystem",), "/main.py")
+    assert stored is not None
+    assert stored.value["content"] == "def main():\r\n    print('bye')\r\n    return 0\r\n"
+
+
+def test_store_backend_grep_matches_read_on_crlf_and_cr_files() -> None:
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    be.write("/crlf.txt", "before\r\nneedle\r\n")
+    be.write("/cr.txt", "before\rneedle\r")
+
+    result = be.grep("needle", path="/")
+
+    assert sorted(result.matches, key=lambda m: m["path"]) == [
+        {"path": "/cr.txt", "line": 2, "text": "needle"},
+        {"path": "/crlf.txt", "line": 2, "text": "needle"},
+    ]

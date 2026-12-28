@@ -30,13 +30,23 @@ from urllib.parse import urlsplit
 
 import httpx
 from deepagents.middleware.summarization import (
+    SUMMARIZATION_EVENT_KEY,
+    SUMMARIZATION_SESSION_ID_KEY,
     SummarizationMiddleware,
     SummarizationState,
-    create_summarization_middleware,
+    _cutoff_message_id,
+    compute_summarization_defaults,
 )
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    ExtendedModelResponse,
+    TracePolicy,
+    omit_payload,
+)
 
 from deepagents_code.model_config import (
+    LANGSMITH_GATEWAY_API_KEY_ENV,
+    LANGSMITH_GATEWAY_ENV,
     get_available_models,
     get_credential_env_var,
     is_langsmith_gateway_host,
@@ -48,12 +58,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from deepagents.backends.protocol import BackendProtocol
-    from langchain.agents.middleware.types import (
-        ExtendedModelResponse,
-        ModelRequest,
-        ModelResponse,
-    )
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.language_models import BaseChatModel
+
+    from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
 
 ACTIVE_MODEL: contextvars.ContextVar[BaseChatModel | None] = contextvars.ContextVar(
     "talon_active_model",
@@ -71,29 +79,32 @@ _GATEWAY_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 
 def gateway_connection(env: Mapping[str, str]) -> tuple[str, str] | None:
     """Return the authenticated unified gateway endpoint, if configured."""
-    gateway = env.get("LANGSMITH_GATEWAY", "")
+    gateway = env.get(LANGSMITH_GATEWAY_ENV, "")
+    gateway_on = bool(gateway) and gateway.lower() not in {"false", "0", "no"}
     if base_url := env.get("OPENAI_BASE_URL"):
-        key = env.get("OPENAI_API_KEY", "")
-        if not key and gateway and gateway.lower() not in {"false", "0", "no"}:
-            key = env.get("LANGSMITH_GATEWAY_API_KEY", "")
-    elif gateway and gateway.lower() not in {"false", "0", "no"}:
+        key = env.get("OPENAI_API_KEY", "") or (
+            env.get(LANGSMITH_GATEWAY_API_KEY_ENV, "") if gateway_on else ""
+        )
+    elif gateway_on:
         base = (
             "https://gateway.smith.langchain.com"
             if gateway.lower() in {"true", "1", "yes"}
             else gateway.rstrip("/")
         )
         base_url = f"{base}/v1"
-        key = env.get("LANGSMITH_GATEWAY_API_KEY") or env.get("LANGSMITH_API_KEY", "")
+        key = env.get(LANGSMITH_GATEWAY_API_KEY_ENV) or env.get("LANGSMITH_API_KEY", "")
     else:
         return None
     try:
         parsed = urlsplit(base_url.rstrip("/"))
-        if parsed.port not in (None, 443) or parsed.username or parsed.password:
-            return None
+        port = parsed.port
     except ValueError:
         return None
     if (
         parsed.scheme != "https"
+        or port not in (None, 443)
+        or parsed.username
+        or parsed.password
         or not is_langsmith_gateway_host(parsed.hostname)
         or parsed.path != "/v1"
         or parsed.query
@@ -244,6 +255,8 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
     with.
     """
 
+    trace_policy = TracePolicy(process_inputs=omit_payload)
+
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -273,31 +286,43 @@ def _selected(request: ModelRequest[Any]) -> ModelRequest[Any]:
     model = ACTIVE_MODEL.get()
     if model is not None:
         request = request.override(model=model)
-    settings = ACTIVE_EFFORT.get()
-    if settings and not _IN_SUBAGENT.get():
-        merged = {**request.model_settings, **settings}
-        if "extra_body" in settings:
-            previous = request.model_settings.get("extra_body") or {}
-            merged["extra_body"] = {
-                **previous,
-                **settings["extra_body"],
-            }
-            if "thinking" in settings["extra_body"]:
-                merged["extra_body"]["thinking"] = {
-                    **previous.get("thinking", {}),
-                    **settings["extra_body"]["thinking"],
-                }
-        request = request.override(model_settings=merged)
+    if not _IN_SUBAGENT.get() and (settings := ACTIVE_EFFORT.get()):
+        request = _with_effort(request, settings)
     return request
 
 
-def _summary_trim_limit(model: BaseChatModel) -> int:
-    """Reserve 20% of the input window for the summary prompt and counting overhead."""
+def _with_effort(request: ModelRequest[Any], settings: Mapping[str, Any]) -> ModelRequest[Any]:
+    merged = {**request.model_settings, **settings}
+    if "extra_body" in settings:
+        previous = request.model_settings.get("extra_body") or {}
+        merged["extra_body"] = {**previous, **settings["extra_body"]}
+        if "thinking" in settings["extra_body"]:
+            merged["extra_body"]["thinking"] = {
+                **previous.get("thinking", {}),
+                **settings["extra_body"]["thinking"],
+            }
+    return request.override(model_settings=merged)
+
+
+def _summarization_middleware(
+    model: BaseChatModel, backend: BackendProtocol
+) -> SummarizationMiddleware:
     profile = getattr(model, "profile", None)
     limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-        return 4_000
-    return max(1, limit * 4 // 5)
+    trim = (
+        max(1, limit * 4 // 5)
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+        else 4_000
+    )
+    defaults = compute_summarization_defaults(model)
+    return SummarizationMiddleware(
+        model=model,
+        backend=backend,
+        trigger=defaults["trigger"],
+        keep=defaults["keep"],
+        trim_tokens_to_summarize=trim,
+        truncate_args_settings=defaults["truncate_args_settings"],
+    )
 
 
 class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
@@ -318,13 +343,21 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         startup: Returns the startup model the default summarizer sizes against.
             Called on first use, so building the graph builds no model.
         backend: Backend the summarizer offloads evicted history to.
+        deferred: Main-agent MCP tool filtering used to estimate request size.
     """
 
     state_schema = SummarizationState
     trace_policy = SummarizationMiddleware.trace_policy
 
-    def __init__(self, startup: Callable[[], BaseChatModel], backend: BackendProtocol) -> None:
+    def __init__(
+        self,
+        startup: Callable[[], BaseChatModel],
+        backend: BackendProtocol,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+    ) -> None:
         """Keep what summarizers need; each is built the first time a turn needs it."""
+        self._deferred = deferred
         self._startup = startup
         self._backend = backend
         self._default: SummarizationMiddleware | None = None
@@ -360,31 +393,74 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
             The handler's response.
         """
         summarizer, request = self._for_turn(request)
-        return await summarizer.awrap_model_call(request, handler)
+        if self._deferred is None or _IN_SUBAGENT.get():
+            return await summarizer.awrap_model_call(request, handler)
+
+        # Downstream middleware can narrow the catalog before discovery exposes it.
+        return await summarizer.awrap_model_call(
+            self._deferred.bind_request(request, record=False),
+            lambda compacted: handler(compacted.override(tools=request.tools)),
+        )
+
+    async def acompact(self, state: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Summarize history older than the retention window outside a turn.
+
+        Uses the same summarizer, retention policy, and history offload as
+        automatic compaction, but ignores the trigger threshold.
+
+        Args:
+            state: Checkpointed main-agent state.
+
+        Returns:
+            The state update recording the new summary, or `None` when nothing
+                falls outside the retention window or the history could not be saved.
+        """
+        # Deep Agents compacts only inside a model call, so this repeats its in-turn steps.
+        s = self._summarizer(ACTIVE_MODEL.get())
+        messages = list(state.get("messages") or [])
+        event = state.get(SUMMARIZATION_EVENT_KEY)
+        effective = s._apply_event_to_messages(messages, event)  # noqa: SLF001
+        cutoff = s._determine_cutoff_index(effective)  # noqa: SLF001
+        # With a prior event, effective[0] is the old summary; resummarizing it alone gains nothing.
+        if cutoff <= (0 if event is None else 1):
+            return None
+        session_id, create = s._resolve_session_id(state)  # noqa: SLF001
+        to_summarize, _ = s._partition_messages(effective, cutoff)  # noqa: SLF001
+        to_summarize, failed = await s._aoffload_inline_media(s._backend, to_summarize)  # noqa: SLF001
+        if failed:
+            return None
+        summary = await s._acreate_summary(to_summarize)  # noqa: SLF001
+        path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)  # noqa: SLF001
+        # Optional compaction must not hide history it could not save.
+        if path is None:
+            return None
+        state_cutoff = s._compute_state_cutoff(event, cutoff, messages)  # noqa: SLF001
+        return {
+            SUMMARIZATION_EVENT_KEY: {
+                "cutoff_index": state_cutoff,
+                "cutoff_message_id": _cutoff_message_id(messages, state_cutoff),
+                "summary_message": s._build_new_messages_with_path(summary, path)[0],  # noqa: SLF001
+                "file_path": path,
+                "created_at_index": len(messages),
+            },
+            SUMMARIZATION_SESSION_ID_KEY: session_id,
+        }
 
     def _for_turn(
         self, request: ModelRequest[Any]
     ) -> tuple[SummarizationMiddleware, ModelRequest[Any]]:
-        model = ACTIVE_MODEL.get()
-        if model is None or _IN_SUBAGENT.get():
-            return self._startup_summarizer(), request
+        model = None if _IN_SUBAGENT.get() else ACTIVE_MODEL.get()
+        summarizer = self._summarizer(model)
+        return summarizer, request if model is None else request.override(model=model)
+
+    def _summarizer(self, model: BaseChatModel | None) -> SummarizationMiddleware:
         with self._lock:
+            if model is None:
+                if self._default is None:
+                    self._default = _summarization_middleware(self._startup(), self._backend)
+                return self._default
             cached = self._summarizers.get(id(model))
             if cached is None or cached[0] is not model:
-                cached = (
-                    model,
-                    create_summarization_middleware(
-                        model, self._backend, trim_tokens_to_summarize=_summary_trim_limit(model)
-                    ),
-                )
+                cached = (model, _summarization_middleware(model, self._backend))
                 self._summarizers[id(model)] = cached
-        return cached[1], request.override(model=model)
-
-    def _startup_summarizer(self) -> SummarizationMiddleware:
-        with self._lock:
-            if self._default is None:
-                model = self._startup()
-                self._default = create_summarization_middleware(
-                    model, self._backend, trim_tokens_to_summarize=_summary_trim_limit(model)
-                )
-            return self._default
+            return cached[1]

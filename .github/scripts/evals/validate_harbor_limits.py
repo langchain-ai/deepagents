@@ -5,7 +5,7 @@ per dispatch. This runs in the `prep` job, before the matrix fans out, to fail
 fast when:
 
 * the resolved model set is not a single model (a model group like `all`/`set0`
-  or a comma-separated `models_override` resolves to more than one), or
+  or a comma-separated `models` list resolves to more than one), or
 * the per-run limits are exceeded: `n_shards <= shard_matrix.MAX_SHARDS` (200),
   `concurrency <= 4`. `n_shards` does not bound concurrency directly — it may
   be set as high as the task count (one task per shard) for dynamic dispatch.

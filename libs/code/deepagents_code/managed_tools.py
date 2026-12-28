@@ -34,6 +34,7 @@ from deepagents_code._paths import (
 if TYPE_CHECKING:
     import tempfile
     import zipfile
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -736,7 +737,9 @@ def _install_ripgrep_sync(asset: str, sha256: str) -> Path:
         return dest
 
 
-async def ensure_ripgrep() -> Path | None:
+async def ensure_ripgrep(
+    *, on_download: Callable[[], None] | None = None
+) -> Path | None:
     """Ensure a usable `rg` binary is available, installing if necessary.
 
     Resolution order:
@@ -767,6 +770,11 @@ async def ensure_ripgrep() -> Path | None:
     replace in `_install_ripgrep_sync` overwrites it on success, and on
     failure the user is strictly better off keeping the older copy than
     being left with no `rg` at all.
+
+    Args:
+        on_download: Called just before a download starts, so callers can
+            announce it without claiming an install when `rg` is already
+            usable.
 
     Returns:
         Path to a usable `rg` binary, or `None` when one could not be
@@ -848,6 +856,8 @@ async def ensure_ripgrep() -> Path | None:
             RIPGREP_VERSION,
         )
 
+    if on_download is not None:
+        on_download()
     try:
         # `_install_ripgrep_sync` atomically replaces the destination on
         # success, so we deliberately leave any stale binary in place

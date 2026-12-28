@@ -5,21 +5,25 @@ from __future__ import annotations
 import asyncio
 import html
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container
-from textual.widgets import Static
+from textual.screen import ModalScreen
+from textual.widget import Widget
+from textual.widgets import Static, TextArea
 from textual.widgets.text_area import Selection
 
+from deepagents_code._env_vars import DISABLE_MOUSE_CONTROLS
 from deepagents_code.command_registry import ALWAYS_IMMEDIATE, HIDDEN_COMMANDS
 from deepagents_code.input import MediaTracker
 from deepagents_code.media_utils import create_multimodal_content
 from deepagents_code.tui.widgets import (
     _paste_textarea as paste_textarea_module,
+    autocomplete as autocomplete_module,
     chat_input as chat_input_module,
 )
 from deepagents_code.tui.widgets.chat_input import (
@@ -35,7 +39,9 @@ from deepagents_code.tui.widgets.chat_input import (
 if TYPE_CHECKING:
     from collections.abc import Coroutine
 
+    from textual.geometry import Region
     from textual.pilot import Pilot
+    from textual.strip import Strip
 
     from deepagents_code.config_manifest import CursorStyle
     from deepagents_code.sessions import ThreadInfo
@@ -309,6 +315,19 @@ class TestInputActionButtons:
         assert "[ X ]" in rendered
         assert "[ COPY ]" in rendered
 
+    async def test_mouse_opt_out_keeps_keyboard_editing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Hide mouse controls without disabling normal keyboard input."""
+        monkeypatch.setenv(DISABLE_MOUSE_CONTROLS, "1")
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            await pilot.press("d", "r", "a", "f", "t")
+            chat_input = app.query_one(ChatInput)
+            assert chat_input.value == "draft"
+            assert not chat_input.query(ChatInputResizeHandle)
+            assert not chat_input.query("#clear-button, #copy-button")
+
 
 class _ImagePasteApp(App[None]):
     """App that wires a shared tracker into ChatInput for paste tests."""
@@ -467,9 +486,8 @@ class TestShellSyntaxHighlighting:
             assert text_area.get_line(0).plain == "echo first"
 
             text_area.text = "echo second"
-            with patch.object(
-                chat_input_module,
-                "highlight",
+            with patch(
+                "textual.highlight.highlight",
                 side_effect=RuntimeError("lexer exploded"),
             ):
                 line = text_area.get_line(0)
@@ -836,6 +854,94 @@ class TestThreadCompletionIntegration:
             assert chat._text_area.text == (
                 "compare @@(thread:11111111-2222-3333-4444-555555555555) "
             )
+
+
+class _DeferredWarmersApp(App[None]):
+    """App that starts the completion cache warmers itself, as `dcode` does."""
+
+    def __init__(self, cwd: Path) -> None:
+        super().__init__()
+        self.input_cwd = cwd
+
+    def compose(self) -> ComposeResult:
+        yield ChatInput(id="chat-input", cwd=self.input_cwd, defer_cache_warmers=True)
+
+
+class TestDeferredCacheWarmers:
+    """Tests for a chat input whose owner starts the completion cache warmers."""
+
+    @pytest.fixture
+    def listings(self, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+        """Replace the project file listing and record each call."""
+        roots: list[Path] = []
+
+        def list_files(root: Path) -> list[str]:
+            roots.append(root)
+            return ["parser.py"]
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.widgets.autocomplete._get_project_files", list_files
+        )
+        return roots
+
+    @pytest.fixture
+    def load_threads(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+        """Replace the stored thread read with one thread."""
+        thread: ThreadInfo = {
+            "thread_id": "11111111-2222-3333-4444-555555555555",
+            "agent_name": "coder",
+            "updated_at": None,
+            "initial_prompt": "Fix the parser",
+        }
+        load = AsyncMock(return_value=[thread])
+        monkeypatch.setattr("deepagents_code.sessions.list_threads", load)
+        monkeypatch.setattr(
+            "deepagents_code.sessions.populate_thread_checkpoint_details", AsyncMock()
+        )
+        return load
+
+    @pytest.mark.usefixtures("load_threads")
+    async def test_cold_file_query_lists_files_once(
+        self, tmp_path: Path, listings: list[Path]
+    ) -> None:
+        """An `@` query before the warmers start lists the files itself, once."""
+        app = _DeferredWarmersApp(tmp_path)
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatInput)
+            text_area = chat.input_widget
+            assert text_area is not None
+            await pilot.pause()
+            await chat.workers.wait_for_complete()
+            assert not listings
+
+            text_area.insert("@pars")
+            await pilot.pause()
+            assert chat._current_suggestions == [("@parser.py", "py")]
+
+            chat.start_cache_warmers()
+            await chat.workers.wait_for_complete()
+            assert len(listings) == 1
+
+    @pytest.mark.usefixtures("listings")
+    async def test_open_thread_query_refreshes_when_warmers_start(
+        self, tmp_path: Path, load_threads: AsyncMock
+    ) -> None:
+        """An `@@` query typed before the warmers start resolves once they run."""
+        app = _DeferredWarmersApp(tmp_path)
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatInput)
+            text_area = chat.input_widget
+            assert text_area is not None
+            text_area.insert("compare @@parser")
+            await pilot.pause()
+            await chat.workers.wait_for_complete()
+            load_threads.assert_not_called()
+            assert not chat._current_suggestions
+
+            chat.start_cache_warmers()
+            await chat.workers.wait_for_complete()
+            await pilot.pause()
+            assert chat._current_suggestions[0][0] == "Fix the parser"
 
 
 class TestDismissCompletion:
@@ -1786,8 +1892,12 @@ class TestPasteBurstPromotion:
         monkeypatch.setattr(
             paste_textarea_module, "PASTE_ENTER_SUPPRESS_WINDOW_SECONDS", 60.0
         )
+        # Keep the idle flush out of reach: `pilot.pause()` below waits for the
+        # process to go idle, which can take a second or more on a busy runner.
+        # A flush firing inside that wait re-inserts the promoted text and
+        # empties the buffer, so the test would observe the state after the flush.
         monkeypatch.setattr(
-            paste_textarea_module, "PASTE_BURST_FLUSH_DELAY_SECONDS", 0.25
+            paste_textarea_module, "PASTE_BURST_FLUSH_DELAY_SECONDS", 60.0
         )
 
         app = _RecordingApp()
@@ -2348,3 +2458,404 @@ class TestPromptSearchPanel:
             assert messages
             assert "Could not read prompt history" in messages[0]
             assert "No prompts yet" not in messages[0]
+
+
+class _Picture(NamedTuple):
+    """What the terminal shows of the chat input."""
+
+    prompt: str | None
+    draft: str | None
+    popup_height: int
+    rows: tuple[tuple[str, str] | None, ...]
+    """Text and background of each popup row, or `None` for a row not drawn yet."""
+
+
+class _Paints:
+    """Records what each widget draws, as a stand-in for the terminal.
+
+    A paint redraws only the widgets that changed. The terminal therefore shows
+    what each widget drew last, and `frames` holds that picture for each paint.
+    """
+
+    def __init__(self, chat: ChatInput, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._prompt = chat.query_one("#prompt", Static)
+        self._draft = chat.query_one(ChatTextArea)
+        self._popup = chat.query_one(CompletionPopup)
+        self._drawn: dict[Widget, tuple[str, str]] = {}
+        self._frame_layout: tuple[int, tuple[CompletionOption, ...]] | None = None
+        self.frames: list[_Picture] = []
+        render = Widget.render_lines
+
+        def render_lines(widget: Widget, crop: Region) -> list[Strip]:
+            strips = render(widget, crop)
+            self._record(widget, strips)
+            return strips
+
+        monkeypatch.setattr(Widget, "render_lines", render_lines)
+
+    def _record(self, widget: Widget, strips: list[Strip]) -> None:
+        text = "\n".join(strip.text.rstrip() for strip in strips)
+        cell = next(iter(strips[0]), None) if strips else None
+        style = cell.style if cell is not None else None
+        background = style.bgcolor.name if style and style.bgcolor else ""
+        self._drawn[widget] = (text, background)
+        if self._frame_layout is None:
+            # One paint draws all of its widgets in one event-loop callback, so
+            # the frame is complete when the next callback runs.
+            self._frame_layout = self._layout()
+            asyncio.get_running_loop().call_soon(self._end_frame)
+
+    def _layout(self) -> tuple[int, tuple[CompletionOption, ...]]:
+        """Return the popup height on screen and the rows the popup holds."""
+        return self._popup.region.height, tuple(self._popup.query(CompletionOption))
+
+    def _end_frame(self) -> None:
+        layout, self._frame_layout = self._frame_layout, None
+        if layout is not None:
+            self.frames.append(self._picture(layout))
+
+    def _picture(self, layout: tuple[int, tuple[CompletionOption, ...]]) -> _Picture:
+        height, options = layout
+        rows = tuple(self._drawn.get(option) for option in options) if height else ()
+        return _Picture(self.text(self._prompt), self.text(self._draft), height, rows)
+
+    def text(self, widget: Widget) -> str | None:
+        """Return the text `widget` drew last, or `None` if it never drew."""
+        drawn = self._drawn.get(widget)
+        return None if drawn is None else drawn[0]
+
+    def picture(self) -> _Picture:
+        """Return what the terminal shows now."""
+        return self._picture(self._layout())
+
+    def take_frames(self) -> list[_Picture]:
+        """Return the picture of each paint since the last call."""
+        self._end_frame()
+        frames, self.frames = self.frames, []
+        return frames
+
+
+async def _watch_paints(
+    app: App[None], pilot: Pilot[None], monkeypatch: pytest.MonkeyPatch
+) -> _Paints:
+    """Record the paints of a settled app, starting from a full repaint.
+
+    Returns:
+        The recorder, after each visible widget drew once.
+    """
+    chat = app.query_one(ChatInput)
+    # A blinking cursor paints on its own schedule. Without it, each paint
+    # belongs to the key under test.
+    chat.set_cursor_blink(blink=False)
+    # The timeout ends a hold whose release was lost. A long one keeps it from
+    # hiding such a loss: the test then sees a screen that does not repaint.
+    monkeypatch.setattr(chat_input_module, "_PAINT_HOLD_TIMEOUT_SECONDS", 60.0)
+    await _pause_for_strip(pilot)
+    paints = _Paints(chat, monkeypatch)
+    app.screen.refresh()
+    await _pause_for_strip(pilot)
+    return paints
+
+
+async def _press_and_watch(
+    pilot: Pilot[None], paints: _Paints, key: str
+) -> tuple[_Picture, list[_Picture], _Picture]:
+    """Press `key` and wait for the app to settle.
+
+    Returns:
+        The picture before the key, the picture of each paint, and the picture
+        after the key.
+    """
+    before = paints.picture()
+    paints.take_frames()
+    await pilot.press(key)
+    await _pause_for_strip(pilot)
+    return before, paints.take_frames(), paints.picture()
+
+
+def _assert_no_partial_picture(
+    key: str, before: _Picture, frames: list[_Picture], after: _Picture
+) -> None:
+    """Assert that `key` took the terminal from `before` to `after` in one step."""
+    assert frames, f"{key!r} painted nothing"
+    assert frames[-1] == after, f"{key!r} left a change unpainted"
+    partial = [frame for frame in frames if frame not in (before, after)]
+    assert not partial, f"{key!r} painted a half-done step: {partial}"
+
+
+def _highlighted_label(picture: _Picture) -> str:
+    """Return the first word of the one popup row with its own background."""
+    rows = [row for row in picture.rows if row is not None]
+    backgrounds = [background for _, background in rows]
+    highlighted = [
+        text for text, background in rows if backgrounds.count(background) == 1
+    ]
+    assert len(highlighted) == 1, f"expected one highlighted row: {rows}"
+    return highlighted[0].split()[0]
+
+
+async def _popup_picture(
+    monkeypatch: pytest.MonkeyPatch, *, text: str = "", keys: tuple[str, ...] = ()
+) -> _Picture:
+    """Insert `text` in a new app, then press `keys`.
+
+    Returns:
+        The settled picture.
+    """
+    app = _ChatInputTestApp()
+    with monkeypatch.context() as patcher:
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, patcher)
+            if text:
+                app.query_one(ChatTextArea).insert(text)
+                await _pause_for_strip(pilot)
+            for key in keys:
+                await pilot.press(key)
+            await _pause_for_strip(pilot)
+            return paints.picture()
+
+
+_FILE_MENU_FILES = ["alpha.py", "alto.py", "beta.py", "gamma.py", "omega.py"]
+"""Project files for the `@` menu tests. Each typed key changes the matches."""
+
+
+class _FileMenuApp(App[None]):
+    """App whose chat input completes `@` mentions from a given directory."""
+
+    def __init__(self, cwd: Path) -> None:
+        super().__init__()
+        self._cwd = cwd
+
+    def compose(self) -> ComposeResult:
+        yield ChatInput(cwd=self._cwd, id="chat-input")
+
+
+async def _open_file_menu(
+    app: _FileMenuApp, pilot: Pilot[None], monkeypatch: pytest.MonkeyPatch
+) -> _Paints:
+    """Type `@` once the file index is warm.
+
+    Returns:
+        The recorder, with the file menu open.
+    """
+    await app.query_one(ChatInput).workers.wait_for_complete()
+    paints = await _watch_paints(app, pilot, monkeypatch)
+    await pilot.press("@")
+    await _pause_for_strip(pilot)
+    assert paints.picture().rows, "the file menu did not open"
+    return paints
+
+
+class TestCompletionPopupFrames:
+    """A key must not paint the new draft above the old completion popup.
+
+    The draft changes at once, but the popup is rebuilt a few message-loop
+    passes later. `ChatInput` holds the paint in between, so the terminal goes
+    from one finished picture to the next.
+    """
+
+    async def test_slash_menu_key_paints_no_partial_picture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Opening the `/` menu and filtering it shows no half-done step.
+
+        The keys make the popup appear, then give it shorter and longer lists.
+        """
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            for key in ("/", "h", "e", "l", "backspace", "backspace", "m", "o"):
+                before, frames, after = await _press_and_watch(pilot, paints, key)
+                assert after.rows, f"{key!r} closed the menu"
+                _assert_no_partial_picture(key, before, frames, after)
+
+    async def test_file_menu_key_paints_no_partial_picture(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Filtering the `@` menu, then closing it, shows no half-done step."""
+        monkeypatch.setattr(
+            autocomplete_module, "_get_project_files", lambda _root: _FILE_MENU_FILES
+        )
+        app = _FileMenuApp(tmp_path)
+        async with app.run_test() as pilot:
+            paints = await _open_file_menu(app, pilot, monkeypatch)
+            for key in ("a", "l", "backspace", "backspace", "g", "x"):
+                before, frames, after = await _press_and_watch(pilot, paints, key)
+                _assert_no_partial_picture(key, before, frames, after)
+
+            assert not after.rows, "no file matches `@gx`, so the menu must close"
+
+    @pytest.mark.parametrize("index", ["large", "cold"])
+    async def test_slow_file_search_does_not_delay_the_typed_character(
+        self, index: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A key is painted before a file search that can take long.
+
+        The search runs on the event loop. It scores every indexed path, and
+        with a cold index it lists the project files first. A hold would make
+        the typed character wait for all of that.
+        """
+        monkeypatch.setattr(
+            autocomplete_module, "_get_project_files", lambda _root: _FILE_MENU_FILES
+        )
+        app = _FileMenuApp(tmp_path)
+        async with app.run_test() as pilot:
+            paints = await _open_file_menu(app, pilot, monkeypatch)
+            controller = app.query_one(ChatInput)._file_controller
+            if index == "large":
+                limit = len(_FILE_MENU_FILES) - 1
+                monkeypatch.setattr(chat_input_module, "_PAINT_HOLD_MAX_FILES", limit)
+            else:
+                controller.refresh_cache()
+            search = controller.on_text_changed
+            drafts_on_screen: list[str | None] = []
+
+            def watched_search(text: str, cursor_index: int) -> None:
+                drafts_on_screen.append(paints.picture().draft)
+                search(text, cursor_index)
+
+            monkeypatch.setattr(controller, "on_text_changed", watched_search)
+            await pilot.press("a")
+            await _pause_for_strip(pilot)
+
+        assert drafts_on_screen == ["@a"]
+
+    async def test_reused_rows_show_the_same_as_new_rows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rows reused across keys match a popup that is built in one step.
+
+        `down` moves the highlight off the first row and the next key puts it
+        back. A reused row that kept its old text or highlight would differ.
+        """
+        typed = await _popup_picture(monkeypatch, keys=("/", "h", "e", "down", "l"))
+        inserted = await _popup_picture(monkeypatch, text="/hel")
+
+        assert typed.rows
+        assert typed == inserted
+
+    @pytest.mark.parametrize(
+        "keys",
+        [("/", "h", "e", "down", "l"), ("/", "h", "e", "down", "l", "down")],
+        ids=["highlight-reset-by-key", "highlight-moved-again"],
+    )
+    async def test_tab_applies_the_highlighted_row_after_reuse(
+        self, keys: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """After rows are reused, `tab` applies the row that shows the highlight."""
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            for key in keys:
+                await pilot.press(key)
+            await _pause_for_strip(pilot)
+            label = _highlighted_label(paints.picture())
+
+            await pilot.press("tab")
+            await _pause_for_strip(pilot)
+
+            assert app.query_one(ChatTextArea).text.strip() == label
+
+
+class _PaintProbeApp(App[None]):
+    """App with a widget beside the chat input that shows whether paints run."""
+
+    def compose(self) -> ComposeResult:
+        yield Static("idle", id="probe")
+        yield ChatInput(id="chat-input")
+
+
+class _ProbeModal(ModalScreen[None]):
+    """Modal with one widget that shows whether paints run."""
+
+    def compose(self) -> ComposeResult:
+        yield Static("idle", id="modal-probe")
+
+
+class TestCompletionPaintHoldRelease:
+    """The paint hold for the completion popup must always end.
+
+    A hold that stays open stops every paint, which freezes the whole app.
+    """
+
+    async def test_lost_release_ends_at_the_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An edit whose change event never arrives is still painted."""
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            monkeypatch.setattr(chat_input_module, "_PAINT_HOLD_TIMEOUT_SECONDS", 0.01)
+            await pilot.press("/")
+            await _pause_for_strip(pilot)
+            text_area = app.query_one(ChatTextArea)
+
+            # `ChatInput` ends the hold when it handles the change event. With
+            # the event blocked, only the timeout is left.
+            with text_area.prevent(TextArea.Changed):
+                text_area.insert("h")
+            await pilot.pause(0.1)
+
+            assert paints.text(text_area) == "h"
+
+    async def test_removed_chat_input_ends_the_hold(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The rest of the app paints after a chat input is removed mid-hold."""
+        app = _PaintProbeApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            await pilot.press("/")
+            await _pause_for_strip(pilot)
+            text_area = app.query_one(ChatTextArea)
+            probe = app.query_one("#probe", Static)
+
+            with text_area.prevent(TextArea.Changed):
+                text_area.insert("h")
+            await app.query_one(ChatInput).remove()
+            probe.update("painted")
+            await _pause_for_strip(pilot)
+
+            assert paints.text(probe) == "painted"
+
+    async def test_modal_opened_during_a_hold_paints(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A modal that opens right after a menu key still repaints."""
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            await pilot.press("/")
+            await _pause_for_strip(pilot)
+
+            app.query_one(ChatTextArea).insert("h")
+            modal = _ProbeModal()
+            await app.push_screen(modal)
+            await _pause_for_strip(pilot)
+            probe = modal.query_one("#modal-probe", Static)
+            probe.update("painted")
+            await _pause_for_strip(pilot)
+
+            assert paints.text(probe) == "painted"
+
+    async def test_keys_in_one_burst_end_on_the_finished_picture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two keys that arrive together end on the popup for the full draft."""
+        app = _ChatInputTestApp()
+        async with app.run_test() as pilot:
+            paints = await _watch_paints(app, pilot, monkeypatch)
+            for key in ("/", "h", "e"):
+                await pilot.press(key)
+            await _pause_for_strip(pilot)
+            one_by_one = paints.picture()
+            for key in ("backspace", "backspace"):
+                await pilot.press(key)
+            await _pause_for_strip(pilot)
+
+            app.post_message(events.Key("h", "h"))
+            app.post_message(events.Key("e", "e"))
+            await _pause_for_strip(pilot)
+
+            assert one_by_one.rows
+            assert paints.picture() == one_by_one

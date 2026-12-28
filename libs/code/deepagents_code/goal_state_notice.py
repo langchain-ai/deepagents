@@ -8,11 +8,13 @@ derived-conversation projections must therefore hide it.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import html
 import json
 import logging
 import re
+import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypedDict, cast
@@ -182,13 +184,67 @@ def message_source(message: object) -> str | None:
     return source if isinstance(source, str) and source else None
 
 
+def _defining_class(cls: type, name: str) -> type | None:
+    """Return the class in the MRO of `cls` whose namespace defines `name`."""
+    return next((base for base in cls.__mro__ if name in vars(base)), None)
+
+
+# Bounded, so that classes created at run time cannot grow the cache without limit.
+@functools.lru_cache(maxsize=128)
+def _role_is_instance_data(cls: type) -> bool:
+    """Return whether `role` on a `cls` instance can come only from instance data.
+
+    True for a pydantic model class that defines no `role` attribute and keeps
+    pydantic's own attribute lookup. `getattr(message, "role")` on such an
+    instance succeeds only when `role` is in the instance `__dict__`, where
+    pydantic keeps field values such as `ChatMessage.role`, or in the extras.
+
+    The result is cached for each class. It goes stale only if a class gains one
+    of the checked attributes after its first lookup.
+    """
+    # A model instance implies that `pydantic.main` is loaded. Read the class from
+    # `sys.modules`, because the client imports this module at startup and must
+    # not load pydantic for it.
+    model = getattr(sys.modules.get("pydantic.main"), "BaseModel", None)
+    return (
+        model is not None
+        and _defining_class(cls, "__getattr__") is model
+        and _defining_class(cls, "__getattribute__") is object
+        and _defining_class(cls, "model_extra") is model
+        and _defining_class(cls, "role") is None
+    )
+
+
+def _object_role(message: object) -> object:
+    """Read `role` from a message object that is not a mapping.
+
+    Most pydantic message classes have no `role` field. The plain lookup then
+    falls through to pydantic's `__getattr__`, which builds and raises an
+    `AttributeError`. That failed lookup is most of the cost of a scan over a
+    long history, so skip it when it cannot succeed.
+
+    Returns:
+        The `role` value, or `None` when it is absent.
+    """
+    if (
+        _role_is_instance_data(type(message))
+        and "role" not in vars(message)
+        and not getattr(message, "model_extra", None)
+    ):
+        return None
+    return getattr(message, "role", None)
+
+
 def is_human_message(message: object) -> bool:
     """Return whether a local or serialized message has the human role."""
-    role = _field(message, "role")
-    if isinstance(role, str) and role.lower() in {"user", "human"}:
-        return True
-    kind = _field(message, "type")
+    mapping = message if isinstance(message, Mapping) else None
+    # Read `type` first. It is a declared field on every LangChain message, so the
+    # lookup is cheap, and it settles a `HumanMessage` without a `role` lookup.
+    kind = getattr(message, "type", None) if mapping is None else mapping.get("type")
     if isinstance(kind, str) and kind.lower() in {"human", "humanmessage", "user"}:
+        return True
+    role = _object_role(message) if mapping is None else mapping.get("role")
+    if isinstance(role, str) and role.lower() in {"user", "human"}:
         return True
     # Last-resort class-name check: an in-process `HumanMessage` may expose its
     # role through neither `role` nor `type` (e.g. a bare instance built in a
@@ -257,20 +313,38 @@ def is_pinned_skill_message(message: object) -> bool:
     )
 
 
-def _goal_message_metadata(
+def _goal_message(
+    content: str,
     source: Literal["goal_control", "goal_state"],
     kind: Literal["continuation", "state_notice"],
     *,
     event_id: str,
     **metadata: object,
-) -> dict[str, object]:
-    return {
-        "lc_source": source,
-        _GOAL_MESSAGE_SCHEMA_KEY: GOAL_MESSAGE_SCHEMA_VERSION,
-        _GOAL_MESSAGE_KIND_KEY: kind,
-        "event_id": event_id,
-        **metadata,
-    }
+) -> HumanMessage:
+    """Build a goal message labelled as added by the harness.
+
+    The goal fields stay top-level in `additional_kwargs` rather than moving
+    into `lc_data`: saved threads carry them there, under
+    `GOAL_MESSAGE_SCHEMA_VERSION`.
+
+    Returns:
+        Internal message whose `id` is `event_id`.
+    """
+    from langchain_core.messages import HumanMessage, add_notification_metadata
+
+    return add_notification_metadata(
+        HumanMessage(
+            content=content,
+            id=event_id,
+            additional_kwargs={
+                _GOAL_MESSAGE_SCHEMA_KEY: GOAL_MESSAGE_SCHEMA_VERSION,
+                _GOAL_MESSAGE_KIND_KEY: kind,
+                "event_id": event_id,
+                **metadata,
+            },
+        ),
+        source=source,
+    )
 
 
 def build_goal_continuation(
@@ -300,8 +374,6 @@ def build_goal_continuation(
         ValueError: If unsaved text is supplied for a non-creation transition, or
             if criteria are supplied without an objective.
     """
-    from langchain_core.messages import HumanMessage
-
     if unsaved_objective is not None and transition != "created":
         msg = "unsaved objective fallback is only valid for goal creation"
         raise ValueError(msg)
@@ -339,16 +411,13 @@ def build_goal_continuation(
         )
 
     resolved_event_id = event_id or f"goal-control-{uuid.uuid4().hex}"
-    return HumanMessage(
-        content=content,
-        id=resolved_event_id,
-        additional_kwargs=_goal_message_metadata(
-            GOAL_CONTROL_MESSAGE_SOURCE,
-            "continuation",
-            event_id=resolved_event_id,
-            goal_transition=transition,
-            goal_state_persisted=persisted,
-        ),
+    return _goal_message(
+        content,
+        GOAL_CONTROL_MESSAGE_SOURCE,
+        "continuation",
+        event_id=resolved_event_id,
+        goal_transition=transition,
+        goal_state_persisted=persisted,
     )
 
 
@@ -704,8 +773,6 @@ def build_goal_state_notice(
         and tagged. Only a state with neither an actionable goal nor an active
         rubric stays coarse, and it instructs the model not to act on a prior goal.
     """
-    from langchain_core.messages import HumanMessage
-
     projected = project_goal_state(state)
     status = projected["goal_status"] or "not set"
     is_actionable = projected["goal_actionable"]
@@ -826,15 +893,12 @@ def build_goal_state_notice(
         )
 
     resolved_event_id = event_id or f"goal-state-{uuid.uuid4().hex}"
-    return HumanMessage(
-        content=content,
-        id=resolved_event_id,
-        additional_kwargs=_goal_message_metadata(
-            GOAL_STATE_MESSAGE_SOURCE,
-            "state_notice",
-            event_id=resolved_event_id,
-            state_fingerprint=goal_state_fingerprint(state),
-        ),
+    return _goal_message(
+        content,
+        GOAL_STATE_MESSAGE_SOURCE,
+        "state_notice",
+        event_id=resolved_event_id,
+        state_fingerprint=goal_state_fingerprint(state),
     )
 
 
@@ -920,14 +984,14 @@ def superseded_goal_state_placeholder(message: object) -> HumanMessage:
     Returns:
         Internal message that preserves the replaced notice's identifier.
     """
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import HumanMessage, add_notification_metadata
 
-    return HumanMessage(
+    stand_in = HumanMessage(
         content=(
             f"{SYSTEM_MESSAGE_PREFIX} An oversized superseded goal/rubric state "
             "notice was omitted here. The current notice appears later in this "
             "conversation."
         ),
-        additional_kwargs={"lc_source": SUPERSEDED_GOAL_STATE_SOURCE},
         id=getattr(message, "id", None),
     )
+    return add_notification_metadata(stand_in, source=SUPERSEDED_GOAL_STATE_SOURCE)

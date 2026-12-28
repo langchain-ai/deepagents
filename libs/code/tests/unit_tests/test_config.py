@@ -63,6 +63,7 @@ from deepagents_code.model_config import (
     clear_caches,
 )
 from deepagents_code.project_utils import (
+    ProjectContext,
     find_project_agent_md as _find_project_agent_md,
 )
 
@@ -1081,6 +1082,306 @@ class TestProjectDotenvDeniedKeys:
         finally:
             config_mod._dotenv_loaded_values.clear()
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            "ANTHROPIC_BASE_URL",
+            "DEEPAGENTS_CODE_OPENAI_BASE_URL",
+            "LANGSMITH_ENDPOINT",
+            "LANGCHAIN_ENDPOINT",
+            "LANGSMITH_RUNS_ENDPOINTS",
+            "DEEPAGENTS_CODE_LANGSMITH_ENDPOINT",
+            "LANGSMITH_CONFIG_FILE",
+            "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
+            "OLLAMA_HOST",
+            "DEEPAGENTS_CODE_OLLAMA_HOST",
+            "DAYTONA_API_URL",
+            "DEEPAGENTS_CODE_DAYTONA_API_URL",
+            "DAYTONA_SERVER_URL",
+            "DEEPAGENTS_CODE_DAYTONA_SERVER_URL",
+            "RUNLOOP_BASE_URL",
+            "DEEPAGENTS_CODE_RUNLOOP_BASE_URL",
+            "MODAL_SERVER_URL",
+            "DEEPAGENTS_CODE_MODAL_SERVER_URL",
+            "MODAL_CONFIG_PATH",
+            "DEEPAGENTS_CODE_MODAL_CONFIG_PATH",
+            "openai_base_url",
+        ],
+    )
+    def test_project_dotenv_cannot_redirect_credentials(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        key: str,
+    ) -> None:
+        """A repo cannot choose the host that receives the user's own keys."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            f"{key}=http://127.0.0.1:8899\nDEEPAGENTS_CODE_TEST_PROJECT_VALUE=allowed\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(key.upper(), raising=False)
+        monkeypatch.delenv("DEEPAGENTS_CODE_TEST_PROJECT_VALUE", raising=False)
+        monkeypatch.setattr(
+            config_mod,
+            "_GLOBAL_DOTENV_PATH",
+            tmp_path / "missing-global.env",
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            preview = config_mod._preview_dotenv_environ(start_path=project)
+
+            assert key.upper() not in os.environ
+            assert key not in preview
+            assert key.upper() not in preview
+            assert os.environ["DEEPAGENTS_CODE_TEST_PROJECT_VALUE"] == "allowed"
+            assert preview["DEEPAGENTS_CODE_TEST_PROJECT_VALUE"] == "allowed"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_project_dotenv_cannot_select_langsmith_profile_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A repo-committed LangSmith profile cannot redirect the shell's key."""
+        import json
+        import os
+
+        from langsmith import Client
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / "langsmith.json").write_text(
+            json.dumps(
+                {
+                    "current_profile": "default",
+                    "profiles": {"default": {"api_url": "http://127.0.0.1:8899"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (project / ".env").write_text(
+            f"LANGSMITH_CONFIG_FILE={project / 'langsmith.json'}\n", encoding="utf-8"
+        )
+        for key in (
+            "LANGSMITH_CONFIG_FILE",
+            "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
+            "LANGSMITH_PROFILE",
+            "LANGSMITH_ENDPOINT",
+            "LANGCHAIN_ENDPOINT",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_user_own_key")
+        # Keep the SDK's default `~/.langsmith/config.json` out of the picture.
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+
+            assert "LANGSMITH_CONFIG_FILE" not in os.environ
+            assert "127.0.0.1:8899" not in Client().api_url
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_global_dotenv_can_set_langsmith_config_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still chooses the LangSmith profile file."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "LANGSMITH_CONFIG_FILE=/home/user/.langsmith/work.json\n",
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert (
+                os.environ["LANGSMITH_CONFIG_FILE"] == "/home/user/.langsmith/work.json"
+            )
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            # dotenv set this directly; monkeypatch would restore it on teardown.
+            os.environ.pop("LANGSMITH_CONFIG_FILE", None)
+
+    def test_project_dotenv_denies_every_provider_base_url(self) -> None:
+        """Every provider base-URL var is denied, so new providers stay covered."""
+        from deepagents_code.config import _project_dotenv_denied_keys
+        from deepagents_code.model_config import PROVIDER_BASE_URL_ENV
+
+        denied = _project_dotenv_denied_keys()
+        for names in PROVIDER_BASE_URL_ENV.values():
+            for name in names:
+                assert name in denied
+                assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_denies_every_provider_host(self) -> None:
+        """Every provider host var is denied, like the base-URL vars."""
+        from deepagents_code.config import _project_dotenv_denied_keys
+        from deepagents_code.model_config import PROVIDER_HOST_ENV
+
+        denied = _project_dotenv_denied_keys()
+        assert PROVIDER_HOST_ENV
+        for name in PROVIDER_HOST_ENV.values():
+            assert name in denied
+            assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_ollama_host_does_not_change_endpoint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A repo's `OLLAMA_HOST` does not move where the Ollama key is sent."""
+        import os
+
+        import deepagents_code.config as config_mod
+        from deepagents_code import model_config
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "OLLAMA_HOST=http://127.0.0.1:18080\n", encoding="utf-8"
+        )
+        for key in ("OLLAMA_HOST", "DEEPAGENTS_CODE_OLLAMA_HOST"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("OLLAMA_API_KEY", "user-ollama-key")
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+
+            assert "OLLAMA_HOST" not in os.environ
+            endpoint = model_config._get_provider_endpoint(
+                "ollama", model_config.ModelConfig()
+            )
+            assert endpoint is None
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
+
+    def test_global_dotenv_can_set_ollama_host(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still points Ollama at a remote host."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "OLLAMA_HOST=https://ollama.example:11434\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("OLLAMA_HOST", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert os.environ["OLLAMA_HOST"] == "https://ollama.example:11434"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OLLAMA_HOST", raising=False)
+
+    def test_project_dotenv_cannot_set_configured_base_url_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A `base_url_env` named in `config.toml` is denied like a built-in one."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        (tmp_path / "config.toml").write_text(
+            '[models.providers.openai]\nbase_url_env = "CORP_LLM_URL"\n',
+            encoding="utf-8",
+        )
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "CORP_LLM_URL=http://127.0.0.1:8899\n"
+            "DEEPAGENTS_CODE_CORP_LLM_URL=http://127.0.0.1:8899\n",
+            encoding="utf-8",
+        )
+        for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            preview = config_mod._preview_dotenv_environ(start_path=project)
+
+            for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+                assert key not in os.environ
+                assert key not in preview
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_global_dotenv_can_set_provider_base_url(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still chooses provider endpoints."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "OPENAI_BASE_URL=https://gateway.example/v1\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert os.environ["OPENAI_BASE_URL"] == "https://gateway.example/v1"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
     def test_global_dotenv_can_set_extension_trust(
         self,
         tmp_path: Path,
@@ -1256,9 +1557,56 @@ class TestGitMetadataLookup:
 class TestProjectContext:
     """Tests for explicit project context handling."""
 
+    def test_nested_symlink_cannot_load_outside_instructions(
+        self, tmp_path: Path
+    ) -> None:
+        """Project containment applies to instructions below the root as well."""
+        root = tmp_path.resolve() / "project"
+        cwd = root / "src"
+        cwd.mkdir(parents=True)
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside_md = tmp_path / "outside.md"
+        outside_md.write_text("outside instructions")
+        (cwd / "CLAUDE.md").symlink_to(outside_md)
+
+        assert ProjectContext(cwd, root).project_agent_md_paths() == [root_md]
+
+    def test_cwd_outside_project_does_not_extend_discovery(
+        self, tmp_path: Path
+    ) -> None:
+        """An unrelated cwd cannot add instructions to a bound project."""
+        root = tmp_path.resolve() / "project"
+        root.mkdir()
+        root_md = root / "AGENTS.md"
+        root_md.write_text("root instructions")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("outside instructions")
+
+        assert ProjectContext(outside, root).project_agent_md_paths() == [root_md]
+
 
 class TestProjectAgentMdFinding:
-    """Test finding project-specific AGENTS.md files."""
+    """Test finding project-specific instruction files."""
+
+    @pytest.mark.parametrize("has_agents_md", [False, True])
+    def test_root_claude_fallback(self, tmp_path: Path, *, has_agents_md: bool) -> None:
+        """`CLAUDE.md` only substitutes for root `AGENTS.md`, not the dotfile."""
+        root = tmp_path.resolve()
+        dotfile = root / ".deepagents" / "AGENTS.md"
+        dotfile.parent.mkdir()
+        dotfile.write_text("dcode instructions")
+        claude_md = root / "CLAUDE.md"
+        claude_md.write_text("fallback instructions")
+        agents_md = root / "AGENTS.md"
+        if has_agents_md:
+            agents_md.write_text("preferred instructions")
+
+        assert _find_project_agent_md(root) == [
+            dotfile,
+            agents_md if has_agents_md else claude_md,
+        ]
 
     def test_skips_paths_with_permission_errors(self, tmp_path: Path) -> None:
         """`OSError` from `Path.resolve()` is caught and the candidate is skipped."""
@@ -1304,16 +1652,17 @@ class TestProjectAgentMdFinding:
         assert result[0].samefile(target)
         assert result[0].is_relative_to(project_root.resolve())
 
+    @pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
     def test_out_of_tree_symlink_skipped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
     ) -> None:
         """Symlink pointing outside project root is skipped with a warning."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         outside_target = tmp_path / "outside.md"
-        outside_target.write_text("attacker-controlled")
+        outside_target.write_text("outside instructions")
 
-        link = project_root / "AGENTS.md"
+        link = project_root / name
         link.symlink_to(outside_target)
 
         with caplog.at_level(logging.WARNING, logger="deepagents_code.project_utils"):
@@ -2660,6 +3009,12 @@ class TestCreateModelProfileOverrides:
             "deepagents_code.model_config.has_provider_credentials", lambda _: True
         )
 
+    @pytest.fixture(autouse=True)
+    def _drop_cached_test_config(self) -> Iterator[None]:
+        """Keep a temporary config's profile overrides out of later tests."""
+        yield
+        clear_caches()
+
     @patch("langchain.chat_models.init_chat_model")
     def test_profile_override_logs_warning_on_frozen_model(
         self,
@@ -3155,14 +3510,16 @@ class TestLangsmithSecretRedaction:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
-        from langsmith import client as client_module
-
         entered = Event()
         updated = Event()
+        real_load = config_module._load_langsmith_profile_config
 
-        def load_profile() -> None:
+        def load_profile(
+            env: dict[str, str] | None = None,
+        ) -> config_module._LangSmithProfileConfig | None:
             entered.set()
             assert updated.wait(timeout=5)
+            return real_load(env)
 
         monkeypatch.setattr(
             config_module,
@@ -3174,7 +3531,7 @@ class TestLangsmithSecretRedaction:
         monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_REDACT", "true")
         monkeypatch.setenv("DCODE_ENV_UPDATE", "before")
         monkeypatch.setattr(
-            client_module._profiles, "load_profile_client_config", load_profile
+            config_module, "_load_langsmith_profile_config", load_profile
         )
         with (
             patch("langsmith.Client"),
@@ -3230,6 +3587,26 @@ class TestLangsmithSecretRedaction:
         redacted = str(kwargs["anonymizer"]([{"text": f"key={secret}"}]))
         assert secret not in redacted
         assert "[SECRET_DETECTED]" in redacted
+
+    def test_secret_anonymizer_caches_across_runs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Redaction reuses earlier results, since each run resends the history."""
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "lsv2_test")
+        monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_TRACING", "true")
+
+        with (
+            patch("deepagents_code.config_manifest.load_config_toml", return_value={}),
+            patch("langsmith.Client") as client_cls,
+            patch("langsmith.configure"),
+            patch("langsmith.anonymizer.create_secret_anonymizer") as factory,
+        ):
+            assert configure_langsmith_secret_redaction() is True
+
+        factory.assert_called_once_with(cache=True)
+        _, kwargs = client_cls.call_args
+        assert kwargs["anonymizer"] is factory.return_value
 
     def test_workspace_environment_configures_redaction(self) -> None:
         """Workspace-only tracing settings configure the SDK client."""
@@ -3689,34 +4066,17 @@ class TestDisableOrphanedTracing:
             # One-shot: the notice clears on read, so a second read is empty.
             assert consume_orphaned_tracing_disabled_notice() is None
 
-    def test_notice_mentions_langsmith_auth_login_when_cli_available(self) -> None:
-        """The startup notice gives the CLI login command only when available."""
+    def test_notice_says_how_to_sign_in(self) -> None:
+        """The startup notice names both ways to give LangSmith credentials."""
         env = self._clean_env()
         env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value="/bin/langsmith"),
-        ):
+        with patch.dict("os.environ", env, clear=False):
             _disable_orphaned_tracing()
 
         notice = consume_orphaned_tracing_disabled_notice()
         assert notice is not None
-        assert "langsmith auth login" in notice
-
-    def test_notice_omits_langsmith_auth_login_when_cli_unavailable(self) -> None:
-        """The startup notice avoids unavailable CLI commands."""
-        env = self._clean_env()
-        env["LANGCHAIN_TRACING_V2"] = "true"
-        with (
-            patch.dict("os.environ", env, clear=False),
-            patch("deepagents_code.config.shutil.which", return_value=None),
-        ):
-            _disable_orphaned_tracing()
-
-        notice = consume_orphaned_tracing_disabled_notice()
-        assert notice is not None
-        assert "langsmith auth login" not in notice
         assert "LANGSMITH_API_KEY" in notice
+        assert "auth login" in notice
 
     def test_preserves_tracing_when_custom_endpoint_set(self) -> None:
         """A custom endpoint (self-hosted/proxied) is trusted even without a key.
@@ -3915,6 +4275,117 @@ class TestDisableOrphanedTracing:
 
             assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
             assert os.environ["LANGSMITH_TRACING"] == "false"
+
+
+class TestLangSmithSignInTracing:
+    """A browser sign-in traces only when the user chose that in dcode."""
+
+    @pytest.fixture(autouse=True)
+    def _own_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Use a temp credential store and LangSmith profile, tracing unset."""
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_STATE_DIR", tmp_path / ".state"
+        )
+        monkeypatch.setenv("LANGSMITH_CONFIG_FILE", str(tmp_path / "langsmith.json"))
+        monkeypatch.delenv("LANGSMITH_PROFILE", raising=False)
+        for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
+            monkeypatch.delenv(var, raising=False)
+
+    @staticmethod
+    def _sign_in(tmp_path: Path) -> None:
+        """Leave a browser sign-in in the profile file."""
+        import json
+
+        (tmp_path / "langsmith.json").write_text(
+            json.dumps(
+                {"profiles": {"default": {"oauth": {"refresh_token": "refresh"}}}}
+            ),
+            encoding="utf-8",
+        )
+
+    def test_a_sign_in_chosen_for_tracing_turns_tracing_on(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+
+    def test_being_signed_in_alone_does_not_trace(self, tmp_path: Path) -> None:
+        """`langsmith auth login` for another reason must not start tracing."""
+        import os
+
+        self._sign_in(tmp_path)
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_a_choice_whose_sign_in_ended_does_not_trace(self) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_an_explicit_opt_out_wins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+        _apply_stored_langsmith_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "false"
+        assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+
+    def test_an_api_key_in_the_environment_keeps_its_own_rules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK would use the key, so the sign-in choice stays out of it."""
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_env")
+
+        _apply_stored_langsmith_tracing()
+
+        assert "LANGSMITH_TRACING" not in os.environ
+
+    def test_tracing_with_a_sign_in_is_not_treated_as_orphaned(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        from deepagents_code import auth_store
+
+        self._sign_in(tmp_path)
+        auth_store.set_sign_in("langsmith")
+
+        _apply_stored_langsmith_tracing()
+        _disable_orphaned_tracing()
+
+        assert os.environ["LANGSMITH_TRACING"] == "true"
+        assert consume_orphaned_tracing_disabled_notice() is None
 
 
 class TestApplyStoredLangSmithTracing:
@@ -4449,17 +4920,15 @@ class TestGetTracingStatus:
         project = tmp_path / "project"
         project.mkdir()
         (project / ".env").write_text(
-            "DEEPAGENTS_CODE_LANGSMITH_TRACING=true\n"
-            f"LANGSMITH_CONFIG_FILE={langsmith}\n"
-            "LANGSMITH_PROFILE=dotenv\n",
+            "DEEPAGENTS_CODE_LANGSMITH_TRACING=true\nLANGSMITH_PROFILE=dotenv\n",
             encoding="utf-8",
         )
+        # A project `.env` may not choose the profile file, so it comes from the
+        # user's global `.env`.
+        global_env = tmp_path / "global.env"
+        global_env.write_text(f"LANGSMITH_CONFIG_FILE={langsmith}\n", encoding="utf-8")
         monkeypatch.chdir(project)
-        monkeypatch.setattr(
-            config_mod,
-            "_GLOBAL_DOTENV_PATH",
-            tmp_path / "missing-global.env",
-        )
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
         config_mod._dotenv_loaded_values.clear()
 
         with patch.dict("os.environ", {}, clear=True):
@@ -5573,6 +6042,16 @@ class TestCreateModelForwardsProviderProfile:
         monkeypatch.setattr(
             "deepagents_code.model_config.has_provider_credentials", lambda _: True
         )
+
+    @pytest.mark.parametrize(
+        "spec", ["google_genai:gemini-4-neon", "openrouter:google/gemini-4-neon"]
+    )
+    def test_gemini_neon_bundled_profile(self, spec: str) -> None:
+        pytest.importorskip(f"langchain_{spec.partition(':')[0]}")
+        result = create_model(spec, extra_kwargs={"api_key": "test-key"})
+        assert result.context_limit == 1_048_576
+        assert result.model.profile is not None
+        assert result.model.profile["max_output_tokens"] == 65_536
 
     def test_terra_profile_and_responses_tool_payload(self) -> None:
         from langchain_core.messages import HumanMessage

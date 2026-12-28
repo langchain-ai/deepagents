@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _PROFILE_FIELDS = frozenset(
     {
         "name",
+        "description",
         "status",
         "max_input_tokens",
         "max_output_tokens",

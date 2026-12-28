@@ -263,6 +263,7 @@ class _BackgroundRoute:
         provider: Channel provider name, when the adapter reports one.
         metadata: Turn metadata; a scheduled turn pins its cron identity here.
         parent_goal: Originating goal whose file policy applies to the breakout.
+        goal_proposal: Standalone question delivered immediately before this turn.
     """
 
     channel: ChannelAdapter
@@ -272,6 +273,7 @@ class _BackgroundRoute:
     provider: str | None
     metadata: Mapping[str, object] = field(default_factory=dict)
     parent_goal: Goal | None = None
+    goal_proposal: tuple[str, Goal] | None = None
 
 
 @dataclass(slots=True)
@@ -603,21 +605,21 @@ class TalonHost:
         provider = await _channel_provider(channel)
         command = chat_commands.command_name(message.text)
         channel_conversation_id = message.conversation_id
-        if command == chat_commands.HELP or (
-            not provider and (self._privacy or command == chat_commands.PRIVACY)
-        ):
-            reply = (
-                _HELP_MESSAGE
-                if command == chat_commands.HELP
-                else "Could not verify privacy for this channel. Please retry."
-            )
-            await send_with_retry(lambda: channel.send_message(channel_conversation_id, reply))
-            return
-
         conversation_root = self._conversation_root(
             provider or type(channel).__name__,
             channel_conversation_id,
         )
+        if command == chat_commands.HELP:
+            self.goals.take_proposal(conversation_root, message)
+            await send_with_retry(
+                lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
+            )
+            return
+        if not provider and (self._privacy or command == chat_commands.PRIVACY):
+            reply = "Could not verify privacy for this channel. Please retry."
+            await send_with_retry(lambda: channel.send_message(channel_conversation_id, reply))
+            return
+
         was_private = self._privacy.get(conversation_root, False)
         questions = self._pending_questions.get(self._agent_conversation_id(conversation_root))
         if (
@@ -645,6 +647,7 @@ class TalonHost:
                     )
                     return
 
+                proposal = self.goals.take_proposal(conversation_root, message)
                 if await self._handle_conversation_command(
                     channel,
                     message,
@@ -671,6 +674,7 @@ class TalonHost:
                         conversation_root=conversation_root,
                         conversation_id=agent_conversation_id,
                         provider=provider,
+                        goal_proposal=proposal,
                     ),
                     user_interrupted=True,
                 )
@@ -1328,6 +1332,7 @@ class TalonHost:
                     route.message,
                     turn.conversation_root,
                     session=agent_conversation_id,
+                    proposal=route.goal_proposal,
                     background=unattended,
                 ),
                 model=turn.model,
@@ -1354,6 +1359,7 @@ class TalonHost:
             channel=channel,
             reply_conversation_id=message.conversation_id,
             history_chat=_history_chat(message, turn.provider),
+            owner=message.sender_id if operator else None,
             suppress_result=suppress_result,
         )
 
@@ -1521,6 +1527,7 @@ class TalonHost:
         channel: ChannelAdapter,
         reply_conversation_id: str,
         history_chat: str,
+        owner: str | None = None,
         suppress_result: bool,
     ) -> None:
         """Send a finished turn's reply, or return the work behind it to the queue.
@@ -1531,6 +1538,7 @@ class TalonHost:
             channel: Channel that would carry the reply.
             reply_conversation_id: Chat the reply is addressed to.
             history_chat: Archive scope for the originating chat.
+            owner: Operator receiving this interactive reply.
             suppress_result: Whether the host is withholding this reply on purpose.
         """
         agent_conversation_id = turn.conversation_id
@@ -1552,6 +1560,8 @@ class TalonHost:
                     channel, reply_conversation_id, result, turn=turn
                 )
                 if delivered and self._turn_reaches_chat(turn, agent_conversation_id):
+                    if not is_private_session(agent_conversation_id):
+                        self.goals.record_proposal(turn.conversation_root, owner, delivered)
                     await self._record_delivery(
                         agent_conversation_id,
                         _channel_key(channel, turn.provider),

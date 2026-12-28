@@ -651,8 +651,10 @@ You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
 fixture." When you clearly request a new goal, change its requirements, or
 approve a specific proposal, Talon saves the goal and its updated testing
 criteria without asking again. You can also say "pause goal 2", "resume goal 2",
-"clear goal 2", or "for goal 2, my answer is CSV". Tool approvals still require
-a response to the original approval prompt.
+"clear goal 2", or "for goal 2, my answer is CSV". A short "yes" only confirms
+an action like clearing a goal when it immediately follows a standalone question
+such as "Should I clear goal 2?". Tool approvals still require a response to the
+original approval prompt.
 
 Use `/goal direct 2 Use the CSV fixture` to send the direction
 straight to the background goal without starting a chat turn. A direction

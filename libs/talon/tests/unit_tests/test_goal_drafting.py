@@ -240,7 +240,6 @@ async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Dra
             call("manage_goal", action="wait", text="Check CI", seconds=3600),
             AIMessage("Should I delete goal 1?"),
             call("manage_goal", action="clear", goal_id=1),
-            call("GoalIntent", requested=True),
             AIMessage("Cleared."),
         ]
     )
@@ -250,9 +249,6 @@ async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Dra
     await until(lambda: bool(chat.prompts("room", "Should I delete goal 1?")))
     await chat.say("room", "Yes, please.")
     await until(lambda: bool(chat.prompts("room", "Cleared.")))
-    review = model.seen[4][-1].text
-    assert "Should I delete goal 1?" in review
-    assert "Yes, please." in review
     await chat.say("room", "/goal list all")
     assert chat.prompts("room", "No goals")
 
@@ -330,7 +326,6 @@ async def test_whatsapp_file_based_update_requires_an_owner_resume(
             call("read_file", file_path="/guide.md"),
             call("GoalProposal", objective="Check build", criteria="- Build 42 passes"),
             call("manage_goal", action="resume", goal_id=1),
-            call("GoalIntent", requested=False),
             AIMessage("Waiting for review"),
         ]
     )

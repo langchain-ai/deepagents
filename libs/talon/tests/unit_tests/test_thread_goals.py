@@ -20,7 +20,6 @@ from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessag
 from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, StubBackground, _config
-from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
@@ -1019,16 +1018,9 @@ async def test_rejected_chat_direction_does_not_interrupt_running_work(
     assert script.turns.empty()
 
 
-def _intent(script: Script, monkeypatch: pytest.MonkeyPatch, *, requested: bool) -> ToolRecorder:
-    model = ToolRecorder(responses=[call("GoalIntent", requested=requested)])
-    monkeypatch.setattr(script, "goal_model", lambda *_: model)
-    return model
-
-
 async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
-    script: Script, monkeypatch: pytest.MonkeyPatch
+    script: Script,
 ) -> None:
-    model = _intent(script, monkeypatch, requested=False)
     await script.send("/goal Verify PR 42 is ready")
     work = await script.next_turn()
     work.finish("PR 42 was draft at the last check")
@@ -1041,15 +1033,79 @@ async def test_chat_goal_listing_is_not_live_pr_status_or_permission_to_clear(
     assert "not live external status" in listing
     assert "PR 42 was draft at the last check" in listing
     assert "unchanged" in await chat.act("clear", "", 1)
-    assert "Is PR 42 ready now?" in model.seen[-1][-1].text
     assert script.statuses() == {1: "waiting"}
     chat.finish("I need to check GitHub for current status.")
     assert "cleared" in await script.send("/goal clear 1")
     assert not script.statuses()
 
 
-async def test_chat_pause_resume_and_clear(script: Script, monkeypatch: pytest.MonkeyPatch) -> None:
-    _intent(script, monkeypatch, requested=True)
+@pytest.mark.parametrize(
+    ("reply", "message", "action", "number"),
+    [
+        ("Should I delete goal 1?", "ok", "clear", 1),
+        ("Should I delete goal 1?", "Yes", "pause", 1),
+        ("Should I delete goal 1?", "Yes", "clear", 2),
+        ("Should I delete goal 1? Or check CI?", "Yes", "clear", 1),
+        ("I'll clear goal 1 when you confirm.", "Yes", "clear", 1),
+        ("Checking", "Don't clear goal 1", "clear", 1),
+        ("Checking", "Pause goal 1", "clear", 1),
+        ("Checking", "Pause goal 1", "pause", 2),
+    ],
+)
+async def test_chat_action_requires_an_exact_owner_instruction_or_bound_yes(
+    script: Script, reply: str, message: str, action: str, number: int
+) -> None:
+    for name in ("export", "import"):
+        await script.send(f"/goal {name}")
+        await script.next_turn()
+    before = script.config.goal_state_path.read_bytes()
+    await script.send("What next?")
+    (await script.next_turn()).finish(reply)
+    await _until(lambda: ("room", reply) in script.channel.sent)
+    await script.send(message)
+    chat = await script.next_turn()
+    assert "unchanged" in await chat.act(action, "", number)
+    chat.finish("No change")
+    await script.send("Yes")
+    retry = await script.next_turn()
+    assert "unchanged" in await retry.act("clear", "", 1)
+    retry.finish("No change")
+    assert script.config.goal_state_path.read_bytes() == before
+
+
+async def test_stale_goal_proposal_cannot_authorize_a_clear(script: Script) -> None:
+    await script.send("/goal export")
+    work = await script.next_turn()
+    await script.send("What next?")
+    (await script.next_turn()).finish("Should I clear goal 1?")
+    await _until(lambda: ("room", "Should I clear goal 1?") in script.channel.sent)
+    await script.tick(3600)
+    await script.send("Yes")
+    chat = await script.next_turn()
+    assert "unchanged" in await chat.act("clear", "", 1)
+    assert not work.result.done()
+    chat.finish("No change")
+
+
+async def test_chat_binds_each_requested_change_to_its_goal(script: Script) -> None:
+    for name in ("export", "import"):
+        await script.send(f"/goal {name}")
+        await script.next_turn()
+    await script.send("Please pause goals 1 and 2")
+    chat = await script.next_turn()
+    for number in (1, 2):
+        assert "paused" in await chat.act("pause", "", number)
+    chat.finish("Paused")
+    await script.send("Resume goal 1 and clear goal 2")
+    chat = await script.next_turn()
+    assert "unchanged" in await chat.act("clear", "", 1)
+    assert "active" in await chat.act("resume", "", 1)
+    assert "cleared" in await chat.act("clear", "", 2)
+    chat.finish("Done")
+    assert script.statuses() == {1: "active"}
+
+
+async def test_chat_pause_resume_and_clear(script: Script) -> None:
     await script.send("/goal Check export")
     running = await script.next_turn()
     await script.send("Pause goal 1")
@@ -1070,10 +1126,7 @@ async def test_chat_pause_resume_and_clear(script: Script, monkeypatch: pytest.M
     assert script.drafts == ["Check export"]
 
 
-async def test_chat_control_requires_owner_and_unambiguous_target(
-    script: Script, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = _intent(script, monkeypatch, requested=True)
+async def test_chat_control_requires_owner_and_unambiguous_target(script: Script) -> None:
     await script.send("/goal export")
     export = await script.next_turn()
     await script.send("/goal import")
@@ -1113,8 +1166,9 @@ async def test_chat_control_requires_owner_and_unambiguous_target(
     await _until(lambda: script.statuses()[1] == "blocked")
     await script.send("For goal 1 use csv-v2")
     answer = await script.next_turn()
+    assert "unchanged" in await answer.act("answer", "csv-v1", 1)
+    assert script.statuses()[1] == "blocked"
     answer.finish(await answer.act("answer", "csv-v2", 1))
-    assert "Which fixture should I use?" in model.seen[-1][-1].text
     answer = await script.next_turn()
     assert answer.request.conversation_id == export.request.conversation_id
     assert "csv-v2" in answer.request.text

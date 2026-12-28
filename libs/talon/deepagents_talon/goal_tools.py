@@ -205,10 +205,12 @@ async def manage_goal(
     Check the source for live status; never infer completion from the list.
     When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
     for a standing preference covering all their goals here, even if also saving it in memory.
-    Pause, resume or clear a specific goal when requested. Clear removes it permanently;
-    never infer clear from a request to pause. Use answer only for an explicit owner
-    answer to a pending question, never for tool approvals. Apply multiple requested
-    changes one at a time, then report the results.
+    Use explicit commands like "pause goal 2", "resume goal 2" or "clear goal 2".
+    Clear removes it permanently. If unclear, ask only "Should I clear goal 2?"
+    (substitute the action and number); accept an explicit yes on the next turn.
+    For "for goal 2, my answer is CSV", pass the answer verbatim (CSV), never
+    use answer for tool approvals. Apply multiple requested changes one at a
+    time, then report the results.
     On background delivery, direct with an explicit ID only records an advisory note.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.

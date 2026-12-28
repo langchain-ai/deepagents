@@ -27,8 +27,10 @@ class _ContextUsage(Static):
         context_limit: int | None,
         model_spec: str | None,
         approximate: bool,
+        tools_line: str | None = None,
     ) -> None:
         super().__init__()
+        self._tools_line = tools_line
         self._total = None if context_tokens is None else max(0, context_tokens)
         self._conversation = (
             None if conversation_tokens is None else max(0, conversation_tokens)
@@ -106,6 +108,8 @@ class _ContextUsage(Static):
             rows.append(Content.styled("No context usage reported yet.", colors.muted))
         elif self._total is None:
             rows.append(Content.styled("Total usage unavailable.", colors.muted))
+        if self._tools_line:
+            rows.append(Content.styled(f"Tools: {self._tools_line}", colors.muted))
         return Content("\n").join((header, bar, *rows))
 
 
@@ -135,8 +139,19 @@ class ContextUsageScreen(ModalScreen[None]):
         context_limit: int | None,
         model_spec: str | None,
         approximate: bool,
+        tools_line: str | None = None,
     ) -> None:
-        """Initialize the modal from the latest usage measurements."""
+        """Initialize the modal from the latest usage measurements.
+
+        Args:
+            context_tokens: Provider-reported context size, if known.
+            conversation_tokens: Estimated conversation-only tokens, if known.
+            context_limit: The model's context window, if known.
+            model_spec: Model shown in the header.
+            approximate: Whether the totals are estimates.
+            tools_line: How the latest request exposed tools, such as
+                "19 sent in full, 137 MCP deferred (native tool search)".
+        """
         super().__init__()
         self._usage = _ContextUsage(
             context_tokens=context_tokens,
@@ -144,6 +159,7 @@ class ContextUsageScreen(ModalScreen[None]):
             context_limit=context_limit,
             model_spec=model_spec,
             approximate=approximate,
+            tools_line=tools_line,
         )
 
     def compose(self) -> ComposeResult:

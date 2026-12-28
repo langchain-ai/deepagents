@@ -27,12 +27,11 @@ async def startup_model_metadata(_request: Request) -> JSONResponse:
     Returns:
         Cached launch model properties or an availability error.
     """
-    from deepagents_code.server_graph import get_server_runtime
+    from deepagents_code.server_graph import startup_model_metadata as resolve
 
     try:
-        runtime = await get_server_runtime()
-        if runtime.model_metadata is not None:
-            return JSONResponse(runtime.model_metadata.to_payload())
+        metadata = await resolve()
+        return JSONResponse(metadata.to_payload())
     except Exception, SystemExit:
         logger.exception("Server startup model metadata is unavailable")
     return JSONResponse(
@@ -41,16 +40,50 @@ async def startup_model_metadata(_request: Request) -> JSONResponse:
     )
 
 
+async def launch_mcp_status(request: Request) -> JSONResponse:  # noqa: RUF029  # Starlette route handlers on the server loop are async
+    """Report launch runtime and MCP discovery progress for the client.
+
+    Never starts discovery or waits on the graph build; it reads the status the
+    launch build reports into. Only loopback callers may read it, since the
+    launching client always connects locally.
+
+    Args:
+        request: The status request.
+
+    Returns:
+        The versioned launch status snapshot, or 403 for non-loopback callers.
+    """
+    from deepagents_code.launch_status import LAUNCH_STATUS
+
+    if not _is_loopback_client(request):
+        return JSONResponse({"detail": "Forbidden"}, status_code=403)
+    return JSONResponse(LAUNCH_STATUS.snapshot())
+
+
+def _is_loopback_client(request: Request) -> bool:
+    """Return whether the request comes from this machine's loopback interface.
+
+    Returns:
+        `True` for a loopback peer address.
+    """
+    import ipaddress
+
+    client = request.client
+    if client is None:
+        return False
+    try:
+        return ipaddress.ip_address(client.host).is_loopback
+    except ValueError:
+        return False
+
+
 async def model_metadata(request: Request) -> JSONResponse:
     """Resolve metadata without committing a model switch or running inference.
 
     Returns:
         Model properties or a validation/availability error.
     """
-    from deepagents_code.server_graph import (
-        _resolve_bound_workspace_config,
-        _workspace_runtime,
-    )
+    from deepagents_code.server_graph import workspace_models
 
     try:
         body = await request.json()
@@ -90,20 +123,20 @@ async def model_metadata(request: Request) -> JSONResponse:
                 {"detail": "Model parameters require a model specification."},
                 status_code=422,
             )
-        runtime = await _workspace_runtime(binding)
+        models = await workspace_models(binding)
         if spec is None:
-            metadata = runtime.model_metadata
+            metadata = models.model_metadata
             if metadata is None:
                 return JSONResponse(
                     {"detail": "Model metadata is unavailable."}, status_code=503
                 )
         else:
-            if runtime.model_environment is None:
+            if models.model_environment is None:
                 return JSONResponse(
                     {"detail": "Model resolution environment is unavailable."},
                     status_code=503,
                 )
-            config = await _resolve_bound_workspace_config(binding)
+            config = models.config
 
             def resolve() -> ModelMetadata:
                 from deepagents_code.config import (
@@ -111,7 +144,7 @@ async def model_metadata(request: Request) -> JSONResponse:
                     use_environment,
                 )
 
-                with use_environment(runtime.model_environment):
+                with use_environment(models.model_environment):
                     result = create_model(
                         spec,
                         extra_kwargs=params,
@@ -160,10 +193,7 @@ async def model_catalog(request: Request) -> JSONResponse:
     Returns:
         A catalog containing only model presentation and readiness metadata.
     """
-    from deepagents_code.server_graph import (
-        _resolve_bound_workspace_config,
-        _workspace_runtime,
-    )
+    from deepagents_code.server_graph import workspace_models
 
     try:
         body = await request.json()
@@ -192,9 +222,9 @@ async def model_catalog(request: Request) -> JSONResponse:
         binding = await require_thread_workspace(
             request.path_params["thread_id"], body.get("workspace")
         )
-        runtime = await _workspace_runtime(binding)
-        config = await _resolve_bound_workspace_config(binding)
-        if runtime.model_environment is None:
+        models = await workspace_models(binding)
+        config = models.config
+        if models.model_environment is None:
             return JSONResponse(
                 {"detail": "Model environment is unavailable."}, status_code=503
             )
@@ -203,7 +233,7 @@ async def model_catalog(request: Request) -> JSONResponse:
             from deepagents_code.config import use_environment
             from deepagents_code.model_catalog import load_model_catalog
 
-            with use_environment(runtime.model_environment):
+            with use_environment(models.model_environment):
                 catalog = load_model_catalog(
                     profile_overrides=config.profile_overrides
                     if purpose == "main"

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from deepagents_code.skills.load import ExtendedSkillMetadata
@@ -22,10 +22,10 @@ class BypassTier(StrEnum):
     """Execute regardless of any busy state, including mid-thread-switch."""
 
     CONNECTING = "connecting"
-    """Bypass only during initial server connection, not during agent/shell."""
+    """Bypass during startup or startup failure, not during agent/shell work."""
 
     IMMEDIATE_UI = "immediate_ui"
-    """Open modal UI immediately; real work deferred via `_defer_action` callback."""
+    """Show local UI immediately; defer changes until their dependencies are ready."""
 
     SIDE_EFFECT_FREE = "side_effect_free"
     """Execute the side effect immediately; defer chat output until idle."""
@@ -47,6 +47,9 @@ class SlashCommand:
     bypass_tier: BypassTier
     """Queue-bypass classification."""
 
+    immediate_args: tuple[str, ...] = ()
+    """Exact arguments that show UI or local state, including for aliases."""
+
     hidden_keywords: str = ""
     """Space-separated terms for fuzzy matching (never displayed)."""
 
@@ -59,20 +62,113 @@ class SlashCommand:
     experimental: bool = False
     """Whether autocomplete requires experimental mode."""
 
-    def to_entry(self) -> CommandEntry:
+    session: Literal["any", "local", "hosted"] = "any"
+    """Kind of session autocomplete offers the command in.
+
+    `"local"` is a session on this machine, `"hosted"` a thread a hosting
+    service runs (a Robin thread). A command typed anyway still runs, and says
+    why it does not apply.
+    """
+
+    hosted_description: str = ""
+    """What the command does in a hosted thread, when that differs.
+
+    Some commands keep their name and do the hosting service's version of the
+    job: the resume command lists the service's threads, not the ones saved here.
+    `{service}` stands for the service's name.
+    """
+
+    hosted_argument_hint: str | None = None
+    """Arguments the command takes in a hosted thread, when those differ."""
+
+    def to_entry(self, *, hosted: str | None = None) -> CommandEntry:
         """Project this command into a `CommandEntry` for autocomplete.
+
+        Args:
+            hosted: Name of the service that runs the thread, when the session
+                is not one on this machine.
 
         Returns:
             A `CommandEntry` carrying only the fields the autocomplete
-                layer needs.
+                layer needs, worded for the kind of session.
         """
+        description, argument_hint = self.description, self.argument_hint
+        if hosted is not None:
+            described = self.hosted_description.replace("{service}", hosted)
+            description = described or description
+            if self.hosted_argument_hint is not None:
+                argument_hint = self.hosted_argument_hint
         return CommandEntry(
             name=self.name,
-            description=self.description,
+            description=description,
             hidden_keywords=self.hidden_keywords,
-            argument_hint=self.argument_hint,
+            argument_hint=argument_hint,
             aliases=self.aliases,
         )
+
+
+COMPACT_CONTEXT = SlashCommand(
+    name="/compact",
+    description="Summarize older messages or choose the summarization model",
+    bypass_tier=BypassTier.QUEUED,
+    immediate_args=("model",),
+    hidden_keywords="summary summarize model",
+    argument_hint="[model [<spec>|clear]]",
+    aliases=("/offload",),
+)
+
+RESUME_THREAD = SlashCommand(
+    name="/resume",
+    description="Browse and resume past threads",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hidden_keywords="continue history sessions back previous",
+    argument_hint="[-r [ID]]",
+    aliases=("/threads",),
+    hosted_description="Browse your {service} threads and open one",
+    hosted_argument_hint="",
+)
+
+
+CONTEXT_DOCTOR = SlashCommand(
+    name="/context-doctor",
+    description="Audit what a session injects and its estimated token cost",
+    bypass_tier=BypassTier.QUEUED,
+    hidden_keywords="tokens prompt skills memory mcp schemas bloat",
+)
+
+
+MCP = SlashCommand(
+    name="/mcp",
+    description="Manage MCP servers and authentication",
+    bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+    hidden_keywords="servers oauth authenticate reconnect disable enable",
+    argument_hint="[login <server> | reconnect]",
+)
+
+
+RECAP = SlashCommand(
+    name="/recap",
+    description="Summarize this session and its next step",
+    bypass_tier=BypassTier.QUEUED,
+    hidden_keywords="summary summarize catch up",
+)
+
+
+SELECT_MODEL = SlashCommand(
+    name="/model",
+    description="Switch models or edit model settings",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hosted_description="Choose the model {service} runs this thread with",
+    hosted_argument_hint="[<model>]",
+)
+
+
+PROMPTS = SlashCommand(
+    name="/prompts",
+    description="Search and reuse a previous prompt",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hidden_keywords="history clipboard recent recall submitted",
+)
 
 
 COMMANDS: tuple[SlashCommand, ...] = (
@@ -91,6 +187,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         # `/auto model <spec>` and `/auto model clear` mutate classifier state
         # and wait for idle like every other argument form.
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model",),
         hidden_keywords=(
             "approval mode classifier automatic auto-approve shift+tab model"
         ),
@@ -141,16 +238,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="tokens window usage remaining offload compact",
     ),
-    SlashCommand(
-        name="/context-doctor",
-        description="Audit what a session injects and its estimated token cost",
-        bypass_tier=BypassTier.QUEUED,
-        hidden_keywords="tokens prompt skills memory mcp schemas bloat",
-    ),
+    CONTEXT_DOCTOR,
     SlashCommand(
         name="/cost",
         description="Show estimated thread cost",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
+        hosted_description="Show what this thread has cost",
         hidden_keywords="price spend usage tokens dollars usd",
     ),
     SlashCommand(
@@ -162,7 +255,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/goal",
         description="Set and manage a persistent objective with acceptance criteria",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model", "show", "status"),
         hidden_keywords=(
             "objective criteria acceptance amend pause resume rubric grader grading "
             "model iterations"
@@ -175,7 +269,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/editor",
         description="Open prompt in an external editor ($EDITOR)",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
     ),
     SlashCommand(
         name="/effort",
@@ -183,45 +277,24 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="reasoning thinking level",
         argument_hint="[<level>|clear]",
+        hosted_argument_hint="[<level>]",
     ),
-    SlashCommand(
-        name="/mcp",
-        description="Manage MCP servers and authentication",
-        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
-        hidden_keywords="servers oauth authenticate reconnect disable enable",
-        argument_hint="[login <server> | reconnect]",
-    ),
+    MCP,
     SlashCommand(
         name="/plugins",
         description="Manage plugins",
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="plugin marketplace skills mcp enable disable install",
     ),
-    SlashCommand(
-        name="/prompts",
-        description="Search and reuse a previous prompt",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="history clipboard recent recall submitted",
-    ),
-    SlashCommand(
-        name="/model",
-        description="Switch models or edit model settings",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-    ),
+    PROMPTS,
+    SELECT_MODEL,
     SlashCommand(
         name="/notifications",
         description="Review notifications and configure warning settings",
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="warnings alerts suppress startup yolo",
     ),
-    SlashCommand(
-        name="/offload",
-        description="Offload older messages or choose the summarization model",
-        bypass_tier=BypassTier.QUEUED,
-        hidden_keywords="compact summary summarize model",
-        argument_hint="[model [<spec>|clear]]",
-        aliases=("/compact",),
-    ),
+    COMPACT_CONTEXT,
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/remember",
         description="Save useful context to memory or skills",
@@ -236,6 +309,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="refresh plugin plugins marketplace",
     ),
+    RECAP,
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/skill-creator",
         description="Create or refine agent skills",
@@ -244,18 +318,35 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand(
         name="/rename",
-        description="Name this thread or generate a suggested name",
+        description="Rename this thread with a supplied or generated name",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="title name",
         argument_hint="[name]",
+        hosted_description="Rename this thread",
+    ),
+    RESUME_THREAD,
+    SlashCommand(
+        name="/robin",
+        description="Move this session to a Robin thread in the cloud",
+        bypass_tier=BypassTier.QUEUED,
+        hidden_keywords="cloud remote hosted background agent langsmith",
+        argument_hint="[owner/repo | thread | deployment URL]",
+        session="local",
     ),
     SlashCommand(
-        name="/threads",
-        description="Browse and resume past threads",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="continue history sessions resume back previous",
-        argument_hint="[-r [ID]]",
-        aliases=("/resume",),
+        name="/local",
+        description="Leave a Robin thread for a session on this machine",
+        bypass_tier=BypassTier.ALWAYS,
+        hidden_keywords="back return robin leave",
+        session="hosted",
+    ),
+    SlashCommand(
+        name="/open",
+        description="Open this Robin thread or a pull request outside the terminal",
+        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+        hidden_keywords="browser link url share view robin pull request github",
+        argument_hint="[web|desktop|pr]",
+        session="hosted",
     ),
     SlashCommand(
         name="/trace",
@@ -284,6 +375,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/rubric",
         description="Set explicit acceptance criteria for rubric grading",
         bypass_tier=BypassTier.IMMEDIATE_UI,
+        immediate_args=("model", "show", "status"),
         hidden_keywords="criteria acceptance grader grading evaluation iterations",
         argument_hint="[set|next|file|show|clear|model|max-iterations]",
         aliases=("/criteria",),
@@ -317,6 +409,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         description="Show or hide line numbers in file diffs",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="diff gutter numbers lines",
+    ),
+    SlashCommand(
+        name="/vim",
+        description="Toggle Vim keybindings for input prompts",
+        bypass_tier=BypassTier.SIDE_EFFECT_FREE,
+        hidden_keywords="vi keybindings modal normal insert",
     ),
     SlashCommand(
         name="/update",
@@ -368,7 +466,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/help",
         description="Show help and available commands",
-        bypass_tier=BypassTier.QUEUED,
+        bypass_tier=BypassTier.IMMEDIATE_UI,
     ),
     SlashCommand(
         name="/quit",
@@ -379,6 +477,22 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
 )
 """All slash commands."""
+
+_COMMANDS_BY_NAME = {
+    name: command for command in COMMANDS for name in (command.name, *command.aliases)
+}
+
+
+def resolve_slash_command(name: str) -> SlashCommand | None:
+    """Look up a command by its primary name or one of its aliases.
+
+    Args:
+        name: The slash-prefixed command token, without arguments.
+
+    Returns:
+        The registered definition, or `None` if the token is unknown.
+    """
+    return _COMMANDS_BY_NAME.get(name.lower())
 
 
 # ---------------------------------------------------------------------------
@@ -395,25 +509,29 @@ def _build_bypass_set(tier: BypassTier) -> frozenset[str]:
     Returns:
         Frozenset of all names and aliases that belong to `tier`.
     """
-    names: set[str] = set()
-    for cmd in COMMANDS:
-        if cmd.bypass_tier == tier:
-            names.add(cmd.name)
-            names.update(cmd.aliases)
-    return frozenset(names)
+    return frozenset(
+        name
+        for name, command in _COMMANDS_BY_NAME.items()
+        if command.bypass_tier == tier
+    )
 
 
 ALWAYS_IMMEDIATE: frozenset[str] = _build_bypass_set(BypassTier.ALWAYS)
 """Commands that execute regardless of any busy state."""
 
 BYPASS_WHEN_CONNECTING: frozenset[str] = _build_bypass_set(BypassTier.CONNECTING)
-"""Commands that bypass only during initial server connection."""
+"""Commands that bypass during startup, including startup failure."""
 
 IMMEDIATE_UI: frozenset[str] = _build_bypass_set(BypassTier.IMMEDIATE_UI)
-"""Commands that open modal UI immediately, deferring real work."""
+"""Bare commands that immediately show UI or local information."""
 
-IMMEDIATE_UI_ARG_FORMS: frozenset[str] = frozenset({"/auto model", "/offload model"})
-"""Exact selector-opening forms that bypass the queue without mutating state."""
+IMMEDIATE_UI_ARG_FORMS: dict[str, str] = {
+    f"{name} {args}": f"{cmd.name} {args}"
+    for cmd in COMMANDS
+    for args in cmd.immediate_args
+    for name in (cmd.name, *cmd.aliases)
+}
+"""Exact read-only forms and their canonical dispatch spelling."""
 
 SIDE_EFFECT_FREE: frozenset[str] = _build_bypass_set(BypassTier.SIDE_EFFECT_FREE)
 """Commands whose side effect fires immediately; chat output deferred until idle."""
@@ -496,19 +614,25 @@ class CommandEntry(NamedTuple):
         return self.display_name or self.name
 
 
-def get_slash_commands() -> list[CommandEntry]:
+def get_slash_commands(*, hosted: str | None = None) -> list[CommandEntry]:
     """Return autocomplete entries for slash commands.
 
+    Args:
+        hosted: Name of the service that runs the thread, when the session is
+            not one on this machine.
+
     Returns:
-        Autocomplete entries derived from `COMMANDS`.
+        Autocomplete entries derived from `COMMANDS`, without the commands
+            meant only for the other kind of session.
     """
     from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
 
     experimental = is_env_truthy(EXPERIMENTAL)
+    offered = {"any", "local" if hosted is None else "hosted"}
     return [
-        command.to_entry()
+        command.to_entry(hosted=hosted)
         for command in COMMANDS
-        if experimental or not command.experimental
+        if (experimental or not command.experimental) and command.session in offered
     ]
 
 

@@ -90,7 +90,6 @@ async def _run_turn(agent, *, thread_id: str, assistant_id: str, prompt: str) ->
         subgraphs=True,
         config=config,
         context={"model_context_limit": runtime_state.model_context_limit},
-        durability="exit",
     ):
         pass
 
@@ -140,7 +139,6 @@ async def _read_file_through_agent(agent, *, thread_id: str, file_path: str) -> 
             stream_mode=["messages", "updates"],
             subgraphs=True,
             config=config,
-            durability="exit",
         ):
             if not isinstance(chunk, tuple) or len(chunk) != 3:
                 continue

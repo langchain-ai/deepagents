@@ -166,17 +166,14 @@ def _normalize_classes(pat):
     return out
 
 
+def _segment_matches(name, seg):
+    # fnmatchcase alone would match '.env' with '*.env'. Like wcmatch without
+    # DOTMATCH, require the pattern to start with a literal dot instead.
+    return (not name.startswith('.') or seg.startswith('.')) and fnmatch.fnmatchcase(name, seg)
+
+
 def _basename_match(name, candidates):
-    for candidate in candidates:
-        # No DOTMATCH: leading-dot basenames need an explicit leading '.' pattern.
-        if name.startswith('.') and not candidate.startswith('.'):
-            continue
-        # fnmatchcase, not fnmatch: fnmatch applies os.path.normcase, which would
-        # make matching case-insensitive on a non-POSIX host. wcmatch is always
-        # case-sensitive here.
-        if fnmatch.fnmatchcase(name, candidate):
-            return True
-    return False
+    return any(_segment_matches(name, candidate) for candidate in candidates)
 
 
 def _parts_match(rel_parts, pat_parts):
@@ -214,10 +211,7 @@ def _parts_match(rel_parts, pat_parts):
             if ri >= len(rel_parts):
                 return False
             name = rel_parts[ri]
-            seg = pat_parts[pi]
-            if name.startswith('.') and not seg.startswith('.'):
-                return False
-            if not fnmatch.fnmatchcase(name, seg):
+            if not _segment_matches(name, pat_parts[pi]):
                 return False
             ri += 1
             pi += 1
@@ -233,9 +227,9 @@ def _path_match(rel, candidates):
         segments = relative_candidate.split('/')
         # Drop empty segments so 'a//b.py' matches 'a/b.py', as wcmatch does.
         pat_parts = [seg for seg in segments if seg]
-        # A trailing slash means directory-only, and only regular files are
-        # emitted -- except after '**', which absorbs it.
-        if len(segments) > 1 and segments[-1] == '' and (not pat_parts or pat_parts[-1] != '**'):
+        # A trailing slash means directory-only, even after '**'. This tool
+        # only returns files.
+        if segments[-1] == '':
             continue
         if _parts_match(rel_parts, pat_parts):
             return True
@@ -319,8 +313,8 @@ if ready:
     deadline = time.monotonic() + TIME_BUDGET
     at_root = real_root == os.sep
     try:
-        # os.walk includes hidden directories; matching rules still exclude
-        # leading-dot basenames unless the pattern is explicit (no DOTMATCH).
+        # os.walk includes hidden directories; matching rules still keep
+        # wildcards from matching a leading dot (no DOTMATCH).
         # onerror is required: os.walk otherwise discards unreadable subtrees
         # silently, shrinking the result set with no signal to the caller.
         for dirpath, dirnames, filenames in os.walk('.', onerror=_on_walk_error):
@@ -363,7 +357,7 @@ if ready:
 Uses base64-encoded parameters to avoid shell escaping issues. Walks the search
 tree with `os.walk` (including hidden directories) and applies the shared
 basename/path glob contract so bare `*.py` matches nested files under hidden
-dirs while still excluding leading-dot basenames unless the pattern is explicit.
+dirs while wildcards still never match a leading dot (`*.py` skips `.hidden.py`).
 
 Emits one JSON object per matching regular file (directories are omitted, as in
 `FilesystemBackend.glob`), then an out-of-band `warning` record when the walk
@@ -387,6 +381,8 @@ glob_pat = base64.b64decode('{glob_b64}').decode('utf-8')
 pattern = base64.b64decode('{pattern_b64}').decode('utf-8')
 excluded = set(base64.b64decode('{exclude_b64}').decode('utf-8').split(chr(0))) - {{''}}
 max_count = {max_count}
+ignore_case = {ignore_case}
+query = pattern.casefold() if ignore_case else pattern
 match_count = 0
 
 # When the search path is a directory, chdir to it so glob patterns
@@ -425,7 +421,7 @@ for open_path, display_path in targets:
     try:
         with open(open_path, 'r', encoding='utf-8', errors='ignore') as fh:
             for i, line in enumerate(fh, 1):
-                if pattern in line:
+                if query in (line.casefold() if ignore_case else line):
                     # GNU grep -HnFZ always terminates each record with a
                     # newline, even when the matched line has none. Strip
                     # the line's own trailing newline and add an explicit
@@ -977,6 +973,7 @@ def _build_grep_cmd(
     max_count: int | None = None,
     *,
     exclude_dirs: tuple[str, ...] = (),
+    ignore_case: bool = False,
 ) -> str:
     """Prefer rg while preserving GNU grep's wildcard and newline-pattern semantics.
 
@@ -992,7 +989,7 @@ def _build_grep_cmd(
     excluded = _grep_excluded_dirs(path, exclude_dirs)
     # `-Z` separates the filename from line data with NUL, so filenames may
     # contain `:` without making the output ambiguous.
-    grep_opts = "-rHnFZ"
+    grep_opts = "-rHnFZi" if ignore_case else "-rHnFZ"
     pattern_escaped = shlex.quote(pattern)
 
     # GNU `grep --include` only matches basenames, so a slash-containing glob
@@ -1011,6 +1008,7 @@ def _build_grep_cmd(
             pattern_b64=pattern_b64,
             exclude_b64=exclude_b64,
             max_count=None if max_count is None else int(max_count),
+            ignore_case=bool(ignore_case),
         )
 
     glob_pattern = f"--include={shlex.quote(glob)}" if glob else ""
@@ -1030,6 +1028,8 @@ def _build_grep_cmd(
     if rg_glob.startswith(("!", "#")):
         rg_glob = "\\" + rg_glob
     rg_opts = "rg --no-config --hidden --no-ignore --encoding none --color never -HnF0"
+    if ignore_case:
+        rg_opts += " -i"
     rg_args = f"{rg_excludes} -e {pattern_escaped} -- {search_path}"
     rg_cmd = f"{rg_opts} {rg_args}"
     if glob:
@@ -1168,7 +1168,7 @@ def _glob_output_shortcut(result: ExecuteResponse, output: str, search_path: str
     """
     if result.exit_code is not None and result.exit_code != 0:
         detail = output[:200] if output else f"exit code {result.exit_code}"
-        logger.error("Sandbox glob helper failed for path %r: %s", search_path, detail)
+        logger.warning("Sandbox glob helper failed for path %r: %s", search_path, detail)
         return GlobResult(matches=None, error=f"Path '{search_path}': glob helper failed: {detail}")
     if not output:
         return GlobResult(
@@ -1263,10 +1263,9 @@ def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
                 payload[:200],
             )
     if error is not None:
-        logger.error("Sandbox glob returned error %r for path %r", error, search_path)
         return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
     if unparsed:
-        logger.error(
+        logger.warning(
             "Sandbox glob emitted %d unparseable line(s) for path %r; first: %s",
             len(unparsed),
             search_path,
@@ -2067,6 +2066,7 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Search file contents for a literal string using `grep -F`.
 
@@ -2083,11 +2083,14 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
             max_count: Optional total cap on returned matches across all files.
                 `None` returns every match; an int stops the search once the cap
                 is reached and flags the result with `truncated=True`.
+            ignore_case: Match case-insensitively (`-i` for ripgrep and GNU
+                grep, `str.casefold` on the path-glob route).
 
         Returns:
             `GrepResult` with a list of `GrepMatch` dicts, or `error` on failure.
         """
-        result = self.execute(_build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs))
+        cmd = _build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs, ignore_case=ignore_case)
+        result = self.execute(cmd)
         return _parse_grep_output(result, path, max_count)
 
     async def agrep(
@@ -2097,11 +2100,13 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Async version of `grep`, delegating to `aexecute` with timeout guard."""
+        cmd = _build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs, ignore_case=ignore_case)
         try:
             result = await asyncio.wait_for(
-                self.aexecute(_build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs)),
+                self.aexecute(cmd),
                 timeout=ASYNC_GREP_TIMEOUT,
             )
         except TimeoutError:

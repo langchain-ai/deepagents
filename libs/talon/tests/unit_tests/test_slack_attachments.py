@@ -6,22 +6,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
-from deepagents_talon.channels import slack as slack_module
 from deepagents_talon.channels.slack import _SlackFile
 from deepagents_talon.speech import _voice_path, transcribe_voice_message
-from tests.channels.test_slack import _channel, _dm, _FakeResponse
+from tests.channels.test_slack import _channel, _dm, _mock_downloads, _response
 
 if TYPE_CHECKING:
     from deepagents_talon.interfaces import ChannelMessage
-
-
-def _mock_downloads(monkeypatch: pytest.MonkeyPatch, responses: list[object]) -> Mock:
-    opener = Mock()
-    opener.open.side_effect = responses
-    monkeypatch.setattr(slack_module, "_build_opener", lambda: opener)
-    return opener
 
 
 @pytest.mark.parametrize(
@@ -40,7 +33,7 @@ async def test_two_documents_are_downloaded_with_aligned_metadata(
     expected_mime: str,
 ) -> None:
     bodies = [b"a" * 600, b"b" * 600]
-    opener = _mock_downloads(monkeypatch, [_FakeResponse(body) for body in bodies])
+    requests = _mock_downloads(monkeypatch, [_response(body) for body in bodies])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     files = (
@@ -61,10 +54,7 @@ async def test_two_documents_are_downloaded_with_aligned_metadata(
     assert metadata["media_type"] == "document"
     assert metadata["has_media"] is True
     assert "media_error" not in metadata
-    assert all(
-        call.args[0].get_header("Authorization") == "Bearer xoxb-test"
-        for call in opener.open.call_args_list
-    )
+    assert all(request.headers["Authorization"] == "Bearer xoxb-test" for request in requests)
     await channel.stop()
 
 
@@ -73,7 +63,7 @@ async def test_mixed_documents_preserve_first_native_media_type(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_type: str
 ) -> None:
     bodies = [b"document", b"native", b"later image"]
-    _mock_downloads(monkeypatch, [_FakeResponse(body) for body in bodies])
+    _mock_downloads(monkeypatch, [_response(body) for body in bodies])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     files = (
@@ -114,7 +104,7 @@ async def test_mixed_documents_preserve_first_native_media_type(
 async def test_failed_native_media_does_not_send_document_to_transcription(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_type: str
 ) -> None:
-    _mock_downloads(monkeypatch, [_FakeResponse(b"document"), OSError("download failed")])
+    _mock_downloads(monkeypatch, [_response(b"document"), OSError("download failed")])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     files = (
@@ -143,24 +133,24 @@ async def test_per_file_failure_preserves_other_downloads(
         _SlackFile(f"F{index}", f"https://files.slack.com/{index}", "doc.txt", "text/plain", 2)
         for index in range(3)
     ]
-    responses: list[object] = [_FakeResponse(b"ok") for _ in files]
+    responses: list[httpx.Response | Exception] = [_response(b"ok") for _ in files]
     expected_error = "too large"
     if failure == "declared_size":
         files[failure_index] = replace(files[failure_index], size=1001)
         responses.pop(failure_index)
     elif failure == "body_size":
-        responses[failure_index] = _FakeResponse(b"x" * 1001)
+        responses[failure_index] = _response(b"x" * 1001)
     elif failure == "incomplete":
-        responses[failure_index] = _FakeResponse(b"short", {"content-length": "10"})
+        responses[failure_index] = _response(b"short", {"content-length": "10"})
         expected_error = "incomplete"
     elif failure == "network":
-        responses[failure_index] = OSError("connection reset")
-        expected_error = "connection reset"
+        responses[failure_index] = httpx.ReadError("connection reset")
+        expected_error = "download request failed"
     else:
         files[failure_index] = replace(files[failure_index], url="https://evil.test/file")
         responses.pop(failure_index)
         expected_error = "unexpected host"
-    opener = _mock_downloads(monkeypatch, responses)
+    requests = _mock_downloads(monkeypatch, responses)
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
 
@@ -174,17 +164,14 @@ async def test_per_file_failure_preserves_other_downloads(
     assert metadata["media_mime_types"] == ["text/plain", "text/plain"]
     assert expected_error in metadata["media_error"]
     assert sorted((tmp_path / "inbound").iterdir()) == sorted(paths)
-    assert all(
-        call.args[0].full_url.startswith("https://files.slack.com/")
-        for call in opener.open.call_args_list
-    )
+    assert all(str(request.url).startswith("https://files.slack.com/") for request in requests)
     await channel.stop()
 
 
 async def test_unadmitted_attachments_are_not_downloaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    opener = _mock_downloads(monkeypatch, [])
+    requests = _mock_downloads(monkeypatch, [])
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
     files = tuple(
@@ -195,6 +182,6 @@ async def test_unadmitted_attachments_are_not_downloaded(
     await gateway.handle_message(replace(_dm(sender="stranger"), files=files))
 
     assert messages == []
-    opener.open.assert_not_called()
+    assert requests == []
     assert list((tmp_path / "inbound").iterdir()) == []
     await channel.stop()

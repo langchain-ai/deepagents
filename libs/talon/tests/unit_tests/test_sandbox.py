@@ -225,6 +225,7 @@ def test_system_prompt_notes_sandbox(tmp_path: Path) -> None:
     assert prompt is not None
     assert prompt.startswith("Base prompt")
     assert "`/work`" in prompt
+    assert "uv run" not in prompt
 
 
 def _patch_factory(monkeypatch: pytest.MonkeyPatch, create_sandbox: object) -> None:

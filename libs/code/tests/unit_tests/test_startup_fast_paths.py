@@ -8,6 +8,7 @@ in `CLAUDE.md`.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -21,6 +22,7 @@ from deepagents_code.main import _show_bare_command_group_help, parse_args
 
 if TYPE_CHECKING:
     import argparse
+    from pathlib import Path
 
 # Module *prefixes* that must not appear in `sys.modules` after a help-only
 # invocation. Using prefixes (rather than an explicit allowlist) catches
@@ -37,6 +39,195 @@ _HEAVY_MODULE_PREFIXES = (
     "textual",
     "httpx",
 )
+
+
+def test_app_import_defers_transcript_renderers() -> None:
+    """Opening the TUI should not load question validation or diff rendering."""
+    code = """
+        import sys
+        import deepagents_code.app
+
+        for name in (
+            "deepagents_code._ask_user_types",
+            "pydantic",
+            "deepagents_code.tui.widgets.diff",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_new_robin_chat_defers_run_dependencies() -> None:
+    """A new chat needs neither local middleware nor the SDK until a run starts."""
+    code = """
+        import sys
+        import httpx
+        from deepagents_code.client import robin_session
+        from deepagents_code.client.commands.robin import RobinClient
+        from deepagents_code.client.robin_agent import RobinAgent
+
+        robin_session.path()
+        client = RobinClient(httpx.AsyncClient(base_url="https://example.org"))
+        RobinAgent(client, thread=None, repo=None, leave_arguments=())
+        for name in (
+            "deepagents_code.auto_mode",
+            "deepagents_code.client.robin_terminal",
+            "deepagents_code.model_config",
+            "deepagents_code.sessions",
+            "httpx2",
+            "langchain.agents",
+            "langgraph_sdk",
+            "langsmith",
+        ):
+            assert name not in sys.modules, name
+        assert client.sdk is client.sdk
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_new_robin_thread_needs_no_checkpoint_schema() -> None:
+    """An unsent chat has no history, even if skill discovery holds the SDK lock."""
+    code = """
+        import asyncio
+        import sys
+        import httpx
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.client.robin import RobinClient
+        from deepagents_code.client.robin_agent import RobinAgent
+
+        async def main():
+            async with httpx.AsyncClient() as http:
+                agent = RobinAgent(RobinClient(http))
+                app = DeepAgentsApp(agent=agent, thread_id="new")
+                await app._load_thread_history()
+                assert app._thread_known_goal_free()
+                assert "deepagents_code.resume_state" not in sys.modules
+                assert "deepagents" not in sys.modules
+
+        asyncio.run(main())
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_robin_prewarm_does_not_import_the_deepagents_sdk() -> None:
+    """Hosted prewarm must not race transcript restore's cold SDK import."""
+    code = """
+        import sys
+
+        from deepagents_code.app import DeepAgentsApp
+
+        DeepAgentsApp._load_deferred_modules(hosted=True)
+        assert "deepagents_code.tui.textual_adapter" in sys.modules
+        assert "deepagents" not in sys.modules
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_asking_whether_robin_is_on_loads_none_of_robin(tmp_path: Path) -> None:
+    """Every session asks, for its command menu, and nearly none of them use Robin."""
+    code = """
+        import sys
+
+        from deepagents_code._robin_feature import robin_enabled
+
+        robin_enabled()
+        for name in (
+            "deepagents_code.client.commands.robin",
+            "deepagents_code.client.robin",
+            "deepagents_code.integrations.langsmith_sign_in",
+            "http.server",
+            "langgraph_sdk",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        check=True,
+        timeout=30,
+        env={**os.environ, "HOME": str(tmp_path)},
+    )
+
+
+def test_headless_defers_agent_stack_until_the_server_spawn() -> None:
+    """Headless mode should load the agent stack while the server boots.
+
+    `main` imports the headless module before the server spawn, and `-r` reads
+    the thread's model there too. Neither step may load LangChain, LangGraph, or
+    the SDK. `_load_agent_stack` then loads them for the first reply.
+    """
+    code = """
+        import asyncio
+        import sys
+
+        from deepagents_code.client import headless_resume, non_interactive
+
+        def agent_stack():
+            roots = {"deepagents", "langchain", "langchain_core", "langgraph"}
+            return sorted(n for n in sys.modules if n.partition(".")[0] in roots)
+
+        assert headless_resume.persisted_model({"_model_spec": "openai:x"})
+        assert not agent_stack(), agent_stack()
+
+        asyncio.run(non_interactive._load_agent_stack())
+        for name in ("langchain_core.messages", "langgraph.types"):
+            assert name in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=60
+    )
+
+
+def test_first_refresh_defers_optional_work() -> None:
+    """The first frame should not load modules that only later features use."""
+    code = """
+        import asyncio
+        import sys
+
+        # The launch imports this for the interpreter check before the app.
+        import deepagents_code.extras_info
+        from deepagents_code.app import DeepAgentsApp
+
+        # An editable install resolves its source path with `urllib.request`
+        # when the app is constructed, so check for it before then.
+        assert "urllib.request" not in sys.modules
+
+        deferred = (
+            "aiosqlite",
+            "filelock",
+            "packaging.requirements",
+            "packaging.specifiers",
+            "pygments",
+            "textual.highlight",
+        )
+        loaded = None
+
+        def record(self):
+            global loaded
+            loaded = [name for name in deferred if name in sys.modules]
+
+        # `_start_background_workers` runs first after the first refresh.
+        # Record there, and keep the later startup stages idle.
+        DeepAgentsApp._start_background_workers = record
+        DeepAgentsApp._post_paint_init = lambda self: None
+
+        async def main():
+            async with DeepAgentsApp().run_test() as pilot:
+                await pilot.pause()
+
+        asyncio.run(main())
+        assert loaded == [], loaded
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=60
+    )
 
 
 def _run_cli_main(argv: list[str]) -> subprocess.CompletedProcess[str]:

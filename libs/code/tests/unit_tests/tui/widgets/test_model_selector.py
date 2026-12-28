@@ -409,7 +409,7 @@ class TestDefaultModelScope:
             )
 
             await pilot.press("ctrl+s")
-            await pilot.pause()
+            await app.workers.wait_for_complete()
 
         assert notified
         message, severity = notified[0]
@@ -450,7 +450,7 @@ class TestDefaultModelScope:
             monkeypatch.setattr(screen, "notify", lambda msg, **_: notified.append(msg))
 
             await pilot.press("ctrl+s")
-            await pilot.pause()
+            await app.workers.wait_for_complete()
 
         assert notified
         assert (
@@ -487,7 +487,7 @@ class TestDefaultModelScope:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
-            await pilot.pause()
+            await app.workers.wait_for_complete()
 
             assert "Default classifier model cleared" in str(help_widget.content)
             assert screen._default_spec is None
@@ -519,7 +519,7 @@ class TestNamesToggle:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
-            await pilot.pause()
+            await app.workers.wait_for_complete()
             assert "Default set to" in str(help_widget.content)
 
             await pilot.press("ctrl+n")
@@ -549,7 +549,7 @@ class TestNamesToggle:
 
             help_widget = screen.query_one(".model-selector-help", Static)
             await pilot.press("ctrl+s")
-            await pilot.pause()
+            await app.workers.wait_for_complete()
             assert "Failed to save default" in str(help_widget.content)
 
             await pilot.press("ctrl+n")

@@ -5,12 +5,12 @@ import argparse
 import asyncio
 import contextlib
 import importlib.util
-import json
 import logging
 import os
 import shutil
 import signal
 import sys
+import time
 import traceback
 from enum import Enum
 from pathlib import Path
@@ -30,12 +30,11 @@ if TYPE_CHECKING:
     from deepagents_code.app import AppResult
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.headless_resume import ResumeRequest
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
     from deepagents_code.config import Glyphs
     from deepagents_code.configuration.resolver import ConfigResolver
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.hooks.trust import WorkspaceTrust
-    from deepagents_code.mcp_tools import MCPServerInfo, ProjectServerSummary
+    from deepagents_code.mcp_tools import ProjectServerSummary
     from deepagents_code.notifications import PendingNotification
     from deepagents_code.program_status import ProgramStatusReporter
     from deepagents_code.thread_ownership import ThreadLease
@@ -92,15 +91,34 @@ class _TrustPromptOutcome(Enum):
 _PROJECT_MCP_PICKER_VISIBLE_ROWS = 8
 
 
-def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
+_REPEAT_SIGNAL_WINDOW = 1.0
+"""Seconds in which another terminating signal counts as the same request.
+
+A process manager often signals both a process and its process group, so one
+request to stop can arrive twice within a millisecond.
+"""
+
+_termination_signal_at: float | None = None
+"""`time.monotonic()` of the last terminating signal that began an unwind."""
+
+
+def _handle_termination_signal(signum: int, _frame: object) -> None:
     """Unwind dcode on a terminating signal so owned resources are cleaned up.
+
+    A repeat within `_REPEAT_SIGNAL_WINDOW` of the signal that began the unwind
+    is ignored. A second `SystemExit` that soon would land while `asyncio.run`
+    cancels its tasks. It escapes that step, and the event loop closes before
+    the app has shut down: Textual's input thread is never stopped, and the
+    terminal is never restored. A later signal still interrupts, so a teardown
+    that hangs can be stopped.
 
     Args:
         signum: Received signal number.
         _frame: Interrupted stack frame, unused.
 
     Raises:
-        SystemExit: Always, using the conventional signal-derived exit code.
+        SystemExit: Using the conventional signal-derived exit code, unless
+            the signal repeats one that just began the unwind.
 
     Note:
         The `SystemExit` is raised at an arbitrary point in the main thread, so
@@ -110,6 +128,14 @@ def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
         `BaseException` like `SystemExit`), and the app's cleanup `finally` block
         re-invokes `stop()` as the exception unwinds, resuming the teardown.
     """
+    global _termination_signal_at  # noqa: PLW0603  # Module-level state requires global statement
+    now = time.monotonic()
+    if (
+        _termination_signal_at is not None
+        and now - _termination_signal_at < _REPEAT_SIGNAL_WINDOW
+    ):
+        return
+    _termination_signal_at = now
     raise SystemExit(128 + signum)
 
 
@@ -210,9 +236,11 @@ def build_version_text() -> str:
     )
 
     editable = False
+    vcs_source: str | None = None
     try:
         from deepagents_code.config import (
             _get_editable_install_path,
+            _get_vcs_install_source,
             _is_editable_install,
         )
 
@@ -220,6 +248,10 @@ def build_version_text() -> str:
         if editable:
             path = _get_editable_install_path()
             text += f"\nEditable install: {path}" if path else "\nEditable install"
+        else:
+            vcs_source = _get_vcs_install_source()
+            if vcs_source is not None:
+                text += f"\nInstalled from {vcs_source}"
     except Exception:
         logger.warning("Unexpected error detecting editable install", exc_info=True)
 
@@ -231,7 +263,9 @@ def build_version_text() -> str:
             upgrade_command,
         )
 
-        if not editable and is_update_check_enabled():
+        # A release cannot be installed over a version-control install, so the
+        # cached release is not offered: its command would replace the source.
+        if not editable and vcs_source is None and is_update_check_enabled():
             available, latest = get_cached_update_available()
             if available and latest:
                 needs_prereleases = cached_release_requires_prereleases(latest)
@@ -275,7 +309,9 @@ def build_version_text() -> str:
     return text
 
 
-def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
+def _restart_current_process(
+    *, restart_path: Path | None = None, arguments: Sequence[str] | None = None
+) -> NoReturn:
     """Replace the current process with a fresh `deepagents_code` invocation.
 
     Propagates `OSError` from `os.execv` when the process cannot be replaced
@@ -287,6 +323,8 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     Args:
         restart_path: The upgraded console-script shim to execute. When omitted,
             re-executes the current interpreter's `deepagents_code` module.
+        arguments: Command-line arguments for the new process. When omitted, it
+            gets the ones this process was started with.
 
     Raises:
         RuntimeError: If process replacement unexpectedly returns.
@@ -294,23 +332,24 @@ def _restart_current_process(*, restart_path: Path | None = None) -> NoReturn:
     from deepagents_code._env_vars import INVOKED_AS
     from deepagents_code._invocation import invoked_name
 
+    passed = sys.argv[1:] if arguments is None else list(arguments)
     if restart_path is None:
         executable = sys.executable
-        argv = [executable, "-m", "deepagents_code", *sys.argv[1:]]
+        argv = [executable, "-m", "deepagents_code", *passed]
     else:
         # The PATH winner can be a shim into another uv tool environment.
         # `perform_upgrade` updates uv's configured shim, not necessarily the
         # interpreter that launched this process, so restart through that shim.
         executable = str(restart_path)
-        argv = [executable, *sys.argv[1:]]
+        argv = [executable, *passed]
     # `-m` discards argv[0], so the launch name would be lost across the exec
     # and post-update resume hints would fall back to `dcode`. Hand it to the
     # next generation explicitly.
     os.environ[INVOKED_AS] = invoked_name()
     # Re-exec the trusted current interpreter or uv-managed shim with the
-    # user's own argv verbatim; the only "input" is the command the user
-    # already ran, so S606's concern (untrusted/unsanitized args to a spawned
-    # executable) does not apply.
+    # user's own argv verbatim, or with arguments dcode built itself to move
+    # between sessions. Nothing goes through a shell, so S606's concern
+    # (untrusted/unsanitized args to a spawned executable) does not apply.
     os.execv(executable, argv)  # noqa: S606
     msg = "os.execv returned unexpectedly"
     raise RuntimeError(msg)
@@ -668,12 +707,14 @@ def _run_startup_auto_update(console: Console) -> None:
     from rich.markup import escape
 
     from deepagents_code._env_vars import DEBUG_UPDATE, RESTARTED_AFTER_UPDATE
+    from deepagents_code._update_progress import upgrade_progress_line
     from deepagents_code._version import __version__ as cli_version
     from deepagents_code.config import _is_editable_install
     from deepagents_code.update_check import (
         _is_windows,
         clear_startup_auto_update_failure,
         create_update_log_file,
+        detect_install_method,
         detect_shadowed_dcode_safe,
         format_log_follow_command,
         format_release_age_parenthetical,
@@ -766,7 +807,8 @@ def _run_startup_auto_update(console: Console) -> None:
                 highlight=False,
             )
             return
-        if should_announce_auto_update_default():
+        windows_uv = _is_windows() and detect_install_method() == "uv"
+        if not windows_uv and should_announce_auto_update_default():
             # First-run consent/migration: auto-update is on only because of the
             # opt-out default, not an explicit choice. Announce it once and skip
             # this install so the user can opt out before anything runs.
@@ -833,14 +875,15 @@ def _run_startup_auto_update(console: Console) -> None:
                     highlight=False,
                 )
                 return
-            release_age = format_release_age_parenthetical(latest)
-            console.print(
-                f"Updating dcode from v{cli_version} to v{latest}{release_age}..."
-            )
+            if not windows_uv:
+                release_age = format_release_age_parenthetical(latest)
+                console.print(
+                    f"Updating dcode from v{cli_version} to v{latest}{release_age}..."
+                )
             if os.environ.get(DEBUG_UPDATE):
                 console.print("Skipped update install (debug mode).", style="dim")
                 return
-            log_path = create_update_log_file()
+            log_path = None if windows_uv else create_update_log_file()
             if log_path is not None:
                 console.print(
                     f"Update log: {format_log_follow_command(log_path)}",
@@ -858,16 +901,18 @@ def _run_startup_auto_update(console: Console) -> None:
                 # A notice can name a command to paste, so keep it on one line.
                 console.print(message, markup=False, highlight=False, soft_wrap=True)
 
-            success, output, _installed = asyncio.run(
-                perform_upgrade(
-                    on_notice=show_notice,
-                    log_path=log_path,
-                    target_version=latest,
-                    allow_python_migration=sole_session,
-                    on_migration_deferred=lambda: deferred.append(True),
-                    on_unverified_install=lambda: unverified.append(True),
+            with upgrade_progress_line(console) as on_progress:
+                success, output, _installed = asyncio.run(
+                    perform_upgrade(
+                        progress=on_progress,
+                        on_notice=show_notice,
+                        log_path=log_path,
+                        target_version=latest,
+                        allow_python_migration=sole_session,
+                        on_migration_deferred=lambda: deferred.append(True),
+                        on_unverified_install=lambda: unverified.append(True),
+                    )
                 )
-            )
         if success:
             pending_failure_version = None
             installed_version = latest
@@ -2038,9 +2083,12 @@ def _auto_install_ripgrep_cli(
         prepend_managed_bin_to_path,
     )
 
-    warn_console.print("Installing ripgrep...")
     try:
-        installed = asyncio.run(ensure_ripgrep())
+        installed = asyncio.run(
+            ensure_ripgrep(
+                on_download=lambda: warn_console.print("Installing ripgrep...")
+            )
+        )
     except ChecksumMismatchError:
         logger.exception(
             "ripgrep auto-install aborted: SHA-256 mismatch on downloaded archive"
@@ -2183,65 +2231,6 @@ def format_tool_warning_cli(tool: str) -> str:
             f"{suppress}\n"
         )
     return f"{tool} is not installed."
-
-
-async def _preload_session_mcp_server_info(
-    *,
-    mcp_config_path: str | None,
-    no_mcp: bool,
-    trust_project_mcp: bool | None,
-) -> list[MCPServerInfo] | None:
-    """Load MCP metadata for the interactive TUI in server mode.
-
-    In server mode the actual MCP tools are created inside the LangGraph server
-    process, but the local Textual app still needs MCP metadata for the welcome
-    banner and `/mcp` viewer. This preloads the metadata in the app process and
-    immediately cleans up any temporary MCP sessions it opened.
-
-    Args:
-        mcp_config_path: Optional explicit MCP config path.
-        no_mcp: Whether MCP loading is disabled.
-        trust_project_mcp: Project-level MCP trust decision.
-
-    Returns:
-        MCP server metadata for the TUI, or `None` when MCP is disabled.
-    """
-    if no_mcp:
-        return None
-
-    from deepagents_code.mcp_tools import resolve_and_load_mcp_tools
-    from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
-    from deepagents_code.project_utils import ProjectContext
-
-    session_manager = None
-    try:
-        try:
-            project_context = ProjectContext.from_user_cwd(Path.cwd())
-        except OSError:
-            logger.warning("Could not determine working directory for MCP preload")
-            project_context = None
-        project_dir = (
-            project_context.project_root or project_context.user_cwd
-            if project_context is not None
-            else None
-        )
-        _tools, session_manager, server_info = await resolve_and_load_mcp_tools(
-            explicit_config_path=mcp_config_path,
-            no_mcp=no_mcp,
-            trust_project_mcp=trust_project_mcp,
-            project_context=project_context,
-            additional_configs=discover_plugin_mcp_configs(project_dir=project_dir),
-        )
-        return server_info
-    finally:
-        if session_manager is not None:
-            try:
-                await session_manager.cleanup()
-            except Exception:
-                logger.warning(
-                    "MCP metadata preload cleanup failed",
-                    exc_info=True,
-                )
 
 
 _HELP_SPECS: dict[str, tuple[str | None, str]] = {
@@ -2409,6 +2398,28 @@ def build_parser() -> argparse.ArgumentParser:
         parents=help_parent(_lazy_help("show_help")),
     )
 
+    robin_parser = subparsers.add_parser(
+        "robin", help="Chat with Robin in the cloud (experimental)"
+    )
+    robin_parser.add_argument(
+        "backend",
+        nargs="?",
+        help="Trusted HTTPS Robin deployment URL (default: the one last used)",
+    )
+    # Set by `/robin` inside a session, so `/local` can lead back to it.
+    robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)
+    robin_parser.add_argument("--return-with", help=argparse.SUPPRESS)
+    robin_target = robin_parser.add_mutually_exclusive_group()
+    robin_target.add_argument("--repo", help="GitHub owner/repo for a new thread")
+    robin_target.add_argument(
+        "--thread", help="Resume an existing Robin thread by UUID"
+    )
+    robin_target.add_argument(
+        "--sign-out",
+        action="store_true",
+        help="End the remembered Robin sign-in for this deployment",
+    )
+
     agents_parser = subparsers.add_parser(
         "agents",
         help="Manage agents",
@@ -2455,7 +2466,7 @@ def build_parser() -> argparse.ArgumentParser:
         make_help_action=_make_help_action,
     )
 
-    from deepagents_code.plugins.commands_cli import setup_plugin_parser
+    from deepagents_code.client.commands.plugin import setup_plugin_parser
 
     setup_plugin_parser(
         subparsers,
@@ -2742,7 +2753,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="auto_classifier_model",
         metavar="MODEL",
         help="Model the Auto approval classifier reviews actions with "
-        "(e.g. anthropic:claude-sonnet-5-5). Local TUI or ACP only. Defaults to "
+        "(e.g. anthropic:claude-sonnet-5-6). Local TUI or ACP only. Defaults to "
         "DEEPAGENTS_CODE_AUTO_CLASSIFIER_MODEL, then [models].auto_classifier, "
         "then a provider-specific model or the main agent model. A weaker model "
         "weakens Auto's review.",
@@ -3016,9 +3027,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--interpreter-tools",
         dest="interpreter_tools",
         metavar="VALUE",
-        help="PTC allowlist for `js_eval`: 'safe', 'all', or a comma-separated "
-        "list of tool names (which may include the 'safe' preset, e.g. "
-        "'safe,task'). Default is 'safe' (read-only file tools).",
+        help="PTC allowlist for `js_eval`: comma-separated tool names, the 'safe' "
+        "preset (default), or read-only MCP selectors (e.g. 'safe,mcp:slack/read_*'). "
+        "The standalone 'all' preset is deprecated.",
     )
     parser.add_argument(
         "--allow-fs-tools",
@@ -3337,41 +3348,6 @@ def _resolve_summarization_model(spec: str | None) -> str | None:
     return ModelConfig.load().summarization_default_model
 
 
-async def _prespawn_server(
-    server_kwargs: dict[str, Any], *, cwd: Path, thread_id: str | None
-) -> PrespawnedServer | None:
-    """Spawn the app's server before the app module loads.
-
-    The app module takes about a second to import, and the server subprocess
-    is the slowest startup step. Spawning first lets the two overlap.
-
-    Args:
-        server_kwargs: Keyword arguments for `start_server_and_get_agent`.
-        cwd: Launch directory the app binds to the server.
-        thread_id: Session thread, so the launch logs reach its debug log.
-
-    Returns:
-        The paused server start, or `None` when the managed `rg` needs an
-            install or check. The app must then spawn after that install so
-            the server inherits the managed `rg` on `PATH`.
-    """
-    try:
-        if _should_ensure_managed_ripgrep():
-            return None
-    except OSError:
-        return None
-
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
-
-    if thread_id:
-        from deepagents_code._debug import bind_debug_logging_to_thread
-
-        bind_debug_logging_to_thread(thread_id)
-    prespawned = PrespawnedServer(**server_kwargs, cwd=str(cwd))
-    await prespawned.wait_spawned()
-    return prespawned
-
-
 async def run_textual_cli_async(
     assistant_id: str,
     *,
@@ -3565,6 +3541,10 @@ async def run_textual_cli_async(
     flag_supplied = auto_classifier_model is not None
     flag_classifier_model = (auto_classifier_model or "").strip() or None
     auto_classifier_problem: str | None = None
+    # True only when nothing named a classifier, so the spec below comes from
+    # the main provider's default table. The app re-derives it on `/model`
+    # switches instead of keeping the old provider's default.
+    auto_classifier_is_provider_default = False
     if flag_classifier_model is not None:
         resolved_auto_classifier_model = flag_classifier_model
     elif flag_supplied:
@@ -3575,6 +3555,7 @@ async def run_textual_cli_async(
             auto_classifier_problem,
         ) = resolve_auto_classifier_model_with_problem()
         if resolved_auto_classifier_model is None and auto_classifier_problem is None:
+            auto_classifier_is_provider_default = True
             resolved_auto_classifier_model = default_auto_classifier_model(
                 runtime_state.model_provider
             )
@@ -3641,14 +3622,7 @@ async def run_textual_cli_async(
             "trust_project_mcp": trust_project_mcp,
         }
 
-    # The interactive CLI captures its launch directory once, for both the
-    # early server spawn and the app.
     launch_cwd = Path.cwd()
-    prespawned = None
-    if not defer_server_start and resume_thread is None:
-        prespawned = await _prespawn_server(
-            server_kwargs, cwd=launch_cwd, thread_id=thread_id
-        )
     try:
         from deepagents_code.app import run_textual_app
 
@@ -3670,10 +3644,12 @@ async def run_textual_cli_async(
             mcp_preload_kwargs=mcp_preload_kwargs,
             model_kwargs=model_kwargs,
             model_explicitly_set=model_name is not None,
+            auto_classifier_model_is_provider_default=(
+                auto_classifier_is_provider_default
+            ),
             interpreter_arg=interpreter_arg,
             defer_server_start=defer_server_start,
             hook_trust=hook_trust,
-            prespawned_server=prespawned,
         )
     except Exception as e:
         logger.debug("App error", exc_info=True)
@@ -3692,11 +3668,6 @@ async def run_textual_cli_async(
         if isinstance(e, TextualAppError):
             return e.result
         return AppResult(return_code=1, thread_id=thread_id)
-    finally:
-        # Reaps a server the app never adopted, e.g. on an exit before the
-        # startup worker ran. A no-op once the app owns the server.
-        if prespawned is not None:
-            await prespawned.aclose()
 
     return result
 
@@ -3790,7 +3761,10 @@ async def _run_acp_cli_async(
         is_memory_auto_save_enabled,
         resolve_auto_classifier_model_for_provider,
     )
+    from deepagents_code.config_manifest import is_provider_package_installed
     from deepagents_code.model_config import (
+        RECOMMENDED_MODELS,
+        ModelConfig,
         ModelConfigError,
         ModelNotAllowedError,
         get_available_models,
@@ -3799,7 +3773,7 @@ async def _run_acp_cli_async(
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
-    from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+    from deepagents_code.tools import fetch_url, web_search
 
     try:
         model_result = create_model(
@@ -3833,6 +3807,20 @@ async def _run_acp_cli_async(
     with contextlib.suppress(ModelNotAllowedError):
         save_recent_model(resolved_spec)
     touch_recent_model(resolved_spec)
+
+    config = ModelConfig.load()
+    by_provider = {
+        provider: names.copy() for provider, names in get_available_models().items()
+    }
+    for spec in RECOMMENDED_MODELS:
+        if not config.is_model_allowed(spec):
+            continue
+        provider, _, name = spec.partition(":")
+        if provider in by_provider or (
+            config.is_provider_enabled(provider)
+            and is_provider_package_installed(provider)
+        ):
+            by_provider.setdefault(provider, []).append(name)
     models = [
         {"value": spec, "name": spec}
         for spec in dict.fromkeys(
@@ -3840,14 +3828,14 @@ async def _run_acp_cli_async(
                 resolved_spec,
                 *(
                     f"{provider}:{model}"
-                    for provider, available in get_available_models().items()
+                    for provider, available in by_provider.items()
                     for model in available
                 ),
             ]
         )
     ]
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     if credentials.has_tavily:
         tools.append(web_search)
 
@@ -3917,6 +3905,7 @@ async def _run_acp_cli_async(
                     model=session_model.model,
                     assistant_id=assistant_id,
                     tools=tools,
+                    mcp_tools=mcp_tools,
                     mcp_server_info=mcp_server_info,
                     checkpointer=checkpointer,
                     async_subagents=async_subagents,
@@ -3992,6 +3981,55 @@ def _is_session_launch(args: argparse.Namespace) -> bool:
         or args.clear_default_model
         or args.default_model is not None
     )
+
+
+def _may_open_tui(args: argparse.Namespace) -> bool:
+    """Return whether these arguments can still lead to the interactive TUI.
+
+    `True` is not final: `apply_stdin_pipe` turns a session launch headless
+    when stdin is a pipe. A new launch mode that never opens the TUI belongs
+    here too, or it runs with the collector paused until `cli_main` exits.
+
+    Returns:
+        `False` for ACP mode, `-n`, and launches that start no session.
+    """
+    if getattr(args, "command", None) == "robin":
+        return not getattr(args, "sign_out", False)
+    return (
+        not getattr(args, "acp", False)
+        and _is_session_launch(args)
+        and not args.non_interactive_message
+    )
+
+
+def _read_piped_text(max_bytes: int) -> str | None:
+    """Read piped stdin as text, preferring UTF-8 over the stdin encoding.
+
+    On Windows `sys.stdin` decodes with the ANSI code page (e.g. cp1252), which
+    garbles or rejects the UTF-8 that files and most tools produce. Input that
+    is not valid UTF-8 still uses that encoding, for legacy programs.
+
+    Args:
+        max_bytes: Largest input to accept.
+
+    Returns:
+        The piped text with LF line endings, or `None` when it is too large.
+    """
+    import io
+
+    if not isinstance(sys.stdin, io.TextIOWrapper):
+        # A replaced stdin (e.g. `StringIO`) already holds text.
+        text = sys.stdin.read(max_bytes + 1)
+        return text if len(text) <= max_bytes else None
+
+    data = bytes(sys.stdin.buffer.read(max_bytes + 1))
+    if len(data) > max_bytes:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode(sys.stdin.encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def apply_stdin_pipe(args: argparse.Namespace) -> None:
@@ -4085,7 +4123,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
     max_stdin_bytes = 10 * 1024 * 1024  # 10 MiB
 
     try:
-        stdin_text = sys.stdin.read(max_stdin_bytes + 1)
+        stdin_text = _read_piped_text(max_stdin_bytes)
     except UnicodeDecodeError:
         msg = "Could not read piped input — ensure the input is valid text"
         console.print(f"[bold red]Error:[/bold red] {msg}")
@@ -4099,7 +4137,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    if len(stdin_text) > max_stdin_bytes:
+    if stdin_text is None:
         msg = (
             f"Piped input exceeds {max_stdin_bytes // (1024 * 1024)} MiB limit. "
             "Consider writing the content to a file and referencing it instead."
@@ -4498,7 +4536,9 @@ def prompt_for_dep_floor_mismatch(
         console.print(f"  - {escape(v.describe())}", highlight=False)
     refresh = refresh_command()
     console.print(
-        f"\nRefresh the active environment:\n  {escape(refresh)}", highlight=False
+        f"\nRefresh the active environment:\n  {escape(refresh)}",
+        highlight=False,
+        soft_wrap=True,
     )
     console.print(
         "[yellow]\nRunning stale source against older dependencies can break "
@@ -4943,7 +4983,9 @@ def _check_mcp_project_trust(
         ProjectServerSummary,
         discover_mcp_config_sources,
         extract_project_server_summaries,
+        is_user_mcp_config_path,
         load_merged_mcp_configs_lenient,
+        resolve_mcp_server_sources,
     )
     from deepagents_code.project_utils import ProjectContext
 
@@ -5002,8 +5044,20 @@ def _check_mcp_project_trust(
     # never the repo — the same boundary the loader enforces). Scoped approvals
     # load only while the project root and server fingerprint match; disabled
     # names never load. The prompt asks only about unresolved servers.
+    from types import MappingProxyType
+
     from rich.console import Console as _Console
     from rich.markup import escape
+
+    from deepagents_code.config import _preview_dotenv_environ, use_environment
+    from deepagents_code.mcp_config import preview_env_interpolation
+
+    # Fingerprints cover `${VAR}` values after interpolation, so check and save
+    # approvals under the same project dotenv snapshot the server builds from
+    # the same workspace path before activating MCP servers.
+    mcp_environ = MappingProxyType(
+        _preview_dotenv_environ(start_path=project_context.user_cwd)
+    )
 
     prompt_console = _Console(stderr=True)
     prompt_servers: list[ProjectServerSummary] = []
@@ -5012,11 +5066,13 @@ def _check_mcp_project_trust(
         # Disabled first: reject precedence (a name in both lists is disabled).
         if name in trust_lists.disabled:
             continue
-        if trust_lists.is_enabled(
-            name,
-            project_root=project_root,
-            server=server_configs.get(name, {}),
-        ):
+        with use_environment(mcp_environ):
+            enabled = trust_lists.is_enabled(
+                name,
+                project_root=project_root,
+                server=server_configs.get(name, {}),
+            )
+        if enabled:
             continue
         prompt_servers.append(summary_row)
 
@@ -5039,9 +5095,48 @@ def _check_mcp_project_trust(
 
     prompt_console.print()
     prompt_console.print("[bold yellow]Approve project MCP servers:[/bold yellow]")
+    server_sources = resolve_mcp_server_sources(project_configs)
     for name, kind, summary in prompt_servers:
         prompt_console.print(
             f'  [bold]"{escape(name)}"[/bold] ({escape(kind)}):  {escape(summary)}'
+        )
+        if "${" in summary:
+            # Show what the `${VAR}` references resolve to under the same
+            # snapshot the approval fingerprint binds, so the user approves the
+            # effective command or endpoint rather than placeholder text.
+            with use_environment(mcp_environ):
+                effective = preview_env_interpolation(summary)
+            if effective != summary:
+                verb = "runs" if kind == "stdio" else "connects to"
+                prompt_console.print(
+                    f"    [dim]{verb}: {escape(effective)}[/dim]",
+                    highlight=False,
+                    soft_wrap=True,
+                )
+        source = server_sources.get(name)
+        if source is not None:
+            prompt_console.print(
+                f"    [dim]from {escape(PATHS.display(source))}[/dim]",
+                highlight=False,
+                soft_wrap=True,
+            )
+    # Outside a git repository the project root falls back to the working
+    # directory, so starting from home makes the user config a project
+    # candidate too. Discovery keeps it at project scope on purpose; say why.
+    # A profile configured inside a real repo collides the same way, but there
+    # the project framing is accurate, so the note is limited to the fallback.
+    if project_context.project_root is None and any(
+        is_user_mcp_config_path(server_sources[name])
+        for name, _kind, _summary in prompt_servers
+        if name in server_sources
+    ):
+        prompt_console.print(
+            "  [dim]This is your user MCP config. It is gated as a project "
+            f"config because {escape(PATHS.display(project_root))} is not in a "
+            "git repository; start inside a repository to load it without "
+            "approval.[/dim]",
+            highlight=False,
+            soft_wrap=True,
         )
     prompt_console.print()
 
@@ -5107,11 +5202,12 @@ def _check_mcp_project_trust(
         )
         return False
 
-    saved = debug_prompt or add_enabled_project_mcp_servers(
-        names,
-        project_root=project_root,
-        server_configs=server_configs,
-    )
+    with use_environment(mcp_environ):
+        saved = debug_prompt or add_enabled_project_mcp_servers(
+            names,
+            project_root=project_root,
+            server_configs=server_configs,
+        )
     remembered_count = len(names) if saved else 0
     if not saved:
         prompt_console.print(
@@ -5150,10 +5246,10 @@ def _check_project_hooks_trust(
     """
     from rich.console import Console
 
-    from deepagents_code.hooks.loading import project_hooks_path, user_hooks_path
     from deepagents_code.hooks.trust import (
         WorkspaceTrust,
         is_project_hooks_trusted,
+        project_hooks_path,
         trust_project_hooks,
     )
     from deepagents_code.project_utils import ProjectContext
@@ -5162,12 +5258,15 @@ def _check_project_hooks_trust(
         context = ProjectContext.from_user_cwd(Path.cwd())
         project_root = context.project_root or context.user_cwd
         config_path = project_hooks_path(project_root)
+        if not config_path.is_file():
+            return WorkspaceTrust.none()
+
+        from deepagents_code.hooks.loading import user_hooks_path
+
         if config_path.resolve(strict=False) == user_hooks_path().resolve(strict=False):
             # Running from the user config's parent makes the user hooks path
             # look project-scoped. It needs no trust decision and must not be
             # granted project trust under the wrong provenance.
-            return WorkspaceTrust.none()
-        if not config_path.is_file():
             return WorkspaceTrust.none()
     except OSError:
         logger.warning("Could not inspect project hooks configuration", exc_info=True)
@@ -5577,6 +5676,57 @@ def _require_managed_config_or_exit() -> None:
         sys.exit(78)
 
 
+def _skip_final_gc() -> None:
+    """Exclude the current heap from the interpreter's final GC passes.
+
+    A finished run leaves a large heap, and the full GC passes of interpreter
+    shutdown walk all of it, which adds roughly 0.1s to 0.3s to every exit.
+    Freezing moves the heap into the permanent generation, which those passes
+    skip. `atexit` handlers, non-daemon thread joins and the standard stream
+    flush still run.
+
+    Call this last, and only after the event loop has shut down completely.
+    The collector never examines the frozen objects again, so shutdown skips
+    each finalizer that only a GC pass would run: a `__del__` may not run, and
+    a coroutine that is still suspended may never reach its `finally` blocks.
+    """
+    import gc
+
+    gc.freeze()
+
+
+def _check_editable_deps(*, interactive: bool) -> bool:
+    """Warn or offer an interactive refresh before starting a session.
+
+    Args:
+        interactive: Whether this launch is intended to open a chat UI.
+
+    Returns:
+        `False` if the user chose to abort; `True` if startup should continue.
+
+    Raises:
+        SystemExit: With code 130 if the user pressed Ctrl+C.
+    """
+    from deepagents_code import _dep_floor_check
+
+    if not interactive or not _trust_picker_has_terminal():
+        _dep_floor_check.warn_if_editable_deps_stale()
+        return True
+
+    outcome = _dep_floor_check.prompt_if_editable_deps_stale()
+    if outcome is _TrustPromptOutcome.INTERRUPTED:
+        raise SystemExit(130)
+    if outcome is _TrustPromptOutcome.CANCELLED:
+        from rich.console import Console
+
+        Console(stderr=True).print(
+            "[dim]Aborted; refresh the environment and relaunch.[/dim]",
+            highlight=False,
+        )
+        return False
+    return True
+
+
 def cli_main() -> None:
     """Entry point for console script.
 
@@ -5630,8 +5780,18 @@ def cli_main() -> None:
     # blocks run when dcode's process group is stopped.
     _install_termination_signal_handlers()
 
+    from deepagents_code._startup_gc import pause_startup_gc, resume_startup_gc
+
     try:
+        # Startup allocates long-lived objects and almost no cyclic garbage, so
+        # a collection before the first frame scans them and frees almost
+        # nothing. The TUI resumes collection after that frame, and the
+        # `finally` below resumes it on every other way out.
+        pause_startup_gc()
         args = parse_args()
+        if not _may_open_tui(args):
+            # No first frame will end the pause, so end it here.
+            resume_startup_gc()
         if getattr(args, "no_tracing", False):
             os.environ["DEEPAGENTS_CODE_LANGSMITH_TRACING"] = "false"
         _install_cli_provider(args)
@@ -5657,10 +5817,8 @@ def cli_main() -> None:
         # subcommands only. ACP/root-mode invocations may not define `command`,
         # and should fall through to the later handlers instead of raising here.
         command = getattr(args, "command", None)
-        if command is not None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        if command not in {None, "robin"}:
+            _check_editable_deps(interactive=False)
 
         if command == "config":
             from deepagents_code.client.commands.config import run_config_command
@@ -5689,6 +5847,29 @@ def cli_main() -> None:
         # to see what is wrong. `help` and `completion` read no policy.
         if command != "help":
             _require_managed_config_or_exit()
+
+        if command == "robin":
+            if not _check_editable_deps(interactive=not args.sign_out):
+                return
+
+            from deepagents_code.config import defer_langsmith_secret_redaction
+
+            # Robin runs and traces remotely; deferring keeps `robin_enabled()`
+            # bootstrap from importing `langsmith` before the TUI opens.
+            defer_langsmith_secret_redaction()
+
+            from deepagents_code.client.commands.robin import run_robin_command
+
+            sys.exit(
+                run_robin_command(
+                    args.backend,
+                    thread=args.thread,
+                    repo=args.repo,
+                    sign_out=args.sign_out,
+                    return_to=args.return_to,
+                    return_with=args.return_with,
+                )
+            )
 
         if command == "tools":
             from deepagents_code.client.commands.tools import run_tools_command
@@ -5769,21 +5950,15 @@ def cli_main() -> None:
 
             sys.exit(run_auth_command(args))
 
-        model_params: dict[str, Any] | None = None
-        raw_kwargs = getattr(args, "model_params", None)
-        if raw_kwargs:
-            try:
-                model_params = json.loads(raw_kwargs)
-            except json.JSONDecodeError as e:
-                console.print(
-                    f"[bold red]Error:[/bold red] --model-params is not valid JSON: {e}"
-                )
-                sys.exit(1)
-            if not isinstance(model_params, dict):
-                console.print(
-                    "[bold red]Error:[/bold red] --model-params must be a JSON object"
-                )
-                sys.exit(1)
+        from deepagents_code.config import parse_json_object_flag
+
+        try:
+            model_params = parse_json_object_flag(
+                getattr(args, "model_params", None), "--model-params"
+            )
+        except ValueError as e:
+            console.print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
 
         from deepagents_code.config import collect_retry_config_startup
 
@@ -5833,23 +6008,13 @@ def cli_main() -> None:
             getattr(args, "summarization_model", None)
         )
 
-        profile_override: dict[str, Any] | None = None
-        raw_profile = getattr(args, "profile_override", None)
-        if raw_profile:
-            try:
-                profile_override = json.loads(raw_profile)
-            except json.JSONDecodeError as e:
-                console.print(
-                    "[bold red]Error:[/bold red] "
-                    f"--profile-override is not valid JSON: {e}"
-                )
-                sys.exit(1)
-            if not isinstance(profile_override, dict):
-                console.print(
-                    "[bold red]Error:[/bold red] "
-                    "--profile-override must be a JSON object"
-                )
-                sys.exit(1)
+        try:
+            profile_override = parse_json_object_flag(
+                getattr(args, "profile_override", None), "--profile-override"
+            )
+        except ValueError as e:
+            console.print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
 
         if getattr(args, "acp", False):
             # Raw flags are not authoritative here: an explicit `--yolo` or
@@ -5943,46 +6108,17 @@ def cli_main() -> None:
             from deepagents_code.config import ensure_langsmith_secret_redaction
 
             ensure_langsmith_secret_redaction()
+            # It also gets no first frame to end the collector pause.
+            resume_startup_gc()
 
-        # Gate on stale editable-install dependencies. Choose the channel from
-        # the launch mode, not from `sys.stdout.isatty()`: a TTY does not imply
-        # the interactive TUI. This runs after `apply_stdin_pipe` so
-        # `non_interactive_message` is final. An interactive launch that can
-        # actually answer a prompt gets a blocking pre-TUI continue/mute/abort
-        # prompt (printed to stderr before the alternate screen mounts);
-        # headless (`-n`) launches and subcommands print the full warning to
-        # stderr once instead — they have no TUI to prompt in and must never
-        # block. Subcommands are warned earlier, before the `config`/`update`
-        # fast paths exit. (ACP exits above, before this point.)
-        #
-        # `_trust_picker_has_terminal()` is part of the condition because a
-        # piped-stdin interactive launch still mounts the TUI: per
-        # `apply_stdin_pipe`, `cat x | dcode -m ...` and `cat x | dcode
-        # --skill ...` set `initial_prompt`, not `non_interactive_message`.
-        # Prompting there would find no TTY for the picker, read EOF from the
-        # text fallback, and abort the launch outright — with no way to answer
-        # the prompt and mute it. Those launches get the warning instead.
-        interactive_tui = (
-            not getattr(args, "command", None) and not args.non_interactive_message
-        )
-        if interactive_tui and _trust_picker_has_terminal():
-            from deepagents_code._dep_floor_check import prompt_if_editable_deps_stale
-
-            dep_floor_outcome = prompt_if_editable_deps_stale()
-            if dep_floor_outcome is _TrustPromptOutcome.INTERRUPTED:
-                sys.exit(130)
-            if dep_floor_outcome is _TrustPromptOutcome.CANCELLED:
-                from rich.console import Console as _Console
-
-                _Console(stderr=True).print(
-                    "[dim]Aborted; refresh the environment and relaunch.[/dim]",
-                    highlight=False,
-                )
-                return
-        elif command is None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        # Wait for `apply_stdin_pipe` to settle headless mode. Some piped
+        # launches (e.g. `cat x | dcode -m ...`) still open the TUI but cannot
+        # answer the picker, so `_check_editable_deps` warns instead.
+        # Subcommands were checked earlier; ACP exits above.
+        if command is None and not _check_editable_deps(
+            interactive=not args.non_interactive_message
+        ):
+            return
 
         # Checked *before* the approval-flag warning below, so a run that
         # exits here does not first print a warning about `--auto-approve`
@@ -6221,7 +6357,10 @@ def cli_main() -> None:
 
                 from deepagents_code._env_vars import DEBUG_UPDATE
                 from deepagents_code._version import __version__ as cli_version
-                from deepagents_code.config import _is_editable_install
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     _PRERELEASE_UNSUPPORTED_MESSAGE,
                     create_update_log_file,
@@ -6236,6 +6375,7 @@ def cli_main() -> None:
                     release_requires_prereleases,
                     update_install_lock,
                     upgrade_command,
+                    vcs_install_update_message,
                 )
 
                 if _is_editable_install():
@@ -6244,6 +6384,17 @@ def cli_main() -> None:
                         "[bold yellow]Warning:[/bold yellow] "
                         "Updates are not available for editable installs. "
                         f"Currently on v{cli_version}{age_suffix}."
+                    )
+                    sys.exit(0)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    age_suffix = format_age_suffix(cli_version)
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_update_message(vcs_source))}\n"
+                        f"Currently on v{cli_version}{age_suffix}.",
+                        highlight=False,
                     )
                     sys.exit(0)
 
@@ -6430,16 +6581,31 @@ def cli_main() -> None:
         # and inverts it, no session)
         if args.auto_update:
             try:
-                from deepagents_code.config import _is_editable_install
+                from rich.markup import escape
+
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     is_auto_update_enabled,
                     set_auto_update,
+                    vcs_install_auto_update_message,
                 )
 
                 if _is_editable_install():
                     console.print(
                         "[bold yellow]Warning:[/bold yellow] "
                         "Auto-updates are not available for editable installs."
+                    )
+                    sys.exit(1)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_auto_update_message(vcs_source))}",
+                        highlight=False,
                     )
                     sys.exit(1)
 
@@ -6755,6 +6921,7 @@ def cli_main() -> None:
             program_status = _start_headless_program_status()
             exit_code: int | None = None
             failure = ""
+            interrupted = False
             try:
                 exit_code = asyncio.run(
                     asyncio.wait_for(
@@ -6789,6 +6956,7 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
+                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(
@@ -6818,6 +6986,7 @@ def cli_main() -> None:
                 # `wait_for`; mirror its exit code 130 here so Ctrl-C is a
                 # quiet exit instead of a traceback.
                 exit_code = 130
+                interrupted = True
             except Exception as exc:
                 # An unexpected crash exits 1 with a traceback; report it as
                 # `error` instead of clearing. A signal's `SystemExit` is not
@@ -6830,6 +6999,14 @@ def cli_main() -> None:
                 from deepagents_code.program_status import exit_status
 
                 program_status.report(exit_status(exit_code, reason=failure))
+            # `asyncio.run` returned or timed out, so the event loop is fully
+            # shut down: the run has stopped the server, drained the hooks and
+            # released the thread lease. An interrupt keeps the full shutdown,
+            # because a repeated Ctrl+C can abandon the run mid-teardown and
+            # its `finally` blocks then run only when the interpreter finalizes
+            # the coroutine. A crash or a terminating signal never gets here.
+            if not interrupted:
+                _skip_final_gc()
             sys.exit(exit_code)
         else:
             _print_configured_profile_notice()
@@ -7077,13 +7254,33 @@ def cli_main() -> None:
             except Exception:
                 logger.warning("Failed to display exit update banner", exc_info=True)
 
-            # The session leaves a large heap, and the interpreter's final full
-            # GC pass over it adds about 0.3s to every exit after the terminal
-            # is restored. Nothing durable remains to run, so move the heap into
-            # the permanent generation and let shutdown skip it.
-            import gc
+            relaunch = result.relaunch
+            # Replacing the process is not something to do on a loose value:
+            # only arguments the app built itself, as a tuple, count.
+            if isinstance(relaunch, tuple) and not return_code:
+                # The person asked to move to another session (`/robin`).
+                # Everything about this one is printed, so start the next in
+                # its place. A move to Robin takes this session's setup
+                # along, so coming back does not quietly lose the sandbox it
+                # ran in or the tools it was kept from.
+                from deepagents_code.client.robin_switch import carrying, setup_of
 
-            gc.freeze()
+                relaunch = carrying(relaunch, setup_of(args))
+                try:
+                    _restart_current_process(arguments=relaunch)
+                except (OSError, RuntimeError) as exc:
+                    console.print(
+                        Text(f"Could not start the next session: {exc}", style="red")
+                    )
+                    sys.exit(1)
+
+            # The app returned normally and all exit output is printed, so
+            # nothing durable remains to run.
+            _skip_final_gc()
+            if return_code:
+                # A crash inside the TUI (e.g. a dependency that fails to
+                # import) must not look like a clean exit to the shell.
+                sys.exit(return_code)
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.
@@ -7092,6 +7289,9 @@ def cli_main() -> None:
         except NameError:
             sys.stderr.write("\n\nInterrupted\n")
         sys.exit(130)
+    finally:
+        # An exit before the first frame gets here with the collector paused.
+        resume_startup_gc()
 
 
 if __name__ == "__main__":

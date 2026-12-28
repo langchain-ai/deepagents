@@ -798,6 +798,50 @@ class TestDeleteOffloadedHistory:
         # Unrelated threads' archives are left untouched.
         assert keep.exists()
 
+    def test_removes_session_archives(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Archives named after the thread's summarization sessions are removed."""
+        profile_root = tmp_path / ".deepagents"
+        monkeypatch.setattr(offload, "get_deepagents_home", lambda: profile_root)
+        archive_dir = profile_root / "conversation_history"
+        archive_dir.mkdir(parents=True)
+        owned = [archive_dir / "session_a.md", archive_dir / "session_b.md"]
+        keep = archive_dir / "session_c.md"
+        for archive in [*owned, keep]:
+            archive.write_text("history")
+
+        assert (
+            delete_offloaded_history("thread-1", session_ids=["session_a", "session_b"])
+            is True
+        )
+        assert all(not archive.exists() for archive in owned)
+        assert keep.exists()
+        assert (
+            delete_offloaded_history("thread-1", session_ids=["session_a", "session_b"])
+            is False
+        )
+
+    def test_rejects_session_id_path_traversal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A crafted session id is skipped without stranding the other archives."""
+        profile_root = tmp_path / ".deepagents"
+        monkeypatch.setattr(offload, "get_deepagents_home", lambda: profile_root)
+        archive_dir = profile_root / "conversation_history"
+        archive_dir.mkdir(parents=True)
+        decoy = profile_root / "config.md"
+        decoy.write_text("secret")
+        archive = archive_dir / "session_a.md"
+        archive.write_text("history")
+
+        assert (
+            delete_offloaded_history("thread-1", session_ids=["../config", "session_a"])
+            is True
+        )
+        assert decoy.exists()
+        assert not archive.exists()
+
     def test_removes_archive_from_reused_unique_fallback(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -98,7 +98,23 @@ class OAuthCredential(TypedDict):
     """ISO-8601 UTC expiry timestamp."""
 
 
-StoredCredential = ApiKeyCredential | OAuthCredential
+class SignInCredential(TypedDict):
+    """A choice to use a browser sign-in that is kept outside this store.
+
+    Holds no secret. The session itself lives wherever the service's own tools
+    keep it (for LangSmith, the profile file its SDK and CLI share), so it can
+    end there without this entry knowing. Read it as "the user chose, in this
+    app, to use their sign-in", and check the sign-in separately.
+    """
+
+    type: Literal["sign_in"]
+    """Credential kind discriminator."""
+
+    added_at: str
+    """ISO-8601 UTC timestamp recording when the choice was made."""
+
+
+StoredCredential = ApiKeyCredential | OAuthCredential | SignInCredential
 """Tagged union of every persisted credential shape, narrowed by `type`."""
 
 
@@ -368,6 +384,11 @@ def _coerce_credential(raw: Any) -> StoredCredential | None:  # noqa: ANN401
                 "Ignoring malformed project for a stored credential: %r", project
             )
         return credential
+    if cred_type == "sign_in":
+        added_at = raw.get("added_at")
+        return SignInCredential(
+            type="sign_in", added_at=added_at if isinstance(added_at, str) else ""
+        )
     # OAuth is reserved for a future PR — silently skip until the producer
     # path lands. `cred_type in {"oauth"}` falls through to None here.
     return None
@@ -504,6 +525,52 @@ def set_stored_key(
     warnings = _write_raw_or_raise(data)
     logger.debug("Stored credential for provider %s", provider)
     return WriteOutcome(warnings=warnings)
+
+
+def set_sign_in(provider: str) -> WriteOutcome:
+    """Record that `provider` should use the user's browser sign-in.
+
+    Replaces any credential stored for `provider`, an API key included, since
+    the two are alternatives. Remove it with `delete_stored_key`.
+
+    Args:
+        provider: Provider identifier (e.g., `"langsmith"`).
+
+    Returns:
+        A `WriteOutcome` whose `warnings` tuple lists chmod failures the
+        caller should surface to the user. Empty on a clean save.
+
+    Raises:
+        ValueError: If `provider` is empty.
+        RuntimeError: If the credential file is corrupt and cannot be read, or
+            the new file cannot be written.
+    """  # noqa: DOC502 - `RuntimeError` re-raised from `_read_raw`/`_write_raw_or_raise`
+    if not provider:
+        msg = "Provider name cannot be empty"
+        raise ValueError(msg)
+    data = _read_raw() or {}
+    creds = data.get("credentials")
+    if not isinstance(creds, dict):
+        creds = {}
+    creds[provider] = {
+        "type": "sign_in",
+        "added_at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
+    }
+    data["version"] = _STORAGE_VERSION
+    data["credentials"] = creds
+    warnings = _write_raw_or_raise(data)
+    logger.debug("Recorded a sign-in choice for provider %s", provider)
+    return WriteOutcome(warnings=warnings)
+
+
+def uses_sign_in(provider: str) -> bool:
+    """Return whether `provider` was set to use the user's browser sign-in.
+
+    Raises:
+        RuntimeError: If the credential file is corrupt.
+    """  # noqa: DOC502 - re-raised from `_read_raw` via `load_credentials`
+    entry = load_credentials().get(provider)
+    return entry is not None and entry["type"] == "sign_in"
 
 
 def delete_stored_key(provider: str) -> DeleteOutcome:

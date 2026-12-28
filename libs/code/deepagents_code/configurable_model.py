@@ -35,6 +35,7 @@ from deepagents_code.cold_cache import (
     cache_identity_params,
     cache_request,
 )
+from deepagents_code.resume_state import _extract_context_tokens
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -817,12 +818,18 @@ def _checkpoint_command(
             offloading reason as `cache_endpoint`. When `None` and
             `resolved.model_params_known` is true, falls back to the identity
             projection of the runtime overrides.
-        response: This request's response, used to attribute cache activity.
+        response: This request's response, used to attribute cache activity
+            and to record the context-token count it reported.
 
     Returns:
-        Command carrying cache timing and effective model metadata.
+        Command carrying cache timing, effective model metadata, and the
+            context-token count.
     """
     update: dict[str, Any] = {}
+    # Written with the response rather than from an `after_model` hook, so the
+    # count is already checkpointed when an approval interrupt pauses the turn.
+    if response is not None and (tokens := _context_tokens(response)) is not None:
+        update["_context_tokens"] = tokens
     # Use the resolved spec, not `_apply_overrides`'s `ctx.model`: when an
     # override fails with `ModelConfigError`, `_apply_overrides` falls back to
     # the original model while `ctx.model` still names the rejected override.
@@ -877,6 +884,14 @@ def _checkpoint_command(
         )
         update.update(_cache_activity_update(response, activity))
     return Command(update=update)
+
+
+def _context_tokens(response: ModelResponse) -> int | None:
+    """Return the context-token count from the response's latest AI message."""
+    for message in reversed(response.result):
+        if isinstance(message, AIMessage):
+            return _extract_context_tokens(message)
+    return None
 
 
 def _cache_activity_update(

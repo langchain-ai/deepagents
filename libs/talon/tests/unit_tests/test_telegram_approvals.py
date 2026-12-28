@@ -34,7 +34,7 @@ async def test_senderless_channel_post_cannot_create_approval(
         await channel._process_update(_make_channel_post(text="run"))
         await asyncio.wait_for(host._tasks["telegram:-100111"], 2)
         assert agent.requests[0].metadata["sender_id"] is None
-        assert not host._pending_tool_approvals
+        assert not host._approval_broker.pending
         sent = [params["text"] for method, params in transport.calls if method == "sendMessage"]
         assert sent == ["decision:reject"]
     finally:

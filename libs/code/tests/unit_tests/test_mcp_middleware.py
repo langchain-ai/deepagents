@@ -8,6 +8,7 @@ from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
+from langchain.agents.middleware.types import omit_payload
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
 from langgraph.prebuilt.tool_node import ToolCallRequest
@@ -102,3 +103,11 @@ async def test_cancellation_propagates() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await mcp_tool_middleware(1).awrap_tool_call(_request(), handler)
+
+
+def test_span_omits_inputs() -> None:
+    """The hook wraps every tool call, so its span must not record the state."""
+    policy = mcp_tool_middleware().trace_policy
+
+    assert policy is not None
+    assert policy.process_inputs is omit_payload

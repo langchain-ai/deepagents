@@ -29,7 +29,7 @@ async def test_scheduler_runs_due_job_and_delivers_result(tmp_path) -> None:
         claimed_job = store.get_job(job.id)
         assert claimed_job is not None
         assert claimed_job.next_run_at is None
-        return "done"
+        return "No changes."
 
     async def deliver_result(claimed: CronJob, text: str) -> None:
         delivered.append((claimed.origin.conversation_id, text))
@@ -47,7 +47,7 @@ async def test_scheduler_runs_due_job_and_delivers_result(tmp_path) -> None:
     assert updated is not None
     assert updated.last_status == "ok"
     assert updated.last_error is None
-    assert delivered == [("chat", "done")]
+    assert delivered == [("chat", "No changes.")]
 
 
 async def test_scheduler_logs_structured_lifecycle_events(tmp_path, caplog) -> None:
@@ -179,7 +179,7 @@ async def test_scheduler_records_delivery_error(tmp_path) -> None:
     updated = store.get_job(job.id)
     assert updated is not None
     assert updated.last_status == "error"
-    assert updated.last_error == "delivery failed: bridge unavailable"
+    assert "Delivery outcome unknown" in (updated.last_error or "")
 
 
 async def _return(value: str) -> str:
@@ -316,7 +316,11 @@ async def test_a_stalled_job_does_not_silence_the_others(tmp_path) -> None:
 
     await asyncio.wait_for(scheduler.tick_once(), 2)
 
-    assert delivered == ["report filed"]
+    assert delivered == [
+        f"Scheduled job {stalled.id} stopped: Execution failed (TimeoutError). "
+        "Outcome unknown; verify effects before retrying.",
+        "report filed",
+    ]
     stalled_after = store.get_job(stalled.id)
     healthy_after = store.get_job(healthy.id)
     assert stalled_after is not None

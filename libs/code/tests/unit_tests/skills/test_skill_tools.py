@@ -146,7 +146,12 @@ async def test_skill_only_tool_disclosure(
     assert "scoped_tool" not in model._prompts[0]
     assert "eager_tool" in model._prompts[0]
     assert [item.name for item in server_info[0].tools] == ["scoped_tool", "eager_tool"]
-    assert all("eager_tool" in names for names in model._schemas)
+    # Ordinary MCP tools sit behind client-side search on a model without
+    # native search; skill-only tools stay out of it and appear directly.
+    assert all(
+        "eager_tool" not in names and {"search_tools", "call_tool"} <= set(names)
+        for names in model._schemas
+    )
     if activation in {"disabled", "unread"}:
         assert calls == []
         assert all("scoped_tool" not in names for names in model._schemas)

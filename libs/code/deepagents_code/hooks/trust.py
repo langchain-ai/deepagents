@@ -12,19 +12,17 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
-
-from filelock import FileLock, Timeout
-from pydantic import BaseModel, ConfigDict, ValidationError
+from typing import TYPE_CHECKING
 
 from deepagents_code.project_utils import ProjectContext
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from deepagents_code.hooks.models.trust import HooksTrustEntry, HooksTrustStore
+
 logger = logging.getLogger(__name__)
 
-_STORE_VERSION: Literal[1] = 1
 _TRUST_STORE_LOCK_TIMEOUT_SECONDS = 5.0
 _TRUST_STORE_THREAD_LOCK = threading.Lock()
 """Process-local guard for trust-store mutations.
@@ -35,25 +33,16 @@ across distinct stores is not worth per-path lock bookkeeping.
 """
 
 
-class HooksTrustEntry(BaseModel):
-    """Persisted trust record for one canonical workspace root."""
+def project_hooks_path(project_root: Path) -> Path:
+    """Return the project-scoped hooks configuration path.
 
-    model_config = ConfigDict(extra="ignore")
+    Args:
+        project_root: Project root directory.
 
-    trusted_at: str
-    """UTC ISO-8601 timestamp when the workspace was trusted."""
-
-
-class HooksTrustStore(BaseModel):
-    """Versioned on-disk trust store for project-scoped hooks."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    version: Literal[1] = _STORE_VERSION
-    """Schema version; unsupported versions are ignored on read."""
-
-    projects: dict[str, HooksTrustEntry] = {}
-    """Map of canonical workspace roots to trust entries."""
+    Returns:
+        `{project_root}/.deepagents/hooks.json`.
+    """
+    return project_root / ".deepagents" / "hooks.json"
 
 
 def _default_store_path() -> Path:
@@ -87,6 +76,10 @@ def _trust_store_lock(path: Path) -> Iterator[None]:
     Callers should handle `filelock.Timeout` (lock wait expired) and `OSError`
     (lock directory creation failure).
     """
+    # Deferred: every interactive launch imports this module to read the trust
+    # store, but only a trust grant takes the lock.
+    from filelock import FileLock
+
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name != "nt":
         path.parent.chmod(0o700)
@@ -118,6 +111,10 @@ def _parse_projects(
         TypeError: When `raw_projects` is present but not a mapping (strict
             callers refuse to overwrite such stores).
     """
+    from pydantic import ValidationError
+
+    from deepagents_code.hooks.models.trust import HooksTrustEntry
+
     if raw_projects is None:
         return {}
     if not isinstance(raw_projects, dict):
@@ -164,6 +161,8 @@ def _load_store(path: Path, *, strict: bool = False) -> HooksTrustStore:
         json.JSONDecodeError: When `strict` and the file is not valid JSON.
         UnicodeDecodeError: When `strict` and the file is not UTF-8 text.
     """
+    from deepagents_code.hooks.models.trust import STORE_VERSION, HooksTrustStore
+
     try:
         raw_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -192,7 +191,7 @@ def _load_store(path: Path, *, strict: bool = False) -> HooksTrustStore:
         return HooksTrustStore()
 
     version = data.get("version")
-    if version != _STORE_VERSION:
+    if version != STORE_VERSION:
         msg = f"Unsupported hooks trust store version: {version!r}"
         if strict:
             raise ValueError(msg)
@@ -213,7 +212,7 @@ def _load_store(path: Path, *, strict: bool = False) -> HooksTrustStore:
         return HooksTrustStore()
 
     # Tolerate unknown top-level fields via HooksTrustStore.extra="ignore".
-    return HooksTrustStore(version=_STORE_VERSION, projects=projects)
+    return HooksTrustStore(version=STORE_VERSION, projects=projects)
 
 
 def _write_store(path: Path, store: HooksTrustStore) -> None:
@@ -289,6 +288,14 @@ def trust_project_hooks(
         without mutating the on-disk store. Callers must treat `False` as a
         real persistence failure, not as an implicit session grant.
     """
+    from filelock import Timeout
+
+    from deepagents_code.hooks.models.trust import (
+        STORE_VERSION,
+        HooksTrustEntry,
+        HooksTrustStore,
+    )
+
     path = store_path or _default_store_path()
     try:
         with _trust_store_lock(path):
@@ -313,7 +320,7 @@ def trust_project_hooks(
             )
             _write_store(
                 path,
-                HooksTrustStore(version=_STORE_VERSION, projects=projects),
+                HooksTrustStore(version=STORE_VERSION, projects=projects),
             )
     except Timeout:
         logger.exception("Timed out waiting to persist hooks trust store %s", path)
@@ -340,8 +347,6 @@ def project_root_for(cwd: Path | str) -> Path:
 
 def _project_hooks_fingerprint(project_root: Path) -> str | None:
     """Return a content fingerprint for a workspace's project hooks file."""
-    from deepagents_code.hooks.loading import project_hooks_path
-
     try:
         content = project_hooks_path(project_root).read_bytes()
     except OSError:

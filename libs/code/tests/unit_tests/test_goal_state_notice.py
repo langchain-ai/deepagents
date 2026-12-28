@@ -2,9 +2,20 @@
 
 import html
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    ChatMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from pydantic import BaseModel
 
 from deepagents_code._constants import (
     LOCAL_CONTEXT_MESSAGE_SOURCE,
@@ -26,6 +37,7 @@ from deepagents_code.goal_state_notice import (
     goal_state_notice_info,
     is_conversation_control_message,
     is_goal_internal_message,
+    is_human_message,
     is_internal_message,
     is_oversized_goal_state_message,
     latest_goal_state_message_index,
@@ -566,6 +578,212 @@ def test_internal_message_predicates_are_scope_specific() -> None:
         HumanMessage(content="[SYSTEM] literal user text")
     )
     assert not is_internal_message(AIMessage(content="[SYSTEM] assistant output"))
+
+
+def _plain_is_human_message(message: object) -> bool:
+    """Decide the human role with plain key and attribute lookups.
+
+    This is the specification for `is_human_message`, which skips a `role`
+    lookup that cannot succeed.
+    """
+    if isinstance(message, Mapping):
+        role, kind = message.get("role"), message.get("type")
+    else:
+        role, kind = getattr(message, "role", None), getattr(message, "type", None)
+    return (
+        (isinstance(role, str) and role.lower() in {"user", "human"})
+        or (isinstance(kind, str) and kind.lower() in {"human", "humanmessage", "user"})
+        or type(message).__name__ == "HumanMessage"
+    )
+
+
+class _PlainSubclass(AIMessage):
+    """Adds nothing to `AIMessage`."""
+
+
+class _RoleFieldMessage(AIMessage):
+    role: str = "user"
+
+
+class _RolePropertyMessage(AIMessage):
+    @property
+    def role(self) -> str:
+        return "user"
+
+
+class _RoleClassVarMessage(AIMessage):
+    role: ClassVar[str] = "user"
+
+
+class _GetattrRoleMessage(AIMessage):
+    def __getattr__(self, item: str) -> str:
+        if item == "role":
+            return "user"
+        raise AttributeError(item)
+
+
+class _GetattributeRoleMessage(AIMessage):
+    def __getattribute__(self, item: str) -> object:
+        return "user" if item == "role" else super().__getattribute__(item)
+
+
+class _HiddenExtrasMessage(AIMessage):
+    @property
+    def model_extra(self) -> None:
+        """Hide the extras, which attribute lookup still resolves."""
+
+
+class _RolePropertyObject:
+    @property
+    def role(self) -> str:
+        return "human"
+
+
+@dataclass(slots=True)
+class _RoleSlotObject:
+    """Keeps `role` in a slot, so an instance has no `__dict__`."""
+
+    role: str
+
+
+def _with_instance_role(message: AIMessage, role: str) -> AIMessage:
+    """Put `role` in the instance `__dict__`, where pydantic keeps field values."""
+    vars(message)["role"] = role
+    return message
+
+
+_HUMAN_MESSAGE_SHAPES = [
+    # Serialized dicts: `role`, `type`, and both.
+    pytest.param({"role": "user"}, True, id="dict-role-user"),
+    pytest.param({"role": "Human"}, True, id="dict-role-mixed-case"),
+    pytest.param({"role": "assistant"}, False, id="dict-role-assistant"),
+    pytest.param({"type": "human"}, True, id="dict-type-human"),
+    pytest.param({"type": "HumanMessage"}, True, id="dict-type-class-name"),
+    pytest.param({"type": "ai"}, False, id="dict-type-ai"),
+    pytest.param({"role": "user", "type": "ai"}, True, id="dict-user-role-ai-type"),
+    pytest.param(
+        {"role": "assistant", "type": "human"},
+        True,
+        id="dict-assistant-role-human-type",
+    ),
+    pytest.param(
+        {"role": "assistant", "type": "ai"}, False, id="dict-assistant-role-ai-type"
+    ),
+    pytest.param({"role": 1, "type": None}, False, id="dict-non-string-values"),
+    pytest.param({}, False, id="dict-empty"),
+    # LangChain messages without extras.
+    pytest.param(HumanMessage(content="hi"), True, id="human-message"),
+    pytest.param(AIMessage(content="hi"), False, id="ai-message"),
+    pytest.param(ToolMessage(content="hi", tool_call_id="1"), False, id="tool-message"),
+    pytest.param(SystemMessage(content="hi"), False, id="system-message"),
+    # `ChatMessage` is the LangChain message class that declares a `role` field.
+    pytest.param(ChatMessage(content="hi", role="user"), True, id="chat-message-user"),
+    pytest.param(
+        ChatMessage(content="hi", role="assistant"), False, id="chat-message-assistant"
+    ),
+    # Pydantic extras: `role` passed as an undeclared keyword.
+    pytest.param(AIMessage(content="hi", role="user"), True, id="extra-role-user"),
+    pytest.param(
+        AIMessage(content="hi", role="assistant"), False, id="extra-role-assistant"
+    ),
+    pytest.param(AIMessage(content="hi", other="user"), False, id="extra-not-role"),
+    pytest.param(
+        ToolMessage(content="hi", tool_call_id="1", role="human"),
+        True,
+        id="extra-role-human-on-tool-message",
+    ),
+    # `role` set on the instance.
+    pytest.param(
+        _with_instance_role(AIMessage(content="hi"), "user"),
+        True,
+        id="instance-role-user",
+    ),
+    pytest.param(
+        _with_instance_role(AIMessage(content="hi"), "assistant"),
+        False,
+        id="instance-role-assistant",
+    ),
+    pytest.param(SimpleNamespace(role="user"), True, id="object-role-user"),
+    pytest.param(
+        SimpleNamespace(role="assistant", type="ai"), False, id="object-role-assistant"
+    ),
+    pytest.param(SimpleNamespace(type="human"), True, id="object-type-human"),
+    # Subclasses, including ones that change how `role` resolves.
+    pytest.param(_PlainSubclass(content="hi"), False, id="subclass"),
+    pytest.param(
+        _PlainSubclass(content="hi", role="user"), True, id="subclass-extra-role-user"
+    ),
+    pytest.param(_RoleFieldMessage(content="hi"), True, id="subclass-role-field"),
+    pytest.param(
+        _RoleFieldMessage(content="hi", role="assistant"),
+        False,
+        id="subclass-role-field-assistant",
+    ),
+    pytest.param(_RolePropertyMessage(content="hi"), True, id="subclass-role-property"),
+    pytest.param(
+        _RoleClassVarMessage(content="hi"), True, id="subclass-role-class-variable"
+    ),
+    pytest.param(_GetattrRoleMessage(content="hi"), True, id="subclass-getattr"),
+    pytest.param(
+        _GetattributeRoleMessage(content="hi"), True, id="subclass-getattribute"
+    ),
+    pytest.param(
+        _HiddenExtrasMessage(content="hi", role="user"),
+        True,
+        id="subclass-hidden-extras",
+    ),
+    # Objects that are not pydantic models.
+    pytest.param(_RolePropertyObject(), True, id="object-role-property"),
+    pytest.param(_RoleSlotObject("user"), True, id="object-role-slot"),
+    pytest.param(
+        type("HumanMessage", (), {})(), True, id="object-class-named-human-message"
+    ),
+    pytest.param(object(), False, id="object-plain"),
+    pytest.param(None, False, id="none"),
+]
+
+
+@pytest.mark.parametrize(("message", "expected"), _HUMAN_MESSAGE_SHAPES)
+def test_is_human_message_matches_plain_lookups(
+    message: object, expected: bool
+) -> None:
+    assert _plain_is_human_message(message) is expected
+    assert is_human_message(message) is expected
+
+
+def test_is_human_message_reads_each_instance() -> None:
+    message = AIMessage(content="hi")
+    assert not is_human_message(message)
+
+    # The answer for one instance must not decide another of the same class,
+    # or the same instance after it changes.
+    assert is_human_message(AIMessage(content="hi", role="user"))
+    vars(message)["role"] = "user"
+    assert is_human_message(message)
+    assert not is_human_message(AIMessage(content="hi"))
+
+
+def test_is_human_message_skips_the_failing_role_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A message class without `role` must not reach pydantic's `__getattr__`.
+
+    That fallback builds and raises an `AttributeError` for each miss. On a long
+    history it was most of the cost of each goal-notice scan.
+    """
+    misses: list[str] = []
+    fallback = vars(BaseModel)["__getattr__"]
+
+    def record(self: BaseModel, item: str) -> object:
+        misses.append(item)
+        return fallback(self, item)
+
+    monkeypatch.setattr(BaseModel, "__getattr__", record)
+
+    assert is_human_message(HumanMessage(content="hi"))
+    assert not is_human_message(AIMessage(content="hi"))
+    assert not is_human_message(ToolMessage(content="hi", tool_call_id="1"))
+    assert misses == []
 
 
 def test_projection_status_defaults_and_actionability() -> None:

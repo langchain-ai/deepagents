@@ -18,7 +18,15 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError, ModelInvalidRequestError
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, get_notification_metadata
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+    add_notification_metadata,
+    get_notification_metadata,
+)
 from langchain_core.messages.content import ContentBlock
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
@@ -1510,7 +1518,7 @@ class TestBinaryContentOffload:
 
         values = agent.get_state(config).values
         checkpointed = next(m for m in values["messages"] if m.type == "tool")
-        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}]
+        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}]
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         assert self._sent_tool_message(model, 1).content == [{"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}]
         assert downloads == [[f"/blobs/{_OFFLOAD_PNG_DIGEST}"]]
@@ -1571,7 +1579,7 @@ class TestBinaryContentOffload:
         agent = self._agent(backend, model, InMemorySaver())
         agent.invoke({"messages": [HumanMessage(content="Read the image")]}, {"configurable": {"thread_id": "a"}})
         downloads = self._record_downloads(backend, monkeypatch)
-        forged = HumanMessage(content=[{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}])
+        forged = HumanMessage(content=[{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}])
 
         agent.invoke({"messages": [forged]}, {"configurable": {"thread_id": "b"}})
 
@@ -1629,7 +1637,7 @@ class TestBinaryContentOffload:
         agent.invoke({"messages": [HumanMessage(content="Read the image")]}, config)
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
-        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}]
+        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}]
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
 
     @staticmethod
@@ -1656,7 +1664,7 @@ class TestBinaryContentOffload:
                 agent.invoke(payload, config)
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
-        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         assert all(self._sent_human_image(model, call)["base64"] == _OFFLOAD_PNG_B64 for call in range(2))
         # Payloads loaded in one run are not carried into the next.
@@ -1673,7 +1681,7 @@ class TestBinaryContentOffload:
 
         humans = [m for m in agent.get_state(config).values["messages"] if m.type == "human"]
         assert humans[0].content == "Hello"
-        assert humans[1].content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert humans[1].content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
 
     def test_human_message_image_answered_before_offload_is_offloaded(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -1692,8 +1700,8 @@ class TestBinaryContentOffload:
         agent.invoke({"messages": [second]}, config)
 
         humans = [m for m in agent.get_state(config).values["messages"] if m.type == "human"]
-        assert humans[0].content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
-        assert humans[1].content[0] == {"type": "image", "mime_type": "image/png", "deepagents_blob": hashlib.sha256(other).hexdigest()}
+        assert humans[0].content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
+        assert humans[1].content[0] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": hashlib.sha256(other).hexdigest()}}
 
     def test_evicted_human_message_image_keeps_eviction_tag(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -1710,7 +1718,45 @@ class TestBinaryContentOffload:
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
-        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_create_deep_agent_offloads_tool_screenshots_to_a_routed_backend(self, tmp_path: Path, *, use_async: bool) -> None:
+        @tool
+        def screenshot() -> list[dict[str, Any]]:
+            """Take a screenshot."""
+            return [{"type": "text", "text": "The page."}, {"type": "image", "url": f"data:image/png;base64,{_OFFLOAD_PNG_B64}"}]
+
+        model = FixedGenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "call_shot", "type": "tool_call"}]),
+                    AIMessage(content="I see the page."),
+                ]
+            )
+        )
+        # Blobs go to their own backend; the rest of the filesystem stays in state.
+        backend = CompositeBackend(default=StateBackend(), routes={"/blobs/": FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)})
+        agent = create_deep_agent(
+            model=model,
+            tools=[screenshot],
+            backend=backend,
+            checkpointer=InMemorySaver(),
+            middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=True)],
+        )
+        config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
+        payload = {"messages": [HumanMessage(content="Look at the page")]}
+
+        if use_async:
+            await agent.ainvoke(payload, config)
+        else:
+            agent.invoke(payload, config)
+
+        assert (tmp_path / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
+        checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
+        sent = self._sent_tool_message(model, 1).content[1]
+        assert sent == {"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}
 
     def test_resumed_thread_with_missing_blob_sends_notice(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -2703,6 +2749,71 @@ class TestLargeHumanMessageEviction:
             assert evicted_to in files, f"Evicted file {evicted_to} not found in state"
             assert files[evicted_to]["content"] == m.content
 
+    def test_large_human_message_evicted_when_followed_by_notification(self) -> None:
+        """An oversized prompt is evicted even when a notification was saved after it.
+
+        Harnesses append their own `HumanMessage`s after the user's prompt
+        (context refreshes, reminders), so the prompt is not the last message
+        of the first model request.
+        """
+        threshold = 50_000
+        large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
+        notice = "[SYSTEM] context changed"
+
+        class AppendNotice(AgentMiddleware):
+            def before_agent(self, state: object, runtime: object) -> dict[str, Any]:
+                return {"messages": [add_notification_metadata(HumanMessage(content=notice), source="context")]}
+
+        fake_model = FakeChatModelWithHistory(messages=iter([AIMessage(content="Got it.")]))
+
+        agent = create_deep_agent(model=fake_model, middleware=[AppendNotice()])
+        result = agent.invoke({"messages": [HumanMessage(content=large_content)]})
+
+        prompt, saved_notice = [msg for msg in result["messages"] if isinstance(msg, HumanMessage)]
+        assert prompt.content == large_content
+        evicted_to = prompt.additional_kwargs.get("lc_evicted_to")
+        assert evicted_to is not None
+        assert result["files"][evicted_to]["content"] == large_content
+        assert saved_notice.content == notice
+        assert "lc_evicted_to" not in saved_notice.additional_kwargs
+
+        model_prompt, model_notice = [m for m in fake_model.call_history[0]["messages"] if isinstance(m, HumanMessage)]
+        assert len(model_prompt.content) < len(large_content)
+        assert evicted_to in model_prompt.content
+        assert model_notice.content == notice
+
+    def test_eviction_looks_past_trailing_notifications_only(self) -> None:
+        """Only the last message and the prompt behind trailing notifications are candidates."""
+        threshold = 50_000
+        large_content = "x" * (NUM_CHARS_PER_TOKEN * threshold + 1)
+        middleware = FilesystemMiddleware(backend=StateBackend())
+        notice = add_notification_metadata(HumanMessage(content="[SYSTEM] context changed", id="notice"), source="context")
+        large_notice = add_notification_metadata(HumanMessage(content=large_content, id="large-notice"), source="context")
+        history = [
+            HumanMessage(content=large_content, id="old"),
+            AIMessage(content="Reply"),
+            HumanMessage(content=large_content, id="inherited"),
+            HumanMessage(content=large_content, id="prompt"),
+        ]
+
+        assert middleware._check_eviction_needed(history) == (False, [3])
+        assert middleware._check_eviction_needed([*history, notice]) == (False, [3])
+        assert middleware._check_eviction_needed([*history, notice, large_notice]) == (False, [3, 5])
+        assert middleware._check_eviction_needed([*history, HumanMessage(content="Do the task")]) == (False, [])
+
+        messages = [*history, notice, large_notice]
+        processed, command = middleware._apply_eviction_and_truncate(messages, {3: "/conversation_history/a.md", 5: "/conversation_history/b.md"})
+
+        assert command is not None
+        assert [(m.id, m.additional_kwargs["lc_evicted_to"]) for m in command.update["messages"]] == [
+            ("prompt", "/conversation_history/a.md"),
+            ("large-notice", "/conversation_history/b.md"),
+        ]
+        assert [m.content for m in processed[:3]] == [large_content, "Reply", large_content]
+        assert "/conversation_history/a.md" in processed[3].content
+        assert processed[4].content == "[SYSTEM] context changed"
+        assert "/conversation_history/b.md" in processed[5].content
+
 
 class TestSummarizationOffloadToState:
     """Test that SummarizationMiddleware offloads conversation history to StateBackend."""
@@ -2841,7 +2952,7 @@ class TestCompactConversationTool:
         compact_msgs = [m for m in tool_messages if m.tool_call_id == "call_compact"]
         assert len(compact_msgs) == 1
         assert "compacted" in compact_msgs[0].content.lower() or "summarized" in compact_msgs[0].content.lower()
-        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][1].content
+        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][0].content
 
 
 class TestStateBackendConfigKeys:
@@ -3292,7 +3403,8 @@ class TestFilesystemRoutingPrompt:
         capturing = SystemMessageCapturingMiddleware()
         agent = create_deep_agent(model=model, backend=backend, middleware=[capturing], **create_kwargs)
         agent.invoke({"messages": [HumanMessage(content="hi")]})
-        return str(capturing.captured_system_messages[0].content)
+        captured = capturing.captured_system_messages
+        return str(captured[0].content) if captured else ""
 
     def _routed_backend(self) -> CompositeBackend:
         # LocalShellBackend default + FilesystemBackend route => the routing
@@ -4472,7 +4584,7 @@ def test_read_file_video_frames_attached_after_tool_message(monkeypatch: pytest.
     assert isinstance(media_message, HumanMessage)
     assert media_message.additional_kwargs["read_file_media_result"] is True
     assert media_message.content == [
-        {"type": "text", "text": "Reading first 100s of /clip.mp4 at 0.5 fps."},
+        {"type": "text", "text": "Reading first 1000s of /clip.mp4 at 0.5 fps."},
         {"type": "text", "text": "Frame at t=00:00:00.000"},
         {"type": "image", "base64": "AAAA", "mime_type": "image/jpeg"},
     ]
@@ -5435,6 +5547,57 @@ async def test_read_file_fallback_replaces_rejected_video_frames(*, async_mode: 
     result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
     assert result["messages"][-1].content == "followup"
     assert len(model.captured_messages) == 4
+
+
+@tool
+def screenshot() -> list[dict[str, str]]:
+    """Take a screenshot."""
+    return [{"type": "image", "base64": "AAAA", "mime_type": "image/png"}]
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_rejected_media_from_any_tool_is_replaced(*, async_mode: bool) -> None:
+    model = ImageRejectingChatModel(
+        messages=iter(
+            [
+                AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "shot"}]),
+                AIMessage(content="done"),
+                AIMessage(content="followup"),
+            ]
+        )
+    )
+    agent = create_deep_agent(model=model, tools=[screenshot], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "tool-media-fallback"}}
+    inputs = {"messages": [HumanMessage(content="Look at the screen")]}
+    result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
+    assert result["messages"][-1].content == "done"
+    shot = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    assert shot.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    followup = {"messages": [HumanMessage(content="What next?")]}
+    result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
+    assert result["messages"][-1].content == "followup"
+
+
+@tool
+def screenshot_with_logs() -> list[dict[str, str]]:
+    """Take a screenshot and report the console."""
+    return [{"type": "text", "text": "console: ready"}, {"type": "image", "base64": "AAAA", "mime_type": "image/png"}]
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_rejected_media_keeps_the_tool_results_text(*, async_mode: bool) -> None:
+    model = ImageRejectingChatModel(
+        messages=iter([AIMessage(content="", tool_calls=[{"name": "screenshot_with_logs", "args": {}, "id": "shot"}]), AIMessage(content="done")])
+    )
+    agent = create_deep_agent(model=model, tools=[screenshot_with_logs], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "mixed-media-fallback"}}
+    inputs = {"messages": [HumanMessage(content="Look at the screen")]}
+    result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
+    assert result["messages"][-1].content == "done"
+    shot = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    assert [block["type"] for block in shot.content_blocks] == ["text", "text"]
+    assert shot.content_blocks[0]["text"] == "console: ready"
+    assert shot.content_blocks[1]["text"].startswith("Unsupported content.")
 
 
 class TestMultimodalProfileScrubNoProfile:

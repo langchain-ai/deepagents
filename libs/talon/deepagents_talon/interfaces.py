@@ -13,9 +13,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationHandler
-    from deepagents_talon.background import BackgroundSubagents
+    from deepagents_talon.background import (
+        BackgroundCompletionHandler,
+        BackgroundJobInfo,
+        BackgroundSubagents,
+        WorkerLifecycleHandler,
+    )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
+    from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
 
 
@@ -106,8 +112,15 @@ class SendResult:
 
 ProgressMessageHandler = Callable[[str], Awaitable[SendResult]]
 
+FileSendHandler = Callable[[bytes, str, str | None], Awaitable[SendResult]]
+"""Sends file bytes, a display file name, and an optional caption to the turn's chat."""
+
 
 ToolApprovalDecision = Literal["approve", "reject"]
+
+
+class ToolApprovalTimeoutError(TimeoutError):
+    """Raised when an Owner approval prompt expires without a response."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,14 +128,20 @@ class ToolApprovalRequest:
     """Tool approval request surfaced to a channel operator.
 
     Args:
-        conversation_id: Conversation whose run is waiting for approval.
+        conversation_id: Conversation or Worker thread whose run is waiting for approval.
         interrupt_id: First LangGraph interrupt identifier in this approval batch.
         action_requests: Tool calls awaiting one approve/reject decision.
+        source_label: Optional label identifying the requesting Planner or Worker.
+        goal: Optional Goal label associated with a Planner or Worker request.
+        task_description: Optional concise task summary for Worker approval prompts.
     """
 
     conversation_id: str
     interrupt_id: str
     action_requests: Sequence[Mapping[str, object]]
+    source_label: str | None = field(default=None, kw_only=True)
+    goal: str | None = field(default=None, kw_only=True)
+    task_description: str | None = field(default=None, kw_only=True)
 
 
 ToolApprovalHandler = Callable[[ToolApprovalRequest], Awaitable[ToolApprovalDecision]]
@@ -142,12 +161,14 @@ class AgentRequest:
         breakout_handler: Optional host callback for independent channel tasks.
         question_handler: Optional callback that asks the turn's sender clarifying
             questions over the originating chat and waits for the answers.
+        file_handler: Optional callback that sends a file to the originating chat.
         authorization_handler: Optional callback used for authorization events
             that must be handled outside model context.
         model: `provider:model` spec the conversation selected with `/model`, or
             `None` for the runtime's default. Set only by the host, never from
             channel metadata.
         effort: Reasoning control captured by the host for this turn's model.
+        can_continue: Host check that an interactive turn still owns its conversation.
     """
 
     conversation_id: str
@@ -178,8 +199,23 @@ class AgentRequest:
     question_handler: QuestionHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
+    file_handler: FileSendHandler | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_home_check: Callable[[], bool] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_message_handler: PlannerMessageHandler | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_main_agent_handler: PlannerMessageHandler | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
+    can_continue: Callable[[], bool] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,14 +374,22 @@ class AgentRuntime(Protocol):
 
 
 @runtime_checkable
+class BreakoutRuntime(Protocol):
+    """Runtime whose breakout tool can be enabled before startup."""
+
+    include_breakout: bool
+
+
+@runtime_checkable
 class ContextDoctorRuntime(Protocol):
     """Optional runtime capability for read-only context diagnostics."""
 
-    async def context_doctor(self, conversation_id: str) -> str:
+    async def context_doctor(self, conversation_id: str, *, model: str | None = None) -> str:
         """Audit the current conversation without invoking the model.
 
         Args:
             conversation_id: Host-resolved agent thread to inspect.
+            model: Selected model spec, if the host has an override.
 
         Returns:
             Context token estimates, without prompt or conversation contents.
@@ -373,18 +417,6 @@ class ModelSelectableRuntime(Protocol):
             Whether `spec` is a selectable model. A model that is selectable but
             cannot be built raises instead.
         """
-
-
-@runtime_checkable
-class SmartModelRuntime(Protocol):
-    """Optional runtime capability for the assistant-wide one-off help model."""
-
-    @property
-    def smart_model(self) -> str | None:
-        """Current helper model, or None when consultations are disabled."""
-
-    async def select_smart_model(self, spec: str | None) -> bool:
-        """Validate and activate a helper model for subsequent turns."""
 
 
 @runtime_checkable
@@ -436,3 +468,63 @@ class ConversationHistoryRuntime(Protocol):
             channel: Channel provider identifier.
             chat: Channel-specific conversation identifier.
         """
+
+
+@runtime_checkable
+class PlannerRuntime(Protocol):
+    """Optional runtime capability for Talon's persistent Planner thread."""
+
+    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+        """Invoke the orchestrator-only Planner graph for one serialized turn.
+
+        Args:
+            request: Planner turn request targeting the persistent Planner thread.
+
+        Returns:
+            Optional internal text returned by the Planner turn.
+        """
+
+    async def recover_planner_interrupted(self, conversation_id: str) -> None:
+        """Record an interrupted Planner turn after its latest committed checkpoint.
+
+        Args:
+            conversation_id: Persistent Planner thread identifier to repair.
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerWorkerHandlers:
+    """Callbacks for completion, tool approvals, and lifecycle of Planner Workers."""
+
+    on_complete: BackgroundCompletionHandler | None = None
+    on_approval: ToolApprovalHandler | None = None
+    on_lifecycle: WorkerLifecycleHandler | None = None
+
+
+@runtime_checkable
+class PlannerWorkerRuntime(Protocol):
+    """Optional runtime capability for Planner-delegated checkpointed Workers."""
+
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        """Replace or clear the host callbacks for Planner Workers."""
+
+    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
+        """Return currently active Planner Workers across all Goals."""
+
+    async def cancel_planner_workers(self) -> bool:
+        """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
+
+
+def normalize_goal(raw: object) -> str | None:
+    """Normalize an optional Goal label, stripping whitespace and collapsing empty strings.
+
+    Args:
+        raw: Candidate Goal label value.
+
+    Returns:
+        Stripped non-empty Goal string, or `None` when absent or blank.
+    """
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None

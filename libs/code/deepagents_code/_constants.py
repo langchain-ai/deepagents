@@ -13,6 +13,9 @@ from typing import Final
 DEFAULT_AGENT_NAME: Final[str] = "agent"
 """Default agent / assistant identifier when no `-a` flag is given."""
 
+USER_PROMPT_METADATA_KEY: Final[str] = "deepagents_code_user_prompt"
+"""Key for the original user prompt metadata in a message's `additional_kwargs`."""
+
 DEFAULT_THREAD_LIMIT: Final[int] = 100
 """Fallback for `get_thread_limit()`, the thread switcher batch size."""
 
@@ -96,8 +99,18 @@ transcript and a thread's initial prompt. Shared here so the single producer
 (`textual_adapter`) and its consumers (`app`, `sessions`) agree on one literal.
 """
 
+FORKED_CONTEXT_KEY: Final[str] = "_deepagents_forked_context"
+"""State key the SDK sets on a forked subagent's initial state.
+
+Keep this here so the TUI can import output-truncation helpers without loading
+local context middleware and racing transcript restore's SDK import.
+"""
+
 LOCAL_CONTEXT_MESSAGE_SOURCE: Final[str] = "local_context"
 """Source for model-only local-context refresh messages."""
+
+THREAD_ID_MESSAGE_SOURCE: Final[str] = "thread_id"
+"""Source for the model-only message that names the current thread."""
 
 TASK_INTERRUPTED_MESSAGE_SOURCE: Final[str] = "task_interrupted"
 """Source for the cancellation notice saved when the user interrupts a turn.
@@ -105,6 +118,9 @@ TASK_INTERRUPTED_MESSAGE_SOURCE: Final[str] = "task_interrupted"
 Lets readers outside the CLI tell it apart from user input without matching
 `SYSTEM_MESSAGE_PREFIX` text.
 """
+
+HEADLESS_TIME_MESSAGE_SOURCE: Final[str] = "headless_time"
+"""Source for the time-budget milestones saved during a headless run."""
 
 DEFAULT_PLUGIN_DIRNAME: Final[str] = "plugins"
 """Directory name for plugin storage under the profile root.

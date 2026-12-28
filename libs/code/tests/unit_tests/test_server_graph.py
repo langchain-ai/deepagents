@@ -138,7 +138,7 @@ asyncio.run(main())
     def test_criteria_context_tools_use_identity_allowlist_in_tool_order(self) -> None:
         """Criteria tools should be known context objects in main-tool order."""
         module = _import_fresh_server_graph()
-        from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+        from deepagents_code.tools import fetch_url, web_search
 
         mcp_tool = SimpleNamespace(
             name="repository_search",
@@ -151,7 +151,6 @@ asyncio.run(main())
             [
                 unknown_builtin,
                 mcp_tool,
-                get_current_thread_id,
                 web_search,
                 mcp_lookalike,
                 fetch_url,
@@ -274,16 +273,15 @@ asyncio.run(main())
         # The read-only allowlist is a security control, and the
         # `_criteria_context_tools` tests are handed it as an argument, so this
         # is the only place its contents are actually checked.
-        from deepagents_code.tools import fetch_url, get_current_thread_id
+        from deepagents_code.tools import fetch_url
 
         assert read_only_builtins == [fetch_url, bound_tool]
-        assert get_current_thread_id not in read_only_builtins
         create.assert_called_once_with("workspace-key")
 
     async def test_build_tools_read_only_allowlist_without_web_search(self) -> None:
         """With no Tavily key the allowlist holds `fetch_url` alone."""
         module = _import_fresh_server_graph()
-        from deepagents_code.tools import fetch_url, get_current_thread_id
+        from deepagents_code.tools import fetch_url
 
         tools, _, mcp_tools, read_only_builtins = await module._build_tools(
             ServerConfig(no_mcp=True), None, tavily_api_key=None
@@ -291,13 +289,10 @@ asyncio.run(main())
         selected = module._criteria_context_tools(tools, mcp_tools, read_only_builtins)
 
         assert selected == [fetch_url]
-        assert get_current_thread_id in tools
-        assert get_current_thread_id not in selected
 
     async def test_build_tools_skips_mcp_when_disabled(self) -> None:
         """`no_mcp=True` should not call the MCP resolver at all."""
         fetch_tool = object()
-        thread_tool = object()
         resolve_mcp_tools = AsyncMock()
         config_module = _module_with_attrs(
             "deepagents_code.config",
@@ -308,7 +303,6 @@ asyncio.run(main())
             "deepagents_code.tools",
             create_web_search_tool=Mock(),
             fetch_url=fetch_tool,
-            get_current_thread_id=thread_tool,
             web_search=object(),
         )
         mcp_module = _module_with_attrs(
@@ -331,7 +325,7 @@ asyncio.run(main())
                 tavily_api_key=None,
             )
 
-        assert tools == [fetch_tool, thread_tool]
+        assert tools == [fetch_tool]
         assert mcp_server_info is None
         assert mcp_tools == []
         resolve_mcp_tools.assert_not_awaited()
@@ -397,7 +391,6 @@ asyncio.run(main())
             "deepagents_code.tools",
             create_web_search_tool=Mock(),
             fetch_url=object(),
-            get_current_thread_id=object(),
             web_search=object(),
         )
         config = ServerConfig(
@@ -442,8 +435,7 @@ asyncio.run(main())
     ) -> None:
         """Sandbox creation must not run sync blocking I/O on the event loop.
 
-        `langgraph dev` arms the blockbuster guard
-        (`langgraph_runtime_inmem/queue.py` -> `_enable_blockbuster`), which
+        `langgraph dev` arms the blockbuster guard, which
         raises `BlockingError` when a patched blocking call runs on the
         asyncio loop. `_make_graphs` creates the sandbox synchronously, so
         `dcode --sandbox <provider>` fails the server readiness check with
@@ -457,7 +449,7 @@ asyncio.run(main())
         def create_cli_agent_side_effect(**_kwargs: object) -> tuple[object, object]:
             return graph_obj, _backend_with_offload(object())
 
-        # The sync sandbox SDKs (langsmith `SandboxClient`, daytona, ...) do
+        # The sync sandbox SDKs (langsmith `Sandboxes`, daytona, ...) do
         # real blocking I/O such as socket connects. Model that with a sleep:
         # blockbuster flags it identically on the event loop, and it stays
         # deterministic under pytest-socket's `--disable-socket`.
@@ -511,7 +503,6 @@ asyncio.run(main())
             "deepagents_code.tools",
             create_web_search_tool=Mock(),
             fetch_url=object(),
-            get_current_thread_id=object(),
             web_search=object(),
         )
         config = ServerConfig(no_mcp=True, sandbox_type="langsmith")

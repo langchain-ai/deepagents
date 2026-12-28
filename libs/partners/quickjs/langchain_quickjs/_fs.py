@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import functools
 import posixpath
 from importlib import resources
@@ -43,17 +44,23 @@ _ERROR_TEXT = {
 
 
 async def _read_file(
-    backend: BackendProtocol, op: str, path: str, _args: dict[str, Any]
+    backend: BackendProtocol, op: str, path: str, args: dict[str, Any]
 ) -> str:
     if path.endswith("/"):
         raise _system_error(op, path, "ENOTDIR")
     [response] = await backend.adownload_files([path])
     if response.error is not None:
         raise await _failure(backend, op, path, response.error)
+    content = response.content or b""
+    if args.get("encoding") == "base64":
+        return base64.b64encode(content).decode("ascii")
     try:
-        return (response.content or b"").decode("utf-8")
+        return content.decode("utf-8")
     except UnicodeDecodeError:
-        msg = "The encoded data was not valid for encoding utf-8"
+        msg = (
+            "The encoded data was not valid for encoding utf-8; "
+            'read binary data with fs.readFile(path, "base64")'
+        )
         code = "ERR_ENCODING_INVALID_ENCODED_DATA"
         raise FsError(msg, code=code, name="TypeError") from None
 

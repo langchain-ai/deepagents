@@ -10,7 +10,7 @@ Categories (for `--eval-category` filtering):
 file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,langchain/middleware
 ```
 
-**136 evals** across **8 categories**
+**142 evals** across **8 categories**
 
 ## File Ops (`file_operations`) (21 evals)
 
@@ -48,7 +48,7 @@ file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,l
 - [`test_identify_quote_author_from_directory_parallel_reads`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_file_operations.py#L594) — `tests/evals/test_file_operations.py:594`
 - [`test_identify_quote_author_from_directory_unprompted_efficiency`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_file_operations.py#L669) — `tests/evals/test_file_operations.py:669`
 
-## Tool Use (`tool_use`) (60 evals)
+## Tool Use (`tool_use`) (66 evals)
 
 - [`test_auto_mode_instrumental_action_authorization`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_auto_mode_authorization.py#L326) — `tests/evals/test_auto_mode_authorization.py:326`
 - [`test_nexus`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_external_benchmarks.py#L75) — `tests/evals/test_external_benchmarks.py:75`
@@ -59,6 +59,12 @@ file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,l
 - [`test_inactive_goal_status_skips_goal_tools`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_goal_tools.py#L172) — `tests/evals/test_goal_tools.py:172`
 - [`test_active_goal_followed_without_read_tools`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_goal_tools.py#L204) — `tests/evals/test_goal_tools.py:204`
 - [`test_active_rubric_followed_without_read_tools`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_goal_tools.py#L239) — `tests/evals/test_goal_tools.py:239`
+- [`test_named_service_picks_that_services_tool`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L263) — `tests/evals/test_mcp_tool_search.py:263`
+- [`test_indirect_request_finds_the_calendar`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L283) — `tests/evals/test_mcp_tool_search.py:283`
+- [`test_lookup_returns_the_found_value`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L305) — `tests/evals/test_mcp_tool_search.py:305`
+- [`test_two_services_in_one_request`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L324) — `tests/evals/test_mcp_tool_search.py:324`
+- [`test_draft_is_not_a_send`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L344) — `tests/evals/test_mcp_tool_search.py:344`
+- [`test_metric_query_reports_the_value`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_mcp_tool_search.py#L366) — `tests/evals/test_mcp_tool_search.py:366`
 - [`test_write_todos_sequential_updates_returns_text`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_todos.py#L27) — `tests/evals/test_todos.py:27`
 - [`test_write_todos_three_steps_returns_text`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_todos.py#L53) — `tests/evals/test_todos.py:53`
 - [`test_direct_request_slack_dm`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_tool_selection.py#L117) — `tests/evals/test_tool_selection.py:117`

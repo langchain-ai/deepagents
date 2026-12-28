@@ -2,17 +2,34 @@
 
 from __future__ import annotations
 
+import dataclasses
+import gc
 import json
 import os
 import stat
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    ChatMessage,
+    HumanMessage,
+    ToolMessage,
+)
 
 from deepagents_code._constants import LOCAL_CONTEXT_MESSAGE_SOURCE
+from deepagents_code.approval_mode import ApprovalMode
+from deepagents_code.hooks.models.domain import (
+    AgentIdentity,
+    HookContext,
+    HookEvent,
+    HookInvocation,
+    SubagentStartEvent,
+)
 from deepagents_code.hooks.runtime import HooksRuntime
 from deepagents_code.hooks.transcript import (
     SUBAGENT_TRANSCRIPT_ID_METADATA_KEY,
@@ -22,7 +39,10 @@ from deepagents_code.hooks.transcript import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
+
+    from langchain_core.messages import BaseMessage
 
 
 def test_transcript_store_permissions_atomicity_revision_redaction(
@@ -224,6 +244,110 @@ def test_checkpoint_append_hides_local_context(tmp_path: Path) -> None:
     assert "visible input" in transcript
 
 
+def test_deferred_messages_materialize_like_an_eager_append(tmp_path: Path) -> None:
+    """A reader cannot tell a deferred transcript from an eager one.
+
+    The scenario covers each check that deferral runs early or runs again:
+    repeated IDs (in one batch, across batches, across a read), a history that
+    is loaded again, messages with no usable ID, and dropped messages (internal
+    context, a type with no transcript role) whose IDs later messages reuse.
+    """
+    eager = TranscriptStore(tmp_path / "eager")
+    deferred = TranscriptStore(tmp_path / "deferred")
+
+    def append(messages: list[BaseMessage], agent_id: str | None = None) -> None:
+        eager.append_messages("thread", messages, agent_id=agent_id)
+        deferred.defer_messages("thread", messages, agent_id=agent_id)
+
+    def read_both(agent_id: str | None = None) -> str:
+        assert deferred.revision("thread", agent_id=agent_id) == eager.revision(
+            "thread", agent_id=agent_id
+        )
+        expected = eager.materialize("thread", agent_id=agent_id)
+        actual = deferred.materialize("thread", agent_id=agent_id)
+        assert actual.revision == expected.revision
+        transcript = actual.path.read_text(encoding="utf-8")
+        assert transcript == expected.path.read_text(encoding="utf-8")
+        return transcript
+
+    history: list[BaseMessage] = [
+        HumanMessage(id="user-1", content="token OPENAI_API_KEY=placeholder"),
+        AIMessage(id="assistant-1", content=[{"type": "text", "text": "reading"}]),
+        ToolMessage(id="tool-1", content="file body", tool_call_id="call-1"),
+        AIMessage(id="assistant-1", content="repeats an ID in one batch"),
+        HumanMessage(id=None, content="has no ID"),
+        AIMessage(id="", content="has an empty ID"),
+        ToolMessage(id="", content="has an empty ID too", tool_call_id="call-2"),
+        HumanMessage(
+            id="context-1",
+            content="hidden context",
+            additional_kwargs={"lc_source": LOCAL_CONTEXT_MESSAGE_SOURCE},
+        ),
+        ChatMessage(id="other-1", role="other", content="has no transcript role"),
+        HumanMessage(id="context-1", content="reuses the hidden context ID"),
+        AIMessage(id="other-1", content="reuses the roleless ID"),
+    ]
+    append(history)
+    resumed = read_both()
+    assert "reuses the hidden context ID" in resumed
+    assert "reuses the roleless ID" in resumed
+
+    append([HumanMessage(id="user-2", content="next turn")])
+    append(
+        [
+            AIMessage(id="assistant-2", content="streamed"),
+            AIMessage(id="assistant-2", content="replayed"),
+        ]
+    )
+    assert "streamed" in read_both()
+
+    append([*history, HumanMessage(id="user-3", content="after a reload")])
+    assert "after a reload" in read_both()
+
+    append([AIMessage(id="sub-1", content="subagent")], agent_id="agent-1")
+    assert "subagent" in read_both(agent_id="agent-1")
+
+
+def test_eager_append_after_deferral_keeps_arrival_order(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / "transcripts")
+    store.defer_messages("thread", [HumanMessage(id="first", content="deferred")])
+    store.append_messages("thread", [AIMessage(id="second", content="eager")])
+
+    records = [
+        json.loads(line)
+        for line in store.materialize("thread").path.read_text().splitlines()
+    ]
+
+    assert [record["message_id"] for record in records] == ["first", "second"]
+    assert [record["sequence"] for record in records] == [0, 1]
+
+
+def test_deferral_does_not_retain_a_message_it_already_holds(tmp_path: Path) -> None:
+    """Loading a thread again must not grow the deferred queue.
+
+    A session with no hooks never projects the queue. A repeated history that
+    stayed queued would thus stay in memory until the session ends.
+    """
+    store = TranscriptStore(tmp_path / "transcripts")
+    store.defer_messages("thread", [HumanMessage(id="user-1", content="first load")])
+
+    def load_again() -> weakref.ref[HumanMessage]:
+        repeated = HumanMessage(id="user-1", content="loaded again")
+        store.defer_messages("thread", [repeated])
+        return weakref.ref(repeated)
+
+    queued_twice = load_again()
+    gc.collect()
+    assert queued_twice() is None
+
+    transcript = store.materialize("thread").path.read_text(encoding="utf-8")
+    assert '"content":"first load"' in transcript
+
+    queued_after_read = load_again()
+    gc.collect()
+    assert queued_after_read() is None
+
+
 def test_runtime_stores_transcripts_outside_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,6 +365,149 @@ def test_runtime_stores_transcripts_outside_workspace(
     assert runtime.transcripts.root == (global_dir / "transcripts").resolve()
     assert not (workspace / ".deepagents").exists()
     assert not (config_dir / "transcripts").exists()
+
+
+def test_hook_reads_the_same_transcript_with_or_without_deferral(
+    tmp_path: Path,
+) -> None:
+    """A hook is handed the same transcript however its projection was timed.
+
+    A runtime with a configured hook projects each message when it is appended.
+    A runtime with none defers that work to the first read. Each prepared
+    invocation stands for a hook event: the first one after a resume, then one
+    that fires while a turn adds messages.
+    """
+    hooked = _runtime(tmp_path / "hooked", hooks=True)
+    plain = _runtime(tmp_path / "plain", hooks=False)
+    assert hooked.configured_events()
+    assert not plain.configured_events()
+
+    def hook_view(runtime: HooksRuntime) -> tuple[str, str, str, str | None]:
+        prepared = runtime.prepare_invocation(_subagent_invocation(runtime))
+        assert prepared.agent_transcript_path is not None
+        return (
+            prepared.transcript_path.read_text(encoding="utf-8"),
+            prepared.transcript_revision,
+            prepared.agent_transcript_path.read_text(encoding="utf-8"),
+            prepared.agent_transcript_revision,
+        )
+
+    for runtime in (hooked, plain):
+        runtime.append_messages(
+            "thread",
+            [
+                HumanMessage(id="user-1", content="restored prompt"),
+                AIMessage(id="assistant-1", content="restored answer"),
+            ],
+        )
+    after_resume = hook_view(hooked)
+    assert hook_view(plain) == after_resume
+    assert '"content":"restored answer"' in after_resume[0]
+
+    for runtime in (hooked, plain):
+        recorder = TranscriptRecorder(runtime, "thread")
+        recorder.append([HumanMessage(id="user-2", content="next prompt")])
+        recorder.record(AIMessageChunk(id="c1", content="strea"), {}, main_agent=True)
+        recorder.record(
+            AIMessageChunk(id="c1", content="med", chunk_position="last"),
+            {},
+            main_agent=True,
+        )
+        recorder.record(
+            AIMessage(id="sub-1", content="subagent answer"),
+            {SUBAGENT_TRANSCRIPT_ID_METADATA_KEY: "agent-1"},
+            main_agent=False,
+        )
+    during_turn = hook_view(hooked)
+    assert hook_view(plain) == during_turn
+    assert '"content":"streamed"' in during_turn[0]
+    assert '"content":"subagent answer"' in during_turn[2]
+
+
+def test_runtime_projects_on_append_only_when_a_hook_is_configured(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No hook means no reader, so an append must not do projection work.
+
+    A message that cannot be serialized is the probe, because projecting it
+    raises. With a hook, the append raises as it always did. Without one, the
+    append returns, and the first read logs that message and keeps the others.
+    """
+    messages = [
+        HumanMessage(id="first", content="first"),
+        HumanMessage(id="bad", content=[{"type": "text", "blob": object()}]),
+        HumanMessage(id="last", content="last"),
+    ]
+
+    hooked = _runtime(tmp_path / "hooked", hooks=True)
+    with pytest.raises(ValueError, match="serialize"):
+        hooked.append_messages("thread", messages)
+
+    plain = _runtime(tmp_path / "plain", hooks=False)
+    plain.append_messages("thread", messages)
+    with caplog.at_level("WARNING"):
+        main = _read_main(plain)
+
+    assert "Skipping invalid deferred transcript message" in caplog.text
+    assert '"content":"first"' in main
+    assert '"content":"last"' in main
+
+    # The skipped message recorded nothing, so its ID is still free.
+    plain.append_messages("thread", [HumanMessage(id="bad", content="valid now")])
+    assert '"content":"valid now"' in _read_main(plain)
+
+
+def test_runtime_with_a_hook_records_a_message_as_it_was_appended(
+    tmp_path: Path,
+) -> None:
+    """A later change to a message object must not reach a hook's transcript."""
+    runtime = _runtime(tmp_path, hooks=True)
+    message = HumanMessage(id="user-1", content="as appended")
+    runtime.append_messages("thread", [message])
+    message.content = "changed later"
+
+    main = _read_main(runtime)
+
+    assert '"content":"as appended"' in main
+    assert "changed later" not in main
+
+
+def test_runtime_append_reaches_a_store_subclass_without_a_hook(
+    tmp_path: Path,
+) -> None:
+    """A store subclass that refuses an append also refuses it with no hook.
+
+    Another package subclasses the store and overrides `append_messages` to
+    refuse writes for an erased conversation. A runtime with no configured hook
+    must not write around that check.
+    """
+
+    class _GuardedStore(TranscriptStore):
+        def append_messages(
+            self,
+            thread_id: str,
+            messages: Sequence[BaseMessage],
+            *,
+            agent_id: str | None = None,
+        ) -> None:
+            if thread_id == "erased":
+                msg = "conversation has been deleted"
+                raise OSError(msg)
+            super().append_messages(thread_id, messages, agent_id=agent_id)
+
+    plain = _runtime(tmp_path / "plain", hooks=False)
+    runtime = dataclasses.replace(
+        plain, transcripts=_GuardedStore(tmp_path / "guarded")
+    )
+    late = [HumanMessage(id="late", content="late")]
+
+    with pytest.raises(OSError, match="deleted"):
+        runtime.append_messages("erased", late)
+
+    runtime.append_messages("kept", late)
+    assert (
+        '"content":"late"' in runtime.transcripts.materialize("kept").path.read_text()
+    )
 
 
 def test_attempt_discard_cleans_partial_chunks(tmp_path: Path) -> None:
@@ -504,3 +771,35 @@ def _recorder_runtime(tmp_path: Path) -> tuple[HooksRuntime, TranscriptRecorder]
         transcript_root=tmp_path / "transcripts",
     )
     return runtime, TranscriptRecorder(runtime, "thread")
+
+
+def _runtime(root: Path, *, hooks: bool) -> HooksRuntime:
+    """Create a runtime with one configured `Stop` hook, or with no hook."""
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True)
+    if hooks:
+        stop_hook = {"hooks": [{"type": "command", "command": "true"}]}
+        (config_dir / "hooks.json").write_text(
+            json.dumps({"hooks": {"Stop": [stop_hook]}}),
+            encoding="utf-8",
+        )
+    return HooksRuntime.create(
+        cwd=root,
+        config_dir=config_dir,
+        transcript_root=root / "transcripts",
+    )
+
+
+def _subagent_invocation(runtime: HooksRuntime) -> HookInvocation:
+    """Build an invocation that needs the thread and one subagent transcript."""
+    return HookInvocation(
+        context=HookContext(
+            thread_id="thread",
+            cwd=runtime.cwd,
+            approval_mode=ApprovalMode.MANUAL,
+        ),
+        event=SubagentStartEvent(
+            event=HookEvent.SUBAGENT_START,
+            agent=AgentIdentity(id="agent-1", name="researcher"),
+        ),
+    )

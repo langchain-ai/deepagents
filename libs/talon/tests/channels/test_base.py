@@ -1,22 +1,58 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from deepagents_talon.channels.base import (
     DEFAULT_MAX_MEDIA_BYTES,
+    MAX_INLINE_PHOTO_BYTES,
     ChannelExposure,
     ChannelMediaError,
     ExposureMode,
     chunk_text,
+    download_bounded_media,
     format_markdown_for_channel,
     max_media_bytes_from_env,
+    media_type_for_path,
     message_with_media_paths,
     send_with_retry,
     validate_media,
 )
 from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, SendResult
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+
+async def test_cancelling_download_preserves_previous_file(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    class InterruptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"partial"
+            started.set()
+            await asyncio.Event().wait()
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=InterruptedStream())
+
+    destination = tmp_path / "attachment"
+    destination.write_bytes(b"previous")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        task = asyncio.create_task(
+            download_bounded_media(client, "https://example.com/file", destination, max_bytes=100)
+        )
+        await started.wait()
+        assert destination.read_bytes() == b"previous"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert destination.read_bytes() == b"previous"
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == [destination]
 
 
 def test_default_exposure_allows_only_self_messages() -> None:
@@ -98,6 +134,37 @@ def test_validate_media_accepts_relative_path_under_root(tmp_path: Path) -> None
     media = validate_media(ChannelMedia(path=Path("image.png"), media_type="image"), root=root)
 
     assert media == ChannelMedia(path=path.resolve(), media_type="image")
+
+
+@pytest.mark.parametrize("name", ["report.pdf", "data.csv", "archive.tar.gz", "README"])
+def test_validate_media_accepts_any_file_as_a_document(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    path.write_bytes(b"contents")
+
+    media = validate_media(ChannelMedia(path=path, media_type="document"), root=tmp_path)
+
+    assert media == ChannelMedia(path=path.resolve(), media_type="document")
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "expected"),
+    [
+        ("photo.jpg", 10, "image"),
+        ("photo.png", MAX_INLINE_PHOTO_BYTES, "image"),
+        ("photo.png", MAX_INLINE_PHOTO_BYTES + 1, "document"),
+        ("chart.svg", 10, "document"),
+        ("clip.mp4", 10, "video"),
+        ("clip.mov", 10, "document"),
+    ],
+)
+def test_only_inline_safe_media_gets_a_native_category(
+    tmp_path: Path, name: str, size: int, expected: str
+) -> None:
+    path = tmp_path / name
+    with path.open("wb") as stream:
+        stream.truncate(size)
+
+    assert media_type_for_path(path) == expected
 
 
 def test_validate_media_rejects_configured_global_cap(tmp_path: Path) -> None:

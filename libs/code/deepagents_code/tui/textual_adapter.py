@@ -9,6 +9,7 @@ import logging
 import math
 import time
 import uuid
+from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import httpx
@@ -170,11 +171,15 @@ from deepagents_code.tui.widgets.messages import (
     AppMessage,
     AssistantMessage,
     DiffMessage,
+    ErrorMessage,
     ReasoningMessage,
     RubricResultMessage,
     SummarizationMessage,
     ToolCallMessage,
 )
+from deepagents_code.tui.widgets.robin_reply import RobinReplyMessage
+
+type _TrackedToolWidget = ToolCallMessage | RobinReplyMessage
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +194,7 @@ _ASK_USER_UNSUPPORTED_ERROR = "ask_user not supported by this UI"
 def _permission_tool_calls(
     interrupt_id: str,
     action_requests: Sequence[ActionRequest],
-    current_tool_messages: Mapping[str, ToolCallMessage],
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
 ) -> list[ToolCallData | None]:
     """Pair each gated action request with the tool id its row already carries.
 
@@ -365,7 +370,7 @@ class DeferredToolResultHook(NamedTuple):
 
 
 def _dispatch_terminal_tool_result_hooks(
-    tool_messages: dict[str, ToolCallMessage],
+    tool_messages: dict[str, _TrackedToolWidget],
     tool_output: str,
 ) -> list[str]:
     """Emit terminal `tool.error`/`tool.result` for still-pending tool widgets.
@@ -435,8 +440,8 @@ def _dispatch_terminal_tool_result_hooks(
 
 
 def _pop_rows_not_awaiting_deferred_result(
-    tool_messages: dict[str, ToolCallMessage],
-) -> dict[str, ToolCallMessage]:
+    tool_messages: dict[str, _TrackedToolWidget],
+) -> dict[str, _TrackedToolWidget]:
     """Remove rows a rejection sweep may terminate immediately.
 
     An answered `ask_user` remains tracked while the resumed graph produces its
@@ -455,7 +460,7 @@ def _pop_rows_not_awaiting_deferred_result(
     Returns:
         Rows not awaiting a deferred result, removed from `tool_messages`.
     """
-    popped: dict[str, ToolCallMessage] = {}
+    popped: dict[str, _TrackedToolWidget] = {}
     for tool_id in list(tool_messages):
         if not tool_messages[tool_id].is_awaiting_deferred_result:
             popped[tool_id] = tool_messages.pop(tool_id)
@@ -463,8 +468,8 @@ def _pop_rows_not_awaiting_deferred_result(
 
 
 def _pop_rows_awaiting_deferred_result(
-    tool_messages: dict[str, ToolCallMessage],
-) -> dict[str, ToolCallMessage]:
+    tool_messages: dict[str, _TrackedToolWidget],
+) -> dict[str, _TrackedToolWidget]:
     """Remove the rows still waiting on a deferred result.
 
     The complement of `_pop_rows_not_awaiting_deferred_result`, for the one caller
@@ -477,14 +482,14 @@ def _pop_rows_awaiting_deferred_result(
     Returns:
         Rows awaiting a deferred result, removed from `tool_messages`.
     """
-    popped: dict[str, ToolCallMessage] = {}
+    popped: dict[str, _TrackedToolWidget] = {}
     for tool_id in list(tool_messages):
         if tool_messages[tool_id].is_awaiting_deferred_result:
             popped[tool_id] = tool_messages.pop(tool_id)
     return popped
 
 
-def _set_running_unless_deferred(tool_msg: ToolCallMessage) -> None:
+def _set_running_unless_deferred(tool_msg: _TrackedToolWidget) -> None:
     """Show the running spinner, unless the row already has its own outcome.
 
     An answered `ask_user` is not an ungated sibling waiting to run: it is tracked
@@ -878,7 +883,7 @@ class TextualUIAdapter:
         set_active_message: Callable[[str | None], None] | None = None,
         on_user_visible_output_started: Callable[[], None] | None = None,
         sync_message_content: Callable[[str, str], None] | None = None,
-        sync_tool_message: Callable[[ToolCallMessage], None] | None = None,
+        sync_tool_message: Callable[[_TrackedToolWidget], None] | None = None,
         request_ask_user: (
             Callable[
                 [list[Question]],
@@ -980,7 +985,7 @@ class TextualUIAdapter:
         """Whether file-relative line numbers are shown in diff hunks."""
 
         # State tracking
-        self._current_tool_messages: dict[str, ToolCallMessage] = {}
+        self._current_tool_messages: dict[str, _TrackedToolWidget] = {}
         """Map of tool call IDs to their message widgets."""
 
         self._active_auto_reviews: dict[str, frozenset[str]] = {}
@@ -1023,6 +1028,9 @@ class TextualUIAdapter:
 
         self._on_usage_update: Callable[[], None] | None = None
         """Called after streamed request usage changes."""
+
+        self._on_stream_started: Callable[[str], None] | None = None
+        """Called once when the first event arrives from an agent stream."""
 
         self._on_stream_complete: Callable[[], None] | None = None
         """Called only after the agent stream reaches a clean end."""
@@ -1150,8 +1158,7 @@ class TextualUIAdapter:
     async def _complete_auto_mode_review(self, event: _AutoModeReviewEvent) -> None:
         """Resume the rows this batch may still run, then release the spinner.
 
-        Releasing means back to `Thinking`, or staying on the review status
-        while another batch is still active. There is no saved prior value.
+        After the last review, the spinner reflects pending tool calls.
 
         Anything other than an exact match between the start's tool IDs and the
         completion's means the two sides disagree, so the approval list cannot be
@@ -1188,15 +1195,13 @@ class TextualUIAdapter:
             for tool_call_id in resumed_ids:
                 self._move_reviewed_row(tool_call_id, running=True)
         finally:
-            status: _session_stats.SpinnerStatus = (
-                "Reviewing approval request"
-                if self._active_auto_reviews
-                else "Thinking"
-            )
             if self._set_spinner is not None:
+                status = "Working" if self._current_tool_messages else "Thinking"
+                if self._active_auto_reviews:
+                    status = "Reviewing approval request"
                 await self._set_spinner(status)
 
-    def _sync_tool_widget(self, tool_msg: ToolCallMessage) -> None:
+    def _sync_tool_widget(self, tool_msg: _TrackedToolWidget) -> None:
         """Sync a tool widget when the app provided a store callback.
 
         Total by contract: never raises. Call sites are scattered across the
@@ -1393,8 +1398,8 @@ def _build_interrupted_ai_message(
 
 def _interrupt_owned_tool_rows(
     action_requests: Iterable[Mapping[str, Any]],
-    current_tool_messages: Mapping[str, ToolCallMessage],
-) -> list[ToolCallMessage]:
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
+) -> list[_TrackedToolWidget]:
     """Return the tracked tool rows a nested interrupt's action requests own.
 
     Used by `_interrupt_tool_rows` for a nested (non-main-agent) checkpoint,
@@ -1434,7 +1439,7 @@ def _interrupt_owned_tool_rows(
     """
     candidates = list(current_tool_messages.values())
     claimed_ids: set[int] = set()
-    owned: list[ToolCallMessage] = []
+    owned: list[_TrackedToolWidget] = []
     for request in action_requests:
         name = request.get("name")
         args = request.get("args", {})
@@ -1451,8 +1456,8 @@ def _interrupt_owned_tool_rows(
 def _interrupt_tool_rows(
     namespace: tuple[Any, ...],
     action_requests: Iterable[Mapping[str, Any]],
-    current_tool_messages: Mapping[str, ToolCallMessage],
-) -> list[ToolCallMessage]:
+    current_tool_messages: Mapping[str, _TrackedToolWidget],
+) -> list[_TrackedToolWidget]:
     """Return rows blocked by an interrupt at `namespace`.
 
     A main-agent checkpoint prevents its entire parallel tool batch from
@@ -1737,7 +1742,7 @@ async def _finalize_usage_round(
     recorded_requests: dict[
         _session_stats.UsageLedgerKey, _session_stats.RecordedRequest
     ],
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Close streamed usage records when one graph stream pass ends.
 
     Args:
@@ -1751,7 +1756,11 @@ async def _finalize_usage_round(
         async for chunk in stream:
             yield chunk
     finally:
-        _session_stats.finalize_recorded_requests(recorded_requests)
+        try:
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
+        finally:
+            _session_stats.finalize_recorded_requests(recorded_requests)
 
 
 def _apply_recorded_usage(
@@ -1920,6 +1929,7 @@ async def execute_task_textual(
         USER_PROMPT_METADATA_KEY,
         user_prompt_metadata,
     )
+    from deepagents_code.client.robin_replies import is_robin_reply_tool
     from deepagents_code.hooks.client_lifecycle import ClientHookStopError
     from deepagents_code.hooks.models.domain import HookEvent
 
@@ -1977,23 +1987,26 @@ async def execute_task_textual(
         turn_id, turn_number = advance_turn()
     else:
         turn_id, turn_number = None, None
-    # `build_stream_config` does blocking git filesystem reads and may shell out
-    # to `git`; offload it so the Textual event loop stays responsive. Advancing
-    # the turn markers above is pure/cheap and stays on the loop.
-    #
-    # `auto_approve` is sampled once here, at turn start, so it labels the trace
-    # with the mode the turn began in. A mid-turn Shift+Tab toggle still changes
-    # execution behavior (via `context`) but does not relabel this turn's trace.
-    config = await asyncio.to_thread(
-        build_stream_config,
-        thread_id,
-        assistant_id,
-        sandbox_type=sandbox_type,
-        turn_id=turn_id,
-        turn_number=turn_number,
-        auto_approve=bool(session_state.auto_approve),
-        skill_name=skill_name,
-    )
+    from deepagents_code.client.hosted_agent import HostedAgent
+
+    hosted = isinstance(agent, HostedAgent)
+    if hosted:
+        # Robin traces runs on the service. Its adapter needs the thread ID
+        # for streaming and cancellation, not this checkout's git or SDK metadata.
+        config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+    else:
+        # Git lookups can block. Sample auto-approve before leaving the loop so
+        # a mid-turn Shift+Tab toggle does not relabel this turn's trace.
+        config = await asyncio.to_thread(
+            build_stream_config,
+            thread_id,
+            assistant_id,
+            sandbox_type=sandbox_type,
+            turn_id=turn_id,
+            turn_number=turn_number,
+            auto_approve=bool(session_state.auto_approve),
+            skill_name=skill_name,
+        )
 
     captured_input_tokens = 0
     captured_output_tokens = 0
@@ -2177,6 +2190,7 @@ async def execute_task_textual(
             )
 
     stream_completed = False
+    usage_round = None
     try:
         while True:
             interrupt_occurred = False
@@ -2256,13 +2270,10 @@ async def execute_task_textual(
 
             hooks.apply_graph_context(context)
 
-            # Show the Thinking spinner before each astream iteration so
-            # both the first turn and HITL/ask_user resumes surface feedback
-            # while the model processes input. Skip when
-            # `_current_tool_messages` is non-empty so running-tool
-            # indicators remain the dominant signal.
-            if adapter._set_spinner and not adapter._current_tool_messages:
-                await adapter._set_spinner("Thinking")
+            if adapter._set_spinner:
+                await adapter._set_spinner(
+                    "Working" if adapter._current_tool_messages else "Thinking"
+                )
 
             stream = agent.astream(
                 stream_input,
@@ -2270,12 +2281,19 @@ async def execute_task_textual(
                 subgraphs=True,
                 config=stream_trace_config(config, stream_input),
                 context=context,
-                durability="exit",
             )
-            async for chunk in _finalize_usage_round(
-                stream,
-                recorded_usage_requests,
-            ):
+            first_chunk_seen = False
+            usage_round = _finalize_usage_round(stream, recorded_usage_requests)
+            async for chunk in usage_round:
+                if not first_chunk_seen:
+                    first_chunk_seen = True
+                    if adapter._on_stream_started is not None:
+                        try:
+                            adapter._on_stream_started(thread_id)
+                        except Exception:
+                            logger.debug(
+                                "on_stream_started callback failed", exc_info=True
+                            )
                 if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # stream chunk is a 3-tuple (namespace, mode, data)
                     logger.debug("Skipping non-3-tuple chunk: %s", type(chunk).__name__)
                     continue
@@ -2910,10 +2928,14 @@ async def execute_task_textual(
                     # Only a visible top-level model call represents the active
                     # conversation context. Hidden usage was still recorded above.
                     if recorded_usage is not None:
-                        captured_input_tokens = max(
-                            captured_input_tokens,
-                            recorded_usage.request_tokens,
-                        )
+                        used = recorded_usage.request_tokens
+                        # Hosted history reports the latest answer, not the
+                        # largest request in the turn. Match it in the live UI.
+                        if hosted:
+                            if used > 0:
+                                captured_input_tokens = used
+                        else:
+                            captured_input_tokens = max(captured_input_tokens, used)
 
                     # Regular (non-summarization) chunks resumed — summarization
                     # has finished. Mount the notification and reset the spinner.
@@ -2939,8 +2961,12 @@ async def execute_task_textual(
                                 "Failed to mount summarization notification",
                                 exc_info=True,
                             )
-                        if adapter._set_spinner and not adapter._current_tool_messages:
-                            await adapter._set_spinner("Thinking")
+                        if adapter._set_spinner:
+                            await adapter._set_spinner(
+                                "Working"
+                                if adapter._current_tool_messages
+                                else "Thinking"
+                            )
 
                     if isinstance(message, HumanMessage):
                         if (
@@ -3030,7 +3056,7 @@ async def execute_task_textual(
                             hook_output = ASK_USER_FAILED_SUMMARY
                         else:
                             hook_output = deferred_hook.tool_output
-                        tool_msg: ToolCallMessage | None = None
+                        tool_msg: _TrackedToolWidget | None = None
                         if tool_id and tool_id in adapter._current_tool_messages:
                             # Pop before the widget calls so the dict drains even
                             # if set_success/set_error raises.
@@ -3352,8 +3378,8 @@ async def execute_task_textual(
                                         await adapter._set_spinner("Thinking")
 
                                 # Append just the new text chunk for smoother
-                                # streaming (uses MarkdownStream internally for
-                                # better performance)
+                                # streaming (the widget re-parses only its last
+                                # block)
                                 await current_msg.append_content(text)
                                 _notify_user_visible_output_started()
 
@@ -3450,15 +3476,8 @@ async def execute_task_textual(
                                     buffer_name, parsed_args, buffer_id
                                 )
 
-                                # Keep the global "Thinking" spinner visible
-                                # across tool calls rather than hiding it per
-                                # tool: it's a stable turn-level indicator, and
-                                # the tool's own progress now shows in its
-                                # collapsed group row. Re-assert it so it stays
-                                # pinned at the bottom as the new row mounts
-                                # above it.
                                 if adapter._set_spinner:
-                                    await adapter._set_spinner("Thinking")
+                                    await adapter._set_spinner("Working")
 
                                 # Mount tool call message
                                 logger.debug(
@@ -3477,7 +3496,12 @@ async def execute_task_textual(
                                 _dispatch_tool_use_hook(
                                     buffer_name, buffer_id, parsed_args
                                 )
-                                tool_msg = ToolCallMessage(buffer_name, parsed_args)
+                                tool_msg = (
+                                    RobinReplyMessage(buffer_name, parsed_args)
+                                    if hosted
+                                    and is_robin_reply_tool(buffer_name, parsed_args)
+                                    else ToolCallMessage(buffer_name, parsed_args)
+                                )
                                 try:
                                     await adapter._mount_message(tool_msg)
                                 except Exception:
@@ -3540,8 +3564,10 @@ async def execute_task_textual(
                         "Failed to mount summarization notification",
                         exc_info=True,
                     )
-                if adapter._set_spinner and not adapter._current_tool_messages:
-                    await adapter._set_spinner("Thinking")
+                if adapter._set_spinner:
+                    await adapter._set_spinner(
+                        "Working" if adapter._current_tool_messages else "Thinking"
+                    )
             # Flush any remaining text from all namespaces
             for ns_key, pending_text in list(pending_text_by_namespace.items()):
                 if pending_text:
@@ -3575,7 +3601,7 @@ async def execute_task_textual(
                 # monotonic across the nested checkpoint. Guard each row
                 # individually so a single bad widget can't abort the whole
                 # interrupt handler (mirrors `clear_awaiting_approval` below).
-                paused_tool_msgs: list[ToolCallMessage] = []
+                paused_tool_msgs: list[_TrackedToolWidget] = []
                 paused_ids: set[int] = set()
                 for namespace, hitl_request in pending_interrupts.values():
                     for tool_msg in _interrupt_tool_rows(
@@ -3679,7 +3705,7 @@ async def execute_task_textual(
                                     )
                                 )
                                 ask_row = adapter._current_tool_messages.get(tool_id)
-                                if ask_row is not None:
+                                if isinstance(ask_row, ToolCallMessage):
                                     # Record the outcome on the row too, so the
                                     # teardown sweeps — which treat any tracked
                                     # row as a failure, and which this deferral
@@ -4167,7 +4193,7 @@ async def execute_task_textual(
                     # *separate* `ask_user` call in the same batch was cancelled
                     # (one widget cancels its whole prompt, never one question of
                     # it, so this needs two parallel `ask_user` tool calls — which
-                    # `ASK_USER_SYSTEM_PROMPT` discourages but nothing forbids). This
+                    # `ASK_USER_TOOL_DESCRIPTION` discourages but nothing forbids). This
                     # `return` happens *before* `Command(resume=resume_payload)`
                     # below, so those answers are discarded: they never reach the
                     # graph, and the inline widget is already unmounted, making them
@@ -4229,8 +4255,8 @@ async def execute_task_textual(
                     await adapter._mount_message(AppMessage(message))
                     turn_stats.wall_time_seconds = time.monotonic() - start_time
                     # Model call already completed (HITL interrupt fires after
-                    # the model node); `ResumeStateMiddleware.after_model`
-                    # persisted the count, so only refresh UI here.
+                    # the model node); `ConfigurableModelMiddleware` persisted
+                    # the count with the response, so only refresh UI here.
                     _report_tokens(
                         adapter,
                         captured_input_tokens,
@@ -4370,6 +4396,13 @@ async def execute_task_textual(
                 )
         raise
     finally:
+        # Cancellation while rendering a chunk leaves both generators at yield.
+        # Close them here rather than letting asyncio finalize them concurrently.
+        if usage_round is not None:
+            try:
+                await usage_round.aclose()
+            except Exception:
+                logger.warning("Failed to close the agent stream", exc_info=True)
         await adapter._reconcile_cache()
         # A clean stream can leave its successful final attempt open when the
         # best-effort completion event was lost. Commit those scopes; only an
@@ -4478,7 +4511,7 @@ async def execute_task_textual(
             )
 
     # Update token count and return stats. Persistence is handled inside the
-    # graph by `ResumeStateMiddleware.after_model`, so this only refreshes UI.
+    # graph by `ConfigurableModelMiddleware`, so this only refreshes UI.
     turn_stats.wall_time_seconds = time.monotonic() - start_time
     _report_tokens(
         adapter,
@@ -4563,12 +4596,47 @@ async def _handle_interrupt_cleanup(
     """
     from langchain_core.messages import HumanMessage, add_notification_metadata
 
+    from deepagents_code.client.hosted_agent import HostedAgent
+
     # Clear active message immediately so it won't block pruning.
     # If we don't do this, the store still thinks it's active and protects
     # from pruning, which breaks get_messages_to_prune(), potentially
     # blocking all future pruning.
     if adapter._set_active_message:
         adapter._set_active_message(None)
+
+    if isinstance(agent, HostedAgent) and agent.detached:
+        # The app is closing and leaving the hosted run going in the cloud.
+        # Still let the agent drop any local stream-setup task, emit terminal
+        # hooks for any pending tool rows (so `tool.use` pairs close cleanly),
+        # and clear tracked widgets so `execute_task_textual`'s `finally` block
+        # neither collapses live reasoning cards nor marks ongoing tools
+        # errored — without mounting "Interrupted by user" or flipping tools to
+        # Rejected.
+        if assistant_message_by_namespace is not None:
+            assistant_message_by_namespace.clear()
+        if reasoning_message_by_namespace is not None:
+            reasoning_message_by_namespace.clear()
+        cancel_active_runs = getattr(agent, "acancel_active_runs", None)
+        if cancel_active_runs is not None:
+            try:
+                await cancel_active_runs(config)
+            except ValueError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Failed to detach active hosted runs for thread %s",
+                    config.get("configurable", {}).get("thread_id"),
+                    exc_info=True,
+                )
+        if adapter._current_tool_messages:
+            _dispatch_terminal_tool_result_hooks(
+                adapter._current_tool_messages,
+                "App detached while hosted run continues",
+            )
+            adapter._current_tool_messages.clear()
+        turn_stats.wall_time_seconds = time.monotonic() - start_time
+        return
 
     # Hide spinner (may still show "Offloading" if interrupted mid-offload)
     if adapter._set_spinner:
@@ -4590,6 +4658,8 @@ async def _handle_interrupt_cleanup(
     # Absent on local agents, so this is a no-op for them.
     cancel_active_runs = getattr(agent, "acancel_active_runs", None)
     if cancel_active_runs is not None:
+        from deepagents_code.client.hosted_agent import HostedError
+
         try:
             await cancel_active_runs(config)
         except ValueError:
@@ -4597,6 +4667,17 @@ async def _handle_interrupt_cleanup(
             # transient remote failure — surface it rather than downgrading it
             # to a warning alongside the swallowed network errors below.
             raise
+        except HostedError as exc:
+            # A hosting service keeps working until it is told to stop, and
+            # nothing below tells it again. The turn has just been shown as
+            # interrupted, so only this says the work may be going on.
+            logger.warning(
+                "The hosting service was not told to stop thread %s",
+                config.get("configurable", {}).get("thread_id"),
+                exc_info=True,
+            )
+            if str(exc):
+                await adapter._mount_message(ErrorMessage(str(exc)))
         except Exception:
             # Remote cancel is best-effort defense-in-depth; transient remote
             # failures here are recovered by aupdate_state's 409 retry below.
@@ -4608,7 +4689,13 @@ async def _handle_interrupt_cleanup(
 
     persisted_tool_call_ids: set[str] = set()
     persisted_text = ""
-    get_state = getattr(agent, "aget_state", None)
+    # A hosting service keeps its own record of a turn it was told to stop
+    # and takes no state write, so its state is not read back to make one.
+    from deepagents_code.client.hosted_agent import HostedAgent
+
+    get_state = (
+        None if isinstance(agent, HostedAgent) else getattr(agent, "aget_state", None)
+    )
     if recover_interrupted_turn and get_state is not None:
         try:
             state = await get_state(config)
@@ -4748,7 +4835,7 @@ def _report_tokens(
 ) -> None:
     """Refresh the token-count UI display.
 
-    Persistence into graph state is owned by `ResumeStateMiddleware.after_model`
+    Persistence into graph state is owned by `ConfigurableModelMiddleware`
     (normal turns), the server-side offload route (offload turns), and the
     interrupt-cleanup `aupdate_state` write (partial turns) — never this helper.
 
@@ -4815,7 +4902,7 @@ async def _flush_assistant_text_ns(
 ) -> None:
     """Flush accumulated assistant text for a specific namespace.
 
-    Finalizes the streaming by stopping the MarkdownStream.
+    Finalizes the streaming by stopping the message's stream.
     If no message exists yet, creates one with the full content.
     """
     if not text.strip():

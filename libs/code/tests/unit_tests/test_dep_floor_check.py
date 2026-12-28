@@ -900,6 +900,57 @@ class TestCliMainChannel:
         assert channels == {"prompt": 0, "warn": 1}
 
 
+@pytest.mark.parametrize(
+    ("tty", "sign_out", "choice", "exit_code"),
+    [
+        pytest.param(True, False, _TrustAction.ALLOW_ONCE, 23, id="continue"),
+        pytest.param(True, False, _TrustPromptOutcome.CANCELLED, 0, id="abort"),
+        pytest.param(True, False, _TrustPromptOutcome.INTERRUPTED, 130, id="ctrl-c"),
+        pytest.param(False, False, None, 23, id="piped"),
+        pytest.param(True, True, None, 23, id="sign-out"),
+    ],
+)
+def test_robin_editable_dependency_check(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tty: bool,
+    sign_out: bool,
+    choice: _TrustAction | _TrustPromptOutcome | None,
+    exit_code: int,
+) -> None:
+    """Only terminal chats can act on a stale editable install before launch."""
+    from deepagents_code._env_vars import DEBUG_DEP_FLOOR
+    from deepagents_code.client.commands import robin
+
+    def _select(
+        *_args: object, **_kwargs: object
+    ) -> _TrustAction | _TrustPromptOutcome:
+        assert choice is not None
+        return choice
+
+    monkeypatch.setenv(DEBUG_DEP_FLOOR, "1")
+    monkeypatch.setenv("COLUMNS", "64")
+    monkeypatch.setattr(main_module, "_trust_picker_has_terminal", lambda: tty)
+    monkeypatch.setattr(main_module, "_select_trust_action", _select)
+    monkeypatch.setattr(robin, "run_robin_command", lambda *_args, **_kwargs: 23)
+    argv = ["dcode", "robin", "--sign-out"] if sign_out else ["dcode", "robin"]
+    monkeypatch.setattr(main_module.sys, "argv", argv)
+
+    if exit_code:
+        with pytest.raises(SystemExit) as exc:
+            main_module.cli_main()
+        assert exc.value.code == exit_code
+    else:
+        assert main_module.cli_main() is None
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert ("behind the checkout's" in output.err) == (choice is not None)
+    assert ("Continuing anyway" in output.err) == (choice is None)
+    assert output.err.count("Refresh the active environment:") == 1
+    assert f"  {dep_floor_check.refresh_command()}" in output.err.splitlines()
+
+
 def test_dep_floor_prompt_escapes_dynamic_rich_markup(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

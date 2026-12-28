@@ -32,6 +32,7 @@ EXPECTED_CATEGORY_MODULES: dict[str, list[str]] = {
         "test_external_benchmarks",
         "test_goal_tools",
         "test_auto_mode_authorization",
+        "test_mcp_tool_search",
     ],
     "memory": ["test_memory", "test_memory_multiturn", "test_memory_agent_bench"],
     "conversation": [

@@ -1,4 +1,4 @@
-"""Schema and middleware for per-checkpoint state restored when resuming.
+"""Schema for per-checkpoint state restored when resuming.
 
 `ResumeState` declares several checkpointed, schema-private channels. They fall
 into two groups with *different* write paths:
@@ -6,8 +6,8 @@ into two groups with *different* write paths:
 Written from inside the graph on successful model turns:
 
 - `_context_tokens` — total context tokens from the latest
-    `AIMessage.usage_metadata`, written by `ResumeStateMiddleware.after_model`.
-    Powers `/tokens` and the status bar.
+    `AIMessage.usage_metadata`, written by `ConfigurableModelMiddleware` with
+    the model response. Powers `/tokens` and the status bar.
 - `_model_spec` / `_model_params` — the model and invocation params effectively
     in use for the turn, written by `ConfigurableModelMiddleware` after a
     successful model call. Lets `dcode -r` restore the model the resumed thread
@@ -67,22 +67,18 @@ from typing import (
 )
 
 from deepagents.middleware.rubric import RubricResult
-from langchain.agents.middleware.types import (
-    AgentMiddleware,
-    AgentState,
-    ContextT,
-    PrivateStateAttr,
-    TracePolicy,
-    omit_payload,
-)
-from langchain_core.messages import AIMessage
+from langchain.agents.middleware.types import AgentState, PrivateStateAttr
 
 # LangGraph resolves state annotations at runtime when compiling the graph.
 from deepagents_code.cold_cache import CacheActivity  # noqa: TC001
 from deepagents_code.goal_state_limits import GOAL_STATUS_VALUES, GoalStatus
 
+# Defined in `model_config` so that a headless resume can read a thread's model
+# before the server spawn without importing this module's dependencies.
+from deepagents_code.model_config import coerce_model_spec as coerce_model_spec
+
 if TYPE_CHECKING:
-    from langgraph.runtime import Runtime
+    from langchain_core.messages import AIMessage
 
 
 INHERIT_RUBRIC_MODEL = "__dcode_inherit_rubric__"
@@ -136,24 +132,6 @@ auto-completion in `app.py`, the rubric-event formatters in `textual_adapter`)
 treat any value outside this set as an unrecognized grade rather than silently
 mishandling it.
 """
-
-
-def coerce_model_spec(value: object) -> str | None:
-    """Narrow a persisted model-spec channel to a usable value.
-
-    Shared by `_rubric_model_spec` and `_model_spec`. `INHERIT_RUBRIC_MODEL`
-    passes through unchanged; callers compare the result against it themselves.
-    Every reader of these channels must go through this, so the TUI display and
-    the grader cannot disagree about a malformed checkpoint value.
-
-    Args:
-        value: Raw value read from checkpoint state.
-
-    Returns:
-        The stripped spec or sentinel, otherwise `None` when the channel is
-        absent, blank, or not a string.
-    """
-    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def coerce_goal_proposal_kind(value: object) -> GoalProposalKind | None:
@@ -308,47 +286,3 @@ def _extract_context_tokens(message: AIMessage) -> int | None:
         return input_toks + output_toks
     total = usage.get("total_tokens", 0) or 0
     return total or None
-
-
-class ResumeStateMiddleware(AgentMiddleware[ResumeState, ContextT]):
-    """Persists per-checkpoint resume facts after each model call.
-
-    See the module docstring for why this rides the model node's checkpoint
-    instead of a separate `aupdate_state` (avoids a standalone `UpdateState`
-    run in LangSmith and works identically against remote graphs).
-    """
-
-    trace_policy = TracePolicy(process_inputs=omit_payload)
-    """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
-
-    state_schema = ResumeState
-
-    def after_model(  # noqa: PLR6301  # AgentMiddleware hook must be an instance method.
-        self,
-        state: ResumeState,
-        runtime: Runtime[ContextT],  # noqa: ARG002
-    ) -> dict[str, Any] | None:
-        """Write `_context_tokens` for the latest turn.
-
-        Model metadata is written by `ConfigurableModelMiddleware` from the
-        actual request that completed successfully; this hook only records token
-        usage from the most recent `AIMessage.usage_metadata`.
-
-        Args:
-            state: Current agent state; only `messages` is inspected.
-            runtime: LangGraph runtime required by the middleware interface.
-
-        Returns:
-            State update with `_context_tokens`, or `None` when no token count is
-            available.
-        """
-        update: dict[str, Any] = {}
-
-        for msg in reversed(state.get("messages") or []):
-            if isinstance(msg, AIMessage):
-                tokens = _extract_context_tokens(msg)
-                if tokens is not None:
-                    update["_context_tokens"] = tokens
-                break
-
-        return update or None

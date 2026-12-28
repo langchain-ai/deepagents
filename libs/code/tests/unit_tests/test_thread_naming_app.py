@@ -1,4 +1,4 @@
-"""Thread-name command, background generation, and confirmation behavior."""
+"""Thread-name command, background generation, and editing behavior."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from deepagents_code.app import DeepAgentsApp
 from deepagents_code.model_config import ThreadConfig
 from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+from deepagents_code.tui.widgets.messages import AppMessage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -102,14 +103,6 @@ async def test_naming_uses_the_selected_models_endpoint(
 ) -> None:
     """Inherit the chat endpoint only when no dedicated naming model is set."""
     requests: list[tuple[str, str]] = []
-    mounted = asyncio.Event()
-    on_mount = ThreadNameScreen.on_mount
-
-    def signal_mounted(screen: ThreadNameScreen) -> None:
-        on_mount(screen)
-        mounted.set()
-
-    monkeypatch.setattr(ThreadNameScreen, "on_mount", signal_mounted)
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append((str(request.url), json.loads(request.content)["model"]))
@@ -172,11 +165,6 @@ async def test_naming_uses_the_selected_models_endpoint(
             naming_app._model_params_override["base_url"] = "https://later.example/v1"
             await asyncio.gather(*naming_app._thread_name_tasks.values())
             await pilot.pause()
-            if not automatic:
-                await asyncio.wait_for(mounted.wait(), timeout=5)
-                assert isinstance(naming_app.screen, ThreadNameScreen)
-                await pilot.press("enter")
-                await pilot.pause()
             assert rename.await_args is not None
             assert rename.await_args.args == ("original", "Cache repair")
 
@@ -185,10 +173,10 @@ async def test_naming_uses_the_selected_models_endpoint(
     assert requests == [(f"https://{endpoint}.example/v1/chat/completions", model)]
 
 
-async def test_generated_name_waits_for_thread_selector_input(
+async def test_generated_name_applies_without_stealing_focus(
     naming_app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A completed proposal must not steal keys from the thread-selector filter."""
+    """An explicit rename saves in the background and leaves the selector focused."""
     from deepagents_code.tui.widgets.thread_selector import ThreadSelectorScreen
 
     started, release = asyncio.Event(), asyncio.Event()
@@ -225,88 +213,24 @@ async def test_generated_name_waits_for_thread_selector_input(
         assert field.value == "cache"
         assert naming_app.screen is selector
         assert selector.focused is field
-        rename.assert_not_awaited()
+        rename.assert_awaited_once_with("original", "Cache repair")
         await pilot.press("escape")
         await pilot.pause()
+        assert not isinstance(naming_app.screen, ThreadNameScreen)
+        assert any(
+            str(message.render()) == "Thread renamed: Cache repair (F2 to edit)"
+            for message in naming_app.query(AppMessage)
+        )
+        await pilot.press("f2")
         assert isinstance(naming_app.screen, ThreadNameScreen)
         name_field = naming_app.screen.query_one(Input)
+        assert name_field.value == "Cache repair"
         await pilot.press("shift+tab")
         assert naming_app.screen.focused is name_field
         await pilot.press("end", "!", "enter")
         await pilot.pause()
-        rename.assert_awaited_once_with("original", "Cache repair!")
+        rename.assert_awaited_with("original", "Cache repair!")
         assert naming_app._thread_name == "Cache repair!"
-
-
-async def test_generated_name_waits_for_nested_auth_modals(
-    naming_app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Closing the auth key field must not offer a name over the auth manager."""
-    from deepagents_code.tui.widgets.auth import AuthManagerScreen, AuthPromptScreen
-
-    started, release = asyncio.Event(), asyncio.Event()
-
-    async def generate(*_args: object, **_kwargs: object) -> str:
-        started.set()
-        await release.wait()
-        return "Cache repair"
-
-    monkeypatch.setattr("deepagents_code.thread_titles.generate_thread_name", generate)
-    async with naming_app.run_test() as pilot:
-        await pilot.press(*"/rename", "enter")
-        await asyncio.wait_for(started.wait(), timeout=5)
-        task = naming_app._thread_name_tasks["original"]
-        await pilot.press(*"/auth", "enter")
-        manager = naming_app.screen
-        assert isinstance(manager, AuthManagerScreen)
-        options = manager.query_one(OptionList)
-        options.highlighted = options.get_option_index("openai")
-        await pilot.press("enter")
-        prompt = naming_app.screen
-        assert isinstance(prompt, AuthPromptScreen)
-        release.set()
-        await task
-        await pilot.pause()
-        await pilot.press(*"draft")
-        assert naming_app.screen is prompt
-        assert prompt.query_one("#auth-prompt-input", Input).value == "draft"
-        await pilot.press("escape")
-        await pilot.pause()
-        assert naming_app.screen is manager
-        await pilot.press("escape")
-        await pilot.pause()
-        assert isinstance(naming_app.screen, ThreadNameScreen)
-        assert naming_app.screen.query_one(Input).value == "Cache repair"
-        await pilot.press("escape")
-
-
-@pytest.mark.parametrize("manual_name", [False, True])
-async def test_deferred_name_is_discarded_when_stale(
-    naming_app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch, *, manual_name: bool
-) -> None:
-    """A queued proposal cannot outlive a thread switch or an explicit rename."""
-    from deepagents_code.tui.widgets.auth import AuthConfirmScreen
-
-    rename = AsyncMock(return_value=True)
-    monkeypatch.setattr("deepagents_code.sessions.rename_thread", rename)
-    async with naming_app.run_test() as pilot:
-        chat_screen = naming_app.screen
-        naming_app.push_screen(AuthConfirmScreen(title="Auth", body="Continue?"))
-        await pilot.pause()
-        naming_app._offer_thread_name(
-            "original", "Stale proposal", naming_app._thread_name_revision
-        )
-        if manual_name:
-            await naming_app._save_thread_name("original", "My choice")
-        else:
-            naming_app._lc_thread_id = "new"
-        await pilot.press("escape")
-        await pilot.pause()
-        assert naming_app.screen is chat_screen
-        if manual_name:
-            rename.assert_awaited_once_with("original", "My choice")
-        else:
-            rename.assert_not_awaited()
 
 
 @pytest.mark.parametrize("automatic", [False, True])
@@ -779,7 +703,7 @@ async def test_auto_naming_remains_eligible_after_goal_continuations(
         rename.assert_awaited_once()
 
 
-async def test_manual_name_cancels_pending_proposal(
+async def test_manual_name_cancels_pending_generation(
     naming_app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started = asyncio.Event()
@@ -804,50 +728,29 @@ async def test_manual_name_cancels_pending_proposal(
     assert naming_app._thread_name == "My choice"
 
 
-@pytest.mark.parametrize("save_pending", [False, True])
-async def test_manual_name_invalidates_proposal_awaiting_refresh(
-    naming_app: DeepAgentsApp,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    save_pending: bool,
+async def test_generated_name_is_discarded_after_switching_threads(
+    naming_app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A completed generation cannot reopen its dialog after a manual rename."""
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def save_name(_thread_id: str, _name: str) -> bool:
+    async def generate(*_args: object, **_kwargs: object) -> str:
         started.set()
         await release.wait()
-        return True
+        return "Stale name"
 
-    rename = AsyncMock(side_effect=save_name)
+    monkeypatch.setattr("deepagents_code.thread_titles.generate_thread_name", generate)
+    rename = AsyncMock(return_value=True)
     monkeypatch.setattr("deepagents_code.sessions.rename_thread", rename)
-    monkeypatch.setattr(
-        "deepagents_code.thread_titles.generate_thread_name",
-        AsyncMock(return_value="Stale proposal"),
-    )
     async with naming_app.run_test() as pilot:
-        chat_screen = naming_app.screen
-        queued = MagicMock()
-        with monkeypatch.context() as generation:
-            generation.setattr(naming_app, "call_after_refresh", queued)
-            await naming_app._handle_command("/rename")
-            await asyncio.gather(*naming_app._thread_name_tasks.values())
-        callback, *args = queued.call_args.args
-        save = asyncio.create_task(naming_app._handle_command("/rename My choice"))
-        try:
-            await asyncio.wait_for(started.wait(), timeout=5)
-            if not save_pending:
-                release.set()
-                await save
-            callback(*args)
-            await pilot.pause()
-            assert naming_app.screen is chat_screen
-            assert naming_app._pending_thread_name_proposal is None
-        finally:
-            release.set()
-            await save
-        assert naming_app._thread_name == "My choice"
-        rename.assert_awaited_once_with("original", "My choice")
+        await pilot.press(*"/rename", "enter")
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task = naming_app._thread_name_tasks["original"]
+        naming_app._lc_thread_id = "new"
+        await naming_app._load_thread_name()
+        release.set()
+        await task
+        rename.assert_not_awaited()
+        assert naming_app._thread_name == ""
 
 
 @pytest.mark.parametrize("manual_name", [False, True])

@@ -17,10 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from deepagents_talon._errors import TalonConfigError
+from deepagents_talon._flags import parse_flag
+from deepagents_talon.history.profiles import EmbeddingProfile, parse_profile
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from deepagents_talon.history_profiles import EmbeddingProfile
     from deepagents_talon.sandbox import SandboxSettings
 
 _ASSISTANT_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -28,17 +31,12 @@ _ENV_PREFIX = "DEEPAGENTS_TALON_"
 _RUNTIME_ENV_PREFIXES = (_ENV_PREFIX, "AGENT_", "LANGSMITH_", "OPENAI_", "SPEECH_", "TELEGRAM_")
 _RUNTIME_ENV_KEYS = frozenset(
     {
-        "BUILTIN_MCP_URL",
-        "HOST_LANGCHAIN_API_URL",
         "TELEGRAM_BOT_TOKEN",
         "VOYAGE_API_KEY",
         "OPENROUTER_API_KEY",
+        "AI_GATEWAY_API_KEY",
     }
 )
-
-
-class TalonConfigError(ValueError):
-    """Raised when Talon runtime configuration is invalid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +114,11 @@ class TalonConfig:
         Returns:
             The created per-assistant home directory.
         """
-        if not self.home.exists():
-            _create_home(self.home)
+        created = not self.home.exists() and _create_home(self.home)
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.home.chmod(0o700)
-        _install_defaults(self.home)
+        if not created:
+            _install_defaults(self.home)
         from deepagents_talon.tool_approvals import ToolApprovalStore  # noqa: PLC0415
 
         ToolApprovalStore(self.home / "tools.json").ensure()
@@ -213,11 +211,11 @@ class TalonConfig:
     @property
     def history_vector_search(self) -> bool:
         """Whether optional semantic history indexing is enabled."""
-        value = self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH", "false").strip().lower()
-        if value not in {"", "0", "false", "no", "off", "1", "true", "yes", "on"}:
+        parsed = parse_flag(self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH"), blank=False)
+        if parsed is None:
             msg = "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH must be a boolean"
             raise TalonConfigError(msg)
-        return value in {"1", "true", "yes", "on"}
+        return parsed
 
     @property
     def history_reindex(self) -> bool:
@@ -231,8 +229,6 @@ class TalonConfig:
     @property
     def history_embedding_profile(self) -> EmbeddingProfile:
         """Validated embedding settings without importing optional provider packages."""
-        from deepagents_talon.history_profiles import parse_profile  # noqa: PLC0415
-
         return parse_profile(self.env)
 
     @property
@@ -268,9 +264,14 @@ class TalonConfig:
         return self._state_path("effort.json", "reasoning effort state")
 
     @property
-    def smart_model_state_path(self) -> Path:
-        """JSON file holding the assistant's `/smart-model` override."""
-        return self._state_path("smart-model.json", "smart model selection state")
+    def planner_dir(self) -> Path:
+        """Directory reserved for Planner markdown state."""
+        return self._state_path("planner", "planner workspace")
+
+    @property
+    def planner_state_path(self) -> Path:
+        """JSON file holding Planner toggle and Home Conversation state."""
+        return self._state_path("planner.json", "planner state")
 
     def _state_path(self, name: str, description: str) -> Path:
         home = self.home.resolve()
@@ -286,8 +287,14 @@ class TalonConfig:
         """Directory reserved for downloaded inbound channel media."""
         return self.home / "media" / "inbound"
 
+    @property
+    def outbound_media_dir(self) -> Path:
+        """Directory where files the agent sends are staged for channel upload."""
+        return self.home / "media" / "outbound"
 
-def _create_home(home: Path) -> None:
+
+def _create_home(home: Path) -> bool:
+    """Publish a complete home, returning False if another process created it first."""
     home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".talon-", dir=home.parent) as directory:
         staged = Path(directory) / "home"
@@ -298,15 +305,18 @@ def _create_home(home: Path) -> None:
         except OSError:
             if not home.is_dir():
                 raise
+            return False
+        return True
 
 
 def _install_defaults(home: Path) -> None:
     defaults = Path(__file__).with_name("defaults")
     for source in defaults.rglob("*.md"):
-        contents = source.read_text(encoding="utf-8")
         target = home / source.relative_to(defaults)
+        if target.exists():
+            continue
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _publish_default(target, contents)
+        _publish_default(target, source.read_text(encoding="utf-8"))
 
 
 def _publish_default(target: Path, contents: str) -> None:

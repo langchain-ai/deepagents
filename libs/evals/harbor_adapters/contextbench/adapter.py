@@ -10,6 +10,21 @@ from pathlib import Path
 
 _TASK_ID_RE = re.compile(r"^cb-(?P<suite>[a-z0-9]+)-(?P<index>\d+)$")
 
+_GROUND_TRUTH_CORRECTIONS: dict[tuple[str, str], str] = {
+    # cb-cloud-78: upstream's verification query sorts the `MM/YY` expiry as
+    # text, so it picks 02/26 (Katie Wells) over the earlier 06/25 (David Walker).
+    (
+        "Among people living in the same state as the owner of vehicle with "
+        "license plate '123-DJR', whose credit card expires first?",
+        "Katie Wells",
+    ): "David Walker",
+}
+"""Corrected answers for upstream records whose ground truth is wrong.
+
+Keyed by `(question, upstream answer)` so the vendored data stays identical to
+upstream and a correction stops applying once upstream fixes the record.
+"""
+
 
 def vendor_dir() -> Path:
     """Return the directory containing vendored Context-Bench data.
@@ -120,6 +135,7 @@ def generate_task(
     ):
         msg = "Context-Bench record has an unexpected shape"
         raise TypeError(msg)
+    answer = _GROUND_TRUTH_CORRECTIONS.get((question, answer), answer)
     extra = _extra_mapping(agent_args.get("extra"))
 
     _write_task_files(task_dir, question, answer, extra)

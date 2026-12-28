@@ -1,4 +1,4 @@
-"""Editable confirmation for a generated thread name."""
+"""Keyboard editor for a thread name."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class ThreadNameScreen(ModalScreen[str | None]):
-    """Confirm or edit a suggested name without changing the thread yet."""
+    """Edit a thread name without changing it until save."""
 
     CSS_PATH = "thread_name.tcss"
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -24,7 +24,7 @@ class ThreadNameScreen(ModalScreen[str | None]):
     ]
 
     def __init__(self, name: str) -> None:
-        """Initialize the editable proposal."""
+        """Initialize the field with the current name."""
         super().__init__()
         self._name = name
 
@@ -38,7 +38,7 @@ class ThreadNameScreen(ModalScreen[str | None]):
             yield Static("", id="thread-name-error", markup=False)
 
     def on_mount(self) -> None:
-        """Focus the proposed name for editing."""
+        """Focus the thread name field for editing."""
         field = self.query_one(Input)
         field.focus()
         field.cursor_position = len(field.value)
@@ -54,5 +54,5 @@ class ThreadNameScreen(ModalScreen[str | None]):
         self.dismiss(name)
 
     def action_cancel(self) -> None:
-        """Dismiss without saving the proposal."""
+        """Dismiss without saving the name."""
         self.dismiss(None)

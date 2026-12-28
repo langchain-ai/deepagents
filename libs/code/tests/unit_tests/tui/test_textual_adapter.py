@@ -694,6 +694,188 @@ class TestInterruptCleanup:
         agent.acancel_active_runs.assert_awaited_once()
         agent.aupdate_state.assert_awaited_once()
 
+    async def test_a_hosting_service_that_was_not_told_to_stop_is_said(self) -> None:
+        """The turn was just shown as interrupted, and the service works on."""
+        from deepagents_code.client.hosted_agent import HostedError
+        from deepagents_code.tui.widgets.messages import ErrorMessage
+
+        agent = SimpleNamespace(
+            acancel_active_runs=AsyncMock(
+                side_effect=HostedError("Elsewhere could not be told to stop.")
+            ),
+            aupdate_state=AsyncMock(),
+        )
+        mount_message = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=mount_message,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=AsyncMock(),
+            set_active_message=MagicMock(),
+        )
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        said = [
+            str(call.args[0]._content)
+            for call in mount_message.await_args_list
+            if isinstance(call.args[0], ErrorMessage)
+        ]
+        assert said == ["Elsewhere could not be told to stop."]
+        # The rest of the cleanup still runs.
+        agent.aupdate_state.assert_awaited_once()
+
+    @pytest.mark.parametrize("hosted", [True, False])
+    async def test_a_hosting_services_state_is_not_read_back_on_interrupt(
+        self, hosted: bool
+    ) -> None:
+        """The service keeps its own record and takes no state write."""
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Elsewhere(HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        agent: Any = _Elsewhere() if hosted else SimpleNamespace()
+        agent.aget_state = AsyncMock(return_value=None)
+        agent.aupdate_state = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=AsyncMock(),
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=AsyncMock(),
+            set_active_message=MagicMock(),
+        )
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        assert agent.aget_state.await_count == (0 if hosted else 1)
+
+    @pytest.mark.parametrize("detached", [True, False])
+    async def test_detaching_hosted_agent_leaves_ongoing_widgets_untouched(
+        self, monkeypatch: pytest.MonkeyPatch, detached: bool
+    ) -> None:
+        """Exiting a hosted session must not flip running widgets to terminated.
+
+        When the app closes (`agent.detach()`), the cloud run keeps going so
+        ongoing tool rows, reasoning streams, and the spinner stay as they are
+        and no "Interrupted by user" notice is mounted, while pending tool hooks
+        still receive a terminal detach event. An explicit Esc/Ctrl+C interrupt
+        (`detached=False`) still marks ongoing tools rejected.
+        """
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Elsewhere(HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        agent: Any = _Elsewhere()
+        if detached:
+            agent.detach()
+        agent.acancel_active_runs = AsyncMock(return_value=None)
+        agent.aget_state = AsyncMock(return_value=None)
+        agent.aupdate_state = AsyncMock()
+
+        dispatched_tool_hooks: list[tuple[list[str], str]] = []
+
+        def _record_terminal_hooks(
+            tool_messages: dict[str, Any], tool_output: str
+        ) -> list[str]:
+            ids = list(tool_messages)
+            dispatched_tool_hooks.append((ids, tool_output))
+            return ids
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.textual_adapter._dispatch_terminal_tool_result_hooks",
+            _record_terminal_hooks,
+        )
+
+        mount_message = AsyncMock()
+        set_spinner = AsyncMock()
+        adapter = TextualUIAdapter(
+            mount_message=mount_message,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=set_spinner,
+            set_active_message=MagicMock(),
+        )
+        tool_widget = MagicMock()
+        tool_widget.deferred_success_output = None
+        tool_widget.tool_name = "execute"
+        tool_widget._tool_name = "execute"
+        tool_widget.args = {"command": "pytest"}
+        tool_widget._args = {"command": "pytest"}
+        adapter._current_tool_messages["call-1"] = tool_widget
+
+        assistant_msg = MagicMock()
+        assistant_msg.stop_stream = AsyncMock()
+        reasoning_msg = MagicMock()
+        reasoning_msg.stop_stream = AsyncMock()
+        assistant_by_ns: dict[tuple, Any] = {(): assistant_msg}
+        reasoning_by_ns: dict[tuple, Any] = {(): reasoning_msg}
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={},
+            assistant_message_by_namespace=assistant_by_ns,
+            reasoning_message_by_namespace=reasoning_by_ns,
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        # In both modes the agent still gets a chance to drop local stream tasks
+        # (for a detached hosted agent, `acancel_active_runs` leaves the cloud
+        # run alone) and tracked widgets are cleared so the `finally` backstop
+        # does not mark them errored.
+        agent.acancel_active_runs.assert_awaited_once()
+        assert adapter._current_tool_messages == {}
+        assert assistant_by_ns == {}
+        assert reasoning_by_ns == {}
+        agent.aget_state.assert_not_awaited()
+
+        if detached:
+            assert dispatched_tool_hooks == [
+                (["call-1"], "App detached while hosted run continues")
+            ]
+            agent.aupdate_state.assert_not_awaited()
+            mount_message.assert_not_awaited()
+            set_spinner.assert_not_awaited()
+            tool_widget.set_rejected.assert_not_called()
+            tool_widget.set_error.assert_not_called()
+            assistant_msg.stop_stream.assert_not_awaited()
+            reasoning_msg.stop_stream.assert_not_awaited()
+        else:
+            assert dispatched_tool_hooks == [(["call-1"], "Turn cancelled")]
+            mount_message.assert_awaited_once()
+            set_spinner.assert_awaited_once_with(None)
+            tool_widget.set_rejected.assert_called_once()
+            assistant_msg.stop_stream.assert_awaited_once()
+            reasoning_msg.stop_stream.assert_awaited_once()
+
     async def test_remote_run_cancel_value_error_propagates(self) -> None:
         """A `ValueError` (missing `thread_id`) propagates instead of warning.
 
@@ -1761,6 +1943,61 @@ class TestExecuteTaskTextualStreamCompletion:
         callback.assert_called_once_with()
         assert adapter.stream_completed
 
+    async def test_cancel_during_render_closes_the_suspended_turn(self) -> None:
+        closed_by = None
+
+        class Agent(_FakeAgent):
+            async def astream(
+                self, *_: Any, **__: Any
+            ) -> AsyncIterator[tuple[Any, ...]]:
+                nonlocal closed_by
+                try:
+                    yield (
+                        (),
+                        "custom",
+                        {
+                            "type": "model_retry",
+                            "attempt": 1,
+                            "max_retries": 5,
+                        },
+                    )
+                finally:
+                    closed_by = asyncio.current_task()
+
+        rendering = asyncio.Event()
+
+        async def set_spinner(status: str | None) -> None:
+            if status and "Retrying" in status:
+                rendering.set()
+                await asyncio.Event().wait()
+
+        adapter = TextualUIAdapter(
+            mount_message=_mock_mount,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=set_spinner,
+        )
+        with patch(
+            "deepagents_code.tui.textual_adapter._handle_interrupt_cleanup",
+            new_callable=AsyncMock,
+        ) as cleanup:
+            turn = asyncio.create_task(
+                execute_task_textual(
+                    user_input="hello",
+                    agent=Agent([]),
+                    assistant_id="assistant",
+                    session_state=_session_state(auto_approve=False),
+                    adapter=adapter,
+                )
+            )
+            try:
+                await asyncio.wait_for(rendering.wait(), timeout=5)
+            finally:
+                turn.cancel()
+                await turn
+        cleanup.assert_awaited_once()
+        assert closed_by is turn
+
     async def test_interrupted_stream_skips_completion_callback(self) -> None:
         adapter = TextualUIAdapter(
             mount_message=_mock_mount,
@@ -1788,6 +2025,36 @@ class TestExecuteTaskTextualStreamCompletion:
 
 class TestExecuteTaskTextualTurnMarkers:
     """End-to-end: turn markers advance and reach the stream config metadata."""
+
+    async def test_hosted_turn_keeps_thread_and_turn_ids_without_local_trace_data(
+        self,
+    ) -> None:
+        from deepagents_code.app import TextualSessionState
+        from deepagents_code.client.hosted_agent import HostedAgent
+
+        class _Hosted(_SequencedAgent, HostedAgent):
+            label = "Elsewhere"
+            thread_url = describe = AsyncMock(return_value=None)
+            unavailable_reason = external_events = MagicMock(return_value=None)
+
+        session = TextualSessionState(thread_id="thread-1")
+        agent = _Hosted([[]])
+        adapter = TextualUIAdapter(
+            mount_message=_mock_mount,
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+        )
+        await execute_task_textual(
+            user_input="hello",
+            agent=agent,
+            assistant_id="assistant",
+            session_state=session,
+            adapter=adapter,
+        )
+
+        assert agent.configs == [{"configurable": {"thread_id": "thread-1"}}]
+        assert agent.contexts[0]["turn_id"]
+        assert session.turn_number == 1
 
     async def test_turn_markers_flow_into_stream_config_and_advance(self) -> None:
         """A real session state advances turn markers into each turn's config.
@@ -3960,9 +4227,10 @@ class TestExecuteTaskTextualTextThenToolSpinner:
     disappearing as soon as the first text chunk arrives.
     """
 
-    async def test_spinner_not_hidden_when_text_chunk_arrives(self) -> None:
-        """Streaming a text block must not hide the Thinking spinner."""
+    async def test_spinner_distinguishes_model_wait_from_parallel_tools(self) -> None:
+        """Show Working until both tools finish, without hiding the spinner."""
         statuses: list[str | None] = []
+        result_statuses: list[str | None] = []
 
         async def record_spinner(status: str | None) -> None:
             await asyncio.sleep(0)
@@ -3971,7 +4239,9 @@ class TestExecuteTaskTextualTextThenToolSpinner:
         chunks = [
             ((), "messages", (_text_message("Now I'll call a tool..."), {})),
             ((), "messages", (_tool_call_message("ls", {"path": "."}, "tool-1"), {})),
+            ((), "messages", (_tool_call_message("ls", {"path": "src"}, "tool-2"), {})),
             ((), "messages", (ToolMessage(content="ok", tool_call_id="tool-1"), {})),
+            ((), "messages", (ToolMessage(content="ok", tool_call_id="tool-2"), {})),
         ]
 
         adapter = TextualUIAdapter(
@@ -3979,6 +4249,7 @@ class TestExecuteTaskTextualTextThenToolSpinner:
             update_status=_noop_status,
             request_approval=_mock_approval,
             set_spinner=record_spinner,
+            on_tool_complete=lambda: result_statuses.append(statuses[-1]),
         )
 
         # Patch AssistantMessage so it doesn't require a real Textual DOM.
@@ -3996,14 +4267,9 @@ class TestExecuteTaskTextualTextThenToolSpinner:
                 adapter=adapter,
             )
 
-        # The spinner is a stable turn-level indicator: it shows "Thinking"
-        # before the stream, stays up while text streams and while the tool
-        # runs (the tool's own progress shows in its collapsed group row), and
-        # is never hidden mid-turn — so it no longer flickers off for each tool.
         assert statuses[0] == "Thinking"
-        assert statuses[-1] == "Thinking"
-        assert None not in statuses, f"Spinner was hidden mid-turn: {statuses}"
-        assert all(s == "Thinking" for s in statuses)
+        assert None not in statuses
+        assert result_statuses == ["Working", "Thinking"]
 
 
 class TestExecuteTaskTextualRubricRevisionStreaming:
@@ -4154,6 +4420,7 @@ class TestExecuteTaskTextualHITLShellSuppression:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             for tid, tool_msg in adapter._current_tool_messages.items():
+                assert isinstance(tool_msg, ToolCallMessage)
                 snapshots[tid] = (
                     bool(tool_msg.display),
                     tool_msg._awaiting_approval,
@@ -4477,6 +4744,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             task_row = adapter._current_tool_messages["task-1"]
+            assert isinstance(task_row, ToolCallMessage)
             snapshot["status"] = task_row._status
             snapshot["start_time"] = task_row._start_time
             future: asyncio.Future[object] = asyncio.Future()
@@ -4527,14 +4795,12 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             _assistant_id: str | None,
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
-            snapshot["task-1"] = (
-                adapter._current_tool_messages["task-1"]._status,
-                adapter._current_tool_messages["task-1"]._start_time,
-            )
-            snapshot["task-2"] = (
-                adapter._current_tool_messages["task-2"]._status,
-                adapter._current_tool_messages["task-2"]._start_time,
-            )
+            first = adapter._current_tool_messages["task-1"]
+            second = adapter._current_tool_messages["task-2"]
+            assert isinstance(first, ToolCallMessage)
+            assert isinstance(second, ToolCallMessage)
+            snapshot["task-1"] = (first._status, first._start_time)
+            snapshot["task-2"] = (second._status, second._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "approve"})
             return future
@@ -4588,6 +4854,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             row = adapter._current_tool_messages["exec-1"]
+            assert isinstance(row, ToolCallMessage)
             snapshot["status"] = row._status
             snapshot["start_time"] = row._start_time
             future: asyncio.Future[object] = asyncio.Future()
@@ -4672,6 +4939,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             await asyncio.sleep(0)
             for tool_id in ("exec-1", "read-1"):
                 row = adapter._current_tool_messages[tool_id]
+                assert isinstance(row, ToolCallMessage)
                 snapshot[tool_id] = (row._status, row._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "approve"})
@@ -4756,6 +5024,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
             await asyncio.sleep(0)
             for tool_id in ("exec-1", "task-1"):
                 row = adapter._current_tool_messages[tool_id]
+                assert isinstance(row, ToolCallMessage)
                 snapshot[tool_id] = (row._status, row._start_time)
             future: asyncio.Future[object] = asyncio.Future()
             future.set_result({"type": "reject", "message": "use another command"})
@@ -4864,6 +5133,7 @@ class TestExecuteTaskTextualTaskTimerAcrossInterrupts:
         ) -> asyncio.Future[object]:
             await asyncio.sleep(0)
             task_row = adapter._current_tool_messages["task-1"]
+            assert isinstance(task_row, ToolCallMessage)
             # The task must still be running (not paused) here; pin a far-past
             # start so a preserved timer produces a large, checkable duration.
             assert task_row._status == "running"
@@ -7214,7 +7484,7 @@ class TestToolHooksTextual:
         """Cancelling one `ask_user` call reports an answered sibling as undelivered.
 
         Needs two parallel `ask_user` tool calls: a single widget cancels its whole
-        prompt, never one question within it. `ASK_USER_SYSTEM_PROMPT` tells the
+        prompt, never one question within it. `ASK_USER_TOOL_DESCRIPTION` tells the
         model to group questions into one call, so this is an edge case — but
         nothing enforces it, and the data loss below is silent without this.
 

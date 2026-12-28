@@ -10,6 +10,7 @@ from textual.content import Content, Span
 from textual.style import Style
 
 if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
     from markdown_it.token import Token
 
 LISTS = frozenset({"bullet_list", "ordered_list"})
@@ -36,8 +37,8 @@ def _token_to_content(token: Token) -> Content:
     """Convert an inline token to `Content`.
 
     Mirrors `MarkdownBlock._token_to_content` from Textual 8.2.8, including
-    its quirks (inline HTML is dropped), so text and link spans match the
-    streamed `Markdown`.
+    its quirks (inline HTML is dropped), so text and link spans match
+    Textual's `Markdown`.
 
     Args:
         token: A markdown-it `inline` token.
@@ -93,17 +94,38 @@ def _add_image(token: Token, add: Any) -> None:  # noqa: ANN401  # local closure
         add(child.content)
 
 
-def parse(source: str) -> list[Node]:
-    """Parse markdown into the block tree Textual's `Markdown` would mount.
+def make_parser(*, literal_html: bool) -> MarkdownIt:
+    """Create a parser shared by full and incremental rendering.
+
+    Returns:
+        A GFM parser configured to keep HTML syntax as text if requested.
+    """
+    from markdown_it import MarkdownIt
+
+    return MarkdownIt("gfm-like", {"html": not literal_html})
+
+
+def parse(source: str, *, literal_html: bool = False) -> list[Node]:
+    """Parse Markdown for the terminal renderer.
+
+    Returns:
+        The top-level blocks.
+    """
+    return build(make_parser(literal_html=literal_html).parse(source))
+
+
+def build(tokens: list[Token]) -> list[Node]:
+    """Build the block tree for markdown-it block tokens.
+
+    Args:
+        tokens: Tokens of whole top-level blocks.
 
     Returns:
         Top-level blocks. HTML blocks are dropped, as `Markdown` drops them.
     """
-    from markdown_it import MarkdownIt
-
     root = Node("root")
     stack = [root]
-    for token in MarkdownIt("gfm-like").parse(source):
+    for token in tokens:
         kind = token.type
         if kind in {"fence", "code_block"}:
             fence = Node("fence", code=token.content.rstrip(), lexer=token.info)

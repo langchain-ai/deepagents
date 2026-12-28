@@ -845,6 +845,183 @@ class TestIsInstallationStale:
         ):
             assert is_installation_stale() is False
 
+    def test_false_for_version_control_install(self) -> None:
+        """An install from a git branch is not measured against releases."""
+        with (
+            patch("deepagents_code.config._is_editable_install", return_value=False),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=_VCS_SOURCE,
+            ),
+            patch(
+                "deepagents_code.update_check.is_update_check_enabled",
+                return_value=True,
+            ),
+            patch(
+                "deepagents_code.update_check.get_cached_update_available",
+                return_value=(True, "2.0.0"),
+            ),
+            patch("deepagents_code.update_check.installed_days_old", return_value=30),
+        ):
+            assert is_installation_stale() is False
+
+
+_VCS_SOURCE = "git+https://github.com/langchain-ai/deepagents@main"
+"""Display form of a git install, as `_get_vcs_install_source` returns it."""
+
+
+class _DirectUrlDist:
+    """Stand-in distribution that serves one `direct_url.json` body."""
+
+    def __init__(self, raw: str | None) -> None:
+        self._raw = raw
+
+    def read_text(self, filename: str) -> str | None:
+        assert filename == "direct_url.json"
+        return self._raw
+
+
+class TestVcsInstallSource:
+    """`_get_vcs_install_source` reads the PEP 610 record of a git install."""
+
+    @staticmethod
+    def _source(monkeypatch: pytest.MonkeyPatch, raw: str | None) -> str | None:
+        from deepagents_code import config
+
+        monkeypatch.setattr(config, "_vcs_source_cache", None)
+        monkeypatch.setattr(config, "distribution", lambda _name: _DirectUrlDist(raw))
+        return config._get_vcs_install_source()
+
+    def test_git_branch_install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`uv tool install git+...@main` is reported with its branch."""
+        raw = json.dumps(
+            {
+                "url": "https://github.com/langchain-ai/deepagents",
+                "vcs_info": {
+                    "vcs": "git",
+                    "commit_id": "e81a51f7c3e016c5f7adc62bc1dfd0d246e2f126",
+                    "requested_revision": "main",
+                },
+                "subdirectory": "libs/code",
+            }
+        )
+        assert self._source(monkeypatch, raw) == _VCS_SOURCE
+
+    def test_commit_names_the_source_without_a_requested_revision(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        raw = json.dumps(
+            {
+                "url": "https://github.com/langchain-ai/deepagents",
+                "vcs_info": {
+                    "vcs": "git",
+                    "commit_id": "e81a51f7c3e016c5f7adc62bc1dfd0d246e2f126",
+                },
+            }
+        )
+        assert (
+            self._source(monkeypatch, raw)
+            == "git+https://github.com/langchain-ai/deepagents@e81a51f7c3e0"
+        )
+
+    def test_credentials_are_not_displayed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A token left in the recorded URL must not reach the terminal."""
+        raw = json.dumps(
+            {
+                "url": "https://user:s3cret-token@github.com/org/private?t=abc#frag",
+                "vcs_info": {"vcs": "git", "requested_revision": "main"},
+            }
+        )
+        source = self._source(monkeypatch, raw)
+        assert source == "git+https://github.com/org/private@main"
+
+    def test_unsafe_source_is_not_displayed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Markup or control characters fall back to a generic name."""
+        raw = json.dumps(
+            {
+                "url": "https://example.com/[red]repo\u001b[0m",
+                "vcs_info": {"vcs": "git", "requested_revision": "main"},
+            }
+        )
+        assert self._source(monkeypatch, raw) == "version control"
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            None,
+            "",
+            "not json",
+            "[]",
+            json.dumps(
+                {"url": "file:///src/libs/code", "dir_info": {"editable": True}}
+            ),
+            json.dumps({"url": "https://example.com/x.whl", "archive_info": {}}),
+            json.dumps({"vcs_info": {"vcs": "git"}}),
+        ],
+        ids=[
+            "index-install",
+            "empty",
+            "malformed",
+            "not-a-table",
+            "editable",
+            "archive",
+            "no-url",
+        ],
+    )
+    def test_none_when_not_installed_from_version_control(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str | None
+    ) -> None:
+        assert self._source(monkeypatch, raw) is None
+
+    def test_result_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Hot paths (every update check) must not re-read metadata."""
+        from deepagents_code import config
+
+        assert self._source(monkeypatch, None) is None
+        monkeypatch.setattr(
+            config,
+            "distribution",
+            lambda _name: pytest.fail("metadata re-read despite cache"),
+        )
+        assert config._get_vcs_install_source() is None
+
+
+class TestVcsInstallUpgradeRefusal:
+    """A git install is told why it is not updated, not to repair its receipt."""
+
+    async def test_perform_upgrade_refuses_before_reading_the_receipt(self) -> None:
+        notices: list[str] = []
+
+        with (
+            patch(
+                "deepagents_code.update_check.detect_install_method",
+                return_value="uv",
+            ),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=_VCS_SOURCE,
+            ),
+            patch("deepagents_code.update_check.get_latest_version") as latest_mock,
+            patch(
+                "deepagents_code.update_check.upgrade_install_command"
+            ) as command_mock,
+        ):
+            success, output, installed = await perform_upgrade(on_notice=notices.append)
+
+        assert success is False
+        assert installed is None
+        assert _VCS_SOURCE in output
+        assert "release updates are turned off" in output
+        assert update_check.INSTALL_SCRIPT_COMMAND in output
+        assert "receipt" not in output
+        assert notices == [output]
+        latest_mock.assert_not_called()
+        command_mock.assert_not_called()
+
 
 class TestUvToolBinDir:
     """Coverage for uv's documented executable-directory precedence chain.
@@ -3065,6 +3242,23 @@ class TestIsAutoUpdateEnabled:
         path = tmp_path / "config.toml"
         with patch("deepagents_code.update_check.DEFAULT_CONFIG_PATH", path):
             yield path
+
+    def test_false_for_version_control_install(self, config_path, monkeypatch) -> None:
+        """A git install never auto-updates, even when the setting is on.
+
+        An index upgrade would replace the chosen branch with the published
+        release, so the opt-in must not apply.
+        """
+        config_path.write_text("[update]\nauto_update = true\n", encoding="utf-8")
+        monkeypatch.setenv("DEEPAGENTS_CODE_AUTO_UPDATE", "1")
+        with (
+            patch("deepagents_code.config._is_editable_install", return_value=False),
+            patch(
+                "deepagents_code.config._get_vcs_install_source",
+                return_value=_VCS_SOURCE,
+            ),
+        ):
+            assert is_auto_update_enabled() is False
 
     def test_corrupt_config_fails_closed(
         self, config_path, monkeypatch, caplog

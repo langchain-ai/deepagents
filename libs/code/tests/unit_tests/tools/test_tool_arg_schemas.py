@@ -15,7 +15,7 @@ from deepagents_code.ask_user import AskUserMiddleware
 from deepagents_code.auto_mode import AutoModeHITLMiddleware
 from deepagents_code.goal_tools import GoalToolsMiddleware
 from deepagents_code.offload_middleware import CLICompactionMiddleware
-from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+from deepagents_code.tools import fetch_url, web_search
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -61,7 +61,6 @@ def _assert_model_args_described(
 @pytest.mark.parametrize(
     ("candidate", "expected"),
     [
-        (get_current_thread_id, set()),
         (
             web_search,
             {"query", "max_results", "topic", "include_raw_content"},

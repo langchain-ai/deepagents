@@ -300,7 +300,7 @@ def test_hashless_snapshot_fails_only_pending_edit_with_stale_precondition() -> 
         assert batch_a.result(timeout=2).error is None
         edit_result = batch_b.result(timeout=2)
 
-    assert "Hub unavailable" in (edit_result.error or "")
+    assert "Hub write conflict" in (edit_result.error or "")
     assert isinstance(pending.error, LangSmithConflictError)
     mock_client.push_agent.assert_called_once()
     shared = backend.read("/shared.md")
@@ -1248,7 +1248,7 @@ def test_conflict_replays_in_flight_batch_and_rejects_invalid_pending_edit() -> 
     assert edit_result.error is None
     assert edit_result.occurrences == 1
     assert delete_result.error is None
-    assert "Hub unavailable" in (pending_result.error or "")
+    assert "Hub write conflict" in (pending_result.error or "")
     assert mock_client.push_agent.call_count == 2
     first, second = mock_client.push_agent.call_args_list
     assert first.kwargs["parent_commit"] == _COMMIT_HASH
@@ -1266,6 +1266,25 @@ def test_conflict_replays_in_flight_batch_and_rejects_invalid_pending_edit() -> 
     assert pending_read.file_data["content"] == "changed remotely"
 
 
+def test_pinned_commit_conflict_reports_conflict_without_retries() -> None:
+    pinned_context = SimpleNamespace(
+        commit_id="00000000-0000-0000-0000-000000000000",
+        commit_hash=_COMMIT_HASH,
+        files={"notes.md": FileEntry(type="file", content="v1")},
+    )
+    mock_client = MagicMock()
+    mock_client.pull_agent.return_value = pinned_context
+    mock_client.push_agent.side_effect = LangSmithConflictError("409 stale_parent_commit")
+    backend = ContextHubBackend(f"-/pinned-agent:{_COMMIT_HASH}", client=mock_client)
+
+    result = backend.write("/notes.md", "v3")
+
+    assert result.error is not None
+    assert "conflict" in result.error.lower()
+    assert "Hub unavailable" not in result.error
+    assert mock_client.push_agent.call_count == 1
+
+
 def test_conflict_stops_after_three_retries() -> None:
     contexts = [SimpleNamespace(commit_id=str(index), commit_hash=f"{index + 1:064x}", files={}) for index in range(4)]
     mock_client = MagicMock()
@@ -1275,7 +1294,8 @@ def test_conflict_stops_after_three_retries() -> None:
 
     result = backend.write("/local.md", "local")
 
-    assert "Hub unavailable" in (result.error or "")
+    assert "Hub write conflict" in (result.error or "")
+    assert "Hub unavailable" not in (result.error or "")
     assert mock_client.push_agent.call_count == 4
     assert mock_client.pull_agent.call_count == 4
     assert backend._worker is None

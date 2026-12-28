@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _COMMIT_HASH_RE = re.compile(r"[0-9a-f]{8}")
+_PINNED_COMMIT_RE = re.compile(r"[0-9a-f]{8}(?:[0-9a-f]{56})?")
 _BATCH_WINDOW_SECONDS = 0.05
 _MAX_CONFLICT_RETRIES = 3
 _TreeSnapshot = tuple[dict[str, str], dict[str, str], str | None]
@@ -342,6 +343,21 @@ class ContextHubBackend(BackendProtocol):
                     return commit_hash
         return None
 
+    def _is_pinned_commit(self) -> bool:
+        """Return whether the identifier pins a specific commit hash."""
+        try:
+            _, _, version = parse_hub_identifier(self._identifier)
+        except ValueError:
+            return False
+        return _PINNED_COMMIT_RE.fullmatch(version) is not None
+
+    def _format_hub_error(self, exc: LangSmithError) -> str:
+        if isinstance(exc, LangSmithConflictError):
+            if self._is_pinned_commit():
+                return f"Hub write conflict (pinned commit cannot accept writes): {exc}"
+            return f"Hub write conflict: {exc}"
+        return f"Hub unavailable: {exc}"
+
     def _push_batch(self, batch: list[_Mutation]) -> tuple[dict[str, str | None], str | None, _TreeSnapshot | None]:
         for attempt in range(_MAX_CONFLICT_RETRIES + 1):
             with self._mutations.condition:
@@ -360,7 +376,8 @@ class ContextHubBackend(BackendProtocol):
                     parent_commit=parent_commit,
                 )
             except LangSmithConflictError as conflict:
-                if attempt == _MAX_CONFLICT_RETRIES:
+                # A commit-pinned identifier reloads the same commit on every retry.
+                if attempt == _MAX_CONFLICT_RETRIES or self._is_pinned_commit():
                     raise
                 self._reload_after_conflict(conflict)
                 continue
@@ -490,7 +507,7 @@ class ContextHubBackend(BackendProtocol):
             self._submit_changes({hub_path: content})
         except LangSmithError as exc:
             logger.exception("Hub write failed for %r", self._identifier)
-            return WriteResult(error=f"Hub unavailable: {exc}")
+            return WriteResult(error=self._format_hub_error(exc))
         return WriteResult(path=file_path)
 
     def edit(
@@ -526,7 +543,7 @@ class ContextHubBackend(BackendProtocol):
             self._wait_for_mutation(mutation)
         except LangSmithError as exc:
             logger.exception("Hub edit failed for %r", self._identifier)
-            return EditResult(error=f"Hub unavailable: {exc}")
+            return EditResult(error=self._format_hub_error(exc))
         return EditResult(path=file_path, occurrences=mutation.occurrences)
 
     def delete(self, file_path: str) -> DeleteResult:
@@ -558,7 +575,7 @@ class ContextHubBackend(BackendProtocol):
             self._wait_for_mutation(mutation)
         except LangSmithError as exc:
             logger.exception("Hub delete failed for %r", self._identifier)
-            return DeleteResult(error=f"Hub unavailable: {exc}")
+            return DeleteResult(error=self._format_hub_error(exc))
         return DeleteResult(path=file_path)
 
     def ls(self, path: str = "/") -> LsResult:
@@ -695,7 +712,7 @@ class ContextHubBackend(BackendProtocol):
                 self._submit_changes(valid_files)
             except LangSmithError as exc:
                 logger.exception("Hub batch upload failed for %r", self._identifier)
-                commit_error = f"Hub unavailable: {exc}"
+                commit_error = self._format_hub_error(exc)
 
         results: list[FileUploadResponse] = []
         for path, text in decoded:

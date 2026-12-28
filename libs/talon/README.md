@@ -647,13 +647,12 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal files all off` | Stop file delivery for all your goals here, including running ones. |
 | `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
 
-You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
-fixture." When you clearly request a new goal, change its requirements, or
-approve a specific proposal, Talon saves the goal and its updated testing
-criteria without asking again. You can also say "pause goal 2", "resume goal 2",
+You can say "Start a goal: verify build 42" or "For goal 2, use the CSV
+fixture." Talon checks that the objective or change matches your message or
+an explicitly approved proposal before drafting the testing criteria. You can also say "pause goal 2", "resume goal 2",
 "clear goal 2", or "for goal 2, my answer is CSV". A short "yes" only confirms
-an action like clearing a goal when it immediately follows a standalone question
-such as "Should I clear goal 2?". Tool approvals still require a response to the
+an action when it immediately follows a standalone question in the same chat
+within five minutes, such as "Should I clear goal 2?" or "Start a goal: verify CI?". Tool approvals still require a response to the
 original approval prompt.
 
 Use `/goal direct 2 Use the CSV fixture` to send the direction

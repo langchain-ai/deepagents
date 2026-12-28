@@ -254,9 +254,18 @@ async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Dra
     assert chat.prompts("room", "No goals")
 
 
-@pytest.mark.parametrize("action", ["create", "direct"])
-async def test_ambiguous_chat_change_preserves_saved_goal_without_draft_reads(
-    drafting: Drafting, tmp_path: Path, action: str
+@pytest.mark.parametrize(
+    ("action", "message"),
+    [
+        ("create", "Maybe the other build?"),
+        ("direct", "Maybe the other build?"),
+        ("create", "Start a goal: Check build 42"),
+        ("direct", "Update goal 1: Check build 42"),
+        ("direct", "Update goal 2: Use unrelated.md"),
+    ],
+)
+async def test_unapproved_chat_change_preserves_saved_goal_without_drafting(
+    drafting: Drafting, tmp_path: Path, action: str, message: str
 ) -> None:
     chat, model, _ = drafting
     model.responses.extend(
@@ -264,7 +273,6 @@ async def test_ambiguous_chat_change_preserves_saved_goal_without_draft_reads(
             call("GoalProposal", objective="Check CI", criteria="- CI passes"),
             call("manage_goal", action="wait", text="Check CI", seconds=3600),
             call("manage_goal", action=action, text="Use unrelated.md"),
-            call("Clarification", question="Which build?"),
             AIMessage("Which build?"),
         ]
     )
@@ -272,9 +280,9 @@ async def test_ambiguous_chat_change_preserves_saved_goal_without_draft_reads(
     ledger = _config(tmp_path).goal_state_path
     await until(lambda: '"waiting"' in ledger.read_text())
     before = ledger.read_bytes()
-    await chat.say("room", "Maybe the other build?")
+    await chat.say("room", message)
     await until(lambda: bool(chat.prompts("room", "Which build?")))
-    assert all("read_file" not in tools for tools in model.schemas if "GoalProposal" in tools)
+    assert sum("GoalProposal" in tools for tools in model.schemas) == 1
     await chat.say("room", "/goal show 1")
     assert ledger.read_bytes() == before
     assert chat.prompts("room", "Goal 1 (waiting until")

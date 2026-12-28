@@ -273,7 +273,7 @@ class _BackgroundRoute:
     provider: str | None
     metadata: Mapping[str, object] = field(default_factory=dict)
     parent_goal: Goal | None = None
-    goal_proposal: tuple[str, Goal] | None = None
+    goal_proposal: tuple[str, Goal | None] | None = None
 
 
 @dataclass(slots=True)

@@ -242,7 +242,9 @@ async def test_goal_list_preserves_rejected_result_and_owner_direction_after_wai
     first = await script.next_turn()
     await script.send("/goal files 1 on")
     direct = script.host.goals.control(
-        script.channel, ChannelMessage("room", "Update goal 1", "alice"), "test:room"
+        script.channel,
+        ChannelMessage("room", "Update goal 1: Stop sending files; summarize in chat", "alice"),
+        "test:room",
     )
     assert direct is not None
     response = await direct("direct", 1, "Stop sending files; summarize in chat")
@@ -302,7 +304,9 @@ async def test_amend_drops_prior_owner_input_and_file_opt_in(script: Script) -> 
     await script.send("/goal Export CSV")
     first = await script.next_turn()
     direct = script.host.goals.control(
-        script.channel, ChannelMessage("room", "Update goal 1", "alice"), "test:room"
+        script.channel,
+        ChannelMessage("room", "Update goal 1: Export CSV only", "alice"),
+        "test:room",
     )
     assert direct is not None
     await direct("direct", 1, "Export CSV only")
@@ -831,14 +835,14 @@ async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Scri
     assert redirected.request.conversation_id == export.request.conversation_id
     saved = goals.Ledger.model_validate_json(script.config.goal_state_path.read_bytes())
     assert saved.items[other.request.conversation_id] == before.items[other.request.conversation_id]
-    assert "Use the CSV fixture" in saved.items[export.request.conversation_id].rubric
-    assert "Use the CSV fixture" in redirected.request.text
+    assert "use the CSV fixture" in saved.items[export.request.conversation_id].rubric
+    assert "use the CSV fixture" in redirected.request.text
     assert "What time" not in redirected.request.text
     assert not other.result.done()
     assert script.drafts == [
         "export",
         "import",
-        "export\nOwner update (supersedes conflicting earlier instructions): Use the CSV fixture",
+        "export\nOwner update (supersedes conflicting earlier instructions): use the CSV fixture",
     ]
 
 
@@ -906,7 +910,7 @@ async def test_chat_draft_survives_polling_but_not_pause_or_completion(
         assert script.turns.empty()
     else:
         revised = await script.next_turn()
-        assert "Use the approved receipt" in revised.request.text
+        assert "use the approved receipt" in revised.request.text
 
 
 @pytest.mark.parametrize("hold", [False, True])
@@ -926,7 +930,7 @@ async def test_cancelled_chat_direction_restores_wait_but_not_over_owner_hold(
     invoke = script.invoke
 
     async def direct_from_chat(request: AgentRequest) -> AgentResult:
-        if request.text == "Redirect goal 1":
+        if request.text == "Redirect goal 1: New direction":
             assert request.goal_handler is not None
             return AgentResult(await request.goal_handler("direct", 1, "New direction"))
         return await invoke(request)
@@ -937,7 +941,7 @@ async def test_cancelled_chat_direction_restores_wait_but_not_over_owner_hold(
     work = await script.next_turn()
     await work.act("wait", "60 Export pending")
     await _until(lambda: script.statuses() == {1: "waiting"})
-    await script.send("Redirect goal 1")
+    await script.send("Redirect goal 1: New direction")
     await asyncio.wait_for(drafting.wait(), 3)
     if hold:
         await script.send("/goal pause 1")
@@ -978,7 +982,7 @@ async def test_owner_direction_updates_file_delivery_criteria(
     revised = await script.next_turn()
     goal = next(iter(script.host.goals.items.values()))
     assert original.result.cancelled()
-    assert "Do not send files" in goal.objective
+    assert "do not send files" in goal.objective
     assert goal.rubric == "- Report appears in chat\n- No file is sent"
     assert goal.rubric in revised.request.text
 
@@ -1007,7 +1011,7 @@ async def test_rejected_chat_direction_does_not_interrupt_running_work(
         assert script.statuses() == {1: "paused"}
         assert not next(iter(script.host.goals.items.values())).files_enabled
     else:
-        await script.send("Maybe send the other report?")
+        await script.send("Update goal 1: Send the other report")
         chat = await script.next_turn()
         result = await chat.act("direct", "Send the other report", 1)
         chat.finish(result)
@@ -1071,6 +1075,25 @@ async def test_chat_action_requires_an_exact_owner_instruction_or_bound_yes(
     assert "unchanged" in await retry.act("clear", "", 1)
     retry.finish("No change")
     assert script.config.goal_state_path.read_bytes() == before
+
+
+async def test_create_approval_is_bound_to_owner_and_exact_proposal(script: Script) -> None:
+    await script.send("What should I check?")
+    question = "Start a goal: Verify CI?"
+    (await script.next_turn()).finish(question)
+    await _until(lambda: ("room", question) in script.channel.sent)
+    await script.send("Yes", owner="bob")
+    other = await script.next_turn()
+    assert "unchanged" in await other.act("create", "Verify CI")
+    other.finish("No change")
+    await script.send("Start a goal: Verify CI")
+    chat = await script.next_turn()
+    assert "unchanged" in await chat.act("create", "Verify CI and merge")
+    assert not script.drafts
+    receipt = await chat.act("create", "Verify CI")
+    assert "already applied" in await chat.act("create", "Verify CI")
+    chat.finish(receipt)
+    assert script.drafts == ["Verify CI"]
 
 
 async def test_stale_goal_proposal_cannot_authorize_a_clear(script: Script) -> None:
@@ -1148,7 +1171,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(
     ambiguous.finish(clarification)
     assert script.config.goal_state_path.read_bytes() == before
     for owner, room in (("bob", "room"), ("alice", "elsewhere")):
-        await script.send("Redirect goal 1", owner=owner, chat=room)
+        await script.send("Redirect goal 1: New direction", owner=owner, chat=room)
         wrong = await script.next_turn()
         assert "No matching goal" in await wrong.act("direct", "wrong fixture", 1)
         assert "No matching goal" in await wrong.act("pause", "", 1)

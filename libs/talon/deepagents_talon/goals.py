@@ -142,8 +142,39 @@ def _owner_changes(text: str) -> set[tuple[str, int]]:
     return changes
 
 
-def _requested(message: str, goal: Goal, action: str, text: str, *, unique: bool) -> bool:
+def _instruction_text(prefix: str, command: str, text: str) -> str | None:
+    match = re.fullmatch(prefix + r"(.+)", command, re.IGNORECASE | re.DOTALL)
+    if not match or not text.strip():
+        return None
+    # The model may capitalize the first word or omit final punctuation. Save the original.
+    literal = match[1]
+    if literal[0].lower() != text[0].lower() or literal[1:] not in {
+        text[1:],
+        text[1:] + ".",
+        text[1:] + "!",
+    }:
+        return None
+    return literal
+
+
+def _owner_text(
+    message: str, goal: Goal | None, action: str, text: str, *, unique: bool
+) -> str | None:
+    """Return the authorized payload, or None if the tool call does not match the owner."""
     command = re.sub(r"^please,? +", "", message.strip(), flags=re.IGNORECASE)
+    if goal is None:
+        return _instruction_text(
+            r"(?:(?:start|set|create) (?:a |a new )?goal(?: to |: | )|make it a goal to )",
+            command,
+            text,
+        )
+    if action == "direct":
+        return _instruction_text(
+            rf"(?:for goal #?{goal.number},? |"
+            rf"(?:update|redirect|amend) goal #?{goal.number}(?:: | to ))",
+            command,
+            text,
+        )
     if action == "answer":
         match = re.fullmatch(
             rf"(?:for goal #?{goal.number},? (?:use |my answer is )"
@@ -151,11 +182,13 @@ def _requested(message: str, goal: Goal, action: str, text: str, *, unique: bool
             command,
             re.IGNORECASE | re.DOTALL,
         )
-        return bool(match and match[1] in {text, f"{text}.", f"{text}!"})
+        return (
+            text if match and text.strip() and match[1] in {text, f"{text}.", f"{text}!"} else None
+        )
     command = " ".join(command.lower().split()).rstrip(".!")
     if action in {"pause", "resume"} and command == f"{action} it":
-        return unique and not goal.review_pending
-    return (action, goal.number) in _owner_changes(command)
+        return "" if unique and not goal.review_pending else None
+    return "" if (action, goal.number) in _owner_changes(command) else None
 
 
 class Goals:
@@ -181,30 +214,33 @@ class Goals:
         self._drafting: dict[str, Goal] = {}
         self.scheduler: asyncio.Task[None] | None = None
         self.channels: dict[str, ChannelAdapter] = {}
-        self._proposals: dict[str, tuple[str, Goal, float]] = {}
+        self._proposals: dict[str, tuple[str, str, Goal | None, float]] = {}
 
     def record_proposal(self, root: str, owner: str | None, reply: str) -> None:
         """Bind a delivered, standalone question to one owner and goal until the next turn."""
         self._proposals.pop(root, None)
-        match = GOAL_PROPOSAL.fullmatch(reply.strip().lower())
-        if owner and match:
-            goal = self._target(root, owner, int(match[2]))
-            if isinstance(goal, Goal) and not goal.review_pending:
-                self._proposals[root] = (_VERBS[match[1]], goal, time() + _PROPOSAL_SECONDS)
+        match = GOAL_PROPOSAL.fullmatch(reply.strip())
+        if not owner or not match:
+            return
+        number = match["id"] or match["update"]
+        goal = self._target(root, owner, int(number)) if number else None
+        if isinstance(goal, str) or (goal and goal.review_pending):
+            return
+        self._proposals[root] = (owner, match["command"], goal, time() + _PROPOSAL_SECONDS)
 
-    def take_proposal(self, root: str, message: ChannelMessage) -> tuple[str, Goal] | None:
+    def take_proposal(self, root: str, message: ChannelMessage) -> tuple[str, Goal | None] | None:
         """Consume a proposal once, even when the next message is not an approval."""
         pending = self._proposals.pop(root, None)
         if not pending:
             return None
-        action, goal, expires = pending
+        owner, command, goal, expires = pending
         if (
-            message.sender_id == goal.owner
+            message.sender_id == owner
             and time() < expires
-            and not goal.attention
-            and re.fullmatch(r"yes(?:,? please)?[.!]?", message.text.strip().lower())
+            and (not goal or not goal.attention)
+            and re.fullmatch(r"yes(?:,? (?:please|do that))?[.!]?", message.text.strip().lower())
         ):
-            return action, goal
+            return command, goal
         return None
 
     @property
@@ -375,26 +411,24 @@ class Goals:
         session: str,
         objective: str,
         *,
-        from_chat: bool = False,
+        chat_request: str = "",
     ) -> str:
         provider = root.split(":", 1)[0]
         history_chat = _history_chat(message, provider)
         parent = str(message.metadata.get("thread_parent", ""))
         model, effort = self.host.turn_model_selection()
         private = _private(message)
-        owner_text = objective if private and not from_chat else ""
+        owner_text = objective if private and not chat_request else ""
         try:
             seed = await self.agent.goal_snapshot(session)
-            if from_chat:
+            if chat_request:
                 seed = _chat_history(seed)
             rubric = await self._criteria(
                 (model, effort),
                 objective,
                 seed,
                 owner_text=owner_text,
-                chat_request=f"Create a new goal? Owner message: {message.text}"
-                if from_chat
-                else "",
+                chat_request=chat_request,
             )
         except DraftDeclinedError as error:
             return redact_credentials(str(error))
@@ -536,7 +570,7 @@ class Goals:
         root: str,
         *,
         session: str | None = None,
-        proposal: tuple[str, Goal] | None = None,
+        proposal: tuple[str, Goal | None] | None = None,
         background: bool = False,
     ) -> GoalHandler | None:
         """Bind interactive tools to the actual operator, never model-provided identity."""
@@ -549,6 +583,7 @@ class Goals:
             return None
         identity = (root, message.sender_id)
         session = session or root
+        applied: set[str] = set()
 
         async def handle(action: str, number: int | None, text: str) -> str:
             if not _allows_request(channel, message, root):
@@ -559,11 +594,18 @@ class Goals:
                 return self._snapshot(*identity)
             if action == "stop_files":
                 return self._files(*identity, number, "all off" if number is None else "off")
-            if action not in CHAT_CHANGES:
-                return "That operation is unavailable in chat."
-            return await self._chat_update(
+            if (
+                action not in CHAT_CHANGES
+                or action in applied
+                or (action == "create" and number is not None)
+            ):
+                return "That operation is unavailable or already applied."
+            result = await self._chat_update(
                 channel, message, identity, session, action, number, text, proposal
             )
+            if isinstance(result, GoalHandoff) and action != "resume":
+                applied.add(action)
+            return result
 
         return handle
 
@@ -576,50 +618,33 @@ class Goals:
         action: str,
         number: int | None,
         text: str,
-        proposal: tuple[str, Goal] | None,
+        proposal: tuple[str, Goal | None] | None,
     ) -> str:
-        if (
-            not message.text.strip()
-            or redact_credentials(text) != text
-            or (action in {"create", "direct", "answer"} and not text.strip())
-        ):
-            return "Provide a clear goal instruction without credentials."
-        if action == "create":
-            if number is not None:
-                return "Omit goal_id for a new goal. Use direct to update an existing goal."
-            return await self._create(message, identity[0], session, text, from_chat=True)
-        goal = self._target(*identity, number)
+        goal = None if action == "create" else self._target(*identity, number)
         if isinstance(goal, str):
             return goal
-        if action == "direct":
-            history = _chat_history(await self.agent.goal_snapshot(session))
-            reply = next((m.text for m in reversed(history) if isinstance(m, AIMessage)), "")
-            request = (
-                f"Update goal {goal.number}? Preserve unaffected criteria: {goal.rubric}\n"
-                f"Previous assistant reply: {reply[:1600]}\nOwner message: {message.text}"
-            )
-            return await self._direct(channel, goal, text, owner_text="", chat_request=request)
-        return self._chat_transition(channel, goal, action, text, message.text, proposal)
-
-    def _chat_transition(  # noqa: PLR0913  # Check tool arguments against host-supplied input.
-        self,
-        channel: ChannelAdapter,
-        goal: Goal,
-        action: str,
-        text: str,
-        owner_text: str,
-        proposal: tuple[str, Goal] | None,
-    ) -> str:
-        if action == "answer" and goal.attention and goal.attention.approval:
+        if action == "answer" and goal and goal.attention and goal.attention.approval:
             return attention.answer(self, channel, goal, text)
-        if not self.authorized(channel, goal):
-            return "Goal access is unavailable here."
-        confirmed = proposal and proposal[0] == action and proposal[1] is goal
-        if not confirmed and not _requested(
-            owner_text, goal, action, text, unique=self._target(goal.root, goal.owner, None) is goal
+        instruction = proposal[0] if proposal else message.text
+        payload = _owner_text(
+            instruction, goal, action, text, unique=self._target(*identity, None) is goal
+        )
+        if (
+            payload is None
+            or (proposal and proposal[1] is not goal)
+            or (goal and not self.authorized(channel, goal))
+            or redact_credentials(payload) != payload
         ):
-            return "Goal unchanged. Ask the owner to state the action and goal number explicitly."
-        return self._transition(channel, goal, action, text)
+            return "Goal unchanged. Ask the owner to state the action and goal explicitly."
+        request = f"Approved instruction: {instruction}\nOwner message: {message.text}"
+        if goal is None:
+            return await self._create(message, identity[0], session, payload, chat_request=request)
+        if action == "direct":
+            request = (
+                f"Update goal {goal.number}? Preserve unaffected criteria: {goal.rubric}\n{request}"
+            )
+            return await self._direct(channel, goal, payload, owner_text="", chat_request=request)
+        return self._transition(channel, goal, action, payload)
 
     async def _background_report(
         self,

@@ -822,12 +822,16 @@ async def test_owner_redirects_only_the_named_goal_after_chat_reset(script: Scri
     await _until(lambda: any(text == "Noon" for _, text in script.channel.sent))
     assert not export.result.done()
     assert not other.result.done()
+    before = script.host.goals.ledger.model_copy(deep=True)
     await script.send("For goal 1, use the CSV fixture")
     direction = await script.next_turn()
     direction.finish(await direction.act("direct", "Use the CSV fixture", 1))
     redirected = await script.next_turn()
     assert export.result.cancelled()
     assert redirected.request.conversation_id == export.request.conversation_id
+    saved = goals.Ledger.model_validate_json(script.config.goal_state_path.read_bytes())
+    assert saved.items[other.request.conversation_id] == before.items[other.request.conversation_id]
+    assert "Use the CSV fixture" in saved.items[export.request.conversation_id].rubric
     assert "Use the CSV fixture" in redirected.request.text
     assert "What time" not in redirected.request.text
     assert not other.result.done()
@@ -1040,6 +1044,7 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     export = await script.next_turn()
     await script.send("/goal import")
     other = await script.next_turn()
+    before = script.config.goal_state_path.read_bytes()
     await script.send("Use a different fixture")
     ambiguous = await script.next_turn()
     assert "export" in await ambiguous.act("list", "")
@@ -1048,11 +1053,14 @@ async def test_chat_control_requires_owner_and_unambiguous_target(script: Script
     assert not export.result.done()
     assert not other.result.done()
     ambiguous.finish(clarification)
-    await script.send("Redirect export", owner="bob")
-    wrong = await script.next_turn()
-    if wrong.request.goal_handler is not None:
-        await wrong.act("direct", "wrong fixture", 1)
-    wrong.finish("Not my goal")
+    assert script.config.goal_state_path.read_bytes() == before
+    for owner, room in (("bob", "room"), ("alice", "elsewhere")):
+        await script.send("Redirect goal 1", owner=owner, chat=room)
+        wrong = await script.next_turn()
+        assert "No matching goal" in await wrong.act("direct", "wrong fixture", 1)
+        assert "export" not in await wrong.act("list", "")
+        wrong.finish("Not my goal")
+        assert script.config.goal_state_path.read_bytes() == before
     assert not export.result.done()
     assert export.request.question_handler is not None
     with pytest.raises(goals.GoalSuspendedError) as suspended:

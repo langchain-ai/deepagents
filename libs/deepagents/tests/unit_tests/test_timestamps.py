@@ -18,6 +18,8 @@ from deepagents.middleware._message_eviction import _build_evicted_tool_message
 from deepagents.middleware.timestamps import format_turn_context_tag, get_message_timestamp
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from langchain_core.outputs import ChatResult
     from langchain_core.runnables import RunnableConfig
     from langgraph.runtime import Runtime
@@ -75,7 +77,7 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
 
     def handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
         seen.append(req)
-        return ModelResponse(result=[provider_reply])
+        return ModelResponse(result=[provider_reply], structured_response={"answer": "reply"})
 
     res = mw.wrap_model_call(_make_request([legacy_old, ai_old, fresh]), handler)
 
@@ -92,6 +94,7 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
     # The response queues only the human timestamp and stamps the AIMessage.
     assert isinstance(res, ExtendedModelResponse)
     assert res.model_response.result[0].response_metadata == {"created_at": "2026-12-29T18:59:01.000Z", "model_provider": "openai"}
+    assert res.model_response.structured_response == {"answer": "reply"}
     assert isinstance(provider_reply.response_metadata["created_at"], int)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
@@ -205,23 +208,23 @@ def test_wrap_model_call_idempotent_and_respects_include_in_prompt_false() -> No
     assert captured[-1].messages[0] is plain
 
 
-def test_wrap_model_call_stamps_extended_model_response() -> None:
+def test_wrap_model_call_preserves_inner_middleware_command() -> None:
+    class _RewriteHuman(AgentMiddleware):
+        def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ExtendedModelResponse:
+            rewritten = HumanMessage(content="rewritten", id="h-1", response_metadata={"other": True})
+            return ExtendedModelResponse(model_response=handler(request), command=Command(update={"messages": [rewritten]}))
+
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
-    mw = MessageTimestampMiddleware(clock=clock)
+    agent = create_deep_agent(
+        model=_recording_model([], "reply"),
+        middleware=[MessageTimestampMiddleware(clock=clock), _RewriteHuman()],
+    )
+    result = agent.invoke({"messages": [HumanMessage(content="original", id="h-1")]})
 
-    human = HumanMessage(content="original", id="h-1")
-    rewritten = HumanMessage(content="rewritten", id="h-1", response_metadata={"other": True})
-    command = Command(update={"extra": 1, "messages": [rewritten]}, goto="next")
-
-    def handler(_req: ModelRequest[Any]) -> ExtendedModelResponse[Any]:
-        return ExtendedModelResponse(model_response=ModelResponse(result=[AIMessage(content="hi")]), command=command)
-
-    res = mw.wrap_model_call(_make_request([human]), handler)  # type: ignore[arg-type]
-    assert isinstance(res, ExtendedModelResponse)
-    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
-    assert res.command is not None
-    assert res.command.goto == "next"
-    assert res.command.update == {"extra": 1, "messages": [rewritten], "_pending_human_timestamps": {"h-1": "2026-12-29T18:59:00.000Z"}}
+    human, reply = result["messages"]
+    assert human.content == "rewritten"
+    assert human.response_metadata == {"other": True, "created_at": "2026-12-29T18:59:00.000Z"}
+    assert get_message_timestamp(reply) == "2026-12-29T18:59:01.000Z"
 
 
 def test_wrap_tool_call_stamps_tool_message_and_command() -> None:

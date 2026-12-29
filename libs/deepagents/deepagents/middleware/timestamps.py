@@ -12,7 +12,6 @@ from langchain.agents.middleware.types import (
     AgentState,
     ContextT,
     ExtendedModelResponse,
-    ModelCallResult,
     ModelRequest,
     ModelResponse,
     PrivateStateAttr,
@@ -211,55 +210,28 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
                 messages = rendered
         return (request if messages is request.messages else request.override(messages=messages)), pending
 
-    def _stamp_model_response(self, response: ModelCallResult[ResponseT]) -> ModelCallResult[ResponseT]:
-        """Stamp any unstamped `AIMessage`s returned by the model."""
-        result: ModelCallResult[ResponseT] = response
-        if isinstance(response, AIMessage):
-            if get_message_timestamp(response) is None:
-                result = _with_timestamp(response, self._now())
-        elif isinstance(response, ModelResponse):
-            stamped, timestamp = _stamp_message_sequence(
-                response.result,
-                matches=lambda msg: isinstance(msg, AIMessage),
-                clock=self._now,
-            )
-            if timestamp is not None:
-                result = ModelResponse(result=stamped, structured_response=response.structured_response)
-        elif isinstance(response, ExtendedModelResponse):
-            stamped_inner = self._stamp_model_response(response.model_response)
-            if stamped_inner is not response.model_response and isinstance(stamped_inner, ModelResponse):
-                result = ExtendedModelResponse(model_response=stamped_inner, command=response.command)
-        return result
-
     def _finalize_model_response(
         self,
-        response: ModelCallResult[ResponseT],
+        response: ModelResponse[ResponseT],
         pending: dict[str, str],
-    ) -> ModelCallResult[ResponseT]:
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
         """Stamp returned `AIMessage`s and queue human timestamps, not prompt copies."""
-        stamped = self._stamp_model_response(response)
+        stamped, timestamp = _stamp_message_sequence(
+            response.result,
+            matches=lambda msg: isinstance(msg, AIMessage),
+            clock=self._now,
+        )
+        if timestamp is not None:
+            response = replace(response, result=stamped)
         if not pending:
-            return stamped
-
-        update = {"_pending_human_timestamps": pending}
-        if isinstance(stamped, AIMessage):
-            stamped = ModelResponse(result=[stamped])
-        if isinstance(stamped, ModelResponse):
-            return ExtendedModelResponse(model_response=stamped, command=Command(update=update))
-        if stamped.command is None:
-            return ExtendedModelResponse(model_response=stamped.model_response, command=Command(update=update))
-        if isinstance(stamped.command.update, Mapping) or stamped.command.update is None:
-            return ExtendedModelResponse(
-                model_response=stamped.model_response,
-                command=replace(stamped.command, update={**(stamped.command.update or {}), **update}),
-            )
-        return stamped
+            return response
+        return ExtendedModelResponse(model_response=response, command=Command(update={"_pending_human_timestamps": pending}))
 
     def wrap_model_call(
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
-    ) -> ModelCallResult[ResponseT]:
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
         """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s."""
         prepared, pending = self._prepare_request(request)
         response = handler(prepared)
@@ -269,7 +241,7 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], Awaitable[ModelResponse[ResponseT]]],
-    ) -> ModelCallResult[ResponseT]:
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
         """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s (async)."""
         prepared, pending = self._prepare_request(request)
         response = await handler(prepared)

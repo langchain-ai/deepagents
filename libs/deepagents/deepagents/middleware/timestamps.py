@@ -42,14 +42,14 @@ def _format_utc_iso(instant: datetime) -> str:
 
 
 def get_message_timestamp(message: BaseMessage) -> str | None:
-    """Read the `timestamp` attribute from a message when present and non-empty."""
-    value = getattr(message, "timestamp", None)
+    """Read a non-empty string timestamp from `response_metadata`."""
+    value = message.response_metadata.get("created_at")
     return value if isinstance(value, str) and value else None
 
 
 def _with_timestamp(message: _MessageT, timestamp: str) -> _MessageT:
-    """Return a copy of `message` with `timestamp` set."""
-    return message.model_copy(update={"timestamp": timestamp})
+    """Return a copy of `message` with `response_metadata.created_at` set."""
+    return message.model_copy(update={"response_metadata": {**message.response_metadata, "created_at": timestamp}})
 
 
 def format_turn_context_tag(timestamp: str) -> str:
@@ -132,10 +132,10 @@ def _stamp_message_sequence(
 
 
 class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, ResponseT]):
-    """Stamp `timestamp` onto unstamped messages in state and render `HumanMessage` times for the model.
+    """Record `response_metadata.created_at` and render human turn times for the model.
 
-    Stamps are applied once per message (never overwriting caller- or channel-supplied
-    timestamps):
+    Timestamps are UTC ISO 8601 strings. Existing non-empty strings are preserved;
+    numeric provider values are not treated as agent timestamps.
 
     - `wrap_model_call`: runs after all `before_model` hooks, stamps trailing unstamped
       `HumanMessage`s after the last `AIMessage` (leaving pre-existing unstamped

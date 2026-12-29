@@ -57,11 +57,12 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
     ai_old = AIMessage(content="old reply", id="a-old")
     fresh = HumanMessage(content="now", id="h-new")
 
+    provider_reply = AIMessage(content="reply", id="a-new", response_metadata={"created_at": 1798570740, "model_provider": "openai"})
     seen: list[ModelRequest[Any]] = []
 
     def handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
         seen.append(req)
-        return ModelResponse(result=[AIMessage(content="reply", id="a-new")])
+        return ModelResponse(result=[provider_reply])
 
     res = mw.wrap_model_call(_make_request([legacy_old, ai_old, fresh]), handler)
 
@@ -77,7 +78,8 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
 
     # Returned ExtendedModelResponse persists the clean stamped HumanMessage and stamps AIMessage.
     assert isinstance(res, ExtendedModelResponse)
-    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
+    assert res.model_response.result[0].response_metadata == {"created_at": "2026-12-29T18:59:01.000Z", "model_provider": "openai"}
+    assert isinstance(provider_reply.response_metadata["created_at"], int)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
     persisted = res.command.update["messages"]
@@ -129,14 +131,14 @@ def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw = MessageTimestampMiddleware(clock=clock)
 
-    human_str = HumanMessage(content="what time is it?", id="h-1", timestamp="2026-12-29T18:59:00.123Z")
+    human_str = HumanMessage(content="what time is it?", id="h-1", response_metadata={"created_at": "2026-12-29T18:59:00.123Z"})
     human_blocks = HumanMessage(
         content=[{"type": "text", "text": "describe this"}],
         id="h-2",
-        timestamp="2026-12-29T19:00:00Z",
+        response_metadata={"created_at": "2026-12-29T19:00:00Z"},
     )
-    ai_prev = AIMessage(content="hi", id="a-1", timestamp="2026-12-29T18:59:05Z")
-    tool_prev = ToolMessage(content="result", tool_call_id="tc-1", id="t-1", timestamp="2026-12-29T18:59:06Z")
+    ai_prev = AIMessage(content="hi", id="a-1", response_metadata={"created_at": "2026-12-29T18:59:05Z"})
+    tool_prev = ToolMessage(content="result", tool_call_id="tc-1", id="t-1", response_metadata={"created_at": "2026-12-29T18:59:06Z"})
     sys_msg = SystemMessage(content="system")
 
     seen_requests: list[ModelRequest[Any]] = []
@@ -173,15 +175,15 @@ def test_wrap_model_call_idempotent_and_respects_include_in_prompt_false() -> No
 
     already_prefixed = HumanMessage(
         content='<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nhello',
-        timestamp="2026-12-29T18:59:00Z",
+        response_metadata={"created_at": "2026-12-29T18:59:00Z"},
     )
-    plain = HumanMessage(content="hello", timestamp="2026-12-29T18:59:00Z")
+    plain = HumanMessage(content="hello", response_metadata={"created_at": "2026-12-29T18:59:00Z"})
 
     captured: list[ModelRequest[Any]] = []
 
     def handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
         captured.append(req)
-        return ModelResponse(result=[AIMessage(content="ok", timestamp="2026-12-29T18:00:00Z")])
+        return ModelResponse(result=[AIMessage(content="ok", response_metadata={"created_at": "2026-12-29T18:00:00Z"})])
 
     res1 = mw_prompt.wrap_model_call(_make_request([already_prefixed]), handler)
     assert captured[-1].messages[0] is already_prefixed
@@ -220,7 +222,7 @@ def test_wrap_tool_call_stamps_tool_message_and_command() -> None:
     assert get_message_timestamp(stamped) == "2026-12-29T18:59:00.000Z"
     assert get_message_timestamp(tool_msg) is None
 
-    pre_stamped = ToolMessage(content="ok", tool_call_id="2", timestamp="2026-12-29T12:00:00Z")
+    pre_stamped = ToolMessage(content="ok", tool_call_id="2", response_metadata={"created_at": "2026-12-29T12:00:00Z"})
     same = mw.wrap_tool_call(None, lambda _req: pre_stamped)
     assert same is pre_stamped
 
@@ -233,7 +235,9 @@ def test_wrap_tool_call_stamps_tool_message_and_command() -> None:
 
 
 def test_evicted_tool_message_preserves_timestamp() -> None:
-    original = ToolMessage(content="huge output", tool_call_id="tc-1", name="read_file", id="t-1", timestamp="2026-12-29T18:59:00.000Z")
+    original = ToolMessage(
+        content="huge output", tool_call_id="tc-1", name="read_file", id="t-1", response_metadata={"created_at": "2026-12-29T18:59:00.000Z"}
+    )
     evicted = _build_evicted_tool_message(original, "offloaded preview")
     assert evicted.content == "offloaded preview"
     assert get_message_timestamp(evicted) == "2026-12-29T18:59:00.000Z"
@@ -323,9 +327,14 @@ def test_before_model_injected_human_message_stamped_on_first_call_and_stable() 
     agent.invoke({"messages": [HumanMessage(content="turn 1", id="u-1")]}, config)
     agent.invoke({"messages": [HumanMessage(content="turn 2", id="u-2")]}, config)
 
+    checkpoint_messages = agent.get_state(config).values["messages"]
+    stored_notice = next(m for m in checkpoint_messages if m.id == "notice-1")
+    assert stored_notice.content == "injected notice"
+
     # Notice injected by user `before_model` was stamped on call 1 and stayed byte-identical on call 2.
     call1_notice = next(m for m in captured_inputs[0] if isinstance(m, HumanMessage) and m.id == "notice-1")
     call2_notice = next(m for m in captured_inputs[1] if isinstance(m, HumanMessage) and m.id == "notice-1")
     assert str(call1_notice.content).startswith("<turn_context timestamp=")
     assert str(call1_notice.content).endswith("\ninjected notice")
     assert call1_notice == call2_notice
+    assert stored_notice.response_metadata["created_at"] == call1_notice.response_metadata["created_at"]

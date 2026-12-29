@@ -43,6 +43,18 @@ def _make_request(messages: list[Any], *, state_messages: list[Any] | None = Non
     )
 
 
+def _recording_model(captured_inputs: list[list[BaseMessage]], *replies: str) -> GenericFakeChatModel:
+    class _RecordingModel(GenericFakeChatModel):
+        def bind_tools(self, tools: object, **kwargs: object) -> _RecordingModel:
+            return self
+
+        def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+            captured_inputs.append(list(messages))
+            return super()._generate(messages, *args, **kwargs)
+
+    return _RecordingModel(messages=iter([AIMessage(content=reply) for reply in replies]))
+
+
 def test_format_turn_context_tag_utc_and_offset() -> None:
     assert format_turn_context_tag("2026-12-29T18:59:00.123Z") == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />'
     assert format_turn_context_tag("2026-12-29T18:59:00Z") == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />'
@@ -77,16 +89,13 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
     assert get_message_timestamp(seen[0].messages[2]) == "2026-12-29T18:59:00.000Z"
     assert get_message_timestamp(fresh) is None
 
-    # Returned ExtendedModelResponse persists the clean stamped HumanMessage and stamps AIMessage.
+    # The response queues only the human timestamp and stamps the AIMessage.
     assert isinstance(res, ExtendedModelResponse)
     assert res.model_response.result[0].response_metadata == {"created_at": "2026-12-29T18:59:01.000Z", "model_provider": "openai"}
     assert isinstance(provider_reply.response_metadata["created_at"], int)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    persisted = res.command.update["messages"]
-    assert [m.id for m in persisted] == ["h-new"]
-    assert persisted[0].content == "now"
-    assert get_message_timestamp(persisted[0]) == "2026-12-29T18:59:00.000Z"
+    assert res.command.update == {"_pending_human_timestamps": {"h-new": "2026-12-29T18:59:00.000Z"}}
 
 
 def test_wrap_model_call_skips_synthetic_messages_and_tags_notifications() -> None:
@@ -125,7 +134,7 @@ def test_wrap_model_call_skips_synthetic_messages_and_tags_notifications() -> No
     assert isinstance(res, ExtendedModelResponse)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    assert [m.id for m in res.command.update["messages"]] == ["h-1", "h-notif"]
+    assert res.command.update == {"_pending_human_timestamps": {"h-1": "2026-12-29T18:59:00.000Z", "h-notif": "2026-12-29T18:59:00.000Z"}}
 
 
 def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None:
@@ -200,17 +209,19 @@ def test_wrap_model_call_stamps_extended_model_response() -> None:
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw = MessageTimestampMiddleware(clock=clock)
 
-    def handler(_req: ModelRequest[Any]) -> ExtendedModelResponse[Any]:
-        return ExtendedModelResponse(
-            model_response=ModelResponse(result=[AIMessage(content="hi")]),
-            command=Command(update={"extra": 1}),
-        )
+    human = HumanMessage(content="original", id="h-1")
+    rewritten = HumanMessage(content="rewritten", id="h-1", response_metadata={"other": True})
+    command = Command(update={"extra": 1, "messages": [rewritten]}, goto="next")
 
-    res = mw.wrap_model_call(_make_request([]), handler)  # type: ignore[arg-type]
+    def handler(_req: ModelRequest[Any]) -> ExtendedModelResponse[Any]:
+        return ExtendedModelResponse(model_response=ModelResponse(result=[AIMessage(content="hi")]), command=command)
+
+    res = mw.wrap_model_call(_make_request([human]), handler)  # type: ignore[arg-type]
     assert isinstance(res, ExtendedModelResponse)
-    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:00.000Z"
+    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
     assert res.command is not None
-    assert res.command.update == {"extra": 1}
+    assert res.command.goto == "next"
+    assert res.command.update == {"extra": 1, "messages": [rewritten], "_pending_human_timestamps": {"h-1": "2026-12-29T18:59:00.000Z"}}
 
 
 def test_wrap_tool_call_stamps_tool_message_and_command() -> None:
@@ -261,7 +272,7 @@ async def test_async_hooks_stamp_and_render() -> None:
     assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    assert get_message_timestamp(res.command.update["messages"][0]) == "2026-12-29T18:59:00.000Z"
+    assert res.command.update == {"_pending_human_timestamps": {"h-async": "2026-12-29T18:59:00.000Z"}}
 
     async def atool(_req: object) -> ToolMessage:
         return ToolMessage(content="async tool", tool_call_id="tc-async")
@@ -275,15 +286,7 @@ async def test_async_hooks_stamp_and_render() -> None:
 def test_create_deep_agent_timestamps_are_opt_in(*, enabled: bool) -> None:
     captured_inputs: list[list[BaseMessage]] = []
 
-    class _RecordingModel(GenericFakeChatModel):
-        def bind_tools(self, tools: object, **kwargs: object) -> _RecordingModel:
-            return self
-
-        def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
-            captured_inputs.append(list(messages))
-            return super()._generate(messages, *args, **kwargs)
-
-    model = _RecordingModel(messages=iter([AIMessage(content="done")]))
+    model = _recording_model(captured_inputs, "done")
     agent = create_deep_agent(model=model, middleware=[MessageTimestampMiddleware()] if enabled else None)
     result = agent.invoke({"messages": [HumanMessage(content="hello")]})
 
@@ -305,14 +308,6 @@ def test_create_deep_agent_timestamps_are_opt_in(*, enabled: bool) -> None:
 def test_before_model_injected_human_message_stamped_on_first_call_and_stable() -> None:
     captured_inputs: list[list[BaseMessage]] = []
 
-    class _RecordingModel(GenericFakeChatModel):
-        def bind_tools(self, tools: object, **kwargs: object) -> _RecordingModel:
-            return self
-
-        def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
-            captured_inputs.append(list(messages))
-            return super()._generate(messages, *args, **kwargs)
-
     class _NoticeInjector(AgentMiddleware):
         def __init__(self) -> None:
             super().__init__()
@@ -324,7 +319,7 @@ def test_before_model_injected_human_message_stamped_on_first_call_and_stable() 
             self._injected = True
             return {"messages": [HumanMessage(content="injected notice", id="notice-1")]}
 
-    model = _RecordingModel(messages=iter([AIMessage(content="reply 1"), AIMessage(content="reply 2")]))
+    model = _recording_model(captured_inputs, "reply 1", "reply 2")
     agent = create_deep_agent(model=model, middleware=[MessageTimestampMiddleware(), _NoticeInjector()], checkpointer=InMemorySaver())
     config: RunnableConfig = {"configurable": {"thread_id": "inject-test"}}
 
@@ -342,3 +337,27 @@ def test_before_model_injected_human_message_stamped_on_first_call_and_stable() 
     assert str(call1_notice.content).endswith("\ninjected notice")
     assert call1_notice == call2_notice
     assert stored_notice.response_metadata["created_at"] == call1_notice.response_metadata["created_at"]
+
+
+async def test_timestamp_and_filesystem_eviction_survive_checkpoint_replay() -> None:
+    captured_inputs: list[list[BaseMessage]] = []
+    clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
+    agent = create_deep_agent(
+        model=_recording_model(captured_inputs, "first", "second"),
+        middleware=[MessageTimestampMiddleware(clock=clock)],
+        checkpointer=InMemorySaver(),
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "evicted-timestamp"}}
+    content = "word " * 80_000
+    await agent.ainvoke({"messages": [HumanMessage(content=content, id="evicted")]}, config)
+    checkpoint = await agent.aget_state(config)
+    stored = next(m for m in checkpoint.values["messages"] if m.id == "evicted")
+    assert stored.additional_kwargs["lc_evicted_to"]
+    assert stored.content == content
+    assert get_message_timestamp(stored) == "2026-12-29T18:59:00.000Z"
+
+    await agent.ainvoke({"messages": [HumanMessage(content="follow-up")]}, config)
+    first, second = (next(m for m in messages if m.id == "evicted") for messages in captured_inputs)
+    assert len(str(first.content)) < len(content)
+    assert str(first.content).startswith(format_turn_context_tag("2026-12-29T18:59:00.000Z"))
+    assert first == second

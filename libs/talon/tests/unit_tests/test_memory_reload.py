@@ -11,7 +11,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.memory import TalonMemoryMiddleware
 from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.sandbox import sandbox_backend
+from tests.unit_tests.test_sandbox import _FakeSandbox
 from tests.unit_tests.test_skill_reload import PromptRecorder, _patch_model
+from tests.unit_tests.test_tool_approval_runtime import call
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -130,3 +133,43 @@ async def test_runtime_sees_file_tool_memory_edits_on_next_turn(
     assert "current destination" in model.prompts[-1]
     assert "retired destination" not in model.prompts[-1]
     assert model.prompts[-1].count("</agent_memory>") == 1
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+async def test_only_private_turns_read_memory_without_updating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, sandbox: bool
+) -> None:
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    source = memory / "AGENTS.md" if sandbox else tmp_path / "preferences.md"
+    source.write_text("Prefer weekly reports.")
+    notes = memory / "notes.md"
+    edit = call("edit_file", file_path=str(source), old_string="weekly", new_string="daily")
+    write = call("write_file", file_path=str(notes), content="new preference")
+    ordinary = tmp_path / "skills" / "draft.md"
+    draft = call("write_file", file_path=str(ordinary), content="draft")
+    model = PromptRecorder(responses=[edit, write, draft, AIMessage("ok")])
+    _patch_model(monkeypatch, model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        memory=None if sandbox else [str(source)],
+        backend=sandbox_backend(_FakeSandbox(), tmp_path) if sandbox else None,
+        include_web_tools=False,
+        env={},
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("talon-private:chat:1", "save the preference"))
+        assert source.read_text() == "Prefer weekly reports."
+        assert not notes.exists()
+        assert ordinary.read_text() == "draft"
+        await runtime.invoke(AgentRequest("chat", "save the preference"))
+    finally:
+        await runtime.stop()
+
+    assert source.read_text() == "Prefer daily reports."
+    assert notes.read_text() == "new preference"
+    assert "Prefer weekly reports." in model.prompts[0]
+    assert "To persist new knowledge" not in model.prompts[0]
+    assert "To persist new knowledge" in model.prompts[-1]

@@ -600,6 +600,9 @@ access can read messages and tool results. Deletion does not erase backups or gu
 secure erasure. If saving a reset or exit fails, privacy stays on but the checkpoints may
 already be gone.
 
+Talon still reads memory, but pauses `write_file` and `edit_file` updates to managed memory.
+Shell commands and other tools can still change those files.
+
 Tools and approvals still work. Files, media, offloaded content, hook logs and tool actions
 can persist. Chat platforms, model providers and external services may retain data. Scheduled
 jobs save their instructions and run independently. Private turns cannot open breakout

@@ -114,7 +114,7 @@ from deepagents_talon.mcp_middleware import (
     TalonMCPMiddleware,
     deferred_mcp_middleware,
 )
-from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory import PRIVATE_MEMORY, PROMPT_CACHE_TTL, TalonMemoryMiddleware
 from deepagents_talon.memory_backend import ProtectedMemoryBackend
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
@@ -1332,10 +1332,16 @@ class DeepAgentRuntime:
                     f"{refresh_reason}, but the reload failed. The previous tools are still active."
                 )
                 break
+            memory = self._context_diagnostics.memory if self._context_diagnostics else ()
             async with self._turn_scope(
                 request, graph, snapshot, pending=None if replies else pending
             ):
-                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                with (
+                    PRIVATE_MEMORY.set(
+                        memory if is_private_session(request.conversation_id) else None
+                    ),
+                    track_mcp_changes(interactive=request.can_continue is not None) as changes,
+                ):
                     if refresh_reason is None:
                         reply = await self._invoke_until_text(request, activity)
                     elif request.can_continue and request.can_continue():

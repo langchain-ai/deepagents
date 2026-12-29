@@ -336,7 +336,15 @@ class AutoDecision(_ClassifierVerdict):
 class _IndexedClassifierVerdict(_ClassifierVerdict):
     """One verdict identified by its position in the current review batch."""
 
-    action_index: int = Field(strict=True, ge=0)
+    action_index: int = Field(strict=True)
+
+    @field_validator("action_index")
+    @classmethod
+    def _nonnegative_index(cls, value: int) -> int:
+        if value < 0:
+            msg = "action_index must be non-negative"
+            raise ValueError(msg)
+        return value
 
 
 class _ClassifierBatch(BaseModel):

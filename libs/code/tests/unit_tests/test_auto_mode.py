@@ -39,7 +39,7 @@ from langchain_core.tools import StructuredTool, tool
 from langgraph.runtime import ExecutionInfo
 from langgraph.types import Command
 from langsmith import tracing_context
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from deepagents_code._ask_user_types import (
     ASK_USER_AUTHORIZATION_METADATA_KEY,
@@ -7099,6 +7099,37 @@ async def test_failed_batch_withholds_entire_batch_and_history(
     counters = cast("dict[str, Any]", store.items[AUTO_MODE_COUNTERS_NAMESPACE, key])
     assert counters["consecutive_unavailable"] == 1
     assert counters["total_denials"] == 0
+
+
+def test_classifier_schema_omits_numeric_bounds() -> None:
+    bounds = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+
+    def check(node: object) -> None:
+        if isinstance(node, dict):
+            assert bounds.isdisjoint(node)
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for item in node:
+                check(item)
+
+    check(_ClassifierBatch.model_json_schema())
+
+
+def test_classifier_batch_rejects_negative_index() -> None:
+    with pytest.raises(ValidationError, match="action_index must be non-negative"):
+        _ClassifierBatch.model_validate(
+            {
+                "decisions": [
+                    {
+                        "decision": "allow",
+                        "category": "other_policy",
+                        "reason": "",
+                        "action_index": -1,
+                    }
+                ]
+            }
+        )
 
 
 @pytest.mark.parametrize(

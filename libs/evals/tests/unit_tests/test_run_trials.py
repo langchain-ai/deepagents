@@ -324,6 +324,7 @@ def _make_args(**overrides: Any) -> argparse.Namespace:
         "openrouter_allow_fallbacks": False,
         "repl": None,
         "out_dir": Path("/tmp/out"),
+        "nodeid": [],
         "pytest_extra": [],
         "aggregate_only": None,
         "summary_out": None,

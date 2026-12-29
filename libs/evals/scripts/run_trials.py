@@ -1,6 +1,6 @@
 """Run the eval suite N times for the same model/config and aggregate stats.
 
-Each trial invokes `pytest tests/evals` with the same flags as `make evals`,
+Each trial invokes pytest with the same flags as `make evals`,
 writes its own per-trial report to `--out-dir`, and creates its own LangSmith
 experiment. After all trials complete, per-metric mean / median / stdev / min /
 max are computed across trials and written to `<out-dir>/trials_summary.json`.
@@ -200,9 +200,7 @@ def aggregate_trials(reports: list[dict[str, Any]]) -> dict[str, Any]:
             f"reports disagree on `model` ({sorted(models)!r}); "
             f"summary will use {reports[0].get('model')!r}"
         )
-    sdks: set[str] = {
-        str(r["sdk_version"]) for r in reports if r.get("sdk_version") is not None
-    }
+    sdks: set[str] = {str(r["sdk_version"]) for r in reports if r.get("sdk_version") is not None}
     if len(sdks) > 1:
         _warn(
             f"reports disagree on `sdk_version` ({sorted(sdks)!r}); "
@@ -254,7 +252,7 @@ def aggregate_trials(reports: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _build_pytest_args(args: argparse.Namespace, report_path: Path) -> list[str]:
-    """Build the `uv run ... pytest tests/evals` argv for one trial.
+    """Build the pytest command for the specified node IDs or the full eval suite.
 
     Args:
         args: Parsed CLI arguments for the trial runner.
@@ -269,7 +267,7 @@ def _build_pytest_args(args: argparse.Namespace, report_path: Path) -> list[str]
         "--group",
         "test",
         "pytest",
-        "tests/evals",
+        *(args.nodeid or ["tests/evals"]),
         "-v",
         "--tb=short",
         "--model",
@@ -535,6 +533,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Emit the aggregated summary as compact JSON on stdout (in addition "
             "to writing trials_summary.json). Useful for downstream agents."
         ),
+    )
+    parser.add_argument(
+        "--nodeid",
+        action="append",
+        default=[],
+        help="Run this pytest node ID instead of the full eval suite (repeatable).",
     )
     parser.add_argument(
         "pytest_extra",

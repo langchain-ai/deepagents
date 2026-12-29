@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from langsmith import get_current_run_tree, get_tracing_context
+from langsmith.utils import tracing_is_enabled
 
 from deepagents_talon import commands as chat_commands
 from deepagents_talon._files import atomic_write_private_json
@@ -52,6 +53,7 @@ from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
 from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
+    PRIVATE_SESSION_PREFIX,
     AgentRequest,
     AgentResult,
     AgentRuntime,
@@ -71,6 +73,7 @@ from deepagents_talon.interfaces import (
     PlannerRuntime,
     PlannerWorkerHandlers,
     PlannerWorkerRuntime,
+    PrivacyRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
     SendResult,
@@ -78,6 +81,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
+    is_private_session,
 )
 from deepagents_talon.mcp_auth import (
     MCPAuthorizationError,
@@ -92,6 +96,7 @@ from deepagents_talon.media import (
 from deepagents_talon.observability import (
     USER_INTERRUPTED,
     langsmith_trace_context,
+    langsmith_tracing_enabled,
     log_event,
     stable_log_ref,
 )
@@ -452,7 +457,14 @@ class TalonHost:
         self._conversation_tasks: defaultdict[str, set[asyncio.Task[None]]] = defaultdict(set)
         self._generations: defaultdict[str, int] = defaultdict(int)
         self._blocked: set[str] = set()
-        self._conversation_resets = _load_conversation_resets(config.conversation_state_path)
+        # Each privacy switch advances the reset counter. Keep False entries to
+        # suppress platform history for conversations that were once private.
+        self._conversation_resets, self._privacy = _load_conversation_state(
+            config.conversation_state_path
+        )
+        if any(self._privacy.values()) and not isinstance(agent, PrivacyRuntime):
+            msg = "This runtime cannot resume private conversations."
+            raise RuntimeError(msg)
         self._model_selections = _load_model_selections(config.model_state_path)
         self._effort_selections = _load_model_selections(config.effort_state_path)
         self._planner_state = load_planner_state(config.planner_state_path)
@@ -503,7 +515,10 @@ class TalonHost:
                     "Check the results before retrying, and check Talon logs."
                 )
         except Exception:  # noqa: BLE001  # State inspection must not hide the original failure.
-            logger.warning("Could not inspect failed turn state", exc_info=True)
+            logger.warning(
+                "Could not inspect failed turn state",
+                exc_info=not is_private_session(conversation_id),
+            )
         return _AGENT_FAILURE_MESSAGE
 
     @asynccontextmanager
@@ -732,18 +747,24 @@ class TalonHost:
             message: Inbound message to process.
         """
         provider = await _channel_provider(channel)
-        command = _command_name(message.text)
+        command = chat_commands.command_name(message.text)
         channel_conversation_id = message.conversation_id
-        if command == chat_commands.HELP:
-            await send_with_retry(
-                lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
+        if command == chat_commands.HELP or (
+            not provider and (self._privacy or command == chat_commands.PRIVACY)
+        ):
+            reply = (
+                _HELP_MESSAGE
+                if command == chat_commands.HELP
+                else "Could not verify privacy for this channel. Please retry."
             )
+            await send_with_retry(lambda: channel.send_message(channel_conversation_id, reply))
             return
 
         conversation_root = self._conversation_root(
             provider or type(channel).__name__,
             channel_conversation_id,
         )
+        was_private = self._privacy.get(conversation_root, False)
         questions = self._pending_questions.get(self._agent_conversation_id(conversation_root))
         if (
             questions is not None
@@ -761,16 +782,12 @@ class TalonHost:
             self._history_roots[conversation_root] = scope
             async with self._conversation_lock(conversation_root):
                 agent_conversation_id = self._agent_conversation_id(conversation_root)
-                if questions is not None and (
-                    self._pending_questions.get(agent_conversation_id) is not questions
-                    or questions.future.done()
-                ):
+                notice = self._stale_message_notice(
+                    agent_conversation_id, questions, was_private=was_private
+                )
+                if notice:
                     await send_with_retry(
-                        lambda: channel.send_message(
-                            channel_conversation_id,
-                            "That question closed while your voice reply was being transcribed. "
-                            "Please send your reply again if it still applies.",
-                        )
+                        lambda: channel.send_message(channel_conversation_id, notice)
                     )
                     return
 
@@ -811,6 +828,20 @@ class TalonHost:
                     user_interrupted=True,
                 )
 
+    def _stale_message_notice(
+        self, session: str, questions: _PendingQuestions | None, *, was_private: bool
+    ) -> str | None:
+        if was_private and not is_private_session(session):
+            return "Privacy changed. Check /privacy before resending this message."
+        if questions is not None and (
+            self._pending_questions.get(session) is not questions or questions.future.done()
+        ):
+            return (
+                "That question closed while your voice reply was being transcribed. "
+                "Please send your reply again if it still applies."
+            )
+        return None
+
     async def _handle_conversation_command(
         self,
         channel: ChannelAdapter,
@@ -820,13 +851,13 @@ class TalonHost:
         provider: str | None,
     ) -> bool:
         """Dispatch commands while the caller holds the conversation lock."""
-        command = _command_name(message.text)
+        command = chat_commands.command_name(message.text)
         if command == chat_commands.NEW:
-            await self._start_new_conversation(
-                channel,
-                message.conversation_id,
-                conversation_root=conversation_root,
-            )
+            reply = await self._start_new_conversation(conversation_root)
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
+        elif command == chat_commands.PRIVACY:
+            reply = await self._privacy_command(channel, message, conversation_root)
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         elif command == chat_commands.STOP:
             await self._cancel_conversation(
                 channel,
@@ -1518,7 +1549,7 @@ class TalonHost:
             async with self._idle_delivery(home.conversation_root, binding=binding) as owner:
                 if owner is None:
                     return True
-                if owner in self._blocked:
+                if owner in self._blocked or is_private_session(owner):
                     return False
                 route = self._build_planner_delivery_route(
                     channel, provider, home, text, binding=binding
@@ -1827,6 +1858,7 @@ class TalonHost:
         async with self._idle_delivery(conversation_root) as owner:
             if (
                 owner is None
+                or is_private_session(owner)
                 or owner in self._blocked
                 or owner in self._pending_authorizations
                 or owner in self._authorization_flows
@@ -1918,6 +1950,12 @@ class TalonHost:
 
     async def _prepare_agent_message(self, route: _BackgroundRoute) -> ChannelMessage:
         message = route.message
+        if route.conversation_root in self._privacy:
+            # The channel can replay private text even after privacy is turned off.
+            metadata = dict(message.metadata)
+            for _, key in _THREAD_CONTEXT_KEYS:
+                metadata.pop(key, None)
+            message = replace(message, metadata=metadata)
         if not (
             route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
         ):
@@ -1950,7 +1988,8 @@ class TalonHost:
         unattended = bool(
             route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
         )
-        handoff = turn.planner_handoff
+        private = is_private_session(agent_conversation_id)
+        handoff = None if private else turn.planner_handoff
         if isinstance(self.agent, ConversationHistoryRuntime) and self.agent.history_enabled:
             metadata["history_channel"] = _channel_key(channel, turn.provider)
             metadata["history_chat"] = _history_chat(message, turn.provider)
@@ -2027,7 +2066,7 @@ class TalonHost:
                     and self._turn_reaches_chat(turn, agent_conversation_id)
                 ),
                 message_handler=message_handler,
-                breakout_handler=breakout_handler,
+                breakout_handler=None if private else breakout_handler,
                 question_handler=question_handler,
                 file_handler=self._file_handler(
                     channel,
@@ -2425,7 +2464,7 @@ class TalonHost:
         return (origin.channel, origin.sender_id) in self._revoked_senders
 
     async def _record_delivery(self, session: str, provider: str, chat: str, text: str) -> None:
-        if isinstance(self.agent, ConversationDeliveryRuntime):
+        if not is_private_session(session) and isinstance(self.agent, ConversationDeliveryRuntime):
             try:
                 await self.agent.record_delivered_reply(session, provider, chat, text)
             except Exception:
@@ -2489,35 +2528,71 @@ class TalonHost:
             logger.exception(
                 "Unhandled agent error in conversation %s",
                 conversation_id,
+                exc_info=not is_private_session(conversation_id),
             )
             raise
 
-    async def _start_new_conversation(
-        self,
-        channel: ChannelAdapter,
-        conversation_id: str,
-        *,
-        conversation_root: str,
-    ) -> None:
-        current_conversation_id = self._agent_conversation_id(conversation_root)
-        outcome = await self._cancel_conversation_tasks(current_conversation_id)
-        if outcome is _CancelOutcome.TIMEOUT:
-            await send_with_retry(
-                lambda: channel.send_message(conversation_id, _CANCEL_TIMEOUT_MESSAGE)
+    async def _privacy_command(
+        self, channel: ChannelAdapter, message: ChannelMessage, root: str
+    ) -> str:
+        argument = _command_argument(message.text).lower()
+        if argument not in {"", "on", "off"}:
+            return "Usage: /privacy [on|off]"
+        if argument and not _is_operator(channel, message):
+            return "Only an operator can change privacy."
+        private = argument == "on"
+        if not argument or private == self._privacy.get(root, False):
+            return self._privacy_status(root)
+        if not private:
+            warning = (
+                "Leaving privacy mode. New messages may be saved and traced. "
+                "Check /privacy if you don't receive confirmation."
             )
-            return
-        next_resets = {
-            **self._conversation_resets,
-            conversation_root: self._conversation_resets.get(conversation_root, 0) + 1,
-        }
-        _save_conversation_resets(self.config.conversation_state_path, next_resets)
-        self._conversation_resets = next_resets
-        home = self._planner_state.home
-        if home is not None and home.conversation_root == conversation_root:
-            self._start_planner_delivery_drain()
-        await send_with_retry(
-            lambda: channel.send_message(conversation_id, _NEW_CONVERSATION_MESSAGE)
+            sent = await send_with_retry(
+                lambda: channel.send_message(message.conversation_id, warning)
+            )
+            if not sent.success:
+                return "Could not deliver the warning. Privacy is still on."
+        return await self._start_new_conversation(root, private=private)
+
+    def _privacy_status(self, root: str) -> str:
+        if self._privacy.get(root):
+            return (
+                "Privacy is on for this conversation. LangSmith tracing and searchable history "
+                "are off. Checkpoints survive restarts until /new or /privacy off. "
+                "The chat platform, model provider and tools may retain data."
+            )
+        tracing = langsmith_tracing_enabled(self.config.env) or tracing_is_enabled()
+        history = isinstance(self.agent, ConversationHistoryRuntime) and self.agent.history_enabled
+        return (
+            "Privacy is off for this conversation. "
+            f"LangSmith tracing is {'on' if tracing else 'off'} "
+            f"and searchable history is {'on' if history else 'off'}."
         )
+
+    async def _start_new_conversation(self, root: str, *, private: bool | None = None) -> str:
+        if private and not isinstance(self.agent, PrivacyRuntime):
+            return "This runtime does not support privacy."
+        current = self._agent_conversation_id(root)
+        try:
+            outcome = await self._cancel_conversation_tasks(current)
+            if outcome is _CancelOutcome.TIMEOUT:
+                return _CANCEL_TIMEOUT_MESSAGE
+            if private is not None and outcome is _CancelOutcome.DEGRADED:
+                return "Could not recover the interrupted turn. Privacy is unchanged. Please retry."
+            if is_private_session(current) and isinstance(self.agent, PrivacyRuntime):
+                await self.agent.discard_private(current)
+            resets = {**self._conversation_resets, root: self._conversation_resets.get(root, 0) + 1}
+            privacy = self._privacy if private is None else {**self._privacy, root: private}
+            _save_conversation_state(self.config.conversation_state_path, resets, privacy)
+        except Exception:  # noqa: BLE001  # Checkpoint and state stores can fail independently.
+            return "Could not start a fresh conversation. Privacy is unchanged."
+        self._forget_idle_conversation(current)
+        self._conversation_resets, self._privacy = resets, privacy
+        home = self._planner_state.home
+        if home is not None and home.conversation_root == root:
+            self._start_planner_delivery_drain()
+        return _NEW_CONVERSATION_MESSAGE if private is None else self._privacy_status(root)
 
     async def _cancel_conversation(
         self,
@@ -2554,6 +2629,7 @@ class TalonHost:
             if had_workers and outcome is _CancelOutcome.NONE:
                 outcome = _CancelOutcome.SUCCESS
         self._background_routes.pop(conversation_id, None)
+        self._background_retries.pop(conversation_id, None)
         return outcome
 
     async def _cancel_active(
@@ -2589,6 +2665,7 @@ class TalonHost:
             logger.exception(
                 "Failed to recover interrupted conversation %s",
                 stable_log_ref(conversation_id),
+                exc_info=not is_private_session(conversation_id),
             )
             return _CancelOutcome.DEGRADED
         log_event(
@@ -2614,7 +2691,8 @@ class TalonHost:
         reset = self._conversation_resets.get(conversation_id, 0)
         if reset == 0:
             return conversation_id
-        return f"{conversation_id}{_RESET_THREAD_SEPARATOR}{reset}"
+        prefix = PRIVATE_SESSION_PREFIX if self._privacy.get(conversation_id) else ""
+        return f"{prefix}{conversation_id}{_RESET_THREAD_SEPARATOR}{reset}"
 
     def _conversation_root(
         self,
@@ -3366,7 +3444,9 @@ class TalonHost:
             logger.error(
                 "Unhandled channel task error in conversation %s",
                 conversation_id,
-                exc_info=(type(exc), exc, exc.__traceback__),
+                exc_info=False
+                if is_private_session(conversation_id)
+                else (type(exc), exc, exc.__traceback__),
             )
 
     def _install_signal_handlers(self) -> Callable[[], None]:
@@ -3444,16 +3524,6 @@ def _prepare_inbound_message(message: ChannelMessage) -> ChannelMessage:
         message_id=message.message_id,
         metadata={**message.metadata, "media_text_augmented": True},
     )
-
-
-def _command_name(text: str) -> str | None:
-    parts = text.strip().split(maxsplit=1)
-    if not parts:
-        return None
-    first = parts[0].lower()
-    if not first.startswith("/"):
-        return None
-    return first.split("@", maxsplit=1)[0]
 
 
 def _command_line(text: str) -> str:
@@ -3689,24 +3759,30 @@ def _json_preview(value: object) -> str:
         return str(value)
 
 
-def _load_conversation_resets(path: Path) -> dict[str, int]:
+def _load_conversation_state(path: Path) -> tuple[dict[str, int], dict[str, bool]]:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return {}, {}
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         msg = f"failed to load conversation state from {path}"
         raise RuntimeError(msg) from exc
-    if not isinstance(state, dict) or any(
-        not isinstance(key, str)
-        or not isinstance(reset, int)
-        or isinstance(reset, bool)
-        or reset < 1
-        for key, reset in state.items()
+    privacy = state.pop("privacy", {}) if isinstance(state, dict) else {}
+    if (
+        not isinstance(state, dict)
+        or not isinstance(privacy, dict)
+        or any(key not in state or not isinstance(mode, bool) for key, mode in privacy.items())
+        or any(
+            not isinstance(key, str)
+            or not isinstance(reset, int)
+            or isinstance(reset, bool)
+            or reset < 1
+            for key, reset in state.items()
+        )
     ):
         msg = f"invalid conversation state in {path}"
         raise RuntimeError(msg)
-    return state
+    return state, privacy
 
 
 def _load_model_selections(path: Path) -> dict[str, str]:
@@ -3725,8 +3801,10 @@ def _load_model_selections(path: Path) -> dict[str, str]:
     return state
 
 
-def _save_conversation_resets(path: Path, resets: Mapping[str, int]) -> None:
-    _write_json_state(path, resets)
+def _save_conversation_state(
+    path: Path, resets: Mapping[str, int], privacy: Mapping[str, bool]
+) -> None:
+    _write_json_state(path, {**resets, "privacy": privacy} if privacy else resets)
 
 
 def _write_json_state(path: Path, state: Mapping[str, object]) -> None:

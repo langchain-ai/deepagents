@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING
 
 from deepagents_talon.host import (
     _RESET_THREAD_SEPARATOR,
-    _load_conversation_resets,
-    _save_conversation_resets,
+    _load_conversation_state,
+    _save_conversation_state,
 )
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
@@ -87,11 +87,15 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
     channel, chat = scope["talon_history_channel"], scope["talon_history_chat"]
     sessions = await saver.archive.sessions(scope)
     roots = {session.split(_RESET_THREAD_SEPARATOR)[0] for session in sessions}
-    resets = _load_conversation_resets(config.conversation_state_path)
+    resets, privacy = _load_conversation_state(config.conversation_state_path)
     resets.update(
-        {root: resets.get(root, 0) + 1 for root in roots if root.startswith(f"{channel}:")}
+        {
+            root: resets.get(root, 0) + 1
+            for root in roots
+            if root.startswith(f"{channel}:") and not privacy.get(root)
+        }
     )
-    _save_conversation_resets(config.conversation_state_path, resets)
+    _save_conversation_state(config.conversation_state_path, resets, privacy)
     planner = load_planner_state(config.planner_state_path)
     home = planner.home
     clears_planner = home is not None and (home.channel, home.archive_chat) == (channel, chat)

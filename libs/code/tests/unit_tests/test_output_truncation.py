@@ -790,10 +790,10 @@ async def test_headless_recovery_retries_empty_truncated_reply_once(
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_headless_recovery_keeps_aborted_attempt_usage(
+async def test_headless_recovery_leaves_retry_usage_unmodified(
     *, asynchronous: bool
 ) -> None:
-    """The aborted reply was billed; its tokens stay in session spend."""
+    """Keep the retry's own usage so context-size tracking stays accurate."""
     stalled = ModelResponse(
         result=[
             AIMessage(
@@ -808,17 +808,18 @@ async def test_headless_recovery_keeps_aborted_attempt_usage(
             )
         ]
     )
+    recovered_usage = {
+        "input_tokens": 1100,
+        "output_tokens": 200,
+        "total_tokens": 1300,
+        "output_token_details": {"reasoning": 50},
+    }
     recovered = ModelResponse(
         result=[
             AIMessage(
                 content="done",
                 response_metadata={"stop_reason": "end_turn"},
-                usage_metadata={
-                    "input_tokens": 1100,
-                    "output_tokens": 200,
-                    "total_tokens": 1300,
-                    "output_token_details": {"reasoning": 50},
-                },
+                usage_metadata=recovered_usage,
             )
         ]
     )
@@ -830,12 +831,7 @@ async def test_headless_recovery_keeps_aborted_attempt_usage(
     message = response.result[0]
     assert isinstance(message, AIMessage)
     assert message.content == "done"
-    assert message.usage_metadata == {
-        "input_tokens": 2100,
-        "output_tokens": 128200,
-        "total_tokens": 130300,
-        "output_token_details": {"reasoning": 128050},
-    }
+    assert message.usage_metadata == recovered_usage
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

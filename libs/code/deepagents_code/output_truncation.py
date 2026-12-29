@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, cast, override
+from typing import TYPE_CHECKING, Any, Final, Literal, override
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -545,10 +545,7 @@ class EmptyTruncatedReplyRecovery(AgentMiddleware):
     Only an empty reply stopped by the output token limit is retried. Partial
     replies, interrupted tool calls, refusals, content filters, context window
     errors, and replies with zero reported usage pass through unchanged. If the
-    retry is empty too, it is returned as is and the outer guard raises. The
-    aborted attempt was still billed, so its reported usage is folded into the
-    retry message's `usage_metadata`; otherwise session spend totals would
-    silently drop the tokens the reasoning-only reply burned.
+    retry is empty too, it is returned as is and the outer guard raises.
 
     `create_cli_agent` installs this only on headless stacks, inside
     `EmptyTruncatedReplyMiddleware`. The measured Fireworks GLM-5.2 stall has
@@ -589,55 +586,6 @@ class EmptyTruncatedReplyRecovery(AgentMiddleware):
         _report_retry(_RECOVERY_EFFORT if settings is not None else None)
         return request.override(**overrides)
 
-    @staticmethod
-    def _with_aborted_usage(
-        aborted: ModelResponse, retry: ModelResponse
-    ) -> ModelResponse:
-        """Fold the aborted attempt's billed usage into the retry message.
-
-        The aborted message is discarded, so without this its tokens never
-        reach the session spend totals that read the surviving message's
-        `usage_metadata`. LangChain's recursive adder sums the nested token
-        details (cache reads/writes, reasoning) along with the top-level
-        counts. Malformed usage must not break the recovery: on failure the
-        retry is returned unchanged and the shortfall is logged.
-
-        Returns:
-            The retry response, with merged usage when it could be folded in.
-        """
-        aborted_message = _final_ai_message(aborted)
-        retry_message = _final_ai_message(retry)
-        if (
-            aborted_message is None
-            or retry_message is None
-            or not aborted_message.usage_metadata
-        ):
-            return retry
-        try:
-            # Imported inside the guard, as in `_session_stats._merge_usage`:
-            # a langchain-core release that moves `add_usage` must not raise
-            # into the model loop.
-            from langchain_core.messages.ai import add_usage
-
-            merged = dict(
-                add_usage(
-                    cast("Any", dict(aborted_message.usage_metadata)),
-                    cast("Any", dict(retry_message.usage_metadata or {})),
-                )
-            )
-        except Exception:
-            logger.warning(
-                "Could not merge the aborted reply's usage metadata into the "
-                "retry; its billed tokens are missing from session spend.",
-                exc_info=True,
-            )
-            return retry
-        replacement = retry_message.model_copy(update={"usage_metadata": merged})
-        retry.result = [
-            replacement if item is retry_message else item for item in retry.result
-        ]
-        return retry
-
     def wrap_model_call(
         self,
         request: ModelRequest,
@@ -650,8 +598,7 @@ class EmptyTruncatedReplyRecovery(AgentMiddleware):
         """
         response = handler(request)
         if self._should_recover(response, request):
-            retry = handler(self._recovery_request(request))
-            response = self._with_aborted_usage(response, retry)
+            response = handler(self._recovery_request(request))
         return response
 
     async def awrap_model_call(
@@ -666,8 +613,7 @@ class EmptyTruncatedReplyRecovery(AgentMiddleware):
         """
         response = await handler(request)
         if self._should_recover(response, request):
-            retry = await handler(self._recovery_request(request))
-            response = self._with_aborted_usage(response, retry)
+            response = await handler(self._recovery_request(request))
         return response
 
 

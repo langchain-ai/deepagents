@@ -415,6 +415,7 @@ function makeGithub({
           const headRepo = field('headRepo', 'contributor/deepagents');
           return {
             data: {
+              author_association: field('authorAssociation', 'NONE'),
               created_at: field('created_at', '2026-04-01T00:00:00Z'),
               draft: field('draft', false),
               head: {
@@ -503,10 +504,10 @@ test('warns after 14 days and closes after 30 days from opening', async () => {
     [102, [{ id: 77, body: `${COMMENT_MARKER}\nwarning`, user: workflowBot }]],
   ]);
   const live = new Map([
-    [102, { labels: ['auto:pending-deletion'] }],
+    [102, { authorAssociation: 'COLLABORATOR', labels: ['auto:pending-deletion'] }],
     [103, { labels: ['ci:keep-open'] }],
     // Drafts get no exemption: #104 is warned like any other 30-day-old PR.
-    [104, { draft: true }],
+    [104, { authorAssociation: 'MEMBER', draft: true }],
   ]);
   const { github, calls } = makeGithub({
     items: [
@@ -531,8 +532,10 @@ test('warns after 14 days and closes after 30 days from opening', async () => {
   assert.equal(calls.createComment.length, 2);
   assert.equal(calls.createComment[0].issue_number, 101);
   assert.equal(calls.createComment[1].issue_number, 104);
-  assert.match(calls.createComment[0].body, /open for at least 14 days/);
+  assert.match(calls.createComment[0].body, /ask a maintainer to keep it open/);
+  assert.doesNotMatch(calls.createComment[0].body, /!keep-open|ci:keep-open/);
   assert.match(calls.createComment[1].body, /open for at least 14 days/);
+  assert.match(calls.createComment[1].body, /comment `!keep-open`/);
   assert.deepEqual(
     calls.addLabels.map(call => [call.issue_number, call.labels]),
     [[101, ['auto:pending-deletion']], [104, ['auto:pending-deletion']]],
@@ -540,6 +543,7 @@ test('warns after 14 days and closes after 30 days from opening', async () => {
   assert.equal(calls.updateComment.length, 1);
   assert.equal(calls.updateComment[0].comment_id, 77);
   assert.match(calls.updateComment[0].body, /open for at least 30 days/);
+  assert.match(calls.updateComment[0].body, /comment `!keep-open`.*before reopening/);
   assert.deepEqual(calls.close, [102]);
   assert.deepEqual(calls.removeLabel, [{
     owner: 'langchain-ai',
@@ -1506,7 +1510,7 @@ test('closes a draft PR past the close threshold with an old-enough warning', as
   const { github, calls } = makeGithub({
     items: [{ number: 323, created_at: '2026-04-01T00:00:00Z' }],
     comments,
-    live: new Map([[323, { draft: true, labels: ['auto:pending-deletion'] }]]),
+    live: new Map([[323, { authorAssociation: 'CONTRIBUTOR', draft: true, labels: ['auto:pending-deletion'] }]]),
   });
 
   const summary = await run({ github, context, core: makeCore(), options: { now } });
@@ -1515,6 +1519,8 @@ test('closes a draft PR past the close threshold with an old-enough warning', as
   assert.deepEqual(calls.close, [323]);
   assert.equal(calls.createComment.length, 0);
   assert.match(calls.updateComment[0].body, /open for at least 30 days/);
+  assert.match(calls.updateComment[0].body, /ask a maintainer to reopen it and keep it open/);
+  assert.doesNotMatch(calls.updateComment[0].body, /!keep-open|ci:keep-open/);
   assert.deepEqual(calls.removeLabel, [{
     owner: 'langchain-ai',
     repo: 'deepagents',

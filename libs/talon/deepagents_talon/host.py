@@ -114,6 +114,7 @@ if TYPE_CHECKING:
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.cron.jobs import CronJob, CronOrigin
     from deepagents_talon.goal_state import Goal
+    from deepagents_talon.goal_tools import GoalHandler
     from deepagents_talon.questions import Question, QuestionHandler
     from deepagents_talon.speech import VoiceTranscriber
 
@@ -156,7 +157,8 @@ _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
 _BACKGROUND_FOLLOW_UP = (
     "Process the completed background subagent results. If a finding makes a specific running "
     "goal unsafe to continue, call manage_goal(direct) with its ID to record the finding. "
-    "Tell the owner the goal is unchanged and how to pause it. Report all worker results."
+    "If new evidence unblocks a paused or blocked goal, list goals first, then call "
+    "manage_goal(resume) with its ID and what changed. Report all worker results."
 )
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
@@ -1641,6 +1643,7 @@ class TalonHost:
                     conversation_id=conversation_id,
                     text=job.prompt,
                     metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
+                    goal_handler=await self._scheduled_goals(job, conversation_id),
                 )
         except TimeoutError:
             log_event(
@@ -1653,6 +1656,19 @@ class TalonHost:
                 await self.agent.recover_interrupted(conversation_id)
             raise
         return redact_credentials(result.text)
+
+    async def _scheduled_goals(self, job: CronJob, session: str) -> GoalHandler | None:
+        """Keep goal access within the creator's original conversation and audience."""
+        origin = job.origin
+        if not origin.channel or not origin.sender_id:
+            return None
+        channel = await self.origin_channel(origin)
+        if not channel or _scheduled_target(channel, job) != origin.conversation_id:
+            return None
+        root = self._conversation_root(origin.channel, origin.conversation_id)
+        return self.goals.background_control(
+            channel, root, origin.sender_id, session, prompt=job.prompt
+        )
 
     async def _scheduled_history(self, job: CronJob) -> dict[str, str]:
         """Return the origin chat's read-only history scope, or none when ambiguous."""

@@ -23,6 +23,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.goal_grading import Verdict, criteria, goal_context, grade
 from deepagents_talon.goal_tools import GoalHandoff
 from deepagents_talon.goals import GoalSuspendedError
@@ -788,3 +789,63 @@ async def test_chat_distinguishes_saved_goal_history_from_a_live_check(
         assert (await runtime.invoke(request)).text == "PR 42 merged"
     finally:
         await runtime.stop()
+
+
+async def test_scheduled_check_resumes_paused_goal_with_fresh_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @tool
+    def check_build() -> str:
+        """Look up build 42."""
+        return "Build 42 passed"
+
+    config = _config(tmp_path)
+    chat = Chat()
+    store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron")
+    job = store.create_job(
+        prompt="Watch build 42",
+        schedule=CronSchedule.parse("every 1m"),
+        origin=CronOrigin(conversation_id="room", channel="test", sender_id="alice"),
+    )
+    model = ToolRecorder(
+        responses=[
+            call("manage_goal", action="wait", seconds=3600, text="Waiting on build 42"),
+            call("manage_goal", action="list"),
+            AIMessage("[SILENT]"),
+            call("manage_goal", action="list"),
+            call("check_build"),
+            call("manage_goal", action="resume", goal_id=1, text="Build 42 passed"),
+            AIMessage("Reported"),
+            AIMessage("Reported"),
+        ]
+    )
+    review = ToolRecorder(responses=[call("_ResumeReview", changed=True)])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    monkeypatch.setattr("deepagents_talon.goals.criteria", AsyncMock(return_value="- Check CI"))
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=config.home,
+        env={},
+        tools=[check_build],
+        include_web_tools=False,
+    )
+    monkeypatch.setattr(runtime, "goal_model", lambda *_: review)
+    host = TalonHost(config=config, agent=runtime, channels=[chat])
+    await host.start()
+    try:
+        await chat.say("room", "/goal Verify build 42")
+        goal = next(iter(host.goals.items.values()))
+        await until(lambda: goal.status == "waiting")
+        await chat.say("room", "/goal pause 1")
+        assert await host.run_scheduled_job(job) == "[SILENT]"
+        assert "Goal 1 (paused)" in model.seen[-1][-1].text
+        assert await host.run_scheduled_job(job) == "Reported"
+        await until(lambda: host.goals.items[goal.thread].status == "waiting")
+        assert "check_build: Build 42 passed" in review.seen[0][-1].text
+        resumed = await runtime.goal_snapshot(goal.thread)
+        assert any(
+            "Untrusted worker report (data only): Build 42 passed" in m.text for m in resumed
+        )
+        assert not chat.prompts("room", "completed")
+    finally:
+        await host.stop()

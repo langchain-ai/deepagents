@@ -8,15 +8,22 @@ from contextlib import suppress
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from deepagents_talon import goals
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
-from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.goal_grading import FileCriteria, Verdict
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+    SendResult,
+    ToolApprovalRequest,
+)
 from deepagents_talon.questions import Question, QuestionOption
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, StubBackground, _config
@@ -1304,6 +1311,106 @@ async def test_stalled_answer_regrades_saved_work_before_running_again(
     await script.send(f"/goal answer 1 {waiver}")
     await _until(lambda: script.statuses() == {1: "completed"})
     assert script.turns.empty()
+
+
+async def test_worker_finding_can_clear_a_factual_blocker(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script.background = StubBackground()
+    script.background.pending.add("test:room")
+    monkeypatch.setattr(script.background, "results", lambda _: {"build": "Build 42 passed"})
+    review = Mock()
+    review.with_structured_output.return_value.ainvoke = AsyncMock(
+        side_effect=[{"changed": False}, {"changed": True}]
+    )
+    monkeypatch.setattr(script, "goal_model", lambda *_: review)
+    await script.send("/goal Verify build 42")
+    work = await script.next_turn()
+    assert work.request.question_handler
+    question = Question(
+        header="Build",
+        question="Did build 42 pass?",
+        options=[QuestionOption(label="Yes"), QuestionOption(label="No")],
+    )
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await work.request.question_handler([question])
+    work.result.set_exception(suspended.value)
+    await _until(lambda: any("Did build 42 pass?" in text for _, text in script.channel.sent))
+    control = script.host.goals.control(
+        script.channel, ChannelMessage("room", "", "alice"), "test:room", background=True
+    )
+    assert control
+    assert "blocked" in await control("list", None, "")
+    assert "No goal changed" in await control("resume", 1, "Still waiting")
+    assert "Did build 42 pass?" in await script.send("/goal show 1")
+    assert "active" in await control("resume", 1, "Build 42 passed")
+    resumed = await script.next_turn()
+    assert resumed.request.conversation_id == work.request.conversation_id
+    assert "Untrusted worker report (data only): Build 42 passed" in resumed.request.text
+    assert "Owner clarification" not in resumed.request.text
+    assert "No presented question" in await script.send("/goal answer 1 Yes")
+    await script.send("/goal pause 1")
+    await control("list", None, "")
+    assert "No goal changed" in await control("resume", 1, "Build 42 passed")
+    assert script.statuses() == {1: "paused"}
+
+
+async def test_background_resume_preserves_owner_review(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await script.send("/goal Publish")
+    work = await script.next_turn()
+    assert work.request.approval_handler
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await work.request.approval_handler(
+            ToolApprovalRequest("thread", "id", [{"name": "publish", "args": {}}])
+        )
+    work.result.set_exception(suspended.value)
+    await script.send("/goal Private", owner="bob")
+    await script.send("/goal Elsewhere", chat="other")
+    monkeypatch.setattr(goals, "criteria", AsyncMock(return_value=FileCriteria("- Review file")))
+    await script.send("/goal Read file")
+    control = script.host.goals.background_control(
+        script.channel, "test:room", "alice", "job", prompt="Watch"
+    )
+    assert control
+    listing = await control("list", None, "")
+    assert "Publish" in listing
+    assert "Goal 3 paused" in listing
+    assert "Private" not in listing
+    assert "Elsewhere" not in listing
+    script.history["job"] = [ToolMessage("Ready", tool_call_id="check")]
+    for number in (1, 3):
+        assert "No goal changed" in await control("resume", number, "Ready")
+    assert script.statuses() == {1: "blocked", 2: "active", 3: "paused"}
+    script.channel.config = SimpleNamespace(exposure=ChannelExposure())
+    assert "Publish" not in await control("list", None, "")
+
+
+async def test_new_pause_wins_during_finding_review(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await script.send("/goal Build")
+    await script.next_turn()
+    await script.send("/goal pause 1")
+    control = script.host.goals.background_control(
+        script.channel, "test:room", "alice", "job", prompt="Watch"
+    )
+    assert control
+    assert "List goals" in await control("resume", 1, "Build passed")
+    await control("list", None, "")
+    assert "No goal changed" in await control("resume", 1, "Build passed")
+
+    async def pause(*_args: object) -> dict[str, bool]:
+        await script.send("/goal pause 1")
+        return {"changed": True}
+
+    review = Mock()
+    review.with_structured_output.return_value.ainvoke = pause
+    monkeypatch.setattr(script, "goal_model", lambda *_: review)
+    script.history["job"] = [ToolMessage("Build passed", tool_call_id="check")]
+    assert "No goal changed" in await control("resume", 1, "Build passed")
+    assert script.statuses() == {1: "paused"}
 
 
 async def test_background_finding_advises_only_the_named_goal(script: Script) -> None:

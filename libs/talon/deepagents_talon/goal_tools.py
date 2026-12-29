@@ -171,8 +171,10 @@ def _result_message(result: ToolMessage | Command, call: ToolCall) -> ToolMessag
 
 
 def _status_reply(response: ModelResponse) -> AIMessage | None:
+    from deepagents_talon.cron.scheduler import is_silent  # noqa: PLC0415  # Observability cycle.
+
     last = response.result[-1] if response.result else None
-    if not isinstance(last, AIMessage) or last.tool_calls:
+    if not isinstance(last, AIMessage) or last.tool_calls or is_silent(last.text):
         return None
     # A standalone goal confirmation makes no external status claim.
     return None if GOAL_PROPOSAL.fullmatch(last.text.strip().lower()) else last
@@ -222,13 +224,17 @@ async def manage_goal(
     For "for goal 2, my answer is CSV", pass the answer verbatim (CSV), never
     use answer for tool approvals. Apply multiple requested changes one at a
     time, then report the results.
-    On background delivery, direct with an explicit ID only records an advisory note.
+    On scheduled runs and background delivery, list goals first. Use direct with
+    an explicit ID for a note on running work. Use resume with an explicit ID and
+    text describing fresh evidence only if it materially unblocks paused or blocked
+    work. Honor holds and job restrictions. Never infer an owner choice or approval.
+    Verify the change with a tool on scheduled runs. Leave execution to the goal.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
         action: In chat: list, create, direct, pause, resume, clear, answer or stop_files.
-            During goal work: wait for an external change.
+            On unattended turns: list, direct or resume. During goal work: wait.
         goal_id: Conversation-local number. Omit for create, wait or a unique target.
         text: New objective, owner direction, explicit answer or worker finding.
             For wait, identify the pending condition and next permitted check.

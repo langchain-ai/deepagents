@@ -663,7 +663,11 @@ to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
 
-A background report can add a note to a goal, but it cannot change the goal.
+Scheduled runs and background follow-ups can inspect your goals in the original
+conversation and add notes to running goals. They can resume a paused or blocked
+goal when fresh evidence clears a blocker. Talon checks the finding against
+the job's tool results or the worker's report. Owner decisions, tool approvals
+and review of file-derived criteria still require your input.
 File delivery settings also apply to breakout
 threads started by the goal.
 
@@ -691,7 +695,7 @@ Check the saved result with `/goal show ID` before approving. Denying pauses the
 A **waiting** goal records why and when to check again. For example, while a
 build runs, Talon can schedule a later check without creating a cron job. No
 message from you is needed, and the wake grants no extra permissions. Use
-`/goal` to see the next step and wake time. A **blocked** goal needs your input.
+`/goal` to see the next step and wake time. A **blocked** goal awaits input or new evidence.
 
 Talon tries authorized fixes and backs off after transient failures. After three
 checks without progress, Talon asks for a decision. Satisfying more criteria

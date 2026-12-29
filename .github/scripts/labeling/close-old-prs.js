@@ -365,27 +365,37 @@ async function clearPendingDeletion({ github, core, owner, repo, issueNumber, pe
   return removed;
 }
 
-function warningBody({ warningDays, closeDays, bypassLabel }) {
+function keepOpenAction(authorAssociation, bypassLabel) {
+  if (!['MEMBER', 'OWNER', 'COLLABORATOR'].includes(authorAssociation)) return null;
+  return bypassLabel === DEFAULT_BYPASS_LABEL
+    ? 'comment `!keep-open` and wait for the bot to confirm'
+    : `apply the \`${bypassLabel}\` label`;
+}
+
+function warningBody({ warningDays, closeDays, bypassLabel, authorAssociation }) {
   const noticeDays = closeDays - warningDays;
+  const action = keepOpenAction(authorAssociation, bypassLabel);
   return [
     COMMENT_MARKER,
     `This PR has been open for at least ${warningDays} days.`,
     '',
-    `It will be closed automatically once it has been open for at least ${closeDays} days and this warning is at least ${noticeDays} days old, unless a maintainer applies the \`${bypassLabel}\` label or comments:`,
-      '',
-      // Fenced block so GitHub renders a copy button for the exact phrase.
-      '```',
-      '!keep-open',
-      '```',
+    `It will be closed automatically once it has been open for at least ${closeDays} days and this warning is at least ${noticeDays} days old, unless it is exempted.`,
+    '',
+    action
+      ? `If this work is still active, ${action} to keep it open.`
+      : 'If this work is still active, reply here and ask a maintainer to keep it open.',
   ].join('\n');
 }
 
-function closeBody({ closeDays, bypassLabel }) {
+function closeBody({ closeDays, bypassLabel, authorAssociation }) {
+  const action = keepOpenAction(authorAssociation, bypassLabel);
   return [
     COMMENT_MARKER,
     `This PR has been open for at least ${closeDays} days and is being closed automatically.`,
     '',
-    `If this work is still active, feel free to reopen it or open a fresh PR. The \`${bypassLabel}\` label (or a maintainer commenting \`!keep-open\`) exempts a PR from this cleanup.`,
+    action
+      ? `If this work is still active, ${action} before reopening so the PR stays open. If you can't reopen it, ask a maintainer for help.`
+      : 'If this work is still active, reply here and ask a maintainer to reopen it and keep it open.',
   ].join('\n');
 }
 
@@ -396,6 +406,7 @@ async function getLivePr({ github, owner, repo, number }) {
     pull_number: number,
   });
   return {
+    authorAssociation: pr.author_association,
     authorLogin: pr.user?.login,
     authorType: pr.user?.type,
     createdAt: pr.created_at,
@@ -591,7 +602,7 @@ async function processPr({
       owner,
       repo,
       issue_number: number,
-      body: warningBody({ warningDays, closeDays, bypassLabel }),
+      body: warningBody({ warningDays, closeDays, bypassLabel, authorAssociation: live.authorAssociation }),
     });
     // Re-check the bypass label immediately before this mutation. The first
     // live fetch above can be stale if a maintainer applied ci:keep-open while
@@ -651,7 +662,7 @@ async function processPr({
 
     // Upgrade the existing warning to the close notice in place, skipping the
     // API call if it already says exactly that (e.g. a retried run).
-    const body = closeBody({ closeDays, bypassLabel });
+    const body = closeBody({ closeDays, bypassLabel, authorAssociation: live.authorAssociation });
     if (existing.body !== body) {
       await github.rest.issues.updateComment({
         owner,

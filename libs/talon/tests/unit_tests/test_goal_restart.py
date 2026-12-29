@@ -21,7 +21,7 @@ from tests.unit_tests.test_goal_attention import Chat, until
 from tests.unit_tests.test_skill_mcp import ToolRecorder, call, dispatch
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Sequence
     from pathlib import Path
 
     from langchain_core.tools import BaseTool
@@ -74,12 +74,12 @@ async def test_restart_during_grading_reuses_sqlite_receipt(
             return "Job passed" if deployments else "Job pending"
         return f"Step {step} healthy"
 
-    def checks(start: int, end: int) -> AIMessage:
+    def checks(steps: Sequence[int]) -> AIMessage:
         return AIMessage(
             "",
             tool_calls=[
-                {"name": "check_status", "args": {"step": i}, "id": str(i)}
-                for i in range(start, end)
+                {"name": "check_status", "args": {"step": step}, "id": f"{step}-{i}"}
+                for i, step in enumerate(steps)
             ],
         )
 
@@ -91,10 +91,10 @@ async def test_restart_during_grading_reuses_sqlite_receipt(
         responses=[
             call("GoalProposal", objective="Release", criteria="- Deployed"),
             call("check_status", step=0),
-            checks(20, 39),
+            checks(range(20, 39)),
             call("deploy"),
             call("check_status", step=12),
-            *(call("check_status", step=0) for _ in range(21)),
+            checks([0] * 21),
             call("check_status", step=40),
             AIMessage("Release verified. " + "Details. " * 500 + "Decision: proceed."),
         ]

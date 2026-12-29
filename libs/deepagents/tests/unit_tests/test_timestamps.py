@@ -5,18 +5,21 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
+from langchain.agents.middleware.types import AgentMiddleware, AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
-from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, add_notification_metadata
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from deepagents import create_deep_agent
 from deepagents.middleware import MessageTimestampMiddleware
+from deepagents.middleware._message_eviction import _build_evicted_tool_message
 from deepagents.middleware.timestamps import format_turn_context_tag, get_message_timestamp
 
 if TYPE_CHECKING:
     from langchain_core.outputs import ChatResult
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.runtime import Runtime
 
 
 class _SteppingClock:
@@ -31,10 +34,11 @@ class _SteppingClock:
         return value
 
 
-def _make_request(messages: list[Any]) -> ModelRequest[Any]:
+def _make_request(messages: list[Any], *, state_messages: list[Any] | None = None) -> ModelRequest[Any]:
     return ModelRequest(
         model=GenericFakeChatModel(messages=iter([AIMessage(content="ok")])),
         messages=messages,
+        state={"messages": messages if state_messages is None else state_messages},
     )
 
 
@@ -45,44 +49,80 @@ def test_format_turn_context_tag_utc_and_offset() -> None:
     assert format_turn_context_tag("not-a-timestamp") == '<turn_context timestamp="not-a-timestamp" />'
 
 
-def test_before_model_stamps_unstamped_human_messages_and_preserves_existing() -> None:
+def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_history() -> None:
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw = MessageTimestampMiddleware(clock=clock)
 
-    existing = HumanMessage(content="earlier", id="h-1", timestamp="2026-12-29T10:00:00Z")
-    fresh = HumanMessage(content="now", id="h-2")
-    ai = AIMessage(content="reply", id="a-1")
+    legacy_old = HumanMessage(content="days ago", id="h-old")
+    ai_old = AIMessage(content="old reply", id="a-old")
+    fresh = HumanMessage(content="now", id="h-new")
 
-    update = mw.before_model({"messages": [existing, ai, fresh]}, None)  # type: ignore[arg-type]
-    assert update is not None
-    assert len(update["messages"]) == 1
-    stamped = update["messages"][0]
-    assert isinstance(stamped, HumanMessage)
-    assert stamped.id == "h-2"
-    assert get_message_timestamp(stamped) == "2026-12-29T18:59:00.000Z"
+    seen: list[ModelRequest[Any]] = []
+
+    def handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
+        seen.append(req)
+        return ModelResponse(result=[AIMessage(content="reply", id="a-new")])
+
+    res = mw.wrap_model_call(_make_request([legacy_old, ai_old, fresh]), handler)
+
+    # Historical unstamped HumanMessage before the last AIMessage is left untouched.
+    assert seen[0].messages[0] is legacy_old
+    assert seen[0].messages[0].content == "days ago"
+    assert get_message_timestamp(seen[0].messages[0]) is None
+
+    # Trailing unstamped HumanMessage is stamped and rendered on its first model call.
+    assert seen[0].messages[2].content == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nnow'
+    assert get_message_timestamp(seen[0].messages[2]) == "2026-12-29T18:59:00.000Z"
     assert get_message_timestamp(fresh) is None
 
-    # Second call with already-stamped messages is a no-op.
-    assert mw.before_model({"messages": [existing, ai, stamped]}, None) is None  # type: ignore[arg-type]
+    # Returned ExtendedModelResponse persists the clean stamped HumanMessage and stamps AIMessage.
+    assert isinstance(res, ExtendedModelResponse)
+    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
+    assert res.command is not None
+    assert isinstance(res.command.update, dict)
+    persisted = res.command.update["messages"]
+    assert [m.id for m in persisted] == ["h-new"]
+    assert persisted[0].content == "now"
+    assert get_message_timestamp(persisted[0]) == "2026-12-29T18:59:00.000Z"
 
-    # Mid-run steered HumanMessage gets stamped without changing earlier timestamps.
-    steered = HumanMessage(content="follow up", id="h-3")
-    update2 = mw.before_model({"messages": [existing, ai, stamped, steered]}, None)  # type: ignore[arg-type]
-    assert update2 is not None
-    assert [m.id for m in update2["messages"]] == ["h-3"]
-    assert get_message_timestamp(update2["messages"][0]) == "2026-12-29T18:59:01.000Z"
 
-
-def test_before_model_falls_back_to_replace_all_when_id_missing() -> None:
+def test_wrap_model_call_skips_synthetic_messages_and_tags_notifications() -> None:
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw = MessageTimestampMiddleware(clock=clock)
 
-    no_id = HumanMessage(content="hi", id=None)
-    update = mw.before_model({"messages": [no_id]}, None)  # type: ignore[arg-type]
-    assert update is not None
-    assert isinstance(update["messages"][0], RemoveMessage)
-    assert update["messages"][0].id == REMOVE_ALL_MESSAGES
-    assert get_message_timestamp(update["messages"][1]) == "2026-12-29T18:59:00.000Z"
+    user = HumanMessage(content="run skill", id="h-1")
+    pinned = HumanMessage(
+        content='<skill name="crm" path="/skills/crm/SKILL.md">\nBody\n</skill>',
+        id="h-skill",
+        additional_kwargs={"lc_source": "pinned_skill", "skill": {"name": "crm"}},
+    )
+    media = HumanMessage(
+        content=[{"type": "text", "text": "frame"}],
+        id="h-media",
+        additional_kwargs={"read_file_media_result": True},
+    )
+    summary = add_notification_metadata(HumanMessage(content="summary", id="h-sum"), source="summarization")
+    notif = add_notification_metadata(HumanMessage(content="subagent done", id="h-notif"), source="async_subagent")
+
+    seen: list[ModelRequest[Any]] = []
+
+    def handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
+        seen.append(req)
+        return ModelResponse(result=[AIMessage(content="ok")])
+
+    res = mw.wrap_model_call(_make_request([summary, user, pinned, media, notif]), handler)
+    sent = seen[0].messages
+
+    assert sent[0] is summary
+    assert sent[1].content == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nrun skill'
+    assert sent[2] is pinned
+    assert sent[3] is media
+    assert sent[4].content == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nsubagent done'
+
+    assert isinstance(res, ExtendedModelResponse)
+    assert res.command is not None
+    assert isinstance(res.command.update, dict)
+    assert [m.id for m in res.command.update["messages"]] == ["h-1", "h-notif"]
 
 
 def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None:
@@ -121,7 +161,7 @@ def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None
         {"type": "text", "text": '<turn_context timestamp="2026-12-29T19:00:00Z" day="Tuesday" />'},
     ]
 
-    # Returned AIMessage is stamped.
+    # Returned AIMessage is stamped and no unnecessary state command is emitted.
     assert isinstance(result, ModelResponse)
     assert get_message_timestamp(result.result[0]) == "2026-12-29T18:59:00.000Z"
 
@@ -192,26 +232,31 @@ def test_wrap_tool_call_stamps_tool_message_and_command() -> None:
     assert get_message_timestamp(stamped_cmd.update["messages"][0]) == "2026-12-29T18:59:01.000Z"
 
 
+def test_evicted_tool_message_preserves_timestamp() -> None:
+    original = ToolMessage(content="huge output", tool_call_id="tc-1", name="read_file", id="t-1", timestamp="2026-12-29T18:59:00.000Z")
+    evicted = _build_evicted_tool_message(original, "offloaded preview")
+    assert evicted.content == "offloaded preview"
+    assert get_message_timestamp(evicted) == "2026-12-29T18:59:00.000Z"
+
+
 async def test_async_hooks_stamp_and_render() -> None:
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw = MessageTimestampMiddleware(clock=clock)
 
     human = HumanMessage(content="async hi", id="h-async")
-    update = await mw.abefore_model({"messages": [human]}, None)  # type: ignore[arg-type]
-    assert update is not None
-    stamped_human = update["messages"][0]
-    assert get_message_timestamp(stamped_human) == "2026-12-29T18:59:00.000Z"
-
     seen: list[ModelRequest[Any]] = []
 
     async def ahandler(req: ModelRequest[Any]) -> ModelResponse[Any]:
         seen.append(req)
         return ModelResponse(result=[AIMessage(content="async reply")])
 
-    res = await mw.awrap_model_call(_make_request([stamped_human]), ahandler)
+    res = await mw.awrap_model_call(_make_request([human]), ahandler)
     assert seen[0].messages[0].content == '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nasync hi'
-    assert isinstance(res, ModelResponse)
-    assert get_message_timestamp(res.result[0]) == "2026-12-29T18:59:01.000Z"
+    assert isinstance(res, ExtendedModelResponse)
+    assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
+    assert res.command is not None
+    assert isinstance(res.command.update, dict)
+    assert get_message_timestamp(res.command.update["messages"][0]) == "2026-12-29T18:59:00.000Z"
 
     async def atool(_req: object) -> ToolMessage:
         return ToolMessage(content="async tool", tool_call_id="tc-async")
@@ -247,3 +292,40 @@ def test_create_deep_agent_stamps_and_renders_by_default() -> None:
     assert len(human_seen) == 1
     assert str(human_seen[0].content).startswith("<turn_context timestamp=")
     assert str(human_seen[0].content).endswith("\nhello")
+
+
+def test_before_model_injected_human_message_stamped_on_first_call_and_stable() -> None:
+    captured_inputs: list[list[BaseMessage]] = []
+
+    class _RecordingModel(GenericFakeChatModel):
+        def bind_tools(self, tools: object, **kwargs: object) -> _RecordingModel:
+            return self
+
+        def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+            captured_inputs.append(list(messages))
+            return super()._generate(messages, *args, **kwargs)
+
+    class _NoticeInjector(AgentMiddleware):
+        def __init__(self) -> None:
+            super().__init__()
+            self._injected = False
+
+        def before_model(self, state: AgentState[Any], runtime: Runtime[Any]) -> dict[str, Any] | None:
+            if self._injected:
+                return None
+            self._injected = True
+            return {"messages": [HumanMessage(content="injected notice", id="notice-1")]}
+
+    model = _RecordingModel(messages=iter([AIMessage(content="reply 1"), AIMessage(content="reply 2")]))
+    agent = create_deep_agent(model=model, middleware=[_NoticeInjector()], checkpointer=InMemorySaver())
+    config: RunnableConfig = {"configurable": {"thread_id": "inject-test"}}
+
+    agent.invoke({"messages": [HumanMessage(content="turn 1", id="u-1")]}, config)
+    agent.invoke({"messages": [HumanMessage(content="turn 2", id="u-2")]}, config)
+
+    # Notice injected by user `before_model` was stamped on call 1 and stayed byte-identical on call 2.
+    call1_notice = next(m for m in captured_inputs[0] if isinstance(m, HumanMessage) and m.id == "notice-1")
+    call2_notice = next(m for m in captured_inputs[1] if isinstance(m, HumanMessage) and m.id == "notice-1")
+    assert str(call1_notice.content).startswith("<turn_context timestamp=")
+    assert str(call1_notice.content).endswith("\ninjected notice")
+    assert call1_notice == call2_notice

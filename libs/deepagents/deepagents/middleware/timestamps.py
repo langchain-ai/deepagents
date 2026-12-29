@@ -19,15 +19,14 @@ from langchain.agents.middleware.types import (
     TracePolicy,
     omit_payload,
 )
-from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
-from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ToolCallRequest
-    from langgraph.runtime import Runtime
 
 _TURN_CONTEXT_PREFIX = "<turn_context "
+_SKIPPED_HUMAN_SOURCES = frozenset({"pinned_skill", "summarization"})
 _MessageT = TypeVar("_MessageT", bound=BaseMessage)
 
 
@@ -87,9 +86,17 @@ def _has_turn_context_tag(content: str | list[str | dict[Any, Any]]) -> bool:
     return False
 
 
+def _is_skipped_human_message(message: HumanMessage) -> bool:
+    """Return whether a synthetic `HumanMessage` should bypass timestamping and rendering."""
+    kwargs = message.additional_kwargs
+    if kwargs.get("read_file_media_result") or kwargs.get("skill"):
+        return True
+    return kwargs.get("lc_source") in _SKIPPED_HUMAN_SOURCES
+
+
 def _render_human_message(message: HumanMessage) -> HumanMessage:
     """Return a copy of `message` carrying its `<turn_context ... />` tag."""
-    if message.additional_kwargs.get("read_file_media_result"):
+    if _is_skipped_human_message(message):
         return message
     timestamp = get_message_timestamp(message)
     if timestamp is None or _has_turn_context_tag(message.content):
@@ -130,12 +137,12 @@ class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT
     Stamps are applied once per message (never overwriting caller- or channel-supplied
     timestamps):
 
-    - `before_model`: stamps unstamped `HumanMessage`s (including mid-run steered or
-      injected messages) into state so every turn's time is frozen across tool loops.
-    - `wrap_model_call`: projects each `HumanMessage`'s frozen `timestamp` into a
+    - `wrap_model_call`: runs after all `before_model` hooks, stamps trailing unstamped
+      `HumanMessage`s after the last `AIMessage` (leaving pre-existing unstamped
+      checkpoint history untouched), projects each stamped `HumanMessage` into a
       deterministic `<turn_context ... />` prefix on request copies (leaving stored
-      content untouched and keeping prompt-cache prefixes stable), and stamps returned
-      `AIMessage`s.
+      content untouched and keeping prompt-cache prefixes stable), stamps returned
+      `AIMessage`s, and persists newly stamped `HumanMessage`s back into state.
     - `wrap_tool_call`: stamps returned `ToolMessage`s (including those inside a
       `Command.update["messages"]`).
     """
@@ -164,56 +171,48 @@ class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT
         """Return the current timestamp formatted as RFC 3339 / ISO-8601 UTC."""
         return _format_utc_iso(self._clock())
 
-    def _stamp_human_messages(self, state: AgentState[ResponseT]) -> dict[str, Any] | None:
-        """Stamp any unstamped `HumanMessage`s in `state`."""
-        messages: list[AnyMessage] = state.get("messages", [])
+    def _prepare_request(
+        self,
+        request: ModelRequest[ContextT],
+    ) -> tuple[ModelRequest[ContextT], list[AnyMessage]]:
+        """Stamp trailing unstamped `HumanMessage`s and project `<turn_context />` tags."""
+        messages = request.messages
         if not messages:
-            return None
+            return request, []
+
+        last_ai_idx = -1
+        for idx, msg in enumerate(messages):
+            if isinstance(msg, AIMessage):
+                last_ai_idx = idx
+
+        state_messages = request.state.get("messages", []) if isinstance(request.state, Mapping) else []
+        state_message_ids = {msg.id for msg in state_messages if msg.id is not None}
 
         now: str | None = None
-        updated_only: list[AnyMessage] = []
-        all_messages: list[AnyMessage] = []
-
-        for msg in messages:
-            if isinstance(msg, HumanMessage) and get_message_timestamp(msg) is None:
-                if now is None:
-                    now = self._now()
-                stamped = _with_timestamp(msg, now)
-                updated_only.append(stamped)
-                all_messages.append(stamped)
-            else:
-                all_messages.append(msg)
-
-        if not updated_only:
-            return None
-
-        if all(msg.id is not None for msg in updated_only):
-            return {"messages": updated_only}
-        return {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *all_messages]}
-
-    def before_model(self, state: AgentState[ResponseT], runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002  # signature set by AgentMiddleware
-        """Stamp unstamped `HumanMessage`s before the model runs."""
-        return self._stamp_human_messages(state)
-
-    async def abefore_model(self, state: AgentState[ResponseT], runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002  # signature set by AgentMiddleware
-        """Stamp unstamped `HumanMessage`s before the model runs (async)."""
-        return self._stamp_human_messages(state)
-
-    def _prepare_request(self, request: ModelRequest[ContextT]) -> ModelRequest[ContextT]:
-        """Project `HumanMessage` timestamps onto copies for the model request."""
-        if not self._include_in_prompt:
-            return request
-
+        stamped_for_state: list[AnyMessage] = []
         rendered: list[AnyMessage] = []
         changed = False
-        for msg in request.messages:
+
+        for idx, msg in enumerate(messages):
             if isinstance(msg, HumanMessage):
-                updated = _render_human_message(msg)
-                changed = changed or updated is not msg
-                rendered.append(updated)
+                current = msg
+                if idx > last_ai_idx and not _is_skipped_human_message(current) and get_message_timestamp(current) is None:
+                    if now is None:
+                        now = self._now()
+                    current = _with_timestamp(current, now)
+                    changed = True
+                    if current.id is not None and current.id in state_message_ids:
+                        stamped_for_state.append(current)
+                if self._include_in_prompt:
+                    projected = _render_human_message(current)
+                    changed = changed or projected is not current
+                    current = projected
+                rendered.append(current)
             else:
                 rendered.append(msg)
-        return request.override(messages=rendered) if changed else request
+
+        prepared = request.override(messages=rendered) if changed else request
+        return prepared, stamped_for_state
 
     def _stamp_model_response(self, response: ModelCallResult[ResponseT]) -> ModelCallResult[ResponseT]:
         """Stamp any unstamped `AIMessage`s returned by the model."""
@@ -235,23 +234,66 @@ class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT
                 result = ExtendedModelResponse(model_response=stamped_inner, command=response.command)
         return result
 
+    def _finalize_model_response(
+        self,
+        response: ModelCallResult[ResponseT],
+        stamped_for_state: list[AnyMessage],
+    ) -> ModelCallResult[ResponseT]:
+        """Stamp returned `AIMessage`s and persist newly stamped `HumanMessage`s."""
+        stamped = self._stamp_model_response(response)
+        if not stamped_for_state:
+            return stamped
+
+        if isinstance(stamped, AIMessage):
+            return ExtendedModelResponse(
+                model_response=ModelResponse(result=[stamped]),
+                command=Command(update={"messages": stamped_for_state}),
+            )
+        if isinstance(stamped, ModelResponse):
+            return ExtendedModelResponse(
+                model_response=stamped,
+                command=Command(update={"messages": stamped_for_state}),
+            )
+        if isinstance(stamped, ExtendedModelResponse):
+            existing_cmd = stamped.command
+            if existing_cmd is None:
+                return ExtendedModelResponse(
+                    model_response=stamped.model_response,
+                    command=Command(update={"messages": stamped_for_state}),
+                )
+            if isinstance(existing_cmd.update, Mapping):
+                existing_msgs = existing_cmd.update.get("messages")
+                if isinstance(existing_msgs, (list, tuple)):
+                    merged: list[AnyMessage] = [*stamped_for_state, *existing_msgs]
+                elif isinstance(existing_msgs, BaseMessage):
+                    merged = [*stamped_for_state, existing_msgs]
+                else:
+                    merged = stamped_for_state
+                return ExtendedModelResponse(
+                    model_response=stamped.model_response,
+                    command=replace(existing_cmd, update={**existing_cmd.update, "messages": merged}),
+                )
+        return stamped
+
     def wrap_model_call(
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
     ) -> ModelCallResult[ResponseT]:
-        """Render `HumanMessage` timestamps on the request and stamp returned `AIMessage`s."""
-        response = handler(self._prepare_request(request))
-        return self._stamp_model_response(response)
+        """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s."""
+        prepared, stamped_for_state = self._prepare_request(request)
+        response = handler(prepared)
+        return self._finalize_model_response(response, stamped_for_state)
 
     async def awrap_model_call(
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], Awaitable[ModelResponse[ResponseT]]],
     ) -> ModelCallResult[ResponseT]:
-        """Render `HumanMessage` timestamps on the request and stamp returned `AIMessage`s (async)."""
-        response = await handler(self._prepare_request(request))
-        return self._stamp_model_response(response)
+        """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s (async)."""
+        prepared, stamped_for_state = self._prepare_request(request)
+        response = await handler(prepared)
+        return self._finalize_model_response(response, stamped_for_state)
 
     def _stamp_tool_result(self, result: ToolMessage | Command[Any]) -> ToolMessage | Command[Any]:
         """Stamp unstamped `ToolMessage`s returned directly or inside a `Command`."""

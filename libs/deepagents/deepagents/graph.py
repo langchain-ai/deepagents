@@ -436,9 +436,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 [`SubAgent`][deepagents.middleware.subagents.SubAgent] or
                 [`CompiledSubAgent`][deepagents.middleware.subagents.CompiledSubAgent]
                 — are available)
+            - [`MessageTimestampMiddleware`][deepagents.middleware.timestamps.MessageTimestampMiddleware]
             - [`SummarizationMiddleware`][langchain.agents.middleware.SummarizationMiddleware]
             - [`PatchToolCallsMiddleware`][deepagents.middleware.patch_tool_calls.PatchToolCallsMiddleware]
-            - [`MessageTimestampMiddleware`][deepagents.middleware.timestamps.MessageTimestampMiddleware]
             - [`AsyncSubAgentMiddleware`][deepagents.middleware.async_subagents.AsyncSubAgentMiddleware] (if async `subagents` are provided)
 
             *User middleware is inserted here.*
@@ -856,9 +856,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                     custom_tool_descriptions=_subagent_profile.tool_description_overrides,
                     permissions=subagent_permissions,
                 ),
+                MessageTimestampMiddleware(),
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
-                MessageTimestampMiddleware(),
             ]
             if is_forked and async_middleware is not None:
                 subagent_middleware.append(async_middleware)
@@ -962,9 +962,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 custom_tool_descriptions=_profile.tool_description_overrides,
                 permissions=permissions,
             ),
+            MessageTimestampMiddleware(),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
-            MessageTimestampMiddleware(),
         ]
 
         # Add harness-profile middleware, if any
@@ -1050,9 +1050,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     deepagent_middleware.extend(
         [
             _ParentNotifierMiddleware(),
+            MessageTimestampMiddleware(),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
-            MessageTimestampMiddleware(),
         ]
     )
 

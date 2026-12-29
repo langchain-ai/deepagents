@@ -66,8 +66,8 @@ def test_anthropic_fork_payload(
     assert parent["messages"][-1]["role"] == fork["messages"][-1]["role"] == "user"
     prior, task = fork["messages"][-1]["content"]
     if ending == "user":
-        assert parent["messages"][-1]["content"] == "PARENT_REQUEST"
-        assert prior == {"type": "text", "text": "PARENT_REQUEST"}
+        assert parent["messages"][-1]["content"].endswith("PARENT_REQUEST")
+        assert prior == {"type": "text", "text": parent["messages"][-1]["content"]}
     else:
         assert parent["messages"][-1]["content"] == [prior]
         assert prior == {

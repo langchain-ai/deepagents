@@ -377,7 +377,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
         first = model.model_messages[-1]
-        assert first[-2].text.startswith("hi")
+        assert "\nhi\n" in first[-2].text or first[-2].text.startswith("hi")
         assert "Secret owner goal" in first[-1].text
 
         (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
@@ -394,7 +394,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert model.system_prompts[-1] == before_edit
         latest = model.model_messages[-1]
         assert latest[: len(first)] == first
-        assert latest[-2].text.startswith("next")
+        assert "\nnext\n" in latest[-2].text or latest[-2].text.startswith("next")
         assert "Updated owner goal" in latest[-1].text
 
         await runtime.invoke(AgentRequest(conversation_id="home:0", text="No longer Home"))
@@ -540,12 +540,12 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
                 AgentRequest(conversation_id=thread_id, text=text, planner_home_check=lambda: True)
             )
             messages = model.model_messages[-1]
-            opener = next(msg for msg in messages if msg.text.startswith(text))
+            opener = next(msg for msg in messages if text in msg.text)
             assert stamp in opener.text
             assert stamp not in model.system_prompts[-1]
         first, after_edit, *later = model.model_messages
         assert first[0] == after_edit[0]
-        assert later[-1][-1].text.startswith(turns[-1])
+        assert turns[-1] in later[-1][-1].text
         assert goals.read_text(encoding="utf-8") == "Track release"
         assert first[-1].text.endswith("\nTrack v1\n</planner_goals>")
         assert isinstance(after_edit[-2], ToolMessage)
@@ -560,7 +560,11 @@ async def test_goals_snapshots_append_across_turns_and_after_a_tool_edit(
         snapshots = [
             msg for msg in state.values["messages"] if msg.text.startswith("<planner_goals ")
         ]
-        assert snapshots == [first[-1], after_edit[-1]]
+        assert [msg.id for msg in snapshots] == [first[-1].id, after_edit[-1].id]
+        assert all(
+            sent.text.endswith(saved.text)
+            for saved, sent in zip(snapshots, [first[-1], after_edit[-1]], strict=True)
+        )
     finally:
         await runtime.stop()
 

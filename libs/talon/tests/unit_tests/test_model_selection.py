@@ -517,7 +517,7 @@ async def test_selected_model_brings_its_own_context_budget(
 
     assert result.text == "from alt"
     assert len(alt.seen) == 1
-    assert alt.seen[0].startswith(long_text)
+    assert long_text in alt.seen[0]
 
 
 @pytest.mark.usefixtures("discovered")
@@ -696,7 +696,7 @@ async def test_automatic_compaction_on_selected_model(
         assert "turn 8" in standalone[0][0].text
     assert "the summary" in main[1].text
     assert main[2:] == summary[-3:-1]
-    assert main[-1].text.startswith(text)
+    assert text in main[-1].text
 
 
 def _compaction(tmp_path: Path) -> tuple[Any, ModelRequest[Any]]:

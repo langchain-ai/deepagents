@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 from uuid import uuid4
 
-from langchain_core.messages import BaseMessage, ToolMessage
-
 from deepagents.backends.utils import (
     TRUNCATION_MARKER_TEMPLATE,
     format_content_with_line_numbers,
@@ -24,6 +22,7 @@ from deepagents.backends.utils import (
 )
 
 if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage, ToolMessage
     from langchain_core.messages.content import ContentBlock
 
     from deepagents.backends.protocol import BackendProtocol
@@ -198,15 +197,12 @@ def _build_evicted_content(message: ToolMessage, replacement_text: str) -> str |
 
 def _build_evicted_tool_message(message: ToolMessage, evicted_content: str | list[ContentBlock]) -> ToolMessage:
     """Build a replacement `ToolMessage` carrying `evicted_content`, preserving identity fields."""
-    return ToolMessage(
-        content=cast("str | list[str | dict]", evicted_content),
-        tool_call_id=message.tool_call_id,
-        name=message.name,
-        id=message.id,
-        artifact=message.artifact,
-        status=message.status,
-        additional_kwargs=dict(message.additional_kwargs),
-        response_metadata=dict(message.response_metadata),
+    return message.model_copy(
+        update={
+            "content": cast("str | list[str | dict]", evicted_content),
+            "additional_kwargs": dict(message.additional_kwargs),
+            "response_metadata": dict(message.response_metadata),
+        }
     )
 
 

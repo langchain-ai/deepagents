@@ -26,6 +26,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 _EVALS_DIR = Path(__file__).resolve().parents[1]
@@ -200,9 +201,7 @@ def aggregate_trials(reports: list[dict[str, Any]]) -> dict[str, Any]:
             f"reports disagree on `model` ({sorted(models)!r}); "
             f"summary will use {reports[0].get('model')!r}"
         )
-    sdks: set[str] = {
-        str(r["sdk_version"]) for r in reports if r.get("sdk_version") is not None
-    }
+    sdks: set[str] = {str(r["sdk_version"]) for r in reports if r.get("sdk_version") is not None}
     if len(sdks) > 1:
         _warn(
             f"reports disagree on `sdk_version` ({sorted(sdks)!r}); "
@@ -327,7 +326,6 @@ def _run_trial(
         the pytest exit code.
     """
     report_path = out_dir / f"evals_report_trial_{trial_index:03d}.json"
-    cmd = _build_pytest_args(args, report_path)
 
     env = os.environ.copy()
     env.setdefault("LANGSMITH_TEST_SUITE", "deepagents-evals")
@@ -338,23 +336,23 @@ def _run_trial(
         f"\n=== trial {trial_index}/{n_trials} === model={args.model} report={report_path}",
         flush=True,
     )
-    print(f"$ {' '.join(cmd)}", flush=True)
+    # Repeated runs share the numbered output paths. Only publish a report
+    # written by this invocation, including partial results from a failed trial.
+    # Pytest runs from _EVALS_DIR, so give it an absolute path.
+    with TemporaryDirectory(dir=out_dir) as staging:
+        fresh_report = Path(staging).resolve() / "report.json"
+        cmd = _build_pytest_args(args, fresh_report)
+        print(f"$ {' '.join(cmd)}", flush=True)
+        result = subprocess.run(cmd, cwd=_EVALS_DIR, env=env, check=False)
 
-    # `check=False`: a failing trial may still write a partial report we want
-    # to aggregate; the caller inspects the returncode to decide what to do.
-    result = subprocess.run(
-        cmd,
-        cwd=_EVALS_DIR,
-        env=env,
-        check=False,
-    )
+        if not fresh_report.is_file():
+            _warn(
+                f"trial {trial_index} produced no report at {report_path} "
+                f"(pytest exit code {result.returncode}); skipping in aggregation"
+            )
+            return _TrialOutcome(report_path=None, returncode=result.returncode)
+        fresh_report.replace(report_path)
 
-    if not report_path.is_file():
-        _warn(
-            f"trial {trial_index} produced no report at {report_path} "
-            f"(pytest exit code {result.returncode}); skipping in aggregation"
-        )
-        return _TrialOutcome(report_path=None, returncode=result.returncode)
     if result.returncode != 0:
         _warn(
             f"trial {trial_index} pytest exited non-zero ({result.returncode}); "

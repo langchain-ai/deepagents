@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -334,12 +335,13 @@ def _make_args(**overrides: Any) -> argparse.Namespace:
 
 class TestBuildPytestArgs:
     def test_minimal_args(self) -> None:
-        cmd = run_trials._build_pytest_args(_make_args(), Path("/tmp/r.json"))
+        report_path = Path("/tmp/r.json")
+        cmd = run_trials._build_pytest_args(_make_args(), report_path)
         assert cmd[:6] == ["uv", "run", "--group", "test", "pytest", "tests/evals"]
         assert "--model" in cmd
         assert cmd[cmd.index("--model") + 1] == "openai:gpt-5.5"
         assert "--evals-report-file" in cmd
-        assert cmd[cmd.index("--evals-report-file") + 1] == "/tmp/r.json"
+        assert cmd[cmd.index("--evals-report-file") + 1] == str(report_path)
 
     def test_repeated_categories_and_tiers(self) -> None:
         args = _make_args(eval_category=["memory", "tool_use"], eval_tier=["baseline"])
@@ -602,6 +604,47 @@ class TestMainAggregateOnly:
 
 
 class TestMain:
+    def test_no_report_does_not_reuse_a_previous_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        previous = tmp_path / "evals_report_trial_001.json"
+        previous.write_text('{"correctness": 1.0}', encoding="utf-8")
+
+        def fail(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 2)
+
+        monkeypatch.setattr(run_trials.subprocess, "run", fail)
+        rc = run_trials.main(["--model", "test", "--trials", "1", "--out-dir", str(tmp_path)])
+
+        assert rc == 1
+        assert not (tmp_path / "trials_summary.json").exists()
+        assert json.loads(previous.read_text(encoding="utf-8")) == {"correctness": 1.0}
+
+    def test_partial_report_with_relative_output_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        evals_dir = tmp_path / "evals"
+        evals_dir.mkdir()
+        monkeypatch.setattr(run_trials, "_EVALS_DIR", evals_dir)
+
+        def partial(cmd: list[str], *, cwd: Path, **_: object) -> subprocess.CompletedProcess[str]:
+            report = cwd / cmd[cmd.index("--evals-report-file") + 1]
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text('{"correctness": 0.25}', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 1)
+
+        monkeypatch.setattr(run_trials.subprocess, "run", partial)
+        rc = run_trials.main(["--model", "test", "--trials", "1", "--out-dir", "results"])
+
+        assert rc == 0
+        output = tmp_path / "results"
+        report = output / "evals_report_trial_001.json"
+        assert json.loads(report.read_text(encoding="utf-8"))["correctness"] == 0.25
+        summary = json.loads((output / "trials_summary.json").read_text(encoding="utf-8"))
+        assert summary["metrics"]["correctness"]["mean"] == 0.25
+        assert summary["trials"][0]["pytest_returncode"] == 1
+
     def test_returns_1_when_no_trial_produces_a_report(
         self,
         tmp_path: Path,

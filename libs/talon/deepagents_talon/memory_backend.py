@@ -12,12 +12,14 @@ from deepagents.backends.protocol import EditResult, WriteResult
 from deepagents.backends.utils import perform_string_replacement
 
 from deepagents_talon.credential_sinks import CREDENTIAL_PATTERN, redact_credentials
+from deepagents_talon.memory import PRIVATE_MEMORY
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents.backends.protocol import BackendProtocol
 
+_PRIVATE_ERROR = "Memory updates are paused in privacy mode."
 _CREDENTIAL_ERROR = "Memory update blocked: remove the credential value and retry."
 
 
@@ -43,7 +45,8 @@ class ProtectedMemoryBackend(CompositeBackend):
             local_root: Working directory for local paths, omitted for a sandbox.
         """
         super().__init__(default=default, routes=routes, artifacts_root=artifacts_root)
-        self._roots = tuple((assistant_dir / name).resolve() for name in ("memory", "planner"))
+        self._memory_root = (assistant_dir / "memory").resolve()
+        self._planner_root = (assistant_dir / "planner").resolve()
         self._local_root = local_root
         self._mutation_lock = Lock()
 
@@ -55,6 +58,20 @@ class ProtectedMemoryBackend(CompositeBackend):
                 return backend.cwd / path[len(prefix) :].lstrip("/")
         return self._local_root / path if self._local_root is not None else None
 
+    def _read_only_memory(self, path: str) -> bool:
+        sources = PRIVATE_MEMORY.get()
+        if sources is None or (destination := self._host_path(path)) is None:
+            return False
+        try:
+            resolved = destination.resolve()
+            return resolved.is_relative_to(self._memory_root) or any(
+                resolved == source.resolve()
+                for raw in sources
+                if (source := self._host_path(raw)) is not None
+            )
+        except OSError, RuntimeError:
+            return True
+
     def _managed_path(self, path: str) -> str | None:
         destination = self._host_path(path)
         if destination is None:
@@ -63,13 +80,15 @@ class ProtectedMemoryBackend(CompositeBackend):
             resolved = destination.resolve()
         except OSError, RuntimeError:
             return path
-        for root in self._roots:
+        for root in (self._memory_root, self._planner_root):
             if resolved.is_relative_to(root):
                 return str(resolved.relative_to(root))
         return None
 
     @override
     def write(self, file_path: str, content: str) -> WriteResult:
+        if self._read_only_memory(file_path):
+            return WriteResult(error=_PRIVATE_ERROR)
         managed_path = self._managed_path(file_path)
         if managed_path is None:
             return super().write(file_path, content)
@@ -88,6 +107,8 @@ class ProtectedMemoryBackend(CompositeBackend):
     def edit(
         self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
     ) -> EditResult:
+        if self._read_only_memory(file_path):
+            return EditResult(error=_PRIVATE_ERROR)
         if self._managed_path(file_path) is None:
             return super().edit(file_path, old_string, new_string, replace_all=replace_all)
         with self._mutation_lock:

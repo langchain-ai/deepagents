@@ -86,13 +86,14 @@ The assistant's `skills/` and `memory/` directories stay on the host so skills a
 
 ## Conversation history
 
-Talon archives channel conversations in `checkpoints.sqlite` without automatic
-expiry. The agent can list, search, and read past sessions in bounded pages,
+By default, Talon archives channel conversations in `checkpoints.sqlite` without
+automatic expiry. [Privacy mode](#privacy-mode) skips the archive.
+The agent can list, search, and read past sessions in bounded pages,
 restricted to the current channel and chat. History survives context compaction;
 text, tool-call arguments, and distinct message revisions are retained.
 
-- `/new` starts a fresh context while keeping earlier sessions searchable.
-- To delete all of a chat's sessions and checkpoints, stop Talon and run
+- `/new` starts fresh and keeps earlier archived sessions searchable.
+- To delete a chat's archived sessions and their checkpoints, stop Talon and run
   `deepagents-talon history reset <channel> <chat> --confirm <channel>:<chat>` on its host.
   `<chat>` is the DM or chat ID, or the parent channel ID for Slack and Discord
   threads, whose history is shared. Resetting the Planner's Home Conversation also
@@ -101,7 +102,8 @@ text, tool-call arguments, and distinct message revisions are retained.
   while it runs; stop hosts on other machines that share remote backends yourself. A
   failure may leave a partial reset; run the command again to finish.
 
-Reset does not remove cron jobs, memory files, downloaded media, traces, or backups.
+History reset leaves private checkpoints, cron jobs, memory files, downloaded media,
+traces, and backups intact.
 Attachment binaries and archive-tool results are not indexed. Scheduled runs do not
 add conversation history, and existing checkpoints are not backfilled.
 
@@ -535,7 +537,8 @@ LANGSMITH_API_KEY=...
 LANGSMITH_PROJECT=deepagents-talon
 ```
 
-When enabled, Talon wraps each agent run in a LangSmith tracing context with assistant id, conversation id, trigger metadata, and source message metadata.
+When enabled, Talon traces agent runs outside [privacy mode](#privacy-mode) with
+the assistant ID, conversation ID, trigger metadata, and source message metadata.
 
 ## Chat commands
 
@@ -545,8 +548,9 @@ normally. The destination is fixed by the host, and sending is disabled once the
 originating turn finishes or is superseded. Runs without a channel cannot send updates.
 
 Send `/help` for a brief guide to Talon, its built-in commands (`/new`, `/stop`,
-`/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration and OAuth through chat. Help does
-not interrupt current work or consume a pending approval or sign-in response.
+`/privacy`, `/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration
+and OAuth through chat. Help does not interrupt current work or consume a pending
+approval or sign-in response.
 
 Send `/status` to estimate the token cost of the configured system prompt,
 memory, skill index, and all active tool schemas (including MCP). It also shows
@@ -572,6 +576,38 @@ Commands work as ordinary message text on every channel, and are case-insensitiv
 with an optional `@bot` suffix. On Discord they are additionally registered as
 native slash commands, so typing `/` offers them with autocomplete and the reply
 arrives as that command's own response; see [Discord](#discord) below.
+
+### Privacy mode
+
+Send `/privacy` to check the mode for everyone in the current conversation. Only operators
+can switch modes. Wait for confirmation before sharing sensitive information.
+
+| Command | Effect |
+| --- | --- |
+| `/privacy on` | Start fresh and pause LangSmith tracing and searchable history for new turns. |
+| `/new` while private | Delete private checkpoints and start fresh with privacy still on. |
+| `/privacy off` | Delete private checkpoints and start fresh with the host's tracing and history settings. |
+
+Repeating the current setting keeps context. Earlier archived sessions and sibling threads
+are unchanged. The echo runtime does not support privacy mode.
+
+In Slack DMs, use `/talon privacy on`. In Slack threads, use `@Talon /privacy on`.
+In Discord, use a DM or an existing thread. Once a Slack or Discord thread has used
+privacy mode, Talon excludes earlier platform replies from model input even after exit.
+
+**Privacy mode and private context survive restarts.** Anyone with checkpoint database
+access can read messages and tool results. Deletion does not erase backups or guarantee
+secure erasure. If saving a reset or exit fails, privacy stays on but the checkpoints may
+already be gone.
+
+Talon still reads memory, but pauses `write_file` and `edit_file` updates to managed memory.
+Shell commands and other tools can still change those files.
+
+Tools and approvals still work. Files, media, offloaded content, hook logs and tool actions
+can persist. Chat platforms, model providers and external services may retain data. Scheduled
+jobs save their instructions and run independently. Private turns cannot open breakout
+threads. A private Home Conversation disables Planner handoffs and holds queued Planner
+replies until privacy is off.
 
 ## MCP Tools
 
@@ -854,7 +890,7 @@ Attacker-influenceable inputs include channel message text, voice transcripts, c
 Outbound data leaves Talon through these integrations:
 
 - Model providers receive conversation text, cron prompts, voice transcripts, selected tool outputs, and system or manifest instructions.
-- LangSmith receives trace metadata and serialized run inputs/outputs when `LANGSMITH_TRACING=true`.
+- With tracing enabled, LangSmith receives trace metadata and serialized inputs and outputs for runs outside [privacy mode](#privacy-mode).
 - MCP servers receive tool arguments chosen by the model and may receive conversation-derived values.
 - Tavily or other search tools receive query strings chosen by the model and may include conversation-derived values.
 - Channel providers receive assistant replies and outbound media paths supplied to the channel adapter.
@@ -865,8 +901,7 @@ Sensitive local state is stored under `~/.deepagents/<assistant_id>/` by default
 - `cron/jobs.json` stores cron prompts, origin conversation ids, message ids, run status, and errors. Active jobs are retained while enabled. Jobs that finish successfully or pass their `until` are deleted on the next scheduler tick. Jobs whose final run failed are deleted on startup after `DEEPAGENTS_TALON_CRON_RETENTION_DAYS`, default `30`.
 - `channels/whatsapp/` stores WhatsApp `LocalAuth` credentials and Chromium profile state. These credentials are retained until the operator deletes the directory, because automatic deletion would silently unpair the channel.
 - `media/inbound/` is reserved for downloaded inbound media. Files older than `DEEPAGENTS_TALON_INBOUND_MEDIA_RETENTION_HOURS`, default `24`, are deleted on startup. Inbound and outbound channel media are capped by `DEEPAGENTS_TALON_MAX_MEDIA_BYTES`, default `1073741824` (1 GiB); WhatsApp is further clamped to `67108864` (64 MiB). The WhatsApp bridge stores downloaded inbound media under the assistant's inbound media directory and passes local paths plus MIME metadata to the host.
-
-Conversation persistence is intentionally not durable yet. Runtime conversation state is in-memory unless a future backend explicitly adds thread persistence.
+- `checkpoints.sqlite` stores conversation checkpoints, including private sessions, unless you configure a different [checkpoint backend](#checkpoint-backends).
 
 ## Development
 

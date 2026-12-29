@@ -17,9 +17,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from html import escape
 from typing import TYPE_CHECKING, Protocol
+from weakref import WeakValueDictionary
 
 import aiohttp
-from httpx import URL, AsyncClient, InvalidURL
+from httpx import URL, AsyncClient, InvalidURL, codes
 from slack_sdk.errors import SlackApiError
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
@@ -658,6 +659,7 @@ class SlackChannel:
             timeout_seconds=config.request_timeout_seconds,
         )
         self._handler: MessageHandler | None = None
+        self._inbound_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._reaction_handler: ReactionHandler | None = None
         self._exposure = config.exposure
         self._status = ChannelStatus(provider="slack", connected=False, detail="disconnected")
@@ -919,7 +921,8 @@ class SlackChannel:
         if rejection is not None:
             await inbound.responder.reject(rejection)
             return
-        await self._dispatch_command(inbound, message)
+        async with self._inbound_locks.setdefault(message.conversation_id, asyncio.Lock()):
+            await self._dispatch_command(inbound, message)
 
     def _command_rejection(
         self,
@@ -992,6 +995,13 @@ class SlackChannel:
             if self.config.pairing is not None:
                 await self._offer_pairing(message, inbound)
             return
+        # A privacy command must not overtake a pending history or media download.
+        async with self._inbound_locks.setdefault(message.conversation_id, asyncio.Lock()):
+            await self._dispatch_message(inbound, message)
+
+    async def _dispatch_message(
+        self, inbound: _SlackInboundMessage, message: ChannelMessage
+    ) -> None:
         if not inbound.is_dm and inbound.thread_ts:
             try:
                 replies = await self._gateway.thread_context(
@@ -1488,8 +1498,16 @@ class _WebhookResponder:
 
         Returns:
             Always `None`: a `response_url` reply reports no message timestamp.
+
+        Raises:
+            RuntimeError: If Slack rejects the reply.
         """
-        await AsyncWebhookClient(self.response_url).send(text=text, response_type="in_channel")
+        response = await AsyncWebhookClient(self.response_url).send(
+            text=text, response_type="in_channel"
+        )
+        if not codes.is_success(response.status_code):
+            msg = f"Slack command reply failed (HTTP {response.status_code})"
+            raise RuntimeError(msg)
         return None
 
 

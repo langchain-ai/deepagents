@@ -136,8 +136,8 @@ _MAX_READ_NOTICE_LINES = 2
 A size-truncation disclosure and an offset-clamp disclosure, one line each.
 """
 
-_READ_STATUS_HEADER_RE = re.compile(r"^@@ lines (\d+)-(\d+)(?: of \d+)?(?: \| .*)? @@$")
-"""Match the status header of a `read_file` result, capturing its line range.
+_READ_STATUS_HEADER_RE = re.compile(r"^@@ lines (?P<start>\d+)-(?P<end>\d+)(?: of (?P<total>\d+))?(?: \| .*)? @@$")
+"""Match the status header of a `read_file` result, capturing its line range and known total.
 
 Anchored, and matched only against the rows a header can occupy: the same
 shape can occur in ordinary file content, so position decides which line is
@@ -187,12 +187,19 @@ class ReadFileContinuationNoticeMiddleware(AgentMiddleware):
         except (TypeError, ValueError):
             limit = _DEFAULT_READ_LIMIT
 
+        next_offset = offset + limit
         # A truncation explanation can precede the header, so scan the rows a
         # header can occupy. The `maxsplit` remainder is dropped, not matched.
         header_rows = content.split("\n", _MAX_READ_NOTICE_LINES + 1)[: _MAX_READ_NOTICE_LINES + 1]
         range_match = next(filter(None, map(_READ_STATUS_HEADER_RE.match, header_rows)), None)
         if range_match:
-            n_lines = int(range_match.group(2)) - int(range_match.group(1)) + 1
+            end_line = int(range_match["end"])
+            if (total := range_match["total"]) is not None and end_line >= int(total):
+                return result
+            offset = int(range_match["start"]) - 1
+            n_lines = end_line - offset
+            # The one-based last line is the zero-based offset of the next line.
+            next_offset = end_line
         else:
             is_source_row = ReadFileContinuationNoticeMiddleware._is_numbered_read_file_row
             n_lines = sum(1 for row in content.split("\n") if is_source_row(row))
@@ -202,7 +209,7 @@ class ReadFileContinuationNoticeMiddleware(AgentMiddleware):
         notice = (
             f"\n\n[read_file returned {limit} lines starting at offset {offset}, the "
             f"per-read limit. The file likely continues past this window. To read "
-            f"further, call read_file again with offset={offset + limit}. Do not assume "
+            f"further, call read_file again with offset={next_offset}. Do not assume "
             f"you have seen the end of the file.]"
         )
         return result.model_copy(update={"content": content + notice})

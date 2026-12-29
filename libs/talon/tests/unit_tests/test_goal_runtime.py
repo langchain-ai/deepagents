@@ -794,7 +794,7 @@ async def test_chat_distinguishes_saved_goal_history_from_a_live_check(
         await runtime.stop()
 
 
-async def test_scheduled_check_resumes_paused_goal_with_fresh_evidence(
+async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @tool
@@ -844,6 +844,9 @@ async def test_scheduled_check_resumes_paused_goal_with_fresh_evidence(
         assert "Goal 1 (paused)" in model.seen[-1][-1].text
         assert "build 42 passes" in model.seen[-1][-1].text
         assert await host.run_scheduled_job(job) == "Reported"
+        assert host.goals.items[goal.thread].status == "paused"
+        assert chat.prompts("room", "Confirm with /goal resume 1")
+        await chat.say("room", "/goal resume 1")
         await until(lambda: host.goals.items[goal.thread].status == "waiting")
         assert "check_build: Build 42 passed" in review.seen[0][-1].text
         resumed = await runtime.goal_snapshot(goal.thread)

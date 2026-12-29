@@ -227,9 +227,10 @@ async def manage_goal(
     On scheduled runs and background delivery, list goals first. Use direct with
     an explicit ID for a note on running work. Use resume with an explicit ID and
     text describing fresh evidence only if it materially unblocks paused or blocked
-    work. For paused goals, require an explicit resume condition and evidence it is met.
-    Honor holds and job restrictions. Never infer an owner choice or approval.
-    Verify the change with a tool on scheduled runs. Leave execution to the goal.
+    work. Only a saved "goal N completes" condition verified in the ledger can resume
+    automatically. Other findings require owner confirmation. Honor holds and job
+    restrictions. Never infer an owner choice or approval. For external changes,
+    check the source on scheduled runs. Leave execution to the goal.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.
 

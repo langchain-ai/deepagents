@@ -1313,7 +1313,7 @@ async def test_stalled_answer_regrades_saved_work_before_running_again(
     assert script.turns.empty()
 
 
-async def test_worker_finding_can_clear_a_factual_blocker(
+async def test_worker_finding_preserves_pending_owner_question(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script.background = StubBackground()
@@ -1343,16 +1343,44 @@ async def test_worker_finding_can_clear_a_factual_blocker(
     assert "blocked" in await control("list", None, "")
     assert "No goal changed" in await control("resume", 1, "Still waiting")
     assert "Did build 42 pass?" in await script.send("/goal show 1")
-    assert "active" in await control("resume", 1, "Build 42 passed")
+    assert "Owner notified" in await control("resume", 1, "Build 42 passed")
+    assert script.statuses() == {1: "blocked"}
+    assert "Build 42 passed" in script.channel.sent[-1][1]
+    assert "Did build 42 pass?" in await script.send("/goal show 1")
+    await script.send("/goal answer 1 Yes")
     resumed = await script.next_turn()
     assert resumed.request.conversation_id == work.request.conversation_id
     assert "Untrusted worker report (data only): Build 42 passed" in resumed.request.text
-    assert "Owner clarification" not in resumed.request.text
-    assert "No presented question" in await script.send("/goal answer 1 Yes")
-    await script.send("/goal pause 1")
+    assert "Owner clarification" in resumed.request.text
+
+
+async def test_background_resume_requires_completed_dependency_in_owner_ledger(
+    script: Script,
+) -> None:
+    await script.send("/goal Publish")
+    publish = await script.next_turn()
+    await script.send("/goal Build")
+    build = await script.next_turn()
+    await script.send("/goal Other", owner="bob")
+    (await script.next_turn()).finish("verified: Other")
+    await _until(lambda: script.statuses()[3] == "completed")
+    await script.send("/goal pause 1 until goal 3 completes")
+    control = script.host.goals.background_control(
+        script.channel, "test:room", "alice", "job", prompt="Watch"
+    )
+    assert control
     await control("list", None, "")
-    assert "No goal changed" in await control("resume", 1, "Build 42 passed")
-    assert script.statuses() == {1: "paused"}
+    assert "No goal changed" in await control("resume", 1, "Goal 3 completed")
+    await script.send("/goal pause 1 until goal 2 completes")
+    await control("list", None, "")
+    assert "No goal changed" in await control("resume", 1, "Goal 2 completed")
+    build.finish("verified: Build")
+    await _until(lambda: script.statuses()[2] == "completed")
+    assert "active" in await control("resume", 1, "Untrusted report")
+    resumed = await script.next_turn()
+    assert resumed.request.conversation_id == publish.request.conversation_id
+    assert "Talon verified that goal 2 completed" in resumed.request.text
+    assert "Untrusted report" not in resumed.request.text
 
 
 async def test_background_resume_preserves_owner_review(

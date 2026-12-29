@@ -637,7 +637,8 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal list` | Show details for all unfinished goals. |
 | `/goal list all` | Include completed goals. |
 | `/goal pause [ID]` | Stop work until you resume it. |
-| `/goal pause <ID> until <condition>` | Allow a background check to resume work when the condition is met. |
+| `/goal pause <ID> until goal <N> completes` | Allow a background check to resume work once Talon verifies that your other goal completed in this conversation. |
+| `/goal pause <ID> until <condition>` | Ask for confirmation when a background check reports the condition is met. |
 | `/goal resume [ID]` | Continue paused work. |
 | `/goal direct [ID] <direction>` | Update a running or waiting goal without starting a chat turn. |
 | `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
@@ -665,11 +666,12 @@ goal you mean if several match. Unrelated chat messages don't become instruction
 for running goals.
 
 Scheduled runs and background follow-ups can inspect your goals in the original
-conversation and add notes to running goals. Fresh evidence can unblock a goal
-or satisfy a condition you set with `/goal pause 3 until build 42 passes`.
-A plain pause requires you to resume the goal. Talon checks the finding against
-the job's tool results or the worker's report. Owner decisions, tool approvals
-and review of file-derived criteria still require your input.
+conversation and add notes to running goals. With `/goal pause 3 until goal 2 completes`,
+Talon checks its own records before resuming goal 3. For a condition such as
+`/goal pause 3 until build 42 passes`, Talon can notify you of a new finding.
+Check the report and send `/goal resume 3` to continue. A plain pause stays
+in effect until you resume the goal. Background reports cannot answer pending
+questions, grant tool approvals or accept file-derived criteria.
 File delivery settings also apply to breakout
 threads started by the goal.
 
@@ -697,7 +699,7 @@ Check the saved result with `/goal show ID` before approving. Denying pauses the
 A **waiting** goal records why and when to check again. For example, while a
 build runs, Talon can schedule a later check without creating a cron job. No
 message from you is needed, and the wake grants no extra permissions. Use
-`/goal` to see the next step and wake time. A **blocked** goal awaits input or new evidence.
+`/goal` to see the next step and wake time. A **blocked** goal needs your input.
 
 Talon tries authorized fixes and backs off after transient failures. After three
 checks without progress, Talon asks for a decision. Satisfying more criteria

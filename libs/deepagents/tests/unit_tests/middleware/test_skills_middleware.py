@@ -1970,7 +1970,7 @@ def test_update_state_reset_reloads_skills_on_next_run(tmp_path: Path) -> None:
 
     assert "new-skill" in _last_system_prompt(model)
     assert "old-skill" not in _last_system_prompt(model)
-    assert any(message.text.endswith("turn 1") for message in model.call_history[-1]["messages"])
+    assert "turn 1" in [message.text for message in model.call_history[-1]["messages"]]
 
 
 def test_invoke_reset_reloads_skills_on_next_run(tmp_path: Path) -> None:

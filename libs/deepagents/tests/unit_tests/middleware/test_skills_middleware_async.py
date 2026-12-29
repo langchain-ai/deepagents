@@ -494,7 +494,7 @@ async def test_aupdate_state_reset_reloads_skills_on_next_run(tmp_path: Path) ->
 
     assert "new-skill" in _last_system_prompt(model)
     assert "old-skill" not in _last_system_prompt(model)
-    assert any(message.text.endswith("turn 1") for message in model.call_history[-1]["messages"])
+    assert "turn 1" in [message.text for message in model.call_history[-1]["messages"]]
 
 
 async def test_ainvoke_reset_reloads_skills_on_next_run(tmp_path: Path) -> None:

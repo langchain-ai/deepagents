@@ -154,8 +154,7 @@ async def test_notice_leads_the_summarized_history() -> None:
 
     conversation = _conversation(model.requests[0])
     assert f"`{THREAD_ID}`" in conversation[0]
-    assert conversation[1:4] == ["summary", "ask 2", "reply 2"]
-    assert conversation[4].endswith("\nnext")
+    assert conversation[1:] == ["summary", "ask 2", "reply 2", "next"]
 
 
 @pytest.mark.parametrize(
@@ -196,4 +195,4 @@ async def test_agent_without_shell_still_learns_its_thread_id(tmp_path: Path) ->
 
     conversation = _conversation(model.requests[0])
     assert f"`{THREAD_ID}`" in conversation[0]
-    assert conversation[1].endswith("hello")
+    assert conversation[1] == "hello"

@@ -86,8 +86,7 @@ def test_named_skills_follow_the_users_message_in_list_order(tmp_path: Path, mod
     )
 
     _system, user, *skills = model.call_history[0]["messages"]
-    assert user.type == "human"
-    assert str(user.content).endswith("/write-tests /house-style for auth.py")
+    assert (user.type, user.content) == ("human", "/write-tests /house-style for auth.py")
     assert [(m.type, m.content, m.additional_kwargs) for m in skills] == [
         (
             "human",

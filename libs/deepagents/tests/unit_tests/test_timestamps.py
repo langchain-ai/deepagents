@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, add_notification_metadata
@@ -270,7 +271,8 @@ async def test_async_hooks_stamp_and_render() -> None:
     assert get_message_timestamp(tool_res) == "2026-12-29T18:59:02.000Z"
 
 
-def test_create_deep_agent_stamps_and_renders_by_default() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_create_deep_agent_timestamps_are_opt_in(*, enabled: bool) -> None:
     captured_inputs: list[list[BaseMessage]] = []
 
     class _RecordingModel(GenericFakeChatModel):
@@ -282,20 +284,22 @@ def test_create_deep_agent_stamps_and_renders_by_default() -> None:
             return super()._generate(messages, *args, **kwargs)
 
     model = _RecordingModel(messages=iter([AIMessage(content="done")]))
-    agent = create_deep_agent(model=model)
+    agent = create_deep_agent(model=model, middleware=[MessageTimestampMiddleware()] if enabled else None)
     result = agent.invoke({"messages": [HumanMessage(content="hello")]})
 
     messages = result["messages"]
     assert isinstance(messages[0], HumanMessage)
     assert isinstance(messages[1], AIMessage)
-    assert get_message_timestamp(messages[0]) is not None
-    assert get_message_timestamp(messages[1]) is not None
-    # State content stays clean while the model saw the rendered tag.
+    assert (get_message_timestamp(messages[0]) is not None) == enabled
+    assert (get_message_timestamp(messages[1]) is not None) == enabled
     assert messages[0].content == "hello"
     human_seen = [m for m in captured_inputs[0] if isinstance(m, HumanMessage)]
     assert len(human_seen) == 1
-    assert str(human_seen[0].content).startswith("<turn_context timestamp=")
-    assert str(human_seen[0].content).endswith("\nhello")
+    if enabled:
+        assert str(human_seen[0].content).startswith("<turn_context timestamp=")
+        assert str(human_seen[0].content).endswith("\nhello")
+    else:
+        assert human_seen[0].content == "hello"
 
 
 def test_before_model_injected_human_message_stamped_on_first_call_and_stable() -> None:
@@ -321,7 +325,7 @@ def test_before_model_injected_human_message_stamped_on_first_call_and_stable() 
             return {"messages": [HumanMessage(content="injected notice", id="notice-1")]}
 
     model = _RecordingModel(messages=iter([AIMessage(content="reply 1"), AIMessage(content="reply 2")]))
-    agent = create_deep_agent(model=model, middleware=[_NoticeInjector()], checkpointer=InMemorySaver())
+    agent = create_deep_agent(model=model, middleware=[MessageTimestampMiddleware(), _NoticeInjector()], checkpointer=InMemorySaver())
     config: RunnableConfig = {"configurable": {"thread_id": "inject-test"}}
 
     agent.invoke({"messages": [HumanMessage(content="turn 1", id="u-1")]}, config)

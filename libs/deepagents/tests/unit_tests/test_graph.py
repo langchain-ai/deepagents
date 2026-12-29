@@ -3680,7 +3680,13 @@ class TestSkillsMiddlewarePlacement:
 
         stack = subagents["helper"]
         assert stack[self._skills_slot(stack)] is own
-        assert self._tail(stack) == ["PatchToolCallsMiddleware", "ModelFallbackMiddleware", "SkillsMiddleware", "AnthropicPromptCachingMiddleware"]
+        assert self._tail(stack) == [
+            "PatchToolCallsMiddleware",
+            "MessageTimestampMiddleware",
+            "ModelFallbackMiddleware",
+            "SkillsMiddleware",
+            "AnthropicPromptCachingMiddleware",
+        ]
         assert not any(isinstance(m, SkillsMiddleware) for m in [*main, *subagents["general-purpose"]])
 
     def test_fork_skills_middleware_takes_its_slot_without_main_skills(self) -> None:
@@ -3691,7 +3697,13 @@ class TestSkillsMiddlewarePlacement:
 
         stack = subagents["worker"]
         assert stack[self._skills_slot(stack)] is own
-        assert self._tail(stack) == ["PatchToolCallsMiddleware", "ModelFallbackMiddleware", "SkillsMiddleware", "AnthropicPromptCachingMiddleware"]
+        assert self._tail(stack) == [
+            "PatchToolCallsMiddleware",
+            "MessageTimestampMiddleware",
+            "ModelFallbackMiddleware",
+            "SkillsMiddleware",
+            "AnthropicPromptCachingMiddleware",
+        ]
         assert not any(isinstance(m, SkillsMiddleware) for m in [*main, *subagents["general-purpose"]])
 
     def test_declarative_subagent_keeps_its_last_skills_middleware(self) -> None:
@@ -3727,7 +3739,13 @@ class TestSkillsMiddlewarePlacement:
 
         stack = subagents["worker"]
         assert stack[self._skills_slot(stack)] is own
-        assert self._tail(stack) == ["PatchToolCallsMiddleware", "ModelFallbackMiddleware", "SkillsMiddleware", "AnthropicPromptCachingMiddleware"]
+        assert self._tail(stack) == [
+            "PatchToolCallsMiddleware",
+            "MessageTimestampMiddleware",
+            "ModelFallbackMiddleware",
+            "SkillsMiddleware",
+            "AnthropicPromptCachingMiddleware",
+        ]
         assert main[self._skills_slot(main)] is not own
 
     def test_differently_named_skills_middleware_subclass_stays_novel_in_a_subagent(self) -> None:
@@ -3743,6 +3761,7 @@ class TestSkillsMiddlewarePlacement:
         assert "SkillsMiddleware" not in names
         assert self._tail(subagents["helper"]) == [
             "PatchToolCallsMiddleware",
+            "MessageTimestampMiddleware",
             "PluginSkillsMiddleware",
             "ModelFallbackMiddleware",
             "AnthropicPromptCachingMiddleware",

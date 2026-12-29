@@ -79,6 +79,7 @@ from deepagents.middleware.summarization import (
     SummarizationToolMiddleware,
     create_summarization_tool_middleware,
 )
+from deepagents.middleware.timestamps import MessageTimestampMiddleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 
 __all__ = [
@@ -96,6 +97,7 @@ __all__ = [
     "GraderResponse",
     "GraderVerdict",
     "MemoryMiddleware",
+    "MessageTimestampMiddleware",
     "RubricEvaluation",
     "RubricMiddleware",
     "RubricResult",

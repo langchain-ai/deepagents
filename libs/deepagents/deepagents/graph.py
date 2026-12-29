@@ -61,6 +61,7 @@ from deepagents.middleware.subagents import (
     _is_forked_subagent,
 )
 from deepagents.middleware.summarization import create_summarization_middleware
+from deepagents.middleware.timestamps import MessageTimestampMiddleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from deepagents.profiles.harness.harness_profiles import (
     GeneralPurposeSubagentProfile,
@@ -437,6 +438,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 — are available)
             - [`SummarizationMiddleware`][langchain.agents.middleware.SummarizationMiddleware]
             - [`PatchToolCallsMiddleware`][deepagents.middleware.patch_tool_calls.PatchToolCallsMiddleware]
+            - [`MessageTimestampMiddleware`][deepagents.middleware.timestamps.MessageTimestampMiddleware]
             - [`AsyncSubAgentMiddleware`][deepagents.middleware.async_subagents.AsyncSubAgentMiddleware] (if async `subagents` are provided)
 
             *User middleware is inserted here.*
@@ -856,6 +858,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 ),
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
+                MessageTimestampMiddleware(),
             ]
             if is_forked and async_middleware is not None:
                 subagent_middleware.append(async_middleware)
@@ -961,6 +964,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             ),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
+            MessageTimestampMiddleware(),
         ]
 
         # Add harness-profile middleware, if any
@@ -1048,6 +1052,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             _ParentNotifierMiddleware(),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
+            MessageTimestampMiddleware(),
         ]
     )
 

@@ -2728,13 +2728,15 @@ class TestLargeHumanMessageEviction:
         call_2_human = [m for m in call_2_messages if isinstance(m, HumanMessage)]
         assert len(call_2_human) == 2
         assert len(call_2_human[0].content) < len(large_content_1)
-        assert call_2_human[1].content == short_content
+        assert isinstance(call_2_human[1].content, str)
+        assert call_2_human[1].content.endswith(short_content)
 
         call_3_messages = fake_model.call_history[2]["messages"]
         call_3_human = [m for m in call_3_messages if isinstance(m, HumanMessage)]
         assert len(call_3_human) == 3
         assert len(call_3_human[0].content) < len(large_content_1)
-        assert call_3_human[1].content == short_content
+        assert isinstance(call_3_human[1].content, str)
+        assert call_3_human[1].content.endswith(short_content)
         assert len(call_3_human[2].content) < len(large_content_2)
 
         final_human = [m for m in result_3["messages"] if isinstance(m, HumanMessage)]
@@ -2780,7 +2782,8 @@ class TestLargeHumanMessageEviction:
         model_prompt, model_notice = [m for m in fake_model.call_history[0]["messages"] if isinstance(m, HumanMessage)]
         assert len(model_prompt.content) < len(large_content)
         assert evicted_to in model_prompt.content
-        assert model_notice.content == notice
+        assert isinstance(model_notice.content, str)
+        assert model_notice.content.endswith(notice)
 
     def test_eviction_looks_past_trailing_notifications_only(self) -> None:
         """Only the last message and the prompt behind trailing notifications are candidates."""

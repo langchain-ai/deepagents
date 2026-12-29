@@ -72,10 +72,12 @@ class GoalSuspendedError(GraphBubbleUp):
 
 
 @contextmanager
-def goal_scope(handler: GoalHandler | None, *, execution: bool = False) -> Generator[None]:
+def goal_scope(
+    handler: GoalHandler | None, *, execution: bool = False, unattended: bool = False
+) -> Generator[None]:
     """Bind the host's authorized goal operations for this turn."""
     with (
-        _CHAT.set(_GoalChat() if handler and not execution else None),
+        _CHAT.set(_GoalChat(checked=unattended) if handler and not execution else None),
         _HANDLER.set(handler),
         _EXECUTION.set(execution),
     ):
@@ -171,10 +173,8 @@ def _result_message(result: ToolMessage | Command, call: ToolCall) -> ToolMessag
 
 
 def _status_reply(response: ModelResponse) -> AIMessage | None:
-    from deepagents_talon.cron.scheduler import is_silent  # noqa: PLC0415  # Observability cycle.
-
     last = response.result[-1] if response.result else None
-    if not isinstance(last, AIMessage) or last.tool_calls or is_silent(last.text):
+    if not isinstance(last, AIMessage) or last.tool_calls:
         return None
     # A standalone goal confirmation makes no external status claim.
     return None if GOAL_PROPOSAL.fullmatch(last.text.strip().lower()) else last
@@ -227,7 +227,8 @@ async def manage_goal(
     On scheduled runs and background delivery, list goals first. Use direct with
     an explicit ID for a note on running work. Use resume with an explicit ID and
     text describing fresh evidence only if it materially unblocks paused or blocked
-    work. Honor holds and job restrictions. Never infer an owner choice or approval.
+    work. For paused goals, require an explicit resume condition and evidence it is met.
+    Honor holds and job restrictions. Never infer an owner choice or approval.
     Verify the change with a tool on scheduled runs. Leave execution to the goal.
     During goal work, use wait for external changes, then end the turn. Try
     authorized fixes first. Use ask_user for a necessary owner decision.

@@ -120,7 +120,8 @@ GOAL_HELP = """/goal <objective> — Start a finite goal and draft its completio
 /goal list — Show unfinished goals in detail.
 /goal list all — Include completed goals.
 /goal show <ID> — Show one goal and its criteria.
-/goal pause [ID] or /goal pause all — Stop work until resumed.
+/goal pause [ID] or /goal pause all — Stop work until you resume it.
+/goal pause <ID> until <condition> — Let new evidence resume work when the condition is met.
 /goal resume [ID] — Continue a paused goal.
 /goal clear [ID] or /goal clear all — Cancel and remove goals.
 /goal amend [ID] <objective> — Replace the objective and redraft criteria.

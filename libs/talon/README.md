@@ -636,7 +636,8 @@ unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
 | `/goal show ID` | Inspect one goal's criteria, latest review, check time and pending requests. |
 | `/goal list` | Show details for all unfinished goals. |
 | `/goal list all` | Include completed goals. |
-| `/goal pause [ID]` | Stop work until resumed. |
+| `/goal pause [ID]` | Stop work until you resume it. |
+| `/goal pause <ID> until <condition>` | Allow a background check to resume work when the condition is met. |
 | `/goal resume [ID]` | Continue paused work. |
 | `/goal direct [ID] <direction>` | Update a running or waiting goal without starting a chat turn. |
 | `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
@@ -664,8 +665,9 @@ goal you mean if several match. Unrelated chat messages don't become instruction
 for running goals.
 
 Scheduled runs and background follow-ups can inspect your goals in the original
-conversation and add notes to running goals. They can resume a paused or blocked
-goal when fresh evidence clears a blocker. Talon checks the finding against
+conversation and add notes to running goals. Fresh evidence can unblock a goal
+or satisfy a condition you set with `/goal pause 3 until build 42 passes`.
+A plain pause requires you to resume the goal. Talon checks the finding against
 the job's tool results or the worker's report. Owner decisions, tool approvals
 and review of file-derived criteria still require your input.
 File delivery settings also apply to breakout

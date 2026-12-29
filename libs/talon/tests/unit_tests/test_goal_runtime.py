@@ -446,6 +446,7 @@ async def test_background_direction_can_retry_and_report_both_workers(
     report = "Goal 1 has a warning. The other export passed."
     model = ToolRecorder(
         responses=[
+            call("manage_goal", action="list"),
             call("manage_goal", action="direct", text="Stop export"),
             call("manage_goal", action="direct", goal_id=1, text="Stop export"),
             AIMessage(report),
@@ -457,7 +458,9 @@ async def test_background_direction_can_retry_and_report_both_workers(
     )
     pending = {"one": "Stop export for goal 1", "two": "The other export passed"}
     monkeypatch.setattr(runtime.background, "results", lambda _: pending)
-    handler = AsyncMock(side_effect=["Specify the goal ID", "Finding recorded. Goal 1 unchanged."])
+    handler = AsyncMock(
+        side_effect=["Goal 1: export", "Specify the goal ID", "Finding recorded. Goal 1 unchanged."]
+    )
     request = AgentRequest(
         "chat", "Report the results", metadata={"background_delivery": True}, goal_handler=handler
     )
@@ -836,9 +839,10 @@ async def test_scheduled_check_resumes_paused_goal_with_fresh_evidence(
         await chat.say("room", "/goal Verify build 42")
         goal = next(iter(host.goals.items.values()))
         await until(lambda: goal.status == "waiting")
-        await chat.say("room", "/goal pause 1")
+        await chat.say("room", "/goal pause 1 until build 42 passes")
         assert await host.run_scheduled_job(job) == "[SILENT]"
         assert "Goal 1 (paused)" in model.seen[-1][-1].text
+        assert "build 42 passes" in model.seen[-1][-1].text
         assert await host.run_scheduled_job(job) == "Reported"
         await until(lambda: host.goals.items[goal.thread].status == "waiting")
         assert "check_build: Build 42 passed" in review.seen[0][-1].text

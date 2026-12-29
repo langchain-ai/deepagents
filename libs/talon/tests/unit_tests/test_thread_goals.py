@@ -1387,12 +1387,37 @@ async def test_background_resume_preserves_owner_review(
     assert "Publish" not in await control("list", None, "")
 
 
+@pytest.mark.parametrize("pause", ["/goal pause 1", "/goal pause all"])
+async def test_owner_pause_prevents_background_resume_after_restart(
+    script: Script, monkeypatch: pytest.MonkeyPatch, pause: str
+) -> None:
+    await script.send("/goal Build")
+    await script.next_turn()
+    await script.send("/goal pause 1 until build passes")
+    await script.send(pause)
+    await script.host.stop()
+    await script.open_host()
+    review = Mock()
+    review.with_structured_output.return_value.ainvoke = AsyncMock(return_value={"changed": True})
+    monkeypatch.setattr(script, "goal_model", lambda *_: review)
+    script.history["job"] = [ToolMessage("Build passed", tool_call_id="check")]
+    control = script.host.goals.background_control(
+        script.channel, "test:room", "alice", "job", prompt="Watch"
+    )
+    assert control
+    assert "paused" in await control("list", None, "")
+    assert "No goal changed" in await control("resume", 1, "Build passed")
+    assert script.statuses() == {1: "paused"}
+    await script.send("/goal resume 1")
+    assert script.statuses() == {1: "active"}
+
+
 async def test_new_pause_wins_during_finding_review(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await script.send("/goal Build")
     await script.next_turn()
-    await script.send("/goal pause 1")
+    await script.send("/goal pause 1 until build passes")
     control = script.host.goals.background_control(
         script.channel, "test:room", "alice", "job", prompt="Watch"
     )

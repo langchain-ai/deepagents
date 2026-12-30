@@ -246,13 +246,47 @@ class AsyncTask(TypedDict):
     """
 
 
+def _with_latest_checked_at(selected: AsyncTask, other: AsyncTask) -> AsyncTask:
+    """Return `selected` with the fresher `last_checked_at` timestamp from `other`, if any."""
+    selected_checked = selected.get("last_checked_at")
+    other_checked = other.get("last_checked_at")
+    if other_checked is not None and (selected_checked is None or other_checked > selected_checked):
+        return {**selected, "last_checked_at": other_checked}
+    return selected
+
+
+def _merge_async_task(existing_task: AsyncTask, incoming_task: AsyncTask) -> AsyncTask:
+    """Merge an incoming task update onto an existing tracked task.
+
+    Prevents stale parallel tool updates (such as `check_async_task` or
+    `list_async_tasks` racing with `cancel_async_task` or `update_async_task`)
+    from regressing a task back to a superseded run or an active status after
+    the same run has already reached a terminal state.
+    """
+    if incoming_task["run_id"] in existing_task.get("superseded_run_ids", ()):
+        return _with_latest_checked_at(existing_task, incoming_task)
+    if existing_task["run_id"] in incoming_task.get("superseded_run_ids", ()):
+        return _with_latest_checked_at(incoming_task, existing_task)
+    if (
+        existing_task["run_id"] == incoming_task["run_id"]
+        and existing_task["status"] in _TERMINAL_STATUSES
+        and incoming_task["status"] not in _TERMINAL_STATUSES
+    ):
+        return _with_latest_checked_at(existing_task, incoming_task)
+    return incoming_task
+
+
 def _tasks_reducer(
     existing: dict[str, AsyncTask] | None,
     update: dict[str, AsyncTask],
 ) -> dict[str, AsyncTask]:
     """Merge task updates into the existing tasks dict."""
     merged = dict(existing or {})
-    merged.update(update)
+    for task_id, incoming_task in update.items():
+        if task_id in merged:
+            merged[task_id] = _merge_async_task(merged[task_id], incoming_task)
+        else:
+            merged[task_id] = incoming_task
     return merged
 
 

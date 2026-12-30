@@ -216,6 +216,158 @@ class TestTasksReducer:
         assert "t1" in result
         assert "t2" in result
 
+    @pytest.mark.parametrize("terminal_status", ["cancelled", "success", "error", "timeout", "interrupted"])
+    @pytest.mark.parametrize("active_status", ["running", "pending", "waiting"])
+    def test_same_run_terminal_status_not_regressed_by_active_status(self, terminal_status: str, active_status: str) -> None:
+        existing: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": terminal_status,
+            "created_at": "2024-01-15T10:30:00Z",
+            "last_checked_at": "2024-01-15T10:30:00Z",
+            "last_updated_at": "2024-01-15T10:30:05Z",
+        }
+        stale_incoming: AsyncTask = {
+            **existing,
+            "status": active_status,
+            "last_checked_at": "2024-01-15T10:31:00Z",
+            "last_updated_at": "2024-01-15T10:30:00Z",
+        }
+        result = _tasks_reducer({"t": existing}, {"t": stale_incoming})
+        assert result["t"]["status"] == terminal_status
+        assert result["t"]["last_checked_at"] == "2024-01-15T10:31:00Z"
+        assert result["t"]["last_updated_at"] == "2024-01-15T10:30:05Z"
+        assert existing["last_checked_at"] == "2024-01-15T10:30:00Z"
+
+    def test_same_run_keeps_fresher_existing_last_checked_at(self) -> None:
+        existing: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": "cancelled",
+            "created_at": "2024-01-15T10:30:00Z",
+            "last_checked_at": "2024-01-15T10:32:00Z",
+            "last_updated_at": "2024-01-15T10:32:00Z",
+        }
+        stale_incoming: AsyncTask = {
+            **existing,
+            "status": "running",
+            "last_checked_at": "2024-01-15T10:31:00Z",
+        }
+        result = _tasks_reducer({"t": existing}, {"t": stale_incoming})
+        assert result["t"]["status"] == "cancelled"
+        assert result["t"]["last_checked_at"] == "2024-01-15T10:32:00Z"
+
+    def test_different_run_revives_terminal_task(self) -> None:
+        existing: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": "cancelled",
+            "created_at": "2024-01-15T10:30:00Z",
+            "last_checked_at": "2024-01-15T10:30:00Z",
+            "last_updated_at": "2024-01-15T10:30:00Z",
+        }
+        new_run: AsyncTask = {
+            **existing,
+            "run_id": "r2",
+            "status": "running",
+            "last_updated_at": "2024-01-15T10:31:00Z",
+        }
+        result = _tasks_reducer({"t": existing}, {"t": new_run})
+        assert result["t"] == new_run
+
+    def test_superseded_run_does_not_overwrite_newer_run_in_either_order(self) -> None:
+        older_run_update: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r1",
+            "status": "success",
+            "created_at": "2024-01-15T10:30:00Z",
+            "last_checked_at": "2024-01-15T10:31:00Z",
+            "last_updated_at": "2024-01-15T10:31:00Z",
+        }
+        newer_run_update: AsyncTask = {
+            "task_id": "t",
+            "agent_name": "a",
+            "thread_id": "t",
+            "run_id": "r2",
+            "superseded_run_ids": ["r1"],
+            "status": "pending",
+            "created_at": "2024-01-15T10:30:00Z",
+            "last_checked_at": "2024-01-15T10:30:00Z",
+            "last_updated_at": "2024-01-15T10:30:30Z",
+        }
+        update_then_check = _tasks_reducer({"t": newer_run_update}, {"t": older_run_update})
+        check_then_update = _tasks_reducer({"t": older_run_update}, {"t": newer_run_update})
+        expected: AsyncTask = {
+            **newer_run_update,
+            "last_checked_at": "2024-01-15T10:31:00Z",
+        }
+        assert update_then_check["t"] == expected
+        assert check_then_update["t"] == expected
+
+    def test_parallel_cancel_and_list_keeps_cancelled_in_both_orders(self) -> None:
+        client = MagicMock()
+        client.runs.cancel.return_value = None
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "running"}
+        tools = _build_async_subagent_tools([_make_spec()])
+        cancel_tool = _get_tool(tools, "cancel_async_task")
+        list_tool = _get_tool(tools, "list_async_tasks")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            cancel_cmd = cancel_tool.func(task_id="thread_abc", runtime=_make_runtime_with_task(tool_call_id="tc_cancel"))
+            list_cmd = list_tool.func(runtime=_make_runtime_with_task(tool_call_id="tc_list"))
+
+        initial = _make_runtime_with_task().state["async_tasks"]
+        cancel_then_list = _tasks_reducer(_tasks_reducer(initial, cancel_cmd.update["async_tasks"]), list_cmd.update["async_tasks"])
+        list_then_cancel = _tasks_reducer(_tasks_reducer(initial, list_cmd.update["async_tasks"]), cancel_cmd.update["async_tasks"])
+        assert cancel_then_list["thread_abc"]["status"] == "cancelled"
+        assert list_then_cancel["thread_abc"]["status"] == "cancelled"
+
+    def test_parallel_cancel_and_check_keeps_cancelled_in_both_orders(self) -> None:
+        client = MagicMock()
+        client.runs.cancel.return_value = None
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "running"}
+        tools = _build_async_subagent_tools([_make_spec()])
+        cancel_tool = _get_tool(tools, "cancel_async_task")
+        check_tool = _get_tool(tools, "check_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            cancel_cmd = cancel_tool.func(task_id="thread_abc", runtime=_make_runtime_with_task(tool_call_id="tc_cancel"))
+            check_cmd = check_tool.func(task_id="thread_abc", runtime=_make_runtime_with_task(tool_call_id="tc_check"))
+
+        initial = _make_runtime_with_task().state["async_tasks"]
+        cancel_then_check = _tasks_reducer(_tasks_reducer(initial, cancel_cmd.update["async_tasks"]), check_cmd.update["async_tasks"])
+        check_then_cancel = _tasks_reducer(_tasks_reducer(initial, check_cmd.update["async_tasks"]), cancel_cmd.update["async_tasks"])
+        assert cancel_then_check["thread_abc"]["status"] == "cancelled"
+        assert check_then_cancel["thread_abc"]["status"] == "cancelled"
+
+    def test_parallel_enqueued_update_and_check_keeps_followup_in_both_orders(self) -> None:
+        client = MagicMock()
+        client.runs.create.return_value = {"run_id": "run_followup", "status": "pending"}
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "running"}
+        tools = _build_async_subagent_tools([_make_spec(update_strategy="enqueue")])
+        update_tool = _get_tool(tools, "update_async_task")
+        check_tool = _get_tool(tools, "check_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            update_cmd = update_tool.func(task_id="thread_abc", message="Also check X", runtime=_make_runtime_with_task(tool_call_id="tc_update"))
+            check_cmd = check_tool.func(task_id="thread_abc", runtime=_make_runtime_with_task(tool_call_id="tc_check"))
+
+        initial = _make_runtime_with_task().state["async_tasks"]
+        update_then_check = _tasks_reducer(_tasks_reducer(initial, update_cmd.update["async_tasks"]), check_cmd.update["async_tasks"])
+        check_then_update = _tasks_reducer(_tasks_reducer(initial, check_cmd.update["async_tasks"]), update_cmd.update["async_tasks"])
+        for merged in (update_then_check, check_then_update):
+            assert merged["thread_abc"]["run_id"] == "run_followup"
+            assert merged["thread_abc"]["status"] == "pending"
+            assert merged["thread_abc"]["superseded_run_ids"] == ["run_xyz"]
+
 
 class TestBuildAsyncSubagentTools:
     def test_returns_five_tools(self) -> None:

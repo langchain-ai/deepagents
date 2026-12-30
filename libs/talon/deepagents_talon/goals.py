@@ -27,6 +27,7 @@ from deepagents_talon.goal_grading import (
     Observation,
     Verdict,
     criteria,
+    evidence_messages,
     grade,
     is_observation,
     needs_confirmation,
@@ -769,7 +770,7 @@ class Goals:
 
     async def _evidence(self, goal: Goal, text: str) -> Sequence[BaseMessage]:
         if goal.evidence:
-            return [*(item.message() for item in goal.evidence), AIMessage(text)]
+            return [*evidence_messages(goal.evidence), AIMessage(text)]
         history = await self.agent.goal_snapshot(goal.thread)
         # Never grade the seed, a previous objective or another execution thread.
         start = next(
@@ -864,8 +865,9 @@ class _Turn:
             review.verdict.unresolved if review else (),
             redact_credentials(arguments)[:500],
         )
-        self.observations.append(item)
-        del self.observations[:-_MAX_WAIT_CHECKS]
+        self.observations = retain(
+            self.observations, item, limit=_MAX_WAIT_CHECKS, previous_check=self.goal.last_check
+        )
         if item.source in WEB_SOURCES:
             return
         self.goal.evidence = retain(self.goal.evidence, item)

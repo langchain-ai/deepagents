@@ -622,6 +622,93 @@ async def test_renewal_needs_the_pending_check_and_finished_independent_work(
         assert len(chat.sent) == 2
 
 
+@pytest.mark.parametrize("pending", [True, False])
+@pytest.mark.parametrize("large", [False, True])
+async def test_wait_review_keeps_current_dependency_check_after_other_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pending: bool, large: bool
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr("deepagents_talon.goals.time", lambda: now)
+    secret = "lsv2_pt_" + "SYNTHETIC" * 4
+    status = "Build running" if pending else "Build passed"
+
+    @tool
+    def inspect_job(job: str, token: str = "") -> str:
+        """Read a job's current status."""
+        if job == "build":
+            return "Build queued" if now == 1000 else f"{status}; token {token}"
+        return ("details " * 460 if large else "") + f"{job} passed"
+
+    model = ToolRecorder(
+        responses=[
+            call("GoalProposal", objective="Review", criteria="- Build passed"),
+            call("inspect_job", job="build", token=secret),
+            call("manage_goal", action="wait", seconds=60, text="Check build"),
+            call("inspect_job", job="preflight"),
+            call("inspect_job", job="build", token=secret),
+            # Only the first and last auxiliary observations need a fixed position.
+            call("inspect_job", job="aux-0"),
+            AIMessage(
+                "",
+                tool_calls=[
+                    {"name": "inspect_job", "args": {"job": f"aux-{i}"}, "id": str(i)}
+                    for i in range(1, 7)
+                ],
+            ),
+            call("inspect_job", job="aux-7"),
+            call("manage_goal", action="wait", seconds=60, text="Check build"),
+            call(
+                "WaitReview",
+                outcome="pending" if pending else "continue",
+                observation=2,
+                detail=status,
+            ),
+            AIMessage("Build verified"),
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Build passed",
+                criteria=[{"name": "Build passed", "passed": True}],
+            ),
+        ]
+    )
+    async with _boot(tmp_path, monkeypatch, model, [inspect_job]) as (host, chat):
+        await chat.say("jobs", "/goal Verify build")
+        (goal,) = host.goals.items.values()
+        await until(lambda: goal.status == "waiting")
+        now += 60
+        host.goals.wake.set()
+        await until(lambda: not host.goals.tasks and (goal.status == "completed" or goal.due > now))
+        prompts = [
+            messages[-1].text
+            for messages in model.seen
+            if messages[0].text.startswith("Decide whether this goal can wait again")
+        ]
+        assert len(prompts) == 1, (goal.status, goal.retry_reason, model.schemas)
+        (prompt,) = prompts
+        data = json.loads(prompt)
+        observations = data["observations"]
+        assert len(observations) == (8 if large else 10)
+        if not large:
+            assert observations[2][-1] == "aux-0 passed"
+        assert observations[1] == [
+            2,
+            "inspect_job",
+            "{'job': 'build', 'token': '[redacted]'}",
+            f"{status}; token [redacted]",
+        ]
+        assert observations[-1][-1].endswith("aux-7 passed")
+        assert data["prior"] == "Build queued"
+        assert "Build queued" not in json.dumps(observations)
+        assert secret not in prompt
+        if pending:
+            assert goal.status == "waiting"
+            assert goal.last_check is not None
+            assert goal.last_check.observation == f"{status}; token [redacted]"
+        else:
+            assert goal.status == "completed"
+
+
 @pytest.mark.parametrize("outcome", ["hold", "future"])
 async def test_owner_hold_or_known_future_event_defers_an_early_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str

@@ -8,7 +8,14 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
-from deepagents_talon.goal_grading import Verdict, criteria, grade
+from deepagents_talon.goal_grading import (
+    Observation,
+    Verdict,
+    criteria,
+    evidence_messages,
+    grade,
+    retain,
+)
 from deepagents_talon.host import TalonHost
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.test_host import _config
@@ -17,6 +24,23 @@ from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_recent_distinct_queries_survive_browsing_at_transcript_limit() -> None:
+    first = Observation("query_status", "Release queued", 0, arguments="release")
+    stale = Observation("query_status", "Build running", 1, arguments="build")
+    fresh = Observation("query_status", "Build passed", 2, arguments="build")
+    other = Observation("query_status", "Tests passed", 3, arguments="tests")
+    history = [first, stale, fresh, other]
+    for i in range(4, 28):
+        history = retain(
+            history, Observation("read_file", "Background notes" * 200, i, arguments=f"notes-{i}")
+        )
+
+    assert len(evidence_messages(history)) == 22
+    assert stale not in history
+    assert history[:3] == [first, fresh, other]
+    assert any(item.source == "read_file" for item in history)
 
 
 async def test_draft_only_offers_structured_output() -> None:
@@ -228,3 +252,24 @@ async def test_host_requires_every_current_criterion_to_pass(
             assert not chat.prompts("room", "Release verified")
     finally:
         await host.stop()
+
+
+async def test_short_query_results_reach_grader_past_the_old_entry_limit() -> None:
+    history: list[Observation] = []
+    for i in range(40):
+        history = retain(history, Observation("query", f"receipt-{i:02d}", i, arguments=f"job-{i}"))
+    model = ToolRecorder(
+        responses=[
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Verified",
+                criteria=[{"name": "Jobs passed", "passed": True}],
+            )
+        ]
+    )
+    messages = evidence_messages(history)
+    await grade(model, "Verify jobs", "- Jobs passed", [*messages, AIMessage("Complete" * 3800)])
+    prompt = model.seen[0][-1].text
+    assert all(f"receipt-{i:02d}" in prompt for i in range(40))
+    assert "(truncated)" not in prompt

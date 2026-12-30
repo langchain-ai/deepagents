@@ -33,6 +33,8 @@ WEB_SOURCES = frozenset({"fetch_url", "web_search"})
 _REPORT_CHUNK_CHARS = 3_800
 _MAX_REPORT_CHUNKS = 8
 _MAX_OBSERVATIONS = 30 - _MAX_REPORT_CHUNKS  # SDK transcript budget.
+_CHECKS_PER_SLOT = 4
+_BROWSING_TOOLS = {"read_file", "ls", "glob", "grep"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,26 +58,93 @@ class Observation:
         )
 
 
-def retain(history: list[Observation], item: Observation) -> list[Observation]:
-    """Prefer the latest result for each distinct check over older polling results.
+def _batches(history: list[Observation]) -> list[list[Observation]]:
+    # Short results from the same tool can share one transcript slot.
+    batches: list[list[Observation]] = []
+    size = 0
+    for item in history:
+        # Budget for argument text, timestamp, criterion labels and separators.
+        length = len(item.observation) + len(item.arguments) + len(str(item.criteria)) + 80
+        if (
+            not batches
+            or batches[-1][0].source != item.source
+            or len(batches[-1]) == _CHECKS_PER_SLOT
+            or size + length > _REPORT_CHUNK_CHARS
+        ):
+            batches.append([])
+            size = 0
+        batches[-1].append(item)
+        size += length
+    return batches
+
+
+def evidence_messages(history: list[Observation]) -> list[ToolMessage]:
+    """Pack short checks without mixing tool identities or dropping timestamps.
 
     Args:
-        history: Saved observations for the current revision.
-        item: Newly captured result with redacted arguments.
+        history: Retained checks for the current goal revision.
 
     Returns:
-        Bounded history preserving receipts from different tools and targets.
+        Tool messages within the SDK transcript budget.
+    """
+    messages = []
+    for batch in _batches(history):
+        message = batch[0].message()
+        if len(batch) > 1:
+            message.content = "\n".join(item.message().text for item in batch)
+        messages.append(message)
+    return messages
+
+
+def retain(
+    history: list[Observation],
+    item: Observation,
+    *,
+    limit: int = _MAX_OBSERVATIONS,
+    previous_check: Observation | None = None,
+) -> list[Observation]:
+    """Prefer fresh checks and receipts over superseded results and browsing.
+
+    Args:
+        history: Saved observations from the current revision or turn.
+        item: Newly captured result with redacted arguments.
+        limit: Available transcript slots. Short results can share a slot.
+        previous_check: Optional dependency to prioritize if rechecked in this turn.
+
+    Returns:
+        Bounded history in capture order, including the newly captured result.
     """
     history = [*history, item]
-    if len(history) > _MAX_OBSERVATIONS:
-        first = {}
-        latest = {}
-        for i, old in enumerate(history):
-            first.setdefault((old.source, old.criteria), i)
-            latest[old.source, old.criteria, old.arguments] = i
-        candidates = range(len(history) - 1)
-        del history[min(candidates, key=lambda i: (i in latest.values(), i in first.values()))]
-    return history
+    if len(history) <= limit:
+        return history
+    latest = {(o.source, o.criteria, o.arguments): i for i, o in enumerate(history)}
+    history = [history[i] for i in sorted(latest.values())]
+    if len(_batches(history)) <= limit:
+        return history
+    first = {}
+    for i, old in enumerate(history):
+        first.setdefault((old.source, old.criteria), i)
+
+    def priority(i: int) -> tuple[bool, bool, bool]:
+        old = history[i]
+        recheck = previous_check is not None and (old.source, old.arguments) == (
+            previous_check.source,
+            previous_check.arguments,
+        )
+        return (
+            recheck,
+            old.source not in _BROWSING_TOOLS,
+            i in first.values(),
+        )
+
+    kept = history
+    removed = set()
+    for index in sorted(range(len(history) - 1), key=priority):
+        removed.add(index)
+        kept = [old for i, old in enumerate(history) if i not in removed]
+        if len(kept) <= limit or len(_batches(kept)) <= limit:
+            break
+    return kept
 
 
 def is_evidence(message: BaseMessage) -> bool:

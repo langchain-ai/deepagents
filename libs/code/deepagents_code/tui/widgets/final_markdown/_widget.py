@@ -6,7 +6,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
 from textual.dom import DOMNode
-from textual.geometry import Region
+from textual.geometry import Offset, Region
+from textual.selection import Selection
 from textual.widget import Widget
 
 from deepagents_code.tui.widgets._layout_once import lays_out_once
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
     from rich.style import Style
     from textual.css.styles import RenderStyles
     from textual.geometry import Size
-    from textual.selection import Selection
     from textual.strip import Strip
     from textual.visual import Visual
 
@@ -399,6 +399,28 @@ class FinalMarkdown(Widget):
         """Text that selection offsets index into, one line per row."""
         return "\n".join(row.text for row in self.rows_for(self.size.width))
 
+    def expand_block_selection(self, selection: Selection) -> Selection:
+        """Snap the range to the surrounding paragraphs or fenced blocks.
+
+        Returns:
+            A range covering the full blocks at both endpoints.
+        """
+        rows = self.rows_for(self.size.width)
+        if not rows:
+            return selection
+        start, end = selection
+        if start is not None:
+            first = min(start.y, len(rows) - 1)
+            while first > 0 and rows[first].continues_block:
+                first -= 1
+            start = Offset(0, first)
+        if end is not None:
+            last = min(end.y, len(rows) - 1)
+            while last + 1 < len(rows) and rows[last + 1].continues_block:
+                last += 1
+            end = Offset(len(rows[last].text), last)
+        return Selection(start, end)
+
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         """Copy the selected text as the reply reads, not as it wraps.
 
@@ -413,7 +435,8 @@ class FinalMarkdown(Widget):
         """
         pieces: list[str] = []
         blank = True
-        for y, row in enumerate(self.rows_for(self.size.width)):
+        rows = self.rows_for(self.size.width)
+        for y, row in enumerate(rows):
             span = selection.get_span(y)
             if span is None or row.joiner is None:
                 continue
@@ -423,7 +446,10 @@ class FinalMarkdown(Widget):
                 blank = True
                 continue
             start, end = span
-            text = row.text[start : None if end == -1 else end].rstrip()
+            text = row.text[start : None if end == -1 else end]
+            next_joiner = rows[y + 1].joiner if y + 1 < len(rows) else None
+            if next_joiner is None or next_joiner:
+                text = text.rstrip()
             pieces.append((row.joiner if pieces else "") + text)
             blank = False
         return "".join(pieces).rstrip("\n"), "\n"

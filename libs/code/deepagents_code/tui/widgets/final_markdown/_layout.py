@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from rich.cells import chop_cells
@@ -125,7 +125,15 @@ class Layout:
         if kind in LISTS:
             return self.list_block(node, width, depth)
         if kind == "table":
-            return Block(Table(node, width).rows(self.theme.table), 0, 1)
+            rows = Table(node, width).rows(self.theme.table)
+            return Block(
+                [
+                    replace(row, continues_block=index > 0)
+                    for index, row in enumerate(rows)
+                ],
+                0,
+                1,
+            )
         return Block(stack(self.blocks(node.children, width, depth)))
 
     def heading(self, node: Node, width: int) -> Block:  # noqa: PLR6301  # sibling of block layouts
@@ -164,7 +172,11 @@ class Layout:
                 piece = expanded[position : position + len(text)]
                 position += len(text)
                 rows.append(
-                    Row(((pad, False), (piece, True)), joiner="" if index else "\n")
+                    Row(
+                        ((pad, False), (piece, True)),
+                        joiner="" if index else "\n",
+                        continues_block=len(rows) > 1,
+                    )
                 )
         rows.append(blank(margin=False))
         margin = 0 if self.theme.ansi else 1
@@ -190,20 +202,14 @@ class Layout:
         rows = stack(self.blocks(node.children, inner, depth))
         space = (Content(" "), False)
         body = stylize(
-            [
-                Row((space, *pad(row, inner)), (), row.joiner, row.margin)
-                for row in rows
-            ],
+            [replace(row, parts=(space, *pad(row, inner)), fill=()) for row in rows],
             "on $boost",
         )
         # Textual blends the border color over the background outside the
         # quote, so the border color goes beneath the quote background.
         bar = Content.styled(self.theme.quote_bar, self.theme.quote_border)
         bar = bar.stylize("on $boost")
-        quoted = [
-            Row(((bar, False), *row.parts), row.fill, row.joiner, row.margin)
-            for row in body
-        ]
+        quoted = [replace(row, parts=((bar, False), *row.parts)) for row in body]
         return Block(quoted, 1, 1)
 
     def list_block(self, node: Node, width: int, depth: int) -> Block:
@@ -240,7 +246,7 @@ def _center(rows: list[Row], width: int) -> list[Row]:
     return [
         row
         if row.cell_length == width or not shift
-        else Row((pad, *row.parts), joiner=row.joiner)
+        else replace(row, parts=(pad, *row.parts))
         for row in rows
     ]
 
@@ -276,8 +282,8 @@ def _bullet(rows: list[Row], symbol: str) -> list[Row]:
     rest = ((Content(" " * len(symbol)), False),)
     head, *tail = rows
     return [
-        Row((*lead, *head.parts), head.fill, head.joiner or "\n"),
-        *(Row((*rest, *row.parts), row.fill, row.joiner, row.margin) for row in tail),
+        replace(head, parts=(*lead, *head.parts), joiner=head.joiner or "\n"),
+        *(replace(row, parts=(*rest, *row.parts)) for row in tail),
     ]
 
 

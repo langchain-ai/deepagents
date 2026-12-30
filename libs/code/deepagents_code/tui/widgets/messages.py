@@ -11,7 +11,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
 
 from textual import on
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -381,6 +381,127 @@ def _select_prompt_body(widget: Static) -> None:
     widget.screen.selections = {  # ty: ignore[invalid-assignment]  # Textual reactive descriptor assignment updates selection watchers; `set_reactive` would skip them.
         widget: Selection(Offset(_PROMPT_PREFIX_WIDTH, 0), None),
     }
+
+
+def _prompt_paragraph_bounds(text: str, selection: Selection) -> Selection:
+    """Snap selection endpoints to their blank-line-delimited paragraphs.
+
+    Returns:
+        The range covering both paragraphs, excluding the prompt glyph.
+    """
+    lines = text.split("\n")
+    start, end = selection
+    if start is not None and 0 <= start.y < len(lines) and lines[start.y].strip():
+        first = start.y
+        while first > 0 and lines[first - 1].strip():
+            first -= 1
+        start = Offset(0 if first else _PROMPT_PREFIX_WIDTH, first)
+    if end is not None and 0 <= end.y < len(lines) and lines[end.y].strip():
+        last = end.y
+        while last + 1 < len(lines) and lines[last + 1].strip():
+            last += 1
+        end = Offset(len(lines[last]), last)
+    return Selection(start, end)
+
+
+class _PromptBlockSelection(Selection):
+    """Keep copied text separate from the visible highlight in an elided prompt."""
+
+    source: str
+    bounds: Selection
+
+    def __new__(cls, visible: Selection, source: str, bounds: Selection) -> Self:
+        result = super().__new__(cls, visible.start, visible.end)
+        result.source = source
+        result.bounds = bounds
+        return result
+
+    def copy(self) -> tuple[str, str] | None:
+        """Extract the original paragraph, including any hidden text.
+
+        Returns:
+            The copied text and its trailing separator.
+        """
+        return _strip_prompt_prefix(
+            (self.bounds.extract(self.source), "\n"), self.bounds
+        )
+
+
+def _text_index(text: str, offset: Offset) -> int:
+    lines = text.split("\n", offset.y + 1)
+    return min(len(text), sum(len(line) + 1 for line in lines[: offset.y]) + offset.x)
+
+
+def _text_offset(text: str, index: int) -> Offset:
+    return Offset(index - text.rfind("\n", 0, index) - 1, text.count("\n", 0, index))
+
+
+@dataclass(frozen=True, slots=True)
+class _PromptSelectionProjection:
+    """Map the visible prompt's head and tail around its non-text affordance."""
+
+    visible: str
+    source: str
+    head_end: int
+    tail_size: int
+
+    def to_source(self, offset: Offset | None, *, start: bool) -> Offset | None:
+        if offset is None:
+            return None
+        index = _text_index(self.visible, offset)
+        if index > self.head_end:
+            tail_start = len(self.visible) - self.tail_size
+            if index >= tail_start and self.tail_size:
+                index += len(self.source) - len(self.visible)
+            else:
+                index = len(self.source) - self.tail_size if start else self.head_end
+        return _text_offset(self.source, index)
+
+    def to_visible(self, offset: Offset | None, *, start: bool) -> Offset | None:
+        if offset is None:
+            return None
+        index = _text_index(self.source, offset)
+        if index > self.head_end:
+            tail_start = len(self.source) - self.tail_size
+            if index >= tail_start or start:
+                index = len(self.visible) - min(
+                    len(self.source) - index, self.tail_size
+                )
+            else:
+                index = self.head_end
+        return _text_offset(self.visible, index)
+
+    def select_paragraphs(self, selection: Selection) -> Selection:
+        start = self.to_source(selection.start, start=True)
+        end = self.to_source(selection.end, start=False)
+        if start is not None and end is not None and start.transpose > end.transpose:
+            return Selection(selection.start, selection.start)
+        bounds = _prompt_paragraph_bounds(self.source, Selection(start, end))
+        visible = Selection(
+            self.to_visible(bounds.start, start=True),
+            self.to_visible(bounds.end, start=False),
+        )
+        return _PromptBlockSelection(visible, self.source, bounds)
+
+
+def _expand_prompt_selection(
+    visible: str, body: str, selection: Selection, *, expanded: bool = False
+) -> Selection:
+    if isinstance(selection, _PromptBlockSelection):
+        return selection
+    if not _will_collapse(body):
+        return _prompt_paragraph_bounds(visible, selection)
+    source = visible[:_PROMPT_PREFIX_WIDTH] + Content(body).plain
+    head_end = len(source)
+    tail_size = 0
+    if not expanded:
+        head_end = _PROMPT_PREFIX_WIDTH + len(
+            Content(body[:_USER_MSG_TRUNCATE_HEAD_CHARS]).plain
+        )
+        tail_size = len(Content(body[-_USER_MSG_TRUNCATE_TAIL_CHARS:]).plain)
+    return _PromptSelectionProjection(
+        visible, source, head_end, tail_size
+    ).select_paragraphs(selection)
 
 
 @dataclass(frozen=True, slots=True)
@@ -797,6 +918,8 @@ class UserMessage(Static):
         Returns:
             The `(text, ending)` selection with the prefix removed, or `None`.
         """
+        if isinstance(selection, _PromptBlockSelection):
+            return selection.copy()
         if selection.end is not None:
             return _strip_prompt_prefix(super().get_selection(selection), selection)
         text = str(self._build_full_render())
@@ -834,6 +957,21 @@ class UserMessage(Static):
         """
         prefix, body = self._prefix_and_body()
         return Content.assemble(prefix, body)
+
+    def expand_block_selection(self, selection: Selection) -> Selection | None:
+        """Snap to a prose paragraph.
+
+        Returns:
+            A paragraph range, or `None` to select the whole command body.
+        """
+        if self._detect_mode and detect_mode_prefix(self._content):
+            return None
+        return _expand_prompt_selection(
+            self.render().plain,
+            self._body_for_display(),
+            selection,
+            expanded=self._expanded,
+        )
 
     def text_select_all(self) -> None:
         """Select the message body without the prompt prefix glyph."""
@@ -1048,6 +1186,8 @@ class QueuedUserMessage(Static):
         Returns:
             The `(text, ending)` selection with the prefix removed, or `None`.
         """
+        if isinstance(selection, _PromptBlockSelection):
+            return selection.copy()
         if selection.end is not None:
             return _strip_prompt_prefix(super().get_selection(selection), selection)
         text = str(self._build_full_render())
@@ -1076,6 +1216,16 @@ class QueuedUserMessage(Static):
         """
         prefix, body = self._prefix_and_body()
         return Content.assemble(prefix, body)
+
+    def expand_block_selection(self, selection: Selection) -> Selection | None:
+        """Snap to a prose paragraph.
+
+        Returns:
+            A paragraph range, or `None` to select the whole command body.
+        """
+        if self._detect_mode and detect_mode_prefix(self._content):
+            return None
+        return _expand_prompt_selection(self.render().plain, self._content, selection)
 
     def text_select_all(self) -> None:
         """Select the message body without the prompt prefix glyph."""

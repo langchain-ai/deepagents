@@ -20,7 +20,7 @@ from textual.content import Content
 from textual.widgets import Markdown, Static
 
 import deepagents_code
-from deepagents_code import theme
+from deepagents_code import _textual_patches, theme
 from deepagents_code._ask_user_types import ASK_USER_ANSWERED_SUMMARY
 from deepagents_code.formatting import format_duration
 from deepagents_code.tool_display import (
@@ -3167,7 +3167,9 @@ class _SelectionApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield UserMessage("hello world", id="user")
+        yield UserMessage("first line\nsecond line\n\nnext paragraph", id="prose-user")
         yield UserMessage("!ls", id="shell-user")
+        yield UserMessage("!printf first\nprintf second", id="multiline-shell")
         yield QueuedUserMessage("hi there", id="queued")
         yield QueuedUserMessage("!pwd", id="shell-queued")
 
@@ -3212,6 +3214,38 @@ class TestUserMessageGetSelection:
             widget = pilot.app.query_one("#user", UserMessage)
             widget.text_select_all()
             assert pilot.app.screen.selections[widget] == Selection(Offset(2, 0), None)
+
+    async def test_triple_click_copies_only_one_user_paragraph(self) -> None:
+        async with _SelectionApp().run_test() as pilot:
+            await pilot.triple_click("#prose-user", offset=(4, 2))
+            assert pilot.app.screen.get_selected_text() == "first line\nsecond line"
+
+    @pytest.mark.parametrize("state", ["collapsed", "expanded", "queued"])
+    async def test_triple_click_copies_long_paragraph_without_display_hints(
+        self, state: str
+    ) -> None:
+        paragraph = "begin " + "some text " * 1100 + "end"
+        prompt = f"Separate paragraph.\n\n{paragraph}"
+        widget = QueuedUserMessage(prompt) if state == "queued" else UserMessage(prompt)
+        app = App[None]()
+        async with app.run_test(size=(120, 115)) as pilot:
+            await app.mount(widget)
+            if state == "expanded" and isinstance(widget, UserMessage):
+                widget.toggle_expanded()
+            await pilot.pause()
+            y = widget.content_region.y - widget.region.y
+            await pilot.triple_click(widget, offset=(8, y + 2))
+            assert app.screen.get_selected_text() == paragraph
+
+            if state != "expanded":
+                bottom = widget.content_region.bottom - widget.region.y - 1
+                await pilot.triple_click(widget, offset=(4, bottom))
+                assert app.screen.get_selected_text() == paragraph
+
+    async def test_triple_click_copies_whole_shell_command_without_prompt(self) -> None:
+        async with _SelectionApp().run_test() as pilot:
+            await pilot.triple_click("#multiline-shell", offset=(4, 2))
+            assert pilot.app.screen.get_selected_text() == "printf first\nprintf second"
 
     async def test_shell_user_select_all_starts_after_prompt_prefix(self) -> None:
         from textual.geometry import Offset

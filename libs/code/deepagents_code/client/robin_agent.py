@@ -252,6 +252,10 @@ class _Unanswered:
     """What the request has answered so far: nothing yet, when this is made."""
 
 
+_TITLE_SEED_LENGTH = 80
+"""Prefix length Robin uses as a new thread's temporary seed title."""
+
+
 class RobinAgent(HostedAgent):
     """The agent dcode's app talks to, backed by a thread in a Robin deployment.
 
@@ -292,6 +296,8 @@ class RobinAgent(HostedAgent):
         self._working_in: str | None = None
         """Repository Robin last said the open thread works in."""
         self._threads: dict[str, str] = {thread: thread} if thread else {}
+        self._title_seeds: dict[str, str] = {}
+        """Opening prompt prefix sent when creating each thread, cleared once titled."""
         self._followed = thread
         self._opened = asyncio.Event()
         if thread:
@@ -499,6 +505,7 @@ class RobinAgent(HostedAgent):
             msg = "does not have this thread yet. Send a message first."
             raise RobinError(msg)
         await self._client.rename_thread(thread, title)
+        self._title_seeds.pop(thread, None)
 
     @override
     async def run_shell(self, thread_id: str, command: str) -> tuple[str, int | None]:
@@ -676,8 +683,10 @@ class RobinAgent(HostedAgent):
         # Robin names a thread's model with or without its provider.
         bare = window_model.partition(":")[2] or window_model
         cost, estimated = _spent(summary)
+        title = _named(summary, "title")
         return HostedThread(
-            title=_named(summary, "title"),
+            title=title,
+            title_pending=self._title_pending(thread, summary, title),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
             model=model,
@@ -693,6 +702,20 @@ class RobinAgent(HostedAgent):
             pull_request=f"#{number}" if type(number) is int else "",
             pull_requests=_thread_pull_requests(summary),
         )
+
+    def _title_pending(
+        self, thread: str, summary: dict[str, object], title: str
+    ) -> bool:
+        """Return whether Robin is still generating a title for `thread`."""
+        reported = summary.get("titlePending")
+        seed = self._title_seeds.get(thread)
+        if isinstance(reported, bool):
+            pending = reported
+        else:
+            pending = seed is not None and (not title or title == seed)
+        if seed is not None and not pending:
+            self._title_seeds.pop(thread, None)
+        return pending
 
     async def _model_windows(self) -> dict[str, int]:
         """Return context sizes, or none if the meter can only show a token count."""
@@ -869,8 +892,9 @@ class RobinAgent(HostedAgent):
             return self._answering(thread, answer, subgraphs=subgraphs)
         turn = _turn(input)
         if thread is None:
+            prompt = _title(input)
             try:
-                thread = await self._client.create_thread(_title(input), self._repo)
+                thread = await self._client.create_thread(prompt, self._repo)
             except httpx.HTTPError as exc:
                 # No thread, so nowhere the message could have gone.
                 raise RobinError(_trouble(exc, sent=False, new=True)) from exc
@@ -878,6 +902,8 @@ class RobinAgent(HostedAgent):
                 msg = f"{exc} Your message was not sent."
                 raise RobinError(msg) from exc
             self._threads[local] = thread
+            if seed := _plain(prompt[:_TITLE_SEED_LENGTH]):
+                self._title_seeds[thread] = seed
             if self._followed is None:
                 self._followed = thread
                 self._opened.set()

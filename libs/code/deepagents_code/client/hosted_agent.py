@@ -49,6 +49,9 @@ class HostedThread:
     title: str = ""
     """What the service calls the thread."""
 
+    title_pending: bool = False
+    """Whether the service is still generating a title for the thread."""
+
     started: bool = True
     """Whether the service has the thread yet. One nothing was sent in has no
     name, and cannot be given one."""

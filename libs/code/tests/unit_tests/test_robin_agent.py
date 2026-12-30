@@ -1614,6 +1614,7 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
 
         assert await agent.describe("dcode-thread") == HostedThread(
             title="Fix the flaky test",
+            title_pending=True,
             repository="org/repo",
             branch="fix-flaky-test",
             model="openai:gpt-5",
@@ -1631,9 +1632,54 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
             "costUsd": "free",
             "traceUrl": "file:///etc/hosts",
         }
-        assert await agent.describe("dcode-thread") == HostedThread(model="gpt-5")
+        assert await agent.describe("dcode-thread") == HostedThread(
+            model="gpt-5", title_pending=True
+        )
         robin.summary = None
         assert await agent.describe("dcode-thread") is None
+
+
+async def test_new_thread_title_pending_clears_once_robin_titles_or_renames_it() -> (
+    None
+):
+    prompt = "Investigate why auto thread title generation is not updating\n" + (
+        "x" * 60
+    )
+    seed = prompt[:80]
+    robin = _Robin()
+    robin.summary = {"title": seed, "model": "openai:gpt-5"}
+    async with _agent(robin, thread=None) as agent:
+        await _turn(agent, prompt, thread="dcode-thread")
+
+        first = await agent.describe("dcode-thread")
+        assert first is not None
+        assert first.title_pending is True
+
+        # Once Robin stores the generated title, polling stops.
+        robin.summary = {"title": "Fix auto thread title in dcode robin"}
+        generated = await agent.describe("dcode-thread")
+        assert generated is not None
+        assert generated.title == "Fix auto thread title in dcode robin"
+        assert generated.title_pending is False
+
+        # An explicit backend flag overrides the client-side seed heuristic.
+        robin.summary = {
+            "title": "Fix auto thread title in dcode robin",
+            "titlePending": True,
+        }
+        flagged = await agent.describe("dcode-thread")
+        assert flagged is not None
+        assert flagged.title_pending is True
+
+    # Renaming a newly created thread also clears its pending seed state.
+    robin_renamed = _Robin()
+    robin_renamed.summary = {"title": "Quick question"}
+    async with _agent(robin_renamed, thread=None) as agent:
+        await _turn(agent, "Quick question", thread="dcode-thread")
+        await agent.rename("dcode-thread", "Quick question")
+        described = await agent.describe("dcode-thread")
+        assert described is not None
+        assert described.title_pending is False
 
 
 @pytest.mark.parametrize(

@@ -687,6 +687,163 @@ class TestHostedAgent:
         await _session(app).show_thread()
         assert app._thread_name == "Renamed once more, elsewhere"
 
+    async def test_stream_start_polls_pending_title_and_updates_terminal_title(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._TITLE_POLL_DELAYS", (0.0, 0.0, 0.0)
+        )
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        updates: list[str] = []
+        monkeypatch.setattr(
+            app._terminal_title,
+            "update",
+            lambda *, thread_name="", **_kwargs: updates.append(thread_name),
+        )
+        app._lc_thread_id = "t1"
+        session = _session(app)
+
+        # Before the first message, the service has no thread yet.
+        monkeypatch.setattr(
+            agent,
+            "describe",
+            AsyncMock(return_value=HostedThread(model="Auto", started=False)),
+        )
+        await session.show_thread()
+        assert app._thread_name == ""
+
+        # Once streaming starts, the service first returns the temporary seed
+        # title and then the generated title on the next poll.
+        resolved = asyncio.Event()
+        answers = iter(
+            [
+                HostedThread(
+                    title="im not sure auto title is working", title_pending=True
+                ),
+                HostedThread(title="Fix auto thread title", title_pending=False),
+            ]
+        )
+        calls = 0
+
+        def describe(_thread_id: str) -> HostedThread:
+            nonlocal calls
+            calls += 1
+            result = next(answers)
+            if not result.title_pending:
+                resolved.set()
+            return result
+
+        monkeypatch.setattr(agent, "describe", AsyncMock(side_effect=describe))
+        monkeypatch.setattr(agent, "recent_threads", AsyncMock(return_value=[]))
+        monkeypatch.setattr(agent, "model_choice", AsyncMock(return_value=None))
+
+        app._on_agent_stream_started("t1")
+        await asyncio.wait_for(resolved.wait(), timeout=2.0)
+        await asyncio.gather(*list(session._tasks), return_exceptions=True)
+
+        assert calls == 2
+        assert app._thread_name == "Fix auto thread title"
+        assert updates[-2:] == [
+            "im not sure auto title is working",
+            "Fix auto thread title",
+        ]
+        assert session._title_watch is None
+
+    async def test_pending_title_watch_stops_on_manual_rename(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "deepagents_code.tui.hosted_session._TITLE_POLL_DELAYS", (60.0,)
+        )
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        session = _session(app)
+
+        monkeypatch.setattr(
+            agent,
+            "describe",
+            AsyncMock(
+                return_value=HostedThread(title="Raw prompt seed", title_pending=True)
+            ),
+        )
+        await session.show_thread()
+        assert session._title_watch is not None
+        watch_task = session._title_watch[1]
+
+        await app._rename_current_thread("My custom title")
+        await asyncio.gather(watch_task, return_exceptions=True)
+
+        assert watch_task.cancelled()
+        assert session._title_watch is None
+        assert app._thread_name == "My custom title"
+
+    async def test_overlapping_describe_calls_keep_the_newer_title(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _HostedTakesNames()
+        app = _hosted_app(agent)
+        monkeypatch.setattr(app, "_status_bar", MagicMock())
+        app._lc_thread_id = "t1"
+        session = _session(app)
+
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        second_started = asyncio.Event()
+        release_second = asyncio.Event()
+        call = 0
+
+        async def describe(_thread_id: str) -> HostedThread:
+            nonlocal call
+            call += 1
+            if call == 1:
+                first_started.set()
+                await release_first.wait()
+                return HostedThread(title="Raw prompt seed")
+            second_started.set()
+            await release_second.wait()
+            return HostedThread(title="Generated title")
+
+        monkeypatch.setattr(agent, "describe", describe)
+
+        first_task = asyncio.create_task(session.show_thread())
+        await first_started.wait()
+        second_task = asyncio.create_task(session.show_thread())
+        await second_started.wait()
+
+        # First finishes before second: newer title still applies.
+        release_first.set()
+        await first_task
+        assert app._thread_name == "Raw prompt seed"
+
+        release_second.set()
+        await second_task
+        assert app._thread_name == "Generated title"
+
+        # Now test out-of-order completion: second finishes first, stale first
+        # must not revert it.
+        call = 0
+        first_started.clear()
+        release_first.clear()
+        second_started.clear()
+        release_second.clear()
+
+        first_task = asyncio.create_task(session.show_thread())
+        await first_started.wait()
+        second_task = asyncio.create_task(session.show_thread())
+        await second_started.wait()
+
+        release_second.set()
+        await second_task
+        assert app._thread_name == "Generated title"
+
+        release_first.set()
+        await first_task
+        assert app._thread_name == "Generated title"
+
     @pytest.mark.parametrize(
         ("refuses", "said"),
         [

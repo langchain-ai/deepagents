@@ -34057,15 +34057,15 @@ class DeepAgentsApp(App):
         self.push_screen(screen, handle_result)
 
     def _on_agent_stream_started(self, thread_id: str) -> None:
-        """Sync hosted welcome banner state once the first stream event arrives.
+        """Sync hosted banner and thread metadata once the first stream event arrives.
 
         A hosted agent creates its service thread when the first message is
-        sent, before `HostedSession.show_thread` runs at turn end.
+        sent, so refreshing here picks up its title before the turn ends.
         """
         if thread_id != self._lc_thread_id:
             return
         if (session := self._hosted_session()) is not None:
-            session.sync_welcome_banner(thread_id)
+            session.on_stream_started(thread_id)
 
     def _welcome_banner_thread_id(self, thread_id: str | None) -> str | None:
         """Return the thread ID to show in the welcome banner.

@@ -49,6 +49,9 @@ _THREAD_ASK_WAIT_SECONDS = 3.0
 is waiting on the answer.
 """
 
+_TITLE_POLL_DELAYS = (2.0, 4.0, 8.0, 16.0)
+"""Backoff delays in seconds while waiting for a service's generated title."""
+
 _AUTO_MODEL = "auto"
 """Spec representing a hosting service's Auto model mode in `/model`."""
 
@@ -82,6 +85,12 @@ class HostedSession:
         """The lists the service is being asked for before anything is shown."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
+        self._describe_seq = 0
+        """Monotonic counter ordering `describe` requests and local renames."""
+        self._applied_title_seq = 0
+        """Sequence number of the newest title applied to the active thread."""
+        self._title_watch: tuple[str, asyncio.Task[None]] | None = None
+        """Active thread and background task polling while its title is pending."""
 
     def close(self) -> None:
         """Give up on what the service is still being asked, as the app closes.
@@ -89,6 +98,7 @@ class HostedSession:
         Teardown cancels the turn in progress the way Esc does. The service's
         work outlives this app, so it is told that nobody asked it to stop.
         """
+        self._cancel_title_watch()
         for lookup in self._tasks:
             lookup.cancel()
         self.agent.detach()
@@ -454,6 +464,8 @@ class HostedSession:
         self.agent.thread_shown(shown)
         if not opened:
             return
+        self._cancel_title_watch()
+        self._advance_title_seq()
         # The service names its threads and says where they run. Until it has
         # answered for this one, what it said of the last is not shown.
         self.thread = None
@@ -667,6 +679,8 @@ class HostedSession:
             return
         if thread_id != self._app._lc_thread_id:
             return
+        self._cancel_title_watch(thread_id)
+        self._advance_title_seq()
         self._app._thread_name = name
         self._app._thread_name_owner = thread_id
         self._app._update_terminal_title()
@@ -684,6 +698,73 @@ class HostedSession:
             missing_message="Welcome banner not found during hosted thread sync (%s)",
             warn_if_missing=False,
         )
+
+    def on_stream_started(self, thread_id: str) -> None:
+        """Sync banner and thread metadata once a hosted turn begins streaming.
+
+        Args:
+            thread_id: The thread whose turn just emitted its first event.
+        """
+        self.sync_welcome_banner(thread_id)
+        if (
+            self.thread is None
+            or not self.thread.started
+            or self.thread.title_pending
+            or self._app._thread_name_owner != thread_id
+            or not self._app._thread_name
+        ):
+            self.refresh_thread()
+
+    def _advance_title_seq(self) -> None:
+        """Advance the title sequence so older in-flight lookups are ignored."""
+        self._describe_seq += 1
+        self._applied_title_seq = self._describe_seq
+
+    def _cancel_title_watch(self, thread_id: str | None = None) -> None:
+        """Stop polling for a pending title, optionally scoped to `thread_id`."""
+        watch = self._title_watch
+        if watch is None or (thread_id is not None and watch[0] != thread_id):
+            return
+        self._title_watch = None
+        task = watch[1]
+        if task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _ensure_title_watch(self, thread_id: str) -> None:
+        """Start bounded background polling while the service generates a title."""
+        if self._app._exiting:
+            return
+        watch = self._title_watch
+        if watch is not None and watch[0] == thread_id and not watch[1].done():
+            return
+        self._cancel_title_watch()
+        from deepagents_code.app import _log_task_exception
+
+        task = asyncio.create_task(self._poll_pending_title(thread_id))
+        self._title_watch = (thread_id, task)
+        self._tasks.add(task)
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            self._tasks.discard(done)
+            if self._title_watch is not None and self._title_watch[1] is done:
+                self._title_watch = None
+
+        task.add_done_callback(_cleanup)
+        task.add_done_callback(_log_task_exception)
+
+    async def _poll_pending_title(self, thread_id: str) -> None:
+        """Re-fetch thread metadata until the service finishes naming it."""
+        for delay in _TITLE_POLL_DELAYS:
+            await asyncio.sleep(delay)
+            if self._app._exiting or thread_id != self._app._lc_thread_id:
+                return
+            await self.show_thread()
+            if (
+                self.thread is not None
+                and self.thread.started
+                and not self.thread.title_pending
+            ):
+                return
 
     def refresh_thread(self, *, turn_ended: bool = False) -> None:
         """Start showing where a hosted thread runs, without waiting for it.
@@ -763,7 +844,8 @@ class HostedSession:
         asked = self._app._lc_thread_id
         if not asked:
             return
-        name_asked_with = (self._app._thread_name, self._app._thread_name_owner)
+        self._describe_seq += 1
+        seq = self._describe_seq
         new = self.agent.service_thread(asked) is None
         thread = await self.agent.describe(asked)
         if thread is None and new and not turn_ended:
@@ -776,12 +858,15 @@ class HostedSession:
             return
         self.thread = thread
         # The service names its threads, so its title is the thread's name: once
-        # it has the thread, and unless the thread was renamed here while the
-        # service was answering, which is newer than what it said.
-        name_now = (self._app._thread_name, self._app._thread_name_owner)
-        if thread.started and name_now == name_asked_with:
+        # it has the thread, and unless a rename or newer lookup already won.
+        if thread.started and seq > self._applied_title_seq:
+            self._applied_title_seq = seq
             self._app._thread_name = thread.title
             self._app._thread_name_owner = asked
+            if thread.title_pending:
+                self._ensure_title_watch(asked)
+            else:
+                self._cancel_title_watch(asked)
         self._app._update_terminal_title()
         self._app._refresh_session_cost_display()
         provider, named, model = thread.model.partition(":")

@@ -124,6 +124,10 @@ class Agent(BlockingAgent):
         actions = {
             "What's next?": {"action": "queue"},
             "Let's skip this one": {"action": "defer"},
+            "Use 3 for goals 1 and 2": {"action": "answer_queue"},
+            "3 for goals 1 and 2": {"action": "answer_queue"},
+            "Option 3 for goals 1 and 2": {"action": "answer_queue"},
+            "Use 2 for goals 1 and 2": {"action": "answer_queue"},
             "For goals 1, 2": {"action": "answer_queue"},
             "For goals 1 and 2, pick option 1": {"action": "answer_queue"},
             "Resume the blocked goals": {"action": "resume"},
@@ -961,6 +965,32 @@ async def test_host_matches_explicit_options_without_agent_selections(
         await until(lambda: len(agent.requests) == 4)
         assert "Answer: Postgres" in agent.requests[2].text
         assert "Answer: eu-west" in agent.requests[3].text
+
+
+@pytest.mark.parametrize(
+    ("instruction", "expected"),
+    [("Use 3", "3"), ("3", "3"), ("Option 3", "5"), ("Use 2", "3")],
+)
+async def test_shared_numeric_labels_and_positions(
+    tmp_path: Path, chat: Chat, instruction: str, expected: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in (1, 2):
+            name = f"Job {index}"
+            agent.questions[name] = [
+                Question(
+                    header="Retries",
+                    question="How many retries?",
+                    options=[QuestionOption(label=n) for n in ("1", "3", "5")],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask(f"{instruction} for goals 1 and 2")
+        assert response.count("continuing") == 2
+        await until(lambda: len(agent.requests) == 4)
+        for request in agent.requests[2:]:
+            assert f"Answer: {expected}" in request.text
 
 
 async def test_numbered_answer_rejects_mismatched_selection(tmp_path: Path, chat: Chat) -> None:

@@ -449,7 +449,9 @@ def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     )
     number = re.fullmatch(r"(?:(?:option|choice) )?#?([1-9])(?: for each| each)?", requested)
     if number:
-        return choice == int(number[1])
+        value = number[1]
+        by_label = requested.startswith(value) and any(opt.label == value for opt in options)
+        return label == value if by_label else choice == int(value)
     if label in {instruction, requested} and label not in {"yes", "no"}:
         return True
     if re.search(r"\bread[ -]only\b", instruction):
@@ -656,7 +658,7 @@ class QuestionTurn:
             elif not _compatible(item, selection.choice, instruction):
                 results.append(f"Goal {number} still needs a separate decision.")
             else:
-                text = f"{selection.choice} {self.instruction}"
+                text = f"{selection.choice}: {self.instruction}"
                 reply = answer(self.goals, self.channel, goal, text)
                 continued |= goal.status == "active"
                 results.append(

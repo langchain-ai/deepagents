@@ -35,23 +35,16 @@ if TYPE_CHECKING:
     from deepagents_code.plugins.models import PluginUpdate, PluginUpdateResult
 
 
-def _needs_repair_ids() -> frozenset[str]:
-    """Return installed plugin ids whose registered install path is missing."""
-    return frozenset(
-        plugin_id
-        for plugin_id, entry in load_installed_plugins().items()
-        if not install_path_exists(entry.install_path)
-    )
-
-
 def _plugin_list_rows() -> list[dict[str, object]]:
-    needs_repair = _needs_repair_ids()
+    installed = load_installed_plugins()
     return [
         {
             "id": plugin_id,
             "description": description,
+            "installed": plugin_id in installed,
             "enabled": enabled,
-            "needs_repair": plugin_id in needs_repair,
+            "needs_repair": plugin_id in installed
+            and not install_path_exists(installed[plugin_id].install_path),
         }
         for plugin_id, description, enabled in list_available_plugins()
     ]
@@ -112,6 +105,10 @@ def _execute_update(args: argparse.Namespace, output_format: str) -> str | None:
 
 
 def _list_status(row: dict[str, object]) -> str:
+    if str(row["id"]).startswith("<marketplace:"):
+        return "error"
+    if not row["installed"]:
+        return "not installed"
     if row["needs_repair"]:
         return "needs repair"
     return "enabled" if row["enabled"] else "disabled"

@@ -1340,7 +1340,7 @@ async def test_worker_finding_preserves_pending_owner_question(
         script.channel, ChannelMessage("room", "", "alice"), "test:room", background=True
     )
     assert control
-    assert "blocked" in await control("list", None, "")
+    assert await control("list", None, "") == "Goal 1 (blocked)"
     assert "No goal changed" in await control("resume", 1, "Still waiting")
     assert "Did build 42 pass?" in await script.send("/goal show 1")
     assert "Owner notified" in await control("resume", 1, "Build 42 passed")
@@ -1403,16 +1403,13 @@ async def test_background_resume_preserves_owner_review(
     )
     assert control
     listing = await control("list", None, "")
-    assert "Publish" in listing
-    assert "Goal 3 paused" in listing
-    assert "Private" not in listing
-    assert "Elsewhere" not in listing
+    assert listing.splitlines() == ["Goal 1 (blocked)", "Goal 3 (paused)"]
     script.history["job"] = [ToolMessage("Ready", tool_call_id="check")]
     for number in (1, 3):
         assert "No goal changed" in await control("resume", number, "Ready")
     assert script.statuses() == {1: "blocked", 2: "active", 3: "paused"}
     script.channel.config = SimpleNamespace(exposure=ChannelExposure())
-    assert "Publish" not in await control("list", None, "")
+    assert "No goals available" in await control("list", None, "")
 
 
 @pytest.mark.parametrize("pause", ["/goal pause 1", "/goal pause all"])

@@ -685,8 +685,9 @@ class Goals:
                     for g in self._owned(root, owner)
                     if self.authorized(channel, g)
                 )
-                rows = [g.report(time(), compact=True) for g, _ in seen.values()]
-                return "\n\n".join(rows) or "No goals available here."
+                # Keep free-form conditions and evidence in the host's independent review.
+                rows = [f"Goal {g.number} ({g.status})" for g, _ in seen.values()]
+                return "\n".join(rows) or "No goals available here."
             if action not in {"direct", "resume"} or not number or not text.strip():
                 return "No goal changed. Provide a goal ID and a new finding."
             target = self._target(root, owner, number)

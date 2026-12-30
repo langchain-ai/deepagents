@@ -665,8 +665,9 @@ to replace the objective instead. Talon asks which
 goal you mean if several match. Unrelated chat messages don't become instructions
 for running goals.
 
-Scheduled runs and background follow-ups can inspect your goals in the original
-conversation and add notes to running goals. With `/goal pause 3 until goal 2 completes`,
+Scheduled runs and background follow-ups can list goal IDs and statuses in the
+original conversation and add notes to running goals. Include the goal ID in a
+scheduled check. With `/goal pause 3 until goal 2 completes`,
 Talon checks its own records before resuming goal 3. For a condition such as
 `/goal pause 3 until build 42 passes`, Talon can notify you of a new finding.
 Check the report and send `/goal resume 3` to continue. A plain pause stays

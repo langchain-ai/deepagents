@@ -843,12 +843,14 @@ async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
         await chat.say("room", "/goal pause 1 until build 42 passes")
         assert await host.run_scheduled_job(job) == "[SILENT]"
         assert "Goal 1 (paused)" in model.seen[-1][-1].text
-        assert "build 42 passes" in model.seen[-1][-1].text
+        assert "build 42 passes" not in model.seen[-1][-1].text
+        assert "Verify build 42" not in model.seen[-1][-1].text
         assert await host.run_scheduled_job(job) == "Reported"
         assert host.goals.items[goal.thread].status == "paused"
         assert chat.prompts("room", "Confirm with /goal resume 1")
         await chat.say("room", "/goal resume 1")
         await until(lambda: host.goals.items[goal.thread].status == "waiting")
+        assert "build 42 passes" in review.seen[0][-1].text
         assert f"{source}: Build 42 passed" in review.seen[0][-1].text
         resumed = await runtime.goal_snapshot(goal.thread)
         assert any(

@@ -91,14 +91,17 @@ def test_wrap_model_call_stamps_only_trailing_human_messages_and_preserves_histo
     assert get_message_timestamp(seen[0].messages[2]) == "2026-12-29T18:59:00.000Z"
     assert get_message_timestamp(fresh) is None
 
-    # The response queues only the human timestamp and stamps the AIMessage.
+    # The response writes an unrendered human message and stamps the AIMessage.
     assert isinstance(res, ExtendedModelResponse)
     assert res.model_response.result[0].response_metadata == {"created_at": "2026-12-29T18:59:01.000Z", "model_provider": "openai"}
     assert res.model_response.structured_response == {"answer": "reply"}
     assert isinstance(provider_reply.response_metadata["created_at"], int)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    assert res.command.update == {"_pending_human_timestamps": {"h-new": "2026-12-29T18:59:00.000Z"}}
+    [stored] = res.command.update["messages"]
+    assert stored.id == "h-new"
+    assert stored.content == "now"
+    assert get_message_timestamp(stored) == "2026-12-29T18:59:00.000Z"
 
 
 def test_wrap_model_call_skips_synthetic_messages_and_tags_notifications() -> None:
@@ -137,7 +140,10 @@ def test_wrap_model_call_skips_synthetic_messages_and_tags_notifications() -> No
     assert isinstance(res, ExtendedModelResponse)
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    assert res.command.update == {"_pending_human_timestamps": {"h-1": "2026-12-29T18:59:00.000Z", "h-notif": "2026-12-29T18:59:00.000Z"}}
+    assert {m.id: get_message_timestamp(m) for m in res.command.update["messages"]} == {
+        "h-1": "2026-12-29T18:59:00.000Z",
+        "h-notif": "2026-12-29T18:59:00.000Z",
+    }
 
 
 def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None:
@@ -211,21 +217,22 @@ def test_wrap_model_call_idempotent_and_respects_include_in_prompt_false(*, cont
 
 
 def test_wrap_model_call_preserves_inner_middleware_command() -> None:
-    class _RewriteHuman(AgentMiddleware):
+    class _AppendNotice(AgentMiddleware):
         def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ExtendedModelResponse:
-            rewritten = HumanMessage(content="rewritten", id="h-1", response_metadata={"other": True})
-            return ExtendedModelResponse(model_response=handler(request), command=Command(update={"messages": [rewritten]}))
+            notice = HumanMessage(content="notice", id="notice")
+            return ExtendedModelResponse(model_response=handler(request), command=Command(update={"messages": [notice]}))
 
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     agent = create_deep_agent(
         model=_recording_model([], "reply"),
-        middleware=[MessageTimestampMiddleware(clock=clock), _RewriteHuman()],
+        middleware=[MessageTimestampMiddleware(clock=clock), _AppendNotice()],
     )
     result = agent.invoke({"messages": [HumanMessage(content="original", id="h-1")]})
 
-    human, reply = result["messages"]
-    assert human.content == "rewritten"
-    assert human.response_metadata == {"other": True, "created_at": "2026-12-29T18:59:00.000Z"}
+    human, reply, notice = result["messages"]
+    assert human.content == "original"
+    assert notice.content == "notice"
+    assert get_message_timestamp(human) == "2026-12-29T18:59:00.000Z"
     assert get_message_timestamp(reply) == "2026-12-29T18:59:01.000Z"
 
 
@@ -277,7 +284,9 @@ async def test_async_hooks_stamp_and_render() -> None:
     assert get_message_timestamp(res.model_response.result[0]) == "2026-12-29T18:59:01.000Z"
     assert res.command is not None
     assert isinstance(res.command.update, dict)
-    assert res.command.update == {"_pending_human_timestamps": {"h-async": "2026-12-29T18:59:00.000Z"}}
+    [stored] = res.command.update["messages"]
+    assert stored.content == "async hi"
+    assert get_message_timestamp(stored) == "2026-12-29T18:59:00.000Z"
 
     async def atool(_req: object) -> ToolMessage:
         return ToolMessage(content="async tool", tool_call_id="tc-async")

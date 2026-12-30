@@ -47,6 +47,7 @@ from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
 from deepagents.backends.utils import TOOL_RESULT_TOKEN_LIMIT, create_file_data
 from deepagents.graph import create_deep_agent
+from deepagents.middleware import MessageTimestampMiddleware
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, RubricMiddleware
 from deepagents.middleware.subagents import SubAgent, create_sub_agent
@@ -1703,13 +1704,19 @@ class TestBinaryContentOffload:
         assert humans[0].content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
         assert humans[1].content[0] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": hashlib.sha256(other).hexdigest()}}
 
-    def test_evicted_human_message_image_keeps_eviction_tag(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("timestamps", [False, True])
+    def test_evicted_human_message_image_keeps_eviction_tag(self, tmp_path: Path, *, timestamps: bool) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
         model = FixedGenericFakeChatModel(messages=iter([AIMessage(content="Long message with a picture.")]))
+        middleware: list[AgentMiddleware] = [
+            FilesystemMiddleware(backend=backend, offload_binary_content=True, human_message_token_limit_before_evict=10)
+        ]
+        if timestamps:
+            middleware.append(MessageTimestampMiddleware())
         agent = create_deep_agent(
             model=model,
             backend=backend,
-            middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=True, human_message_token_limit_before_evict=10)],
+            middleware=middleware,
             checkpointer=InMemorySaver(),
         )
         config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
@@ -1718,6 +1725,7 @@ class TestBinaryContentOffload:
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
+        assert ("created_at" in checkpointed.response_metadata) is timestamps
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
 
     @pytest.mark.parametrize("use_async", [False, True])
@@ -2655,9 +2663,8 @@ class TestLargeHumanMessageEviction:
         """An oversized HumanMessage is evicted and tagged with `lc_evicted_to`.
 
         The agent receives a HumanMessage (no id) whose text content exceeds
-        the eviction threshold. The filesystem middleware's `wrap_model_call`
-        should write the full content to the backend and tag the message in
-        state via `lc_evicted_to`, while preserving the original content.
+        the eviction threshold. The filesystem middleware should write the full
+        content to the backend and tag the message in state via `lc_evicted_to`.
         The model should see a truncated preview, not the full content.
         """
         threshold = 50_000
@@ -2749,7 +2756,8 @@ class TestLargeHumanMessageEviction:
             assert evicted_to in files, f"Evicted file {evicted_to} not found in state"
             assert files[evicted_to]["content"] == m.content
 
-    def test_large_human_message_evicted_when_followed_by_notification(self) -> None:
+    @pytest.mark.parametrize("late_notice", [False, True])
+    def test_large_human_message_evicted_when_followed_by_notification(self, *, late_notice: bool) -> None:
         """An oversized prompt is evicted even when a notification was saved after it.
 
         Harnesses append their own `HumanMessage`s after the user's prompt
@@ -2761,8 +2769,15 @@ class TestLargeHumanMessageEviction:
         notice = "[SYSTEM] context changed"
 
         class AppendNotice(AgentMiddleware):
-            def before_agent(self, state: object, runtime: object) -> dict[str, Any]:
-                return {"messages": [add_notification_metadata(HumanMessage(content=notice), source="context")]}
+            def before_agent(self, state: object, runtime: object) -> dict[str, Any] | None:
+                if not late_notice:
+                    return {"messages": [add_notification_metadata(HumanMessage(content=notice), source="context")]}
+                return None
+
+            def before_model(self, state: object, runtime: object) -> dict[str, Any] | None:
+                if late_notice:
+                    return {"messages": [add_notification_metadata(HumanMessage(content=notice), source="context")]}
+                return None
 
         fake_model = FakeChatModelWithHistory(messages=iter([AIMessage(content="Got it.")]))
 
@@ -2796,19 +2811,18 @@ class TestLargeHumanMessageEviction:
             HumanMessage(content=large_content, id="prompt"),
         ]
 
-        assert middleware._check_eviction_needed(history) == (False, [3])
-        assert middleware._check_eviction_needed([*history, notice]) == (False, [3])
-        assert middleware._check_eviction_needed([*history, notice, large_notice]) == (False, [3, 5])
-        assert middleware._check_eviction_needed([*history, HumanMessage(content="Do the task")]) == (False, [])
+        assert middleware._eviction_candidates(history) == [3]
+        assert middleware._eviction_candidates([*history, notice]) == [3]
+        assert middleware._eviction_candidates([*history, notice, large_notice]) == [3, 5]
+        assert middleware._eviction_candidates([*history, HumanMessage(content="Do the task")]) == []
 
         messages = [*history, notice, large_notice]
-        processed, command = middleware._apply_eviction_and_truncate(messages, {3: "/conversation_history/a.md", 5: "/conversation_history/b.md"})
-
-        assert command is not None
-        assert [(m.id, m.additional_kwargs["lc_evicted_to"]) for m in command.update["messages"]] == [
+        tagged = middleware._tag_evicted_messages(messages, {3: "/conversation_history/a.md", 5: "/conversation_history/b.md"})
+        assert [(m.id, m.additional_kwargs["lc_evicted_to"]) for m in tagged] == [
             ("prompt", "/conversation_history/a.md"),
             ("large-notice", "/conversation_history/b.md"),
         ]
+        processed = middleware._truncate_evicted_messages([*history[:3], tagged[0], notice, tagged[1]])
         assert [m.content for m in processed[:3]] == [large_content, "Reply", large_content]
         assert "/conversation_history/a.md" in processed[3].content
         assert processed[4].content == "[SYSTEM] context changed"

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, NotRequired, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -14,17 +14,15 @@ from langchain.agents.middleware.types import (
     ExtendedModelResponse,
     ModelRequest,
     ModelResponse,
-    PrivateStateAttr,
     ResponseT,
     TracePolicy,
     omit_payload,
 )
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ToolCallRequest
-    from langgraph.runtime import Runtime
 
 _TURN_CONTEXT_PREFIX = "<turn_context "
 _SKIPPED_HUMAN_SOURCES = frozenset({"pinned_skill", "summarization"})
@@ -133,11 +131,7 @@ def _stamp_message_sequence(
     return stamped, timestamp
 
 
-class _TimestampState(AgentState[ResponseT]):
-    _pending_human_timestamps: NotRequired[Annotated[dict[str, str] | None, PrivateStateAttr]]
-
-
-class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], ContextT, ResponseT]):
+class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, ResponseT]):
     """Timestamp messages in `response_metadata.created_at`.
 
     New human turns get a prompt tag before the model call and a stored timestamp
@@ -145,8 +139,6 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
     Existing non-empty string timestamps and stored message content are preserved.
     Set `include_in_prompt=False` to record timestamps without tags.
     """
-
-    state_schema = _TimestampState
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
     """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
@@ -169,7 +161,7 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
     def _prepare_request(
         self,
         request: ModelRequest[ContextT],
-    ) -> tuple[ModelRequest[ContextT], dict[str, str]]:
+    ) -> tuple[ModelRequest[ContextT], list[AnyMessage]]:
         """Stamp trailing unstamped `HumanMessage`s and project `<turn_context />` tags."""
         messages = request.messages
         tail_start = 0
@@ -183,14 +175,17 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
             matches=lambda msg: isinstance(msg, HumanMessage) and not _is_skipped_human_message(msg),
             clock=self._now,
         )
-        pending: dict[str, str] = {}
+        updates: list[AnyMessage] = []
         if timestamp is not None:
-            state_ids = {msg.id for msg in request.state.get("messages", [])}
-            pending = {
-                msg.id: timestamp
-                for original, msg in zip(tail, stamped_tail, strict=True)
-                if msg is not original and msg.id is not None and msg.id in state_ids
-            }
+            stamped_ids = {msg.id for original, msg in zip(tail, stamped_tail, strict=True) if msg is not original and msg.id is not None}
+            updates = [
+                _with_timestamp(msg, timestamp)
+                for msg in request.state.get("messages", [])
+                if isinstance(msg, HumanMessage)
+                and msg.id in stamped_ids
+                and not _is_skipped_human_message(msg)
+                and get_message_timestamp(msg) is None
+            ]
             messages = [*messages[:tail_start], *stamped_tail]
 
         if self._include_in_prompt:
@@ -199,14 +194,14 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
                 messages = rendered
         if messages is not request.messages:
             request = request.override(messages=messages)
-        return request, pending
+        return request, updates
 
     def _finalize_model_response(
         self,
         response: ModelResponse[ResponseT],
-        pending: dict[str, str],
+        updates: list[AnyMessage],
     ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
-        """Stamp returned `AIMessage`s and queue human timestamps, not prompt copies."""
+        """Stamp returned `AIMessage`s and persist timestamps without writing prompt copies."""
         stamped, timestamp = _stamp_message_sequence(
             response.result,
             matches=lambda msg: isinstance(msg, AIMessage),
@@ -214,9 +209,9 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
         )
         if timestamp is not None:
             response = replace(response, result=stamped)
-        if not pending:
+        if not updates:
             return response
-        return ExtendedModelResponse(model_response=response, command=Command(update={"_pending_human_timestamps": pending}))
+        return ExtendedModelResponse(model_response=response, command=Command(update={"messages": updates}))
 
     def wrap_model_call(
         self,
@@ -224,9 +219,9 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
         handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
     ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
         """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s."""
-        prepared, pending = self._prepare_request(request)
+        prepared, updates = self._prepare_request(request)
         response = handler(prepared)
-        return self._finalize_model_response(response, pending)
+        return self._finalize_model_response(response, updates)
 
     async def awrap_model_call(
         self,
@@ -234,29 +229,9 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
         handler: Callable[[ModelRequest[ContextT]], Awaitable[ModelResponse[ResponseT]]],
     ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
         """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s (async)."""
-        prepared, pending = self._prepare_request(request)
+        prepared, updates = self._prepare_request(request)
         response = await handler(prepared)
-        return self._finalize_model_response(response, pending)
-
-    def after_model(self, state: _TimestampState[ResponseT], runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
-        """Apply queued timestamps to the current state version of each message."""
-        pending = state.get("_pending_human_timestamps")
-        if not pending:
-            return None
-        messages = [
-            _with_timestamp(msg, pending[msg.id])
-            for msg in state["messages"]
-            if isinstance(msg, HumanMessage)
-            and msg.id is not None
-            and msg.id in pending
-            and not _is_skipped_human_message(msg)
-            and get_message_timestamp(msg) is None
-        ]
-        return {"_pending_human_timestamps": None, "messages": messages} if messages else {"_pending_human_timestamps": None}
-
-    async def aafter_model(self, state: _TimestampState[ResponseT], runtime: Runtime[ContextT]) -> dict[str, Any] | None:
-        """Apply queued timestamps to current state messages (async)."""
-        return self.after_model(state, runtime)
+        return self._finalize_model_response(response, updates)
 
     def _stamp_tool_result(self, result: ToolMessage | Command[Any]) -> ToolMessage | Command[Any]:
         """Stamp unstamped `ToolMessage`s returned directly or inside a `Command`."""

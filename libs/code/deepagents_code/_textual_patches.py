@@ -39,9 +39,9 @@ upstream.
 
 3. Double-click word selection. Stock Textual selects the entire widget on
     a click chain; these patches narrow a double-click (and double-click
-    drag) to word boundaries. Holding the third press selects whole blocks
-    while dragging across widgets. No upstream issue tracks this yet, so it
-    stays until Textual grows native word and block selection.
+    drag) to word boundaries. Triple-click selects a block and dragging on
+    the third press extends by whole blocks. No upstream issue tracks this yet,
+    so it stays until Textual grows native word and block selection.
 
 4. Shift-click selection extension. Stock Textual replaces an existing text
     selection on every mouse press, so Shift+click cannot move the active end
@@ -495,6 +495,27 @@ def _select_word_at_click(widget: Widget, event: Click) -> bool:
     return True
 
 
+def _block_selection(widget: Widget, selection: Selection) -> Selection | None:
+    from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
+    from deepagents_code.tui.widgets.messages import QueuedUserMessage, UserMessage
+
+    if isinstance(widget, (FinalMarkdown, UserMessage, QueuedUserMessage)):
+        return widget.expand_block_selection(selection)
+    return None
+
+
+def _select_block_at_click(widget: Widget, event: Click) -> None:
+    hit, offset = widget.screen.get_widget_and_offset_at(*event.screen_offset)
+    if hit is widget and offset is not None:
+        block = _block_selection(widget, Selection(offset, offset))
+        if block is None:
+            widget.text_select_all()
+        else:
+            widget.screen.selections = {widget: block}
+    else:
+        widget.screen.clear_selection()
+
+
 try:
     from textual import events as _events
     from textual.screen import Screen as _Screen
@@ -561,8 +582,9 @@ else:
         if getattr(self, _DEEPAGENTS_BLOCK_SELECT_ACTIVE, False) and select_state:
             if select_state.end is None:
                 widget = select_state.start.content_widget
-                if widget is not None:
-                    self.selections = {widget: Selection(None, None)}
+                offset = select_state.start.content_offset
+                if widget is not None and offset is not None:
+                    self.selections = {widget: Selection(offset, offset)}
             return
         if not getattr(self, _DEEPAGENTS_WORD_SELECT_ACTIVE, False):
             return
@@ -592,7 +614,7 @@ else:
                 await self.broker_event("click", event)
                 return
             if event.chain == _TRIPLE_CLICK_CHAIN:
-                self.text_select_all()
+                _select_block_at_click(self, event)
                 await self.broker_event("click", event)
                 return
 
@@ -770,9 +792,12 @@ else:
 
             # Expand before clamping: a partial endpoint at the first source
             # column would otherwise be dropped as a gutter-only selection.
-            clamped = clamp_selection(
-                widget, Selection(None, None) if block_select else selection
+            expanded = (
+                _block_selection(widget, selection) or Selection(None, None)
+                if block_select
+                else selection
             )
+            clamped = clamp_selection(widget, expanded)
             if clamped is None:
                 del selections[widget]
             elif clamped != selection:

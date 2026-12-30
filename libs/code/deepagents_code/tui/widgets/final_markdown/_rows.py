@@ -27,6 +27,9 @@ class Row:
     margin: bool = False
     """Whether the row is blank spacing between blocks."""
 
+    continues_block: bool = False
+    """Whether triple-click also selects the preceding row."""
+
     @property
     def cell_length(self) -> int:
         """Cells the parts occupy."""
@@ -74,7 +77,7 @@ def wrap_prose(content: Content, width: int) -> list[Row]:
             joiner = "\n" if "\n" in skipped else (" " if skipped else "")
         if plain.startswith(line.plain, position):
             position += len(line.plain)
-        rows.append(Row(((line, True),), joiner=joiner))
+        rows.append(Row(((line, True),), joiner=joiner, continues_block=index > 0))
     return rows
 
 
@@ -92,6 +95,7 @@ def stylize(rows: list[Row], style: str) -> list[Row]:
             (style, *row.fill),
             row.joiner,
             row.margin,
+            row.continues_block,
         )
         for row in rows
     ]

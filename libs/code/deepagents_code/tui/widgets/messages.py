@@ -383,6 +383,27 @@ def _select_prompt_body(widget: Static) -> None:
     }
 
 
+def _prompt_paragraph_bounds(rendered: Content, selection: Selection) -> Selection:
+    """Snap selection endpoints to their blank-line-delimited paragraphs.
+
+    Returns:
+        The range covering both paragraphs, excluding the prompt glyph.
+    """
+    lines = rendered.plain.split("\n")
+    start, end = selection
+    if start is not None and 0 <= start.y < len(lines) and lines[start.y].strip():
+        first = start.y
+        while first > 0 and lines[first - 1].strip():
+            first -= 1
+        start = Offset(0 if first else _PROMPT_PREFIX_WIDTH, first)
+    if end is not None and 0 <= end.y < len(lines) and lines[end.y].strip():
+        last = end.y
+        while last + 1 < len(lines) and lines[last + 1].strip():
+            last += 1
+        end = Offset(len(lines[last]), last)
+    return Selection(start, end)
+
+
 @dataclass(frozen=True, slots=True)
 class _UserMessageFull:
     """A user message short enough to render verbatim."""
@@ -835,6 +856,16 @@ class UserMessage(Static):
         prefix, body = self._prefix_and_body()
         return Content.assemble(prefix, body)
 
+    def expand_block_selection(self, selection: Selection) -> Selection | None:
+        """Snap to a prose paragraph.
+
+        Returns:
+            A paragraph range, or `None` to select the whole command body.
+        """
+        if self._detect_mode and detect_mode_prefix(self._content):
+            return None
+        return _prompt_paragraph_bounds(self.render(), selection)
+
     def text_select_all(self) -> None:
         """Select the message body without the prompt prefix glyph."""
         _select_prompt_body(self)
@@ -1076,6 +1107,16 @@ class QueuedUserMessage(Static):
         """
         prefix, body = self._prefix_and_body()
         return Content.assemble(prefix, body)
+
+    def expand_block_selection(self, selection: Selection) -> Selection | None:
+        """Snap to a prose paragraph.
+
+        Returns:
+            A paragraph range, or `None` to select the whole command body.
+        """
+        if self._detect_mode and detect_mode_prefix(self._content):
+            return None
+        return _prompt_paragraph_bounds(self.render(), selection)
 
     def text_select_all(self) -> None:
         """Select the message body without the prompt prefix glyph."""

@@ -3167,7 +3167,9 @@ class _SelectionApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield UserMessage("hello world", id="user")
+        yield UserMessage("first line\nsecond line\n\nnext paragraph", id="prose-user")
         yield UserMessage("!ls", id="shell-user")
+        yield UserMessage("!printf first\nprintf second", id="multiline-shell")
         yield QueuedUserMessage("hi there", id="queued")
         yield QueuedUserMessage("!pwd", id="shell-queued")
 
@@ -3212,6 +3214,16 @@ class TestUserMessageGetSelection:
             widget = pilot.app.query_one("#user", UserMessage)
             widget.text_select_all()
             assert pilot.app.screen.selections[widget] == Selection(Offset(2, 0), None)
+
+    async def test_triple_click_copies_only_one_user_paragraph(self) -> None:
+        async with _SelectionApp().run_test() as pilot:
+            await pilot.triple_click("#prose-user", offset=(4, 2))
+            assert pilot.app.screen.get_selected_text() == "first line\nsecond line"
+
+    async def test_triple_click_copies_whole_shell_command_without_prompt(self) -> None:
+        async with _SelectionApp().run_test() as pilot:
+            await pilot.triple_click("#multiline-shell", offset=(4, 2))
+            assert pilot.app.screen.get_selected_text() == "printf first\nprintf second"
 
     async def test_shell_user_select_all_starts_after_prompt_prefix(self) -> None:
         from textual.geometry import Offset

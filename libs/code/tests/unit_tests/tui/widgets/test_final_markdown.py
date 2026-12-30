@@ -257,6 +257,27 @@ async def test_partial_selection_copies_only_selected_text() -> None:
     assert copied == ("beta gamma", "\n")
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_triple_click_selects_one_markdown_block(streaming: bool) -> None:
+    paragraph = "A long paragraph that wraps across several rows."
+    command = "printf '%s\\n' 'one two three four five' \\\n  'six seven'"
+    source = f"{paragraph}\n\n```sh\n{command}\n```\n\nA different paragraph."
+    app = _FinalApp("" if streaming else source)
+    async with app.run_test(size=(24, 20)) as pilot:
+        widget = app.query_one(FinalMarkdown)
+        if streaming:
+            widget.append(source)
+        await pilot.pause()
+        await pilot.triple_click(FinalMarkdown, offset=(3, 1))
+        assert app.screen.get_selected_text() == paragraph
+
+        last_command_row = next(
+            y for y, row in enumerate(widget.rows_for(24)) if "six seven" in row.text
+        )
+        await pilot.triple_click(FinalMarkdown, offset=(5, last_command_row))
+        assert app.screen.get_selected_text() == command
+
+
 class _OneReplyApp(App[None]):
     CSS = _TEXTUAL_CSS
 

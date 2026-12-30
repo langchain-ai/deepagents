@@ -177,7 +177,12 @@ def _same(a: Row, b: Row) -> bool:
 
     `Row` equality cannot tell: `Content` compares equal on its text alone.
     """
-    if (a.joiner, a.margin, a.fill) != (b.joiner, b.margin, b.fill):
+    if (a.joiner, a.margin, a.fill, a.continues_block) != (
+        b.joiner,
+        b.margin,
+        b.fill,
+        b.continues_block,
+    ):
         return False
     return len(a.parts) == len(b.parts) and all(
         flag_a is flag_b and part_a.is_same(part_b)

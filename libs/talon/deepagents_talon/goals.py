@@ -21,13 +21,14 @@ from deepagents_talon.background import _MAX_RUNNING
 from deepagents_talon.channels.base import ExposureMode, send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import (
+    WEB_SOURCES,
     DraftDeclinedError,
     FileCriteria,
     Observation,
     Verdict,
     criteria,
     grade,
-    is_evidence,
+    is_observation,
     needs_confirmation,
     retain,
 )
@@ -852,7 +853,7 @@ class _Turn:
         self.observations: list[Observation] = []
 
     def observe(self, result: ToolMessage, arguments: str) -> None:
-        if not self.current() or not is_evidence(result):
+        if not self.current() or not is_observation(result):
             return
         self.goal.confirm_completion |= needs_confirmation(result)
         review = self.goal.latest_review
@@ -865,6 +866,8 @@ class _Turn:
         )
         self.observations.append(item)
         del self.observations[:-_MAX_WAIT_CHECKS]
+        if item.source in WEB_SOURCES:
+            return
         self.goal.evidence = retain(self.goal.evidence, item)
         self.goals.save()
 

@@ -87,10 +87,14 @@ def is_evidence(message: BaseMessage) -> bool:
     Returns:
         Whether this result provides review context, including Worker summaries.
     """
+    return is_observation(message) and message.name not in WEB_SOURCES
+
+
+def is_observation(message: BaseMessage) -> bool:
+    """Allow successful status checks, including web reads, to renew a wait."""
     return (
         isinstance(message, ToolMessage)
         and message.status == "success"
-        and message.name not in WEB_SOURCES
         and message.name not in {"manage_goal", "ask_user", "write_todos", "send_message"}
         # Cron writes always return an error dictionary during goal execution.
         and message.name not in {"create_job", "edit_job", "remove_job"}

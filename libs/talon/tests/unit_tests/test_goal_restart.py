@@ -523,6 +523,39 @@ async def test_two_goals_recover_only_missing_receipts_after_restart(
         assert deployments == ["A"]
 
 
+@pytest.mark.parametrize("source", ["fetch_url", "web_search"])
+async def test_web_status_can_renew_a_wait_without_becoming_completion_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr("deepagents_talon.goals.time", lambda: now)
+
+    @tool(source)
+    def status() -> str:
+        """Read the build status."""
+        return "Build running"
+
+    model = ToolRecorder(
+        responses=[
+            call("GoalProposal", objective="Build", criteria="- Built"),
+            call("manage_goal", action="wait", seconds=60, text="Check build"),
+            call(source),
+            call("manage_goal", action="wait", seconds=60, text="Check build"),
+            call("WaitReview", outcome="pending", observation=1, detail="Build running"),
+        ]
+    )
+    async with _boot(tmp_path, monkeypatch, model, [status]) as (host, chat):
+        await chat.say("jobs", "/goal Check build")
+        (goal,) = host.goals.items.values()
+        await until(lambda: goal.status == "waiting")
+        now += 60
+        host.goals.wake.set()
+        await until(lambda: goal.status == "waiting" and goal.due > now)
+        assert goal.last_check is not None
+        assert goal.last_check.source == source
+        assert not goal.evidence
+
+
 async def test_renewal_needs_the_pending_check_and_finished_independent_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

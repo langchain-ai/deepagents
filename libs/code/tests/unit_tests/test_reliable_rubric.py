@@ -276,6 +276,27 @@ class TestReliableRubricMiddleware:
         assert filtered == [visible, summary]
         assert state["messages"] == [visible, state_notice, continuation, summary]
 
+    def test_leading_rubric_notice_does_not_displace_user_request(self) -> None:
+        middleware = _rubric(model="fake-model")
+        grader = MagicMock()
+        grader.invoke.return_value = _satisfied_result()
+        middleware._grader = grader
+        state = _state()
+        notice = build_goal_state_notice({"_sticky_rubric": state["rubric"]})
+        state["messages"] = [
+            notice,
+            HumanMessage(content="Fix the parser"),
+            # Push the request outside the SDK's 30-message transcript window.
+            *(AIMessage(content=f"Progress {i}") for i in range(31)),
+        ]
+
+        middleware._invoke_grader(state, 0)
+
+        payload = _grader_payload(grader.invoke.call_args)
+        assert "[user] Fix the parser" in payload
+        assert "Progress 0\n" not in payload
+        assert "Progress 30" in payload
+
     def test_grader_sees_current_goal_but_not_previous_verdict(self) -> None:
         middleware = _rubric(model="fake-model")
         grader = MagicMock()

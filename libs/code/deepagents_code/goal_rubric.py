@@ -33,6 +33,7 @@ from langchain_core.messages import (
     AnyMessage,
     BaseMessage,
     HumanMessage,
+    SystemMessage,
     ToolCall,
     ToolMessage,
     get_buffer_string,
@@ -389,12 +390,14 @@ def _rubric_grader_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
         Transcript messages visible to the grader.
     """
     notice = latest_goal_state_notice(messages)
-    return [
-        message
-        for index, message in enumerate(messages)
-        if (notice is not None and index == notice[0])
-        or not is_conversation_control_message(message)
-    ]
+    transcript: list[AnyMessage] = []
+    for index, message in enumerate(messages):
+        if notice is not None and index == notice[0]:
+            # The SDK pins the first HumanMessage as the original user request.
+            transcript.append(SystemMessage(content=message.content))
+        elif not is_conversation_control_message(message):
+            transcript.append(message)
+    return transcript
 
 
 def _rubric_grader_state(state: RubricState, iteration: int) -> dict[str, str]:

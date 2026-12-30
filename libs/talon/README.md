@@ -661,7 +661,8 @@ thread with the chat's model, reasoning, skills, tools, and normal permissions.
 Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
 create child goals or rewrite the rubric. **Only a passing grade on that goal's
 own evidence against its current rubric completes it.** Grading requires a
-nonempty, successful tool result from the current revision. A claim of success,
+nonempty, successful tool result from the current revision. Talon excludes raw
+`fetch_url` and `web_search` results from grading. A claim of success,
 a wait, a clarification, or a to-do update alone doesn't qualify. Every criterion
 must pass. An incomplete or contradictory grade, a grading error, or a run limit
 never counts as success. If you clarify a stalled check in your own words,

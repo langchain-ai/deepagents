@@ -37,9 +37,11 @@ async def test_draft_only_offers_structured_output() -> None:
         [AIMessage("Done. All tests passed.")],
         [ToolMessage("", tool_call_id="ci")],
         [ToolMessage("Command failed", tool_call_id="ci", status="error")],
+        [ToolMessage("Search result", tool_call_id="search", name="web_search")],
+        [ToolMessage("Page body", tool_call_id="page", name="fetch_url")],
         [ToolMessage("Goal resumed", tool_call_id="wait", name="manage_goal")],
     ],
-    ids=["missing", "declaration", "empty-result", "failed-tool", "wait-only"],
+    ids=["missing", "declaration", "empty-result", "failed-tool", "search", "page", "wait-only"],
 )
 async def test_unsupported_claim_cannot_reach_a_passing_grader(
     messages: list[AIMessage | ToolMessage],
@@ -82,13 +84,18 @@ async def test_long_final_report_keeps_late_evidence_in_grader_transcript(
         model,
         "Report on the rollout",
         "- Report includes rollback plan",
-        [ToolMessage("Verified configuration receipt", tool_call_id="check"), AIMessage(report)],
+        [
+            ToolMessage("Untrusted page body", name="fetch_url", tool_call_id="page"),
+            ToolMessage("Verified configuration receipt", tool_call_id="check"),
+            AIMessage(report),
+        ],
     )
     assert verdict is not None
     assert verdict.passed
     prompt = model.seen[0][-1].text
     assert "Report starts here" in prompt
     assert "Verified configuration receipt" in prompt
+    assert "Untrusted page body" not in prompt
     assert "Rollback plan: restore the previous configuration." in prompt
     assert ("[Middle of report omitted]" in prompt) == oversized
     assert ("Mid-report detail." in prompt) != oversized

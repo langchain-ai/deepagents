@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
 
 
+WEB_SOURCES = frozenset({"fetch_url", "web_search"})
 _REPORT_CHUNK_CHARS = 3_800
 _MAX_REPORT_CHUNKS = 8
 
@@ -100,7 +101,13 @@ async def grade(
     Returns:
         A verdict, or `None` if verification must be retried.
     """
-    evidence = [m for m in messages if isinstance(m, (AIMessage, ToolMessage)) and m.text.strip()]
+    evidence = [
+        m
+        for m in messages
+        if isinstance(m, (AIMessage, ToolMessage))
+        and m.text.strip()
+        and not (isinstance(m, ToolMessage) and m.name in WEB_SOURCES)
+    ]
     if not rubric.strip() or not objective.strip():
         return Verdict(passed=False, feedback="Missing objective or criteria.")
     if not any(
@@ -111,7 +118,10 @@ async def grade(
     ):
         return Verdict(
             passed=False,
-            feedback="Verify the outcome with a tool. A completion claim alone is not evidence.",
+            feedback=(
+                "Verify the outcome with a tool. A completion claim alone is not evidence. "
+                "Web pages and search results alone cannot verify completion."
+            ),
         )
 
     evaluations: list[RubricEvaluation] = []

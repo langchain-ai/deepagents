@@ -2459,15 +2459,15 @@ class TalonHost:
     async def _intercept_attention_reply(
         self, channel: ChannelAdapter, message: ChannelMessage, root: str
     ) -> bool:
-        if response := await self.attention.live_control(channel, message, root):
-            await send_with_retry(lambda: channel.send_message(message.conversation_id, response))
-            return True
         # A deferred prompt can still receive an explicit reply while another is active.
         if (
             not self.is_private(root)
             and _is_operator(channel, message)
             and await self.goals.reply(channel, message, root)
         ):
+            return True
+        if response := await self.attention.live_control(channel, message, root):
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, response))
             return True
         key = self._agent_conversation_id(root)
         if await self._intercept_tool_approval_reply(channel, message, key):

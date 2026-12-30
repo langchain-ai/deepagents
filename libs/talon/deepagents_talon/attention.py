@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.goal_tools import QUESTION_CHOICES, GoalHandoff
+from deepagents_talon.goal_tools import QUESTION_CHOICES, GoalHandoff, QuestionChoice
 from deepagents_talon.host import (
     _format_tool_approval_prompt,
     _parse_tool_approval_reaction,
@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
 
     from deepagents_talon.goal_state import Goal
-    from deepagents_talon.goal_tools import QuestionChoice
     from deepagents_talon.goals import Goals
     from deepagents_talon.interfaces import (
         ChannelAdapter,
@@ -237,7 +236,18 @@ class AttentionQueue:
         Returns:
             A response for the owner or `None` for ordinary replies.
         """
-        if not any(p.root == root and p.owner == message.sender_id for p in self.live):
+        prompts = [p for p in self.live if p.root == root and p.owner == message.sender_id]
+        if not prompts or _quoted(channel, message) is not None:
+            return None
+        active = next((p for p in prompts if p.delivered and not p.deferred), None)
+        if (
+            active
+            and active.session
+            and any(
+                message.text.strip().casefold() == option.label.casefold()
+                for option in active.session.questions[active.session.index].options
+            )
+        ):
             return None
         command = _command(message.text)
         priority = _PRIORITY.fullmatch(command)
@@ -248,7 +258,9 @@ class AttentionQueue:
         elif priority:
             action = "prioritize"
         elif _SCOPED.fullmatch(command):
-            return "Finish the live prompt, then resend your shared answer."
+            if active:
+                return "Finish the live prompt, then resend your shared answer."
+            action = "answer_queue"
         else:
             return None
         handle = self.goals.control(channel, message, root)
@@ -367,35 +379,25 @@ def _scoped_answer(instruction: str, numbers: set[int]) -> str:
     return choice
 
 
-_READ = re.compile(r"\b(?:read|inspect|view|list|check|fetch|checks)\b")
-_ACTION = re.compile(
-    r"\b(writ|edit|updat|merg|review|approv|push|publish|delet|chang|modif|post|comment)"
-    r"(?:e|es|s|ing|y|ying|ies)?\b"
+_READ_ONLY = re.compile(
+    r"(?:inspect with gh|read[ -]only(?: gh(?: cli| checks)?)?(?: only)?)"
+    r"(?:,? (?:no|without) writes)?"
 )
 
 
 def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     if item.approval or item.recovery or not item.questions:
         return False
-    question = item.questions[item.index]
-    options = question.ordered_options()
+    options = item.questions[item.index].ordered_options()
     if not 1 <= choice <= len(options):
         return False
     option = options[choice - 1]
-    if instruction != option.label.casefold() and not re.match(
-        r"(?:yes,? )?(?:use|choose|apply|allow) ", instruction
-    ):
-        return False
-    detail = f"{option.label} {option.description}".casefold()
-    detail = re.sub(r"\b(?:no|without) writes?\b", "", detail)
-    if not _READ.search(detail) and not _ACTION.search(detail):
-        detail += " " + question.question.casefold()
-    required = set(_ACTION.findall(detail))
-    if re.search(r"\bread[ -]only\b", instruction):
-        return bool(_READ.search(detail)) and not required
-    if required and re.search(r"\b(?:no|not|never|without|except|avoid|\w+n't)\b", instruction):
-        return False
-    return required.issubset(_ACTION.findall(instruction))
+    label = option.label.casefold()
+    requested = re.sub(r"^(?:yes,? )?(?:use|choose|apply|allow) ", "", instruction)
+    detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
+    if re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested):
+        return bool(_READ_ONLY.fullmatch(detail))
+    return detail in {instruction, requested} and label not in {"yes", "no"}
 
 
 @dataclass(slots=True)
@@ -445,6 +447,8 @@ class QuestionTurn:
         if action == "queue":
             return self._preview()
         if action == "answer_queue":
+            if not text:
+                return self._answer_while_waiting()
             return self._submit(QUESTION_CHOICES.validate_json(text))
         command = _command(self.instruction)
         if action == "defer":
@@ -501,6 +505,31 @@ class QuestionTurn:
                 *(deferred or ["none"]),
             ]
         )
+
+    def _answer_while_waiting(self) -> str:
+        # Starting another Main Agent turn would cancel the deferred live prompt.
+        match = _SCOPED.fullmatch(_command(self.instruction))
+        if not match or not (
+            match[2].startswith("goal") or re.fullmatch(r"(?:both|all) goals(?: here)?", match[2])
+        ):
+            return "Name the goals to answer while a live prompt is pending."
+        numbers = {int(n) for n in re.findall(r"\d+", match[2])}
+        choices = []
+        for goal, item in self._local():
+            if (numbers and goal.number not in numbers) or not item.questions:
+                continue
+            matches = [
+                i
+                for i in range(1, len(item.questions[item.index].options) + 1)
+                if _compatible(item, i, match[1])
+            ]
+            if len(matches) == 1:
+                choices.append(
+                    QuestionChoice(goal_id=goal.number, question_id=item.code, choice=matches[0])
+                )
+        if not choices:
+            return "No matching choice. Give the option label and goal numbers."
+        return self._submit(choices)
 
     def _submit(self, answers: list[QuestionChoice]) -> str:
         instruction = _scoped_answer(self.instruction, {c.goal_id for c in answers})
@@ -632,6 +661,7 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
             item.code = uuid4().hex[:10]
             item.message_id = None
             item.delivered = False
+            item.deferred = False
             goals.save()
             return f"Goal {goal.number} still needs input."
         if item.recovery:
@@ -719,13 +749,18 @@ def _structured_reply(item: Attention, text: str) -> bool:
     )
 
 
-async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, root: str) -> bool:
-    """Handle explicit decisions; leave unrelated or ambiguous chat to the Main Agent."""
-    text = message.text.strip()
+def _quoted(channel: ChannelAdapter, message: ChannelMessage) -> object:
     quoted = message.metadata.get("quoted_message_id")
     # Slack reports the thread root as the quote on every reply in that thread.
     if isinstance(channel, SlackChannel) and message.conversation_id.endswith(f":{quoted}"):
         quoted = None
+    return quoted
+
+
+async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, root: str) -> bool:
+    """Handle explicit decisions; leave unrelated or ambiguous chat to the Main Agent."""
+    text = message.text.strip()
+    quoted = _quoted(channel, message)
     for goal, item in _shown(goals, root, message.sender_id):
         if not goals.authorized(channel, goal) or (
             quoted is not None and quoted != item.message_id

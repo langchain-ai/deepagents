@@ -340,6 +340,10 @@ def _run_trial(
     )
     print(f"$ {' '.join(cmd)}", flush=True)
 
+    # Remove any stale report from an earlier run before invoking pytest so a
+    # trial that exits without writing a report is not mistaken for fresh.
+    report_path.unlink(missing_ok=True)
+
     # `check=False`: a failing trial may still write a partial report we want
     # to aggregate; the caller inspects the returncode to decide what to do.
     result = subprocess.run(

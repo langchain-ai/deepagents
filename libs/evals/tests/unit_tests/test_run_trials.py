@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -670,3 +671,31 @@ class TestMain:
         assert summary["n_trials"] == 2
         # Returncode passthrough on the live-execution path.
         assert summary["trials"][0]["pytest_returncode"] == 0
+
+    def test_reused_out_dir_ignores_stale_report_when_pytest_exits_without_writing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        stale = tmp_path / "evals_report_trial_001.json"
+        stale.write_text(json.dumps({"correctness": 1.0}), encoding="utf-8")
+
+        def fake_subprocess_run(
+            *_args: object, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args=[], returncode=2)
+
+        monkeypatch.setattr(run_trials.subprocess, "run", fake_subprocess_run)
+        rc = run_trials.main(
+            [
+                "--model",
+                "openai:gpt-5.5",
+                "--trials",
+                "1",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 1
+        assert not stale.exists()
+        assert not (tmp_path / "trials_summary.json").exists()

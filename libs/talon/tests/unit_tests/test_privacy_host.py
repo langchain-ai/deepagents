@@ -93,20 +93,16 @@ async def test_private_history_is_not_indexed_or_replayed(tmp_path: Path) -> Non
     assert agent.deliveries == ["reply:before", "reply:after"]
 
 
-async def test_private_home_does_not_forward_to_other_threads(tmp_path: Path) -> None:
+async def test_private_session_does_not_forward_to_other_threads(tmp_path: Path) -> None:
     agent, chat = Agent(), Chat()
     config = TalonConfig(assistant_id="test", home=tmp_path, env={})
     host = TalonHost(config=config, agent=agent)
-    await chat.send(host, "/planner on", is_dm=True)
     await chat.send(host, "/privacy on")
     await chat.send(host, "secret")
-    request = agent.requests[-1]
-    assert request.planner_message_handler is None
-    assert request.planner_home_check is None
-    assert request.breakout_handler is None
+    assert agent.requests[-1].breakout_handler is None
     await chat.send(host, "/privacy off")
     await chat.send(host, "resume")
-    assert agent.requests[-1].planner_message_handler is not None
+    assert agent.requests[-1].breakout_handler is not None
 
 
 async def test_undelivered_exit_warning_keeps_chat_private(tmp_path: Path) -> None:

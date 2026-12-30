@@ -35,11 +35,6 @@ from deepagents_talon.model_selection import (
     _summarization_middleware,
     discover_models,
 )
-from deepagents_talon.planner import (
-    PLANNER_HOME_CHECK,
-    PlannerGoalsMiddleware,
-    PlannerHomeMiddleware,
-)
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from deepagents_talon.subagents import prepare_subagents
 from tests.conftest import RecordingChannel
@@ -718,17 +713,8 @@ def _compaction(tmp_path: Path) -> tuple[Any, ModelRequest[Any]]:
     return middleware, request
 
 
-@pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
-async def test_summary_instructions_stay_last_with_planner_goals(
-    tmp_path: Path, *, home: bool
-) -> None:
+async def test_summary_instructions_stay_last(tmp_path: Path) -> None:
     middleware, request = _compaction(tmp_path)
-    goals = tmp_path / "planner" / "GOALS.md"
-    goals.parent.mkdir()
-    goals.write_text("- Ship planner\n", encoding="utf-8")
-    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
-    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
-    planner = planner_type(backend=backend, goals_path=str(goals))
     sent: list[tuple[ModelRequest[Any], RunnableConfig]] = []
 
     async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
@@ -736,27 +722,17 @@ async def test_summary_instructions_stay_last_with_planner_goals(
         reply = "the summary" if len(sent) == 1 else "done"
         return ModelResponse(result=[AIMessage(content=reply)])
 
-    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
-        return await planner.awrap_model_call(seen, model)
-
-    token = PLANNER_HOME_CHECK.set(lambda: True)
-    try:
-        response = await middleware.awrap_model_call(request, handler)
-    finally:
-        PLANNER_HOME_CHECK.reset(token)
-
+    response = await middleware.awrap_model_call(request, model)
     (fork, summary_config), (main, main_config) = sent
     assert TAG_NOSTREAM in summary_config["tags"]
     assert summary_config["metadata"]["lc_source"] == "summarization"
     assert "lc_source" not in main_config["metadata"]
     assert TAG_NOSTREAM not in main_config["tags"]
     assert fork.messages[:-1] == request.messages
-    assert not any("planner_goals" in message.text for message in fork.messages)
     assert fork.system_message == main.system_message
-    assert "Ship planner" in main.messages[-1].text
-    assert main.messages[-2].id == "m9"
+    assert main.messages[-1].id == "m9"
     assert "the summary" in main.messages[0].text
-    assert response.model_response.result[0] == main.messages[-1]
+    assert response.model_response.result[0].text == "done"
 
 
 def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -919,24 +895,23 @@ async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> N
         await runtime.start()
         try:
             await runtime.invoke(AgentRequest("chat", "Hello"))
-            await runtime.invoke_planner(AgentRequest("planner", "Wake"))
         finally:
             await runtime.stop()
 
-    first, followup, fresh, main, planner = requests
+    first, followup, fresh, main = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
     assert first["system"] == followup["system"] == fresh["system"]
     assert first["messages"] == followup["messages"][:1]
     assert first["messages"] != fresh["messages"]
     assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
-    for payload in (first, main, planner):
+    for payload in (first, main):
         assert "Host local time" in json.dumps(payload["messages"])
         assert payload["system"][-1]["cache_control"] == payload["cache_control"]
-    assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
-    assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
+    assert main["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert usage.roles == ["worker", "worker", "worker", "main"]
     details = usage.usage_metadata["test-model"]["input_token_details"]
     assert details["cache_creation"] == 20
-    assert details["cache_read"] == 60
+    assert details["cache_read"] == 45
 
 
 async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:

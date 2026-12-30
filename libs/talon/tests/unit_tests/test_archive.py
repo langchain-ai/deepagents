@@ -17,7 +17,6 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.history.archive import StoreConversationArchive, conversation_tools
 from deepagents_talon.history.records import (
     CHUNK_SIZE,
-    PLANNER_GOALS_SOURCE,
     ArchiveScope,
     ScanLimitError,
     TranscriptFilter,
@@ -58,31 +57,6 @@ async def test_archive_persists_across_resets_and_isolates_chats(tmp_path):
         assert (await saver.archive.search_page(WHATSAPP, query='orchard" OR "Telegram'))[
             "results"
         ] == []
-
-
-async def test_goals_snapshot_is_checkpointed_without_appearing_in_transcript(tmp_path):
-    async with make_saver(tmp_path / "history.sqlite", InMemorySaver) as saver:
-        checkpoint = empty_checkpoint()
-        checkpoint["channel_values"] = {
-            "messages": [
-                HumanMessage("Check progress", id="opener"),
-                HumanMessage(
-                    "<planner_goals>Private goals</planner_goals>",
-                    id="goals",
-                    additional_kwargs={"talon_history_source": PLANNER_GOALS_SOURCE},
-                ),
-            ],
-        }
-        checkpoint["channel_versions"] = {"messages": "1"}
-        config = {
-            "configurable": {"thread_id": "whatsapp:chat", "checkpoint_ns": ""},
-            "metadata": WHATSAPP,
-        }
-        saved = await saver.aput(config, checkpoint, {}, checkpoint["channel_versions"])
-        assert (await saver.aget(saved))["channel_values"]["messages"][-1].id == "goals"
-        assert [entry["text"] for entry in await saver.archive.entries(WHATSAPP)] == [
-            "Check progress",
-        ]
 
 
 async def test_long_transcripts_are_completely_readable_with_bounded_pages(tmp_path):
@@ -381,6 +355,36 @@ async def test_list_conversations_rejects_invalid_pagination(tmp_path, after, li
     async with make_saver(str(tmp_path / "history.sqlite")) as saver:
         with pytest.raises(ValueError, match="limit"):
             await saver.archive.conversations(WHATSAPP, after=after, limit=limit)
+
+
+async def test_planner_snapshots_never_enter_the_archive() -> None:
+    store = InMemoryStore()
+    archive = StoreConversationArchive(store, namespace=("test",))
+    snapshot = HumanMessage(
+        "private notes", additional_kwargs={"talon_history_source": "planner_goals"}
+    )
+    async with archive.open():
+        await archive.append(WHATSAPP, "session", "time", [snapshot])
+        assert await archive.conversations(WHATSAPP) == []
+        records = await store.asearch(archive.records.namespace, limit=100)
+        assert all("private notes" not in str(item.value) for item in records)
+
+
+async def test_legacy_planner_chunks_are_hidden_without_hiding_user_messages() -> None:
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("test",))
+    prefix = '<planner_goals path="GOALS.md">\n'
+    # Old records retained the text and indexing flag, but not the source tag.
+    legacy = HumanMessage(
+        prefix + "x" * CHUNK_SIZE + "private notes\n</planner_goals>",
+        additional_kwargs={"talon_history_source": "unknown"},
+    )
+    user = HumanMessage(prefix + "user example\n</planner_goals>")
+    async with archive.open():
+        await archive.append(WHATSAPP, "session", "time", [legacy, user])
+        entries = await archive.entries(WHATSAPP, session_id="session")
+        assert [entry["text"] for entry in entries] == [user.text]
+        assert (await archive.search_page(WHATSAPP, query="private notes"))["results"] == []
+        assert (await archive.conversations(WHATSAPP))[0]["preview"] == ""
 
 
 async def test_listing_counts_messages_and_excludes_its_own_tool_results(tmp_path):

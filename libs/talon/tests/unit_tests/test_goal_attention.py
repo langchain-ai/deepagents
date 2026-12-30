@@ -51,6 +51,9 @@ class Agent(BlockingAgent):
         self.executed: list[str] = []
         self.answers: list[tuple[Answer, ...] | None] = []
 
+    async def discard_private(self, conversation_id: str) -> None:
+        assert conversation_id
+
     def goal_model(self, model: str | None, effort: str | None) -> object:
         return model, effort
 
@@ -595,6 +598,27 @@ async def test_live_approval_reaches_owner_with_outstanding_goal(
         await chat.say("db", "1", quote="database")
         await until(lambda: len(agent.requests) == 2)
         assert "Postgres" in agent.requests[-1].text
+
+
+async def test_private_chat_can_ask_while_goal_question_is_on_hold(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "goal"
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "/privacy on")
+        chat.next_message_id = "private"
+        await chat.say("room", "ask me")
+        await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "1", quote="private")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("PDF",)),)]
+        await chat.say("room", "/privacy off")
+        await chat.say("room", "1", quote="goal")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[-1].text
+        assert len(chat.prompts("room", "Which database?")) == 1
 
 
 async def test_removed_room_releases_owner_queue_after_restart(tmp_path: Path, chat: Chat) -> None:

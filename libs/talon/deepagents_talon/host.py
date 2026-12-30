@@ -739,7 +739,7 @@ class TalonHost:
             conversation_root, message.sender_id
         ):
             return "Deferred. Reply to the original prompt to decide later."
-        if self._privacy.get(conversation_root):
+        if self.is_private(conversation_root):
             return "Goals save their own history. Leave privacy mode to manage them."
         if not _is_operator(channel, message):
             return "Only an operator can manage goals."
@@ -1842,6 +1842,7 @@ class TalonHost:
             return "Could not start a fresh conversation. Privacy is unchanged."
         self._forget_idle_conversation(current)
         self._conversation_resets, self._privacy = resets, privacy
+        self.goals.wake.set()
         return _NEW_CONVERSATION_MESSAGE if private is None else self._privacy_status(root)
 
     async def _cancel_conversation(
@@ -1936,6 +1937,10 @@ class TalonHost:
             conversation_ref=stable_log_ref(conversation_id),
         )
         return _CancelOutcome.TIMEOUT
+
+    def is_private(self, root: str) -> bool:
+        """Return whether a conversation currently excludes persistent goal prompts."""
+        return self._privacy.get(root, False)
 
     def _agent_conversation_id(self, conversation_id: str) -> str:
         reset = self._conversation_resets.get(conversation_id, 0)
@@ -2423,7 +2428,7 @@ class TalonHost:
     ) -> bool:
         # A deferred prompt can still receive an explicit reply while another is active.
         if (
-            not self._privacy.get(root)
+            not self.is_private(root)
             and _is_operator(channel, message)
             and await self.goals.reply(channel, message, root)
         ):

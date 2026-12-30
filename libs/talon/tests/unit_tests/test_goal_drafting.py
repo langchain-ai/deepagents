@@ -193,6 +193,8 @@ async def test_chat_saves_criteria_without_another_prompt(
                 call("manage_goal", action="wait", text="Check CI", seconds=3600),
             ]
         )
+    else:
+        model.responses.append(AIMessage("Noted."))
     objective = "Require build 42 to pass"
     request = f"{'Update goal 1' if update else 'Start a goal'}: {objective}"
     if approval:
@@ -208,6 +210,9 @@ async def test_chat_saves_criteria_without_another_prompt(
     if update:
         await chat.say("room", "/goal Check CI")
         await until(lambda: len(model.seen) >= 2)
+    else:
+        await chat.say("room", "Other project uses build 99", sender="bob")
+        await until(lambda: bool(chat.prompts("room", "Noted.")))
     if approval:
         chat.next_message_id = "proposal"
         await chat.say("room", "What would you suggest?")
@@ -228,6 +233,7 @@ async def test_chat_saves_criteria_without_another_prompt(
     assert "- Build 42 passes" in saved
     draft = next(row[-1].text for row in model.seen if "<chat_request>" in row[-1].text)
     assert request in draft
+    assert "build 99" not in draft
     if approval:
         assert "Yes, do that" in draft
     if update:

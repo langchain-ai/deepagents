@@ -429,7 +429,8 @@ class Goals:
         private = _private(message)
         owner_text = objective if private and not chat_request else ""
         try:
-            seed = await self.agent.goal_snapshot(session)
+            # Shared checkpoints do not reliably attribute messages to the owner.
+            seed = [] if chat_request and not private else await self.agent.goal_snapshot(session)
             if chat_request:
                 seed = _chat_history(seed)
             rubric = await self._criteria(
@@ -537,7 +538,7 @@ class Goals:
             return await self._criteria(
                 (goal.model, goal.effort),
                 objective,
-                history or goal.seed,
+                () if chat_request and not goal.is_dm else history or goal.seed,
                 owner_text=owner_text if goal.is_dm else "",
                 chat_request=chat_request,
             )

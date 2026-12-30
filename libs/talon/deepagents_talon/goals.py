@@ -1,10 +1,11 @@
-"""Host-owned finite goals. Only the operator command can allocate a thread."""
+"""Host-owned finite goals. Only authorized operators can allocate a thread."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from deepagents_talon import attention
 from deepagents_talon._files import atomic_write_private_json, ensure_private_directory
 from deepagents_talon.background import _MAX_RUNNING
 from deepagents_talon.channels.base import ExposureMode, send_with_retry
+from deepagents_talon.commands import GOAL_HELP
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.goal_grading import (
     WEB_SOURCES,
@@ -35,7 +37,13 @@ from deepagents_talon.goal_grading import (
     retain,
 )
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
-from deepagents_talon.goal_tools import OBSERVE_TOOL, GoalHandoff, GoalSuspendedError
+from deepagents_talon.goal_tools import (
+    CHAT_CHANGES,
+    GOAL_PROPOSAL,
+    OBSERVE_TOOL,
+    GoalHandoff,
+    GoalSuspendedError,
+)
 from deepagents_talon.goal_verification import VerificationChecks, evidence_search, named_files
 from deepagents_talon.host import (
     _CANCEL_TIMEOUT_SECONDS,
@@ -48,7 +56,7 @@ from deepagents_talon.host import (
 from deepagents_talon.interfaces import ChannelMessage, GoalRuntime, SendResult
 from deepagents_talon.observability import langsmith_trace_context
 from deepagents_talon.pairing import is_direct_message
-from deepagents_talon.questions import QUESTION_HANDLER, Question, QuestionOption
+from deepagents_talon.questions import Question, QuestionOption
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -67,9 +75,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _CONTROLS = {"pause", "resume", "clear", "amend", "answer", "files", "direct"}
+_PROPOSAL_SECONDS = 300
 _MAX_FAILURES = 3
 _MAX_DIGITS = 9
-_MAX_DIRECTION_CHARS = 900  # Leave room for the goal ID in the confirmation question.
 _MAX_REJECTED_WAITS = 4
 _MAX_WAIT_CHECKS = 8
 
@@ -108,6 +116,81 @@ def _allows_request(channel: ChannelAdapter, message: ChannelMessage, root: str)
     return _allows_goal(channel, message, str(parent))
 
 
+def _chat_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    # Never seed a new execution with the chat's unanswered manage_goal tool call.
+    return [
+        m
+        for m in messages
+        if isinstance(m, HumanMessage) or (isinstance(m, AIMessage) and not m.tool_calls)
+    ]
+
+
+_VERBS = {"pause": "pause", "resume": "resume", "clear": "clear", "delete": "clear"}
+
+
+def _owner_changes(text: str) -> set[tuple[str, int]]:
+    """Accept only complete instructions, never a command embedded in other prose."""
+    changes = set()
+    for clause in re.split(r"(?:,? and |, )(?=[a-z])", text):
+        match = re.fullmatch(
+            r"(pause|resume|clear|delete) goals? (#?[0-9]{1,9}(?:(?:, | and )#?[0-9]{1,9})*)",
+            clause,
+        )
+        if not match:
+            return set()
+        changes.update((_VERBS[match[1]], int(n)) for n in re.findall(r"[0-9]+", match[2]))
+    return changes
+
+
+def _instruction_text(prefix: str, command: str, text: str) -> str | None:
+    match = re.fullmatch(prefix + r"(.+)", command, re.IGNORECASE | re.DOTALL)
+    if not match or not text.strip():
+        return None
+    # The model may capitalize the first word or omit final punctuation. Save the original.
+    literal = match[1]
+    if literal[0].lower() != text[0].lower() or literal[1:] not in {
+        text[1:],
+        text[1:] + ".",
+        text[1:] + "!",
+    }:
+        return None
+    return literal
+
+
+def _owner_text(
+    message: str, goal: Goal | None, action: str, text: str, *, unique: bool
+) -> str | None:
+    """Return the authorized payload, or None if the tool call does not match the owner."""
+    command = re.sub(r"^please,? +", "", message.strip(), flags=re.IGNORECASE)
+    if goal is None:
+        return _instruction_text(
+            r"(?:(?:start|set|create) (?:a |a new )?goal(?: to |: | )|make it a goal to )",
+            command,
+            text,
+        )
+    if action == "direct":
+        return _instruction_text(
+            rf"(?:for goal #?{goal.number},? |"
+            rf"(?:update|redirect|amend) goal #?{goal.number}(?:: | to ))",
+            command,
+            text,
+        )
+    if action == "answer":
+        match = re.fullmatch(
+            rf"(?:for goal #?{goal.number},? (?:use |my answer is )"
+            rf"|answer goal #?{goal.number}: )(.+)",
+            command,
+            re.IGNORECASE | re.DOTALL,
+        )
+        return (
+            text if match and text.strip() and match[1] in {text, f"{text}.", f"{text}!"} else None
+        )
+    command = " ".join(command.lower().split()).rstrip(".!")
+    if action in {"pause", "resume"} and command == f"{action} it":
+        return "" if unique and not goal.review_pending else None
+    return "" if (action, goal.number) in _owner_changes(command) else None
+
+
 class Goals:
     """Single-writer ledger and scheduler for a Talon host."""
 
@@ -131,6 +214,43 @@ class Goals:
         self._drafting: dict[str, Goal] = {}
         self.scheduler: asyncio.Task[None] | None = None
         self.channels: dict[str, ChannelAdapter] = {}
+        self._proposals: dict[str, tuple[str, str, Goal | None, float, str]] = {}
+
+    def record_proposal(
+        self, root: str, owner: str | None, reply: str, *, message_id: str | None = None
+    ) -> None:
+        """Bind a delivered, standalone question to one owner and goal until the next turn."""
+        self._proposals.pop(root, None)
+        match = GOAL_PROPOSAL.fullmatch(reply.strip())
+        if not owner or not message_id or not match:
+            return
+        number = match["id"] or match["update"]
+        goal = self._target(root, owner, int(number)) if number else None
+        if isinstance(goal, str) or (goal and goal.review_pending):
+            return
+        self._proposals[root] = (
+            owner,
+            match["command"],
+            goal,
+            time() + _PROPOSAL_SECONDS,
+            message_id,
+        )
+
+    def take_proposal(self, root: str, message: ChannelMessage) -> tuple[str, Goal | None] | None:
+        """Consume a proposal once, even when the next message is not an approval."""
+        pending = self._proposals.pop(root, None)
+        if not pending:
+            return None
+        owner, command, goal, expires, message_id = pending
+        if (
+            message.sender_id == owner
+            and message.metadata.get("quoted_message_id") == message_id
+            and time() < expires
+            and (not goal or not goal.attention)
+            and re.fullmatch(r"yes(?:,? (?:please|do that))?[.!]?", message.text.strip().lower())
+        ):
+            return command, goal
+        return None
 
     @property
     def agent(self) -> GoalRuntime:
@@ -195,21 +315,22 @@ class Goals:
         owner = message.sender_id
         if not owner or not _allows_request(channel, message, root):
             return "Use /goal in an allowlisted conversation or an authorized DM."
-        if argument.lower() in {"", "list", "list all"}:
-            return self._list(
-                root, owner, completed=argument.lower() == "list all", compact=not argument
-            )
-        verb, *args = argument.split(maxsplit=1)
+        verb, *args = argument.split(maxsplit=1) or [""]
         verb = verb.lower()
-        if verb == "show":
-            return self._inspect(root, owner, args[0] if args else "")
+        if verb in {"help", "--help", "-h", "?"}:
+            return GOAL_HELP
+        rest = args[0] if args else ""
+        if verb in {"", "show"} or (verb == "list" and rest.lower() in {"", "all"}):
+            return self._inspect(root, owner, verb, rest)
         if verb == "defer":
             return attention.defer(self, channel, root, owner)
         if verb not in _CONTROLS:
             return await self._create(message, root, session, argument)
-        return await self._manage(channel, (root, owner), message, verb, args[0] if args else "")
+        return await self._manage(channel, (root, owner), message, verb, rest)
 
-    def _inspect(self, root: str, owner: str, text: str) -> str:
+    def _inspect(self, root: str, owner: str, verb: str, text: str) -> str:
+        if verb != "show":
+            return self._list(root, owner, completed=bool(text), compact=not verb)
         number = _number(text)
         if number is None:
             return "Use /goal show <ID>."
@@ -236,16 +357,17 @@ class Goals:
         text = (tail[0] if tail else "") if number is not None else rest
         if verb == "files":
             return self._files(root, owner, number, text)
-        if verb == "amend" and text:
-            target = self._target(root, owner, number)
-            if isinstance(target, str):
-                return target
-            return await self._amend(
-                channel, target, text, owner_text=text if _private(message) else ""
-            )
-        if verb == "amend" or (text and verb not in {"answer", "direct"}):
-            return "Use /goal pause|resume|clear [ID] or /goal amend [ID] <objective>."
-        return await self._control(channel, identity, verb, number, text, operator_command=message)
+        if (verb in {"amend", "direct"} and not text) or (
+            text and verb not in {"amend", "direct", "answer"}
+        ):
+            return GOAL_HELP
+        goal = self._target(root, owner, number)
+        if isinstance(goal, str):
+            return goal
+        if verb in {"amend", "direct"}:
+            update = self._amend if verb == "amend" else self._direct
+            return await update(channel, goal, text, owner_text=text if _private(message) else "")
+        return self._transition(channel, goal, verb, text)
 
     def _files(self, root: str, owner: str, number: int | None, text: str) -> str:
         choice = text.casefold()
@@ -267,14 +389,16 @@ class Goals:
 
     async def _criteria(
         self,
-        model: str | None,
-        effort: str | None,
+        selection: tuple[str | None, str | None],
         objective: str,
         messages: Sequence[BaseMessage],
         *,
         owner_text: str,
+        chat_request: str = "",
     ) -> str:
-        chat_model = await asyncio.to_thread(self.agent.goal_model, model, effort)
+        chat_model = await asyncio.to_thread(self.agent.goal_model, *selection)
+        if chat_request:
+            return await criteria(chat_model, objective, messages, chat_request=chat_request)
         context = getattr(self.agent, "goal_context_tools", None)
         try:
             if (
@@ -295,16 +419,26 @@ class Goals:
         root: str,
         session: str,
         objective: str,
+        *,
+        chat_request: str = "",
     ) -> str:
         provider = root.split(":", 1)[0]
         history_chat = _history_chat(message, provider)
         parent = str(message.metadata.get("thread_parent", ""))
         model, effort = self.host.turn_model_selection()
         private = _private(message)
+        owner_text = objective if private and not chat_request else ""
         try:
-            seed = await self.agent.goal_snapshot(session)
+            # Shared checkpoints do not reliably attribute messages to the owner.
+            seed = [] if chat_request and not private else await self.agent.goal_snapshot(session)
+            if chat_request:
+                seed = _chat_history(seed)
             rubric = await self._criteria(
-                model, effort, objective, seed, owner_text=objective if private else ""
+                (model, effort),
+                objective,
+                seed,
+                owner_text=owner_text,
+                chat_request=chat_request,
             )
         except DraftDeclinedError as error:
             return redact_credentials(str(error))
@@ -319,7 +453,7 @@ class Goals:
             history_chat=history_chat,
             parent_chat=parent,
             is_dm=private,
-            verification_files=named_files(objective) if private else [],
+            verification_files=named_files(owner_text),
             owner=message.sender_id or "",
             from_self=message.metadata.get("from_self") is True,
             number=number,
@@ -338,10 +472,16 @@ class Goals:
         if goal.review_pending:
             goal.status = "paused"
         self.save()
-        return redact_credentials(goal.summary())
+        return GoalHandoff(redact_credentials(goal.summary()))
 
     async def _amend(
-        self, channel: ChannelAdapter, goal: Goal, objective: str, *, owner_text: str
+        self,
+        channel: ChannelAdapter,
+        goal: Goal,
+        objective: str,
+        *,
+        owner_text: str,
+        rubric: str | None = None,
     ) -> str:
         task = self.tasks.get(goal.thread)
         previous = goal.model_copy(update={"files_enabled": False})
@@ -358,7 +498,15 @@ class Goals:
                     )
             if self.items.get(goal.thread) is not goal:
                 return "Goal changed while drafting. Try again."
-            return await self._draft_amendment(goal, previous, objective, owner_text)
+            if rubric is None:
+                rubric = await self._draft_amendment(goal, objective, owner_text=owner_text)
+            if self.items.get(goal.thread) is not goal:
+                return "Goal changed while drafting. Try again."
+            goal.revise(objective, rubric)
+            goal.verification_files = named_files(owner_text) if goal.is_dm else []
+            return self._save_draft(goal, rubric)
+        except DraftDeclinedError as error:
+            return self._amend_failed(goal, previous, redact_credentials(str(error)))
         except asyncio.CancelledError:
             self._restore_amendment(goal, previous)
             raise
@@ -377,30 +525,29 @@ class Goals:
         if previous.status == "completed":
             self._restore_amendment(goal, previous)
             return f"{reason} Goal remains completed."
+        if goal.files_enabled:
+            goal.files_enabled = False
+            self.save()
         return f"{reason} Goal paused."
 
     async def _draft_amendment(
-        self, goal: Goal, previous: Goal, objective: str, owner_text: str
+        self, goal: Goal, objective: str, *, owner_text: str, chat_request: str = ""
     ) -> str:
         try:
             history = await self.agent.goal_snapshot(goal.thread)
-            rubric = await self._criteria(
-                goal.model,
-                goal.effort,
+            return await self._criteria(
+                (goal.model, goal.effort),
                 objective,
-                history or goal.seed,
+                () if chat_request and not goal.is_dm else history or goal.seed,
                 owner_text=owner_text if goal.is_dm else "",
+                chat_request=chat_request,
             )
-        except DraftDeclinedError as error:
-            return self._amend_failed(goal, previous, redact_credentials(str(error)))
-        except Exception:
+        except DraftDeclinedError:
+            raise
+        except Exception as error:
             logger.exception("Goal amendment failed")
-            return self._amend_failed(goal, previous, "Could not generate criteria.")
-        if self.items.get(goal.thread) is not goal:
-            return "Goal changed while drafting. Try again."
-        goal.revise(objective, rubric)
-        goal.verification_files = named_files(owner_text) if goal.is_dm else []
-        return GoalHandoff(self._save_draft(goal, rubric))
+            msg = "Could not generate criteria."
+            raise DraftDeclinedError(msg) from error
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
         # Replacement invalidates even a grading coroutine that swallows cancellation.
@@ -426,31 +573,88 @@ class Goals:
             return "Which goal? Specify its number."
         return matches[0]
 
-    def control(
+    def control(  # noqa: PLR0913  # Bind trusted turn context outside the tool schema.
         self,
         channel: ChannelAdapter,
         message: ChannelMessage,
         root: str,
         *,
+        session: str | None = None,
+        proposal: tuple[str, Goal | None] | None = None,
         background: bool = False,
     ) -> GoalHandler | None:
         """Bind interactive tools to the actual operator, never model-provided identity."""
         if (
             not message.sender_id
             or not _allows_request(channel, message, root)
-            or not self._owned(root, message.sender_id)
+            or not isinstance(self.host.agent, GoalRuntime)
+            or (background and not self._owned(root, message.sender_id))
         ):
             return None
         identity = (root, message.sender_id)
+        session = session or root
+        applied: set[str] = set()
 
         async def handle(action: str, number: int | None, text: str) -> str:
             if not _allows_request(channel, message, root):
                 return "Goal access is unavailable here."
             if background:
                 return await self._background_report(identity, action, number, text)
-            return await self._control(channel, identity, action, number, text)
+            if action == "list":
+                return self._snapshot(*identity)
+            if action == "stop_files":
+                return self._files(*identity, number, "all off" if number is None else "off")
+            if (
+                action not in CHAT_CHANGES
+                or action in applied
+                or (action == "create" and number is not None)
+            ):
+                return "That operation is unavailable or already applied."
+            result = await self._chat_update(
+                channel, message, identity, session, action, number, text, proposal
+            )
+            if isinstance(result, GoalHandoff) and action != "resume":
+                applied.add(action)
+            return result
 
         return handle
+
+    async def _chat_update(  # noqa: PLR0913  # Separate host identity from tool arguments.
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        identity: tuple[str, str],
+        session: str,
+        action: str,
+        number: int | None,
+        text: str,
+        proposal: tuple[str, Goal | None] | None,
+    ) -> str:
+        goal = None if action == "create" else self._target(*identity, number)
+        if isinstance(goal, str):
+            return goal
+        if action == "answer" and goal and goal.attention and goal.attention.approval:
+            return attention.answer(self, channel, goal, text)
+        instruction = proposal[0] if proposal else message.text
+        payload = _owner_text(
+            instruction, goal, action, text, unique=self._target(*identity, None) is goal
+        )
+        if (
+            payload is None
+            or (proposal and proposal[1] is not goal)
+            or (goal and not self.authorized(channel, goal))
+            or redact_credentials(payload) != payload
+        ):
+            return "Goal unchanged. Ask the owner to state the action and goal explicitly."
+        request = f"Approved instruction: {instruction}\nOwner message: {message.text}"
+        if goal is None:
+            return await self._create(message, identity[0], session, payload, chat_request=request)
+        if action == "direct":
+            request = (
+                f"Update goal {goal.number}? Preserve unaffected criteria: {goal.rubric}\n{request}"
+            )
+            return await self._direct(channel, goal, payload, owner_text="", chat_request=request)
+        return self._transition(channel, goal, action, payload)
 
     async def _background_report(
         self,
@@ -471,54 +675,42 @@ class Goals:
             f"Finding recorded. Goal {number} unchanged. The owner can send /goal pause {number}."
         )
 
-    async def _confirm_direction(self, goal: Goal, text: str) -> bool:
-        ask = QUESTION_HANDLER.get()
-        if (
-            not ask
-            or goal.status not in {"active", "waiting"}
-            or len(text) > _MAX_DIRECTION_CHARS
-            or redact_credentials(text) != text
-        ):
-            return False
-        question = Question(
-            header="Goal direction",
-            question=f"Apply this direction to goal {goal.number}?\n{text}",
-            options=[QuestionOption(label="Apply"), QuestionOption(label="Cancel")],
-        )
-        answers = await ask([question])
-        return bool(
-            answers
-            and answers[0].selected == ("Apply",)
-            and not answers[0].note
-            and self.items.get(goal.thread) is goal
-            and goal.status in {"active", "waiting"}
-        )
-
     async def _direct(
         self,
         channel: ChannelAdapter,
         goal: Goal,
         text: str,
         *,
-        operator_command: ChannelMessage | None,
+        owner_text: str,
+        chat_request: str = "",
     ) -> str:
-        if not text.strip():
-            return "Use /goal direct [ID] <direction>."
-        if goal.status not in {"active", "waiting", "blocked"}:
+        if self.items.get(goal.thread) is not goal:
+            return "Goal changed while drafting. Try again."
+        if goal.status not in {"active", "waiting", "blocked"} or (
+            chat_request and goal.status == "blocked"
+        ):
             return "That operation is unavailable for this goal."
         if goal.attention and goal.attention.approval:
             return "Resolve the original approval or pause first."
-        if not operator_command and not await self._confirm_direction(goal, text):
-            return f"Goal unchanged. The owner can send /goal direct {goal.number} <direction>."
         objective = (
             f"{goal.objective}\nOwner update (supersedes conflicting earlier instructions): {text}"
         )
-        return await self._amend(
-            channel,
-            goal,
-            objective,
-            owner_text=text if operator_command and _private(operator_command) else "",
-        )
+        rubric = None
+        if chat_request:
+            # Unlike a slash command, a chat proposal is not authorized until drafting succeeds.
+            try:
+                rubric = await self._draft_amendment(
+                    goal, objective, owner_text="", chat_request=chat_request
+                )
+            except DraftDeclinedError as error:
+                return redact_credentials(str(error))
+            if (
+                self.items.get(goal.thread) is not goal
+                or goal.status not in {"active", "waiting"}
+                or not self.authorized(channel, goal)
+            ):
+                return "Goal changed while drafting. Try again."
+        return await self._amend(channel, goal, objective, owner_text=owner_text, rubric=rubric)
 
     def _snapshot(self, root: str, owner: str) -> str:
         listing = self._list(root, owner, completed=True)
@@ -528,34 +720,10 @@ class Goals:
             f"its source before reporting it.\n\n{listing}"
         )
 
-    async def _control(  # noqa: PLR0913  # Keep command authority separate from tool arguments.
-        self,
-        channel: ChannelAdapter,
-        identity: tuple[str, str],
-        action: str,
-        number: int | None,
-        text: str,
-        *,
-        operator_command: ChannelMessage | None = None,
-    ) -> str:
-        root, owner = identity
-        if action == "stop_files":
-            return self._files(root, owner, number, "all off" if number is None else "off")
-        if action == "list":
-            return self._snapshot(root, owner)
-        if action in {"clear", "answer", "pause", "resume"} and not operator_command:
-            target = number if number is not None and number > 0 else "[ID]"
-            return f"Only the owner can {action} a goal with `/goal {action} {target}`."
-        goal = self._target(root, owner, number)
-        if isinstance(goal, str):
-            return goal
-        if action == "direct":
-            return await self._direct(channel, goal, text, operator_command=operator_command)
-        return self._transition(channel, goal, action, text)
-
     def _transition(self, channel: ChannelAdapter, goal: Goal, action: str, text: str) -> str:
         if action == "answer":
-            return attention.answer(self, channel, goal, text)
+            reply = attention.answer(self, channel, goal, text)
+            return GoalHandoff(reply) if goal.status == "active" else reply
         if action == "clear":
             self._invalidate(channel, goal, clear=True)
         elif action == "pause" and goal.status != "completed":
@@ -576,7 +744,7 @@ class Goals:
         goal.review_pending = False
         goal.status = "active"
         self.save()
-        return f"Goal {goal.number}: active."
+        return GoalHandoff(f"Goal {goal.number}: active.")
 
     async def _schedule(self) -> None:
         for channel in self.host.channels:

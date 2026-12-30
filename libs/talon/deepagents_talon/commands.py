@@ -70,7 +70,7 @@ class ChatCommand:
 
 
 CHAT_COMMANDS: tuple[ChatCommand, ...] = (
-    ChatCommand("help", "Show this guide."),
+    ChatCommand("help", "Show this guide.", argument="Use goal for detailed goal commands."),
     ChatCommand("new", "Start a fresh conversation without stopping goals."),
     ChatCommand("stop", "Stop the current turn without stopping goals."),
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
@@ -93,8 +93,8 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ),
     ChatCommand(
         "goal",
-        "Operator only: list goals in this conversation, start one, or manage existing goals.",
-        argument="An objective, show <ID>, list all, pause, resume, amend, or clear.",
+        "Operator only: start or manage goals here. See /help goal for commands.",
+        argument="An objective or a command. Use /help goal for details.",
     ),
     ChatCommand(
         "privacy",
@@ -114,6 +114,23 @@ MODEL = CHAT_COMMANDS[6].text
 EFFORT = CHAT_COMMANDS[7].text
 GOAL = CHAT_COMMANDS[8].text
 PRIVACY = CHAT_COMMANDS[9].text
+
+GOAL_HELP = """/goal <objective> — Start a finite goal and draft its completion criteria.
+/goal — Summarize unfinished goals here.
+/goal list — Show unfinished goals in detail.
+/goal list all — Include completed goals.
+/goal show <ID> — Show one goal and its criteria.
+/goal pause [ID] or /goal pause all — Stop work until resumed.
+/goal resume [ID] — Continue a paused goal.
+/goal clear [ID] or /goal clear all — Cancel and remove goals.
+/goal amend [ID] <objective> — Replace the objective and redraft criteria.
+/goal direct [ID] <direction> — Update instructions and criteria.
+/goal answer [ID] <answer> — Answer a pending question, not a tool approval.
+/goal defer — Set the current request aside for later.
+/goal files [ID] on|off — Allow or stop file delivery.
+/goal files all off — Stop file delivery for all your goals here.
+
+Omit [ID] only when you have one unfinished goal here."""
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

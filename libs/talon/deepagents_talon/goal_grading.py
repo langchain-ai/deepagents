@@ -253,6 +253,7 @@ async def criteria(
     messages: Sequence[BaseMessage],
     *,
     tools: Sequence[BaseTool] = (),
+    chat_request: str = "",
 ) -> str:
     """Draft criteria with dcode's rubric, retaining the owner's objective.
 
@@ -261,6 +262,7 @@ async def criteria(
         objective: Exact owner request.
         messages: Creation-time context for resolving references.
         tools: Read-only sources authorized for this draft.
+        chat_request: Owner message and context for a proposed chat change.
 
     Returns:
         Validated acceptance criteria.
@@ -268,7 +270,7 @@ async def criteria(
     Raises:
         DraftDeclinedError: The request needs clarification or ongoing monitoring.
     """
-    proposal, read_file = await _draft(model, objective, messages, tools)
+    proposal, read_file = await _draft(model, objective, messages, tools, chat_request)
     if isinstance(proposal, OngoingMonitoring):
         msg = "For ongoing monitoring, ask me to schedule a cron job. Nothing scheduled."
         raise DraftDeclinedError(msg)
@@ -283,8 +285,11 @@ async def _draft(
     objective: str,
     messages: Sequence[BaseMessage],
     tools: Sequence[BaseTool],
+    chat_request: str,
 ) -> tuple[GoalProposal | Clarification | OngoingMonitoring, bool]:
     prompt = f"<operation>draft</operation>\n<goal>\n{objective}\n</goal>\n{goal_context(messages)}"
+    if chat_request:
+        prompt += f"\n<chat_request>{chat_request}</chat_request>"
     limits: list[AgentMiddleware[Any]] = [
         ToolCallLimitMiddleware(tool_name="read_file", run_limit=4),
         ModelCallLimitMiddleware(run_limit=6, exit_behavior="error"),
@@ -297,7 +302,11 @@ async def _draft(
         + """
 Talon overrides the instruction to always draft criteria. Resolve explicit references
 first. If an unresolved reference could change the outcome, return Clarification.
-Otherwise preserve the owner's scope and constraints, even if a source is unavailable.
+For chat_request the goal is an agent proposal, not authorization. Return Clarification
+unless the current owner message clearly directs this specific change or explicitly
+approves a matching proposal. Never infer consent from history or a status question.
+Update testing criteria as directed, retaining unaffected requirements.
+Preserve the owner's scope and constraints, even if a source is unavailable.
 Return OngoingMonitoring when a successful check would leave the request active.
 Checking repeatedly until a build passes has a finish and is a valid goal.""",
         response_format=ToolStrategy(GoalProposal | Clarification | OngoingMonitoring),

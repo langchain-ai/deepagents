@@ -72,7 +72,6 @@ class Goal(BaseModel):
     last_check: Observation | None = None
     wait_reason: str = ""
     retry_reason: str = ""
-    owner_direction: str = ""
     owner_answer: str = ""
     owner_answer_consumed: bool = False
     review_pending: bool = False
@@ -111,7 +110,7 @@ class Goal(BaseModel):
         self.latest_review = None
         self.feedback = ""
         self.wait_reason = self.retry_reason = ""
-        self.owner_direction = self.owner_answer = ""
+        self.owner_answer = ""
         self.owner_answer_consumed = False
         self.files_enabled = False
         self.best_score = self.rejected_waits = 0
@@ -245,8 +244,6 @@ class Goal(BaseModel):
         details.extend(self._saved_checks(for_turn=for_turn))
         if self.retry_reason and (for_turn or not self.rejected_waits):
             details.append(f"Retry: {self.retry_reason}")
-        if self.owner_direction:
-            details.append(f"Owner direction: {self.owner_direction}")
         if self.owner_answer and not (for_turn and self.owner_answer_consumed):
             details.append(f"Owner clarification: {self.owner_answer}")
         if self.feedback:

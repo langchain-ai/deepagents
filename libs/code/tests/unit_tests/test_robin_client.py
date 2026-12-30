@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 _TEST_THREAD = str(UUID(int=1))
 _API = "https://robin.example.com/dashboard/api"
+_PREFIX = "/v1/platform/robin"
+_PREFIXED = f"https://robin.example.com{_PREFIX}"
 _PAGES = "https://smith.example.com/o/workspace/robin"
 
 
@@ -34,19 +36,22 @@ def _robin_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPAGENTS_CODE_ROBIN", "1")
 
 
+@pytest.mark.parametrize("prefix", ["", _PREFIX])
 def test_langsmith_handoff_uses_matching_pkce_verifier(
+    prefix: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     challenge = ""
+    expected_api = f"https://robin.example.com{prefix}/dashboard/api"
 
     def browser_code(api: str, browser_challenge: str) -> str:
         nonlocal challenge
-        assert api == _API
+        assert api == expected_api
         challenge = browser_challenge
         return "one-time-code"
 
     def exchange(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/dashboard/api/auth/desktop/exchange"
+        assert request.url.path == f"{prefix}/dashboard/api/auth/desktop/exchange"
         assert "cookie" not in request.headers
         body = json.loads(request.content)
         expected = base64.urlsafe_b64encode(
@@ -57,7 +62,9 @@ def test_langsmith_handoff_uses_matching_pkce_verifier(
         return httpx.Response(200, json={"session": "robin-test-session"})
 
     monkeypatch.setattr(robin, "_browser_code", browser_code)
-    with httpx.Client(base_url=_API, transport=httpx.MockTransport(exchange)) as http:
+    with httpx.Client(
+        base_url=expected_api, transport=httpx.MockTransport(exchange)
+    ) as http:
         assert robin.sign_in(http) == ("robin-test-session", None)
 
 
@@ -65,16 +72,98 @@ def test_langsmith_handoff_uses_matching_pkce_verifier(
     "url",
     [
         "http://robin.example.com",
-        "https://robin.example.com/paths",
+        "https:///paths",
+        "https://robin.example.com:65536/paths",
+        "https://[missing-bracket/paths",
+        " https://robin.example.com/paths",
+        "https://robin.example.com/with space",
+        "https://robin.example.com/with\tcontrol",
+        "https://robin.example.com/paths\x7f",
+        "https://robin.example.com/path/./more",
+        "https://robin.example.com/path/../more",
+        "https://robin.example.com/path//more",
+        "https://robin.example.com/path//",
+        "https://robin.example.com/path/%2e%2E/more",
+        "https://robin.example.com/path/%252e%252e/more",
+        "https://robin.example.com/path%2Fmore",
+        "https://robin.example.com/path%5Cmore",
         "https://robin.example.com?",
         "https://robin.example.com#",
         "https://attacker@robin.example.com",
         "https://robin.example.com\\@attacker.example",
     ],
 )
-def test_requires_a_trusted_https_origin(url: str) -> None:
-    with pytest.raises(robin.RobinError, match="HTTPS origin"):
+def test_rejects_unsafe_deployment_urls(url: str) -> None:
+    with pytest.raises(robin.RobinError, match="HTTPS URL"):
         robin.dashboard_api(url)
+
+
+@pytest.mark.parametrize(
+    ("url", "api"),
+    [
+        ("https://ROBIN.example.com:443/", _API),
+        (
+            "https://ROBIN.example.com:443/v1/platform/robin/",
+            f"{_PREFIXED}/dashboard/api",
+        ),
+        (
+            "https://Host:8443/Team/robin-v1",
+            "https://host:8443/Team/robin-v1/dashboard/api",
+        ),
+    ],
+)
+def test_dashboard_api_canonicalizes_the_deployment(url: str, api: str) -> None:
+    assert robin.dashboard_api(url) == api
+
+
+async def test_sdk_requests_keep_the_dashboard_api_prefix() -> None:
+    thread = f"{_PREFIX}/dashboard/api/threads/{_TEST_THREAD}"
+    stream = f"{thread}/runs/stream"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        match request.method, request.url.path:
+            case "GET", path if path == thread:
+                return httpx.Response(200, json={"thread_id": _TEST_THREAD})
+            case "GET", path if path == f"{thread}/runs/run-id":
+                return httpx.Response(200, json={"status": "success"})
+            case "POST", path if path == stream:
+                return httpx.Response(
+                    200,
+                    headers={
+                        "Content-Type": "text/event-stream",
+                        "Location": f"/threads/{_TEST_THREAD}/runs/run-id/stream",
+                    },
+                    text='event: values\ndata: {"messages": []}\n\n',
+                )
+            case _:
+                pytest.fail(f"Unexpected SDK request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(
+        base_url=robin.dashboard_api(_PREFIXED), transport=httpx.MockTransport(answer)
+    ) as http:
+        sdk = robin.RobinClient(http).sdk
+        assert (await sdk.threads.get(_TEST_THREAD))["thread_id"] == _TEST_THREAD
+        events = [event async for event in sdk.runs.stream(_TEST_THREAD, "agent")]
+        assert [(event.event, event.data) for event in events] == [
+            ("values", {"messages": []})
+        ]
+
+
+@pytest.mark.parametrize("pages", [None, _PAGES])
+async def test_prefixed_deployment_thread_links_use_the_named_pages_if_available(
+    pages: str | None,
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"{_PREFIX}/dashboard/api/desktop/environments"
+        return httpx.Response(200, json={"dashboard_link_base_url": pages})
+
+    async with httpx.AsyncClient(
+        base_url=robin.dashboard_api(_PREFIXED), transport=httpx.MockTransport(answer)
+    ) as http:
+        assert (
+            await robin.RobinClient(http).thread_url(_TEST_THREAD)
+            == f"{pages or _PREFIXED}/agents/{_TEST_THREAD}"
+        )
 
 
 async def test_a_new_thread_is_private_and_does_not_start_running() -> None:
@@ -194,7 +283,9 @@ def test_a_checked_out_repository_cannot_turn_robin_on() -> None:
     assert "DEEPAGENTS_CODE_ROBIN" in _PROJECT_DOTENV_DENIED_ENV_KEYS
 
 
+@pytest.mark.parametrize("backend", ["https://robin.example.com/", _PREFIXED])
 def test_command_sends_robins_own_origin_on_sign_in_and_chat(
+    backend: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Robin's CSRF check refuses a write whose `Origin` it does not serve."""
@@ -226,9 +317,7 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
     monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
     monkeypatch.setattr(robin_command.httpx, "Client", offline_client)
 
-    status = robin_command.run_robin_command(
-        "https://robin.example.com/", thread=None, repo=None
-    )
+    status = robin_command.run_robin_command(backend, thread=None, repo=None)
 
     assert status == 0
     assert origins == ["https://robin.example.com", "https://robin.example.com"]

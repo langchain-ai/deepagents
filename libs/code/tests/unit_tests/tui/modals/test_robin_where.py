@@ -33,22 +33,33 @@ async def _answer(*typed: str, then: tuple[str, ...] = ()) -> tuple[list[object]
 
 
 @pytest.mark.parametrize(
-    "typed", ["https://robin.example.com", "robin.example.com", " robin.example.com/ "]
+    ("typed", "backend"),
+    [
+        ("https://robin.example.com", "https://robin.example.com"),
+        ("robin.example.com", "https://robin.example.com"),
+        (
+            " Robin.example.com:443/v1/platform/robin/ ",
+            "https://robin.example.com/v1/platform/robin",
+        ),
+    ],
 )
-async def test_an_address_is_taken_with_or_without_its_scheme(typed: str) -> None:
+async def test_an_address_is_taken_with_or_without_its_scheme(
+    typed: str, backend: str
+) -> None:
     answers, _error = await _answer(typed)
 
-    assert answers == ["https://robin.example.com"]
+    assert answers == [backend]
 
 
 @pytest.mark.parametrize(
-    "typed", ["http://robin.example.com", "robin.example.com/threads/1", "not a url"]
+    "typed",
+    ["http://robin.example.com", "robin.example.com/path/../robin", "not a url"],
 )
 async def test_what_is_not_an_address_keeps_the_question_open(typed: str) -> None:
     answers, error = await _answer(typed)
 
     assert answers == []
-    assert "not a deployment's address" in error
+    assert "Enter an HTTPS deployment URL" in error
 
 
 async def test_a_second_try_is_taken() -> None:

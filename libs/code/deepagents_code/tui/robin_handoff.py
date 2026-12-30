@@ -138,7 +138,7 @@ async def _ready_for_robin(app: DeepAgentsApp, origin: str, thread: str | None) 
 
     Args:
         app: The app to ask in.
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
         thread: Existing thread the person asked to open, if any.
 
     Returns:
@@ -168,20 +168,18 @@ async def _agree_to_share_with_robin(
 
     Args:
         app: The app to ask in.
-        origin: Origin of the Robin deployment.
+        origin: URL of the Robin deployment.
         issuer: API URL of the LangSmith the deployment names.
 
     Raises:
         RobinError: The person did not agree, or the answer was not saved.
     """
     from deepagents_code.client import robin_switch
-    from deepagents_code.client.robin import RobinError
+    from deepagents_code.client.robin import RobinError, shown_backend, shown_host
     from deepagents_code.tui.modals.robin_share import RobinShareScreen
 
-    host = robin_switch.shown_host(origin)
-    question = RobinShareScreen(
-        robin_host=host, langsmith_host=robin_switch.shown_host(issuer)
-    )
+    host = shown_backend(origin)
+    question = RobinShareScreen(robin_host=host, langsmith_host=shown_host(issuer))
     if not await app._push_screen_wait(question):
         msg = f"your LangSmith sign-in was not shared with {host}."
         raise RobinError(msg)

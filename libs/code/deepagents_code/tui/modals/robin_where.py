@@ -20,16 +20,13 @@ from deepagents_code.client.robin import RobinError
 if TYPE_CHECKING:
     from textual.app import ComposeResult
 
-_NOT_AN_ADDRESS = (
-    "That is not a deployment's address. It looks like https://robin.example.com, "
-    "with nothing after the host."
-)
+_NOT_AN_ADDRESS = "Enter an HTTPS deployment URL, optionally with a plain path prefix."
 
 
 class RobinWhereScreen(ModalScreen[str | None]):
     """Take the address of a Robin deployment.
 
-    Dismissal value: the deployment's origin, or `None` when the person
+    Dismissal value: the deployment's URL, or `None` when the person
     cancelled.
     """
 
@@ -44,7 +41,7 @@ class RobinWhereScreen(ModalScreen[str | None]):
         with Vertical():
             yield Static("Where is your Robin?", classes="robin-where-heading")
             yield Static(
-                "The URL of your Robin deployment. It is asked once, and remembered.",
+                "Your Robin deployment URL, including its path prefix if it has one.",
                 classes="robin-where-body",
             )
             yield Input(placeholder="https://robin.example.com", id="robin-where")

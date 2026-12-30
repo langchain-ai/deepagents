@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from deepagents_code.app import DeepAgentsApp, QueuedMessage
@@ -111,6 +112,38 @@ class TestMoveBetweenThisMachineAndRobin:
         switch.left.assert_called_once_with()
         assert switch.asked == []
         assert switch.checked == []
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(404),
+            httpx.Response(200, text="<html>"),
+            httpx.Response(200, json={}),
+        ],
+    )
+    async def test_a_pasted_page_does_not_end_the_local_session(
+        self, monkeypatch: pytest.MonkeyPatch, response: httpx.Response
+    ) -> None:
+        from deepagents_code.client import robin_switch
+
+        app = DeepAgentsApp()
+        needs = robin_switch.needs
+        switch = _RobinSwitch(app, monkeypatch, needs=None)
+        monkeypatch.setattr(robin_switch, "needs", needs)
+        client = httpx.Client
+
+        transport = httpx.MockTransport(lambda _request: response)
+
+        def offline(*, base_url: str, **_kwargs: object) -> httpx.Client:
+            return client(base_url=base_url, transport=transport)
+
+        monkeypatch.setattr(robin_switch.httpx, "Client", offline)
+
+        said = await switch.run("/robin https://github.com/org/repo")
+
+        assert "did not return Robin deployment information" in said
+        assert app._relaunch is None
+        switch.left.assert_not_called()
 
     async def test_a_new_deployment_gets_the_sign_in_only_after_a_yes(
         self, monkeypatch: pytest.MonkeyPatch

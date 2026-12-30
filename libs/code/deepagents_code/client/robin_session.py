@@ -61,7 +61,7 @@ class _Contents:
     """The LangSmith each dashboard API may receive the person's sign-in with."""
 
     recent: str | None = None
-    """Origin of the deployment last chatted with."""
+    """Canonical URL of the deployment last chatted with."""
 
 
 def _read() -> _Contents:
@@ -130,7 +130,7 @@ def recent() -> str | None:
     """Look up the deployment last chatted with.
 
     Returns:
-        Its origin, or `None` when no chat has started from this machine.
+        Its URL, or `None` when no chat has started from this machine.
     """
     return _read().recent
 
@@ -141,7 +141,7 @@ def remember_recent(origin: str) -> None:
     An `OSError` from writing the file is left to the caller.
 
     Args:
-        origin: The deployment's origin.
+        origin: The canonical deployment URL, including any path prefix.
     """
     contents = _read()
     if contents.recent != origin:

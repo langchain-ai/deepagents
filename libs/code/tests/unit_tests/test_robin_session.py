@@ -36,6 +36,27 @@ def test_a_session_is_only_offered_to_the_deployment_that_issued_it() -> None:
     assert robin_session.remembered("https://other.example.com/dashboard/api") is None
 
 
+async def test_a_prefix_separates_sessions_and_trust_on_the_same_host() -> None:
+    typed = "https://Robin.example.com:443/v1/platform/robin/"
+    backend = f"{_ORIGIN}/v1/platform/robin"
+    issuer = "https://api.smith.example.com"
+    api = robin.dashboard_api(typed)
+    robin_session.remember(_API, "old-session", _WEEK)
+    robin_session.remember(api, "new-session", _WEEK)
+    robin_session.share_langsmith(api, issuer)
+    async with httpx.AsyncClient() as http:
+        robin_command._ready(http, robin_command._known_backend(typed))
+
+    assert robin_command._known_backend(None) == backend
+    assert robin_session.remembered(_API) == "old-session"
+    assert robin_session.remembered(robin.dashboard_api(backend)) == "new-session"
+    assert robin_session.shares_langsmith(robin.dashboard_api(backend), issuer)
+    assert not robin_session.shares_langsmith(_API, issuer)
+    assert not robin_session.shares_langsmith(
+        robin.dashboard_api(f"{_ORIGIN}/other"), issuer
+    )
+
+
 def test_an_expired_session_is_not_offered_and_is_dropped_on_the_next_write() -> None:
     robin_session.remember(_API, "about-to-expire", 30)
     robin_session.remember("https://other.example.com/dashboard/api", "live", _WEEK)

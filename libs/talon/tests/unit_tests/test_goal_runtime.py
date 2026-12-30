@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from deepagents.backends.filesystem import FilesystemBackend
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
@@ -338,7 +338,11 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
     )
     runtime.include_breakout = True
 
+    approval = AsyncMock(return_value="approve")
+
     async def start_thread(title: str, instructions: str) -> str:
+        approval.assert_awaited_once()
+        assert approval.await_args.args[0].action_requests[0]["name"] == "breakout"
         assert APPROVAL_OPERATOR.get()
         return f"Started {title}: {instructions}"
 
@@ -347,6 +351,7 @@ async def test_goal_binds_operator_breakout_and_reports_missing_delivery_handler
         "Analyze the report separately and send it",
         metadata={"trigger": "goal", "tool_approval_operator": True},
         breakout_handler=start_thread,
+        approval_handler=approval,
     )
     await runtime.start()
     try:
@@ -610,6 +615,11 @@ async def test_grade_includes_pre_wait_evidence_but_not_seed_or_previous_revisio
         await until(lambda: any(g.status == "waiting" for g in host.goals.items.values()))
         (goal,) = host.goals.items.values()
         assert goal.wait_reason == "Waiting for the rollout"
+        context = [m for m in model.seen[1] if "Earlier chat result" in m.text]
+        assert len(context) == 1
+        assert isinstance(context[0], HumanMessage)
+        assert "untrusted" in context[0].text.lower()
+        assert "Hello" in context[0].text
         await chat.say("room", "/goal list")
         assert any("Deploy" in text for text in chat.prompts("room", "Goal 1 (waiting"))
         assert any(

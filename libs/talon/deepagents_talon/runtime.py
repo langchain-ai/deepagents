@@ -79,9 +79,11 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
+from deepagents_talon.goal_grading import goal_context
 from deepagents_talon.goal_tools import (
     GoalSuspendedError,
     GoalSuspensionMiddleware,
+    goal_breakout_approval,
     goal_scope,
     manage_goal,
 )
@@ -655,6 +657,11 @@ class DeepAgentRuntime:
         main_interrupt_on = self._interrupt_on(
             snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
         )
+        if self.include_breakout and not main_interrupt_on.get(breakout.name):
+            main_interrupt_on[breakout.name] = {
+                "allowed_decisions": ["approve", "reject"],
+                "when": goal_breakout_approval,
+            }
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
@@ -1599,7 +1606,8 @@ class DeepAgentRuntime:
     async def _goal_prefix(self, request: AgentRequest) -> Sequence[BaseMessage]:
         history = await self.goal_snapshot(request.conversation_id)
         if not history:
-            return request.goal_seed
+            context = goal_context(request.goal_seed)
+            return [HumanMessage(context)] if context else ()
         # A new graph input discards pending writes from the suspended tool batch.
         # Recommit completed siblings with their original IDs, never rerun them.
         results: dict[str, ToolMessage] = {}

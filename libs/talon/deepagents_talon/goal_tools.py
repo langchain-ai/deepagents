@@ -14,6 +14,7 @@ from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.hooks import hook_approval_required
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
@@ -69,6 +70,11 @@ def goal_scope(handler: GoalHandler | None, *, execution: bool = False) -> Gener
         _EXECUTION.set(execution),
     ):
         yield
+
+
+def goal_breakout_approval(request: ToolCallRequest) -> bool:
+    """Require owner approval before a goal creates a thread."""
+    return _EXECUTION.get() and hook_approval_required(request)
 
 
 class GoalSuspensionMiddleware(AgentMiddleware):

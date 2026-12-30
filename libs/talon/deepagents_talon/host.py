@@ -2357,7 +2357,7 @@ class TalonHost:
         if not sender_id:
             return "reject"
         root = self._conversation_root(provider, reply_conversation_id)
-        async with self.attention.turn(provider, sender_id, root) as prompt:
+        async with self.attention.turn(provider, sender_id, root, approval=True) as prompt:
             pending = self._create_pending_tool_approval(
                 approval,
                 provider=provider,

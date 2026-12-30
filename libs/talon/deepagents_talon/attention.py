@@ -1,4 +1,4 @@
-"""Live and durable decisions, serialized per channel identity across conversations."""
+"""Route live approvals immediately and queue questions and goal decisions per owner."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ class LivePrompt:
 
 
 class AttentionQueue:
-    """Select one prompt per channel identity across live turns and persisted goals."""
+    """Serialize questions and goal decisions without delaying live tool approvals."""
 
     def __init__(self, goals: Goals) -> None:
         """Use the goal ledger as the durable part of the queue."""
@@ -120,9 +120,14 @@ class AttentionQueue:
         self.live: list[LivePrompt] = []
 
     @asynccontextmanager
-    async def turn(self, provider: str, owner: str, root: str) -> AsyncGenerator[LivePrompt]:
+    async def turn(
+        self, provider: str, owner: str, root: str, *, approval: bool = False
+    ) -> AsyncGenerator[LivePrompt]:
         """Reserve a turn before sending, releasing it even on cancellation or send failure."""
         prompt = LivePrompt(provider, owner, root)
+        # A live tool call cannot wait for an unrelated question to be answered.
+        if approval:
+            prompt.ready.set()
         self.live.append(prompt)
         try:
             self.advance()
@@ -138,7 +143,10 @@ class AttentionQueue:
         entries: list[tuple[bool, int, tuple[str, str], LivePrompt | tuple[Goal, Attention]]] = [
             (not item.delivered, item.created, (goal.provider, goal.owner), (goal, item))
             for goal, item in _pending(self.goals)
-            if not item.deferred and item.retry_at_ns <= time_ns()
+            if not item.deferred
+            and item.retry_at_ns <= time_ns()
+            and (channel := self.goals.channels.get(goal.provider)) is not None
+            and self.goals.authorized(channel, goal)
         ]
         entries.extend(
             (not prompt.ready.is_set(), prompt.created, (prompt.provider, prompt.owner), prompt)
@@ -163,7 +171,8 @@ class AttentionQueue:
         if quoted is not None:
             return quoted == prompt.message_id
         if approval and any(
-            item.approval for _, item in _shown(self.goals, prompt.root, prompt.owner)
+            item.approval or (not item.deferred and prompt.message_id is not None)
+            for _, item in _shown(self.goals, prompt.root, prompt.owner)
         ):
             return False
         if not prompt.deferred:

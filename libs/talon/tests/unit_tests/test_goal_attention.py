@@ -127,7 +127,7 @@ class Agent(BlockingAgent):
 
 
 @pytest.fixture
-def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
+def chat(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Chat:
     monkeypatch.setattr(
         "deepagents_talon.goals.criteria", AsyncMock(return_value="- Verify outcome")
     )
@@ -135,7 +135,7 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
         "deepagents_talon.goals.grade",
         AsyncMock(return_value=Verdict(passed=True, feedback="Verified")),
     )
-    return Chat()
+    return Chat(getattr(request, "param", "test"))
 
 
 @asynccontextmanager
@@ -489,33 +489,17 @@ async def test_unreachable_goal_yields_to_live_approval_and_retries(
         assert len(chat.prompts("db", "Which database?")) == 1
 
 
-async def test_live_question_goal_question_and_approval_share_one_queue(
-    tmp_path: Path, chat: Chat
-) -> None:
+async def test_live_approval_does_not_replace_pending_questions(tmp_path: Path, chat: Chat) -> None:
     async with running(tmp_path, chat) as (host, agent):
         chat.next_message_id = "format"
         await chat.say("main", "ask me")
         await until(lambda: bool(chat.prompts("main", "Which format?")))
         await chat.say("db", "/goal choose storage")
         await until(lambda: any(g.status == "blocked" for g in host.goals.items.values()))
-        await chat.say("release", "request approval")
-        await until(lambda: len(host.attention.live) == 2)
-        assert not chat.prompts("db", "Which database?")
-        assert not chat.prompts("release", "Tool approval")
-
-        chat.next_message_id = "database"
-        await chat.say("main", "2", quote="format")
-        await until(lambda: bool(chat.prompts("db", "Which database?")))
-        assert agent.answers == [(Answer(("CSV",)),)]
-        assert not chat.prompts("release", "Tool approval")
-
         chat.next_message_id = "approval"
-        await chat.say("db", "/goal defer")
+        await chat.say("release", "request approval")
         await until(lambda: bool(chat.prompts("release", "Tool approval")))
-        await chat.say("db", "1", quote="database")
-        await until(lambda: len(agent.requests) == 2)
-        assert agent.requests[1].conversation_id == agent.requests[0].conversation_id
-        assert "Postgres" in agent.requests[1].text
+        assert not chat.prompts("db", "Which database?")
         await chat.say("release", "approve", "bob", quote="approval")
         await chat.say("release", "approve", quote="database")
         await chat.say("release", "1", quote="approval")
@@ -523,6 +507,15 @@ async def test_live_question_goal_question_and_approval_share_one_queue(
         await chat.say("release", "deny", quote="approval")
         await until(lambda: bool(agent.decisions))
         assert agent.decisions == [("test:release", "reject")]
+
+        chat.next_message_id = "database"
+        await chat.say("main", "2", quote="format")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        assert agent.answers == [(Answer(("CSV",)),)]
+        await chat.say("db", "1", quote="database")
+        await until(lambda: len(agent.requests) == 2)
+        assert agent.requests[1].conversation_id == agent.requests[0].conversation_id
+        assert "Postgres" in agent.requests[1].text
 
 
 @pytest.mark.parametrize("first", ["main", "goal"])
@@ -577,3 +570,45 @@ async def test_deferred_live_approval_keeps_its_reaction_route(tmp_path: Path, c
         )
         await until(lambda: bool(agent.decisions))
         assert agent.decisions == [("test:release", "approve")]
+
+
+@pytest.mark.parametrize("chat", ["telegram", "whatsapp"], indirect=True)
+@pytest.mark.parametrize("room", ["db", "release"])
+async def test_live_approval_reaches_owner_with_outstanding_goal(
+    tmp_path: Path, chat: Chat, room: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "database"
+        await chat.say("db", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("db", "Which database?")))
+        chat.next_message_id = "live"
+        await chat.say(room, "request approval")
+        await until(lambda: bool(chat.prompts(room, "Tool approval")))
+        if room == "db":
+            await chat.say(room, "approve")
+            assert "Reply to the original prompt" in chat.sent[-1][1]
+            assert not agent.decisions
+        await chat.say(room, "deny", quote="live")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(f"{chat.provider}:{room}", "reject")]
+
+        await chat.say("db", "1", quote="database")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[-1].text
+
+
+async def test_removed_room_releases_owner_queue_after_restart(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat):
+        await chat.say("old", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("old", "Which database?")))
+    chat.config = SimpleNamespace(
+        exposure=ChannelExposure(
+            mode=ExposureMode.ALLOWLIST,
+            conversations=frozenset({"new"}),
+            operator_ids=frozenset({"alice"}),
+        )
+    )
+    async with running(tmp_path, chat):
+        await chat.say("new", "ask me")
+        await until(lambda: bool(chat.prompts("new", "Which format?")))
+        assert len(chat.prompts("old", "Which database?")) == 1

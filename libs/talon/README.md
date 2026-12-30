@@ -693,9 +693,10 @@ goals stay idle; cleared goals stay absent.
 
 ### Questions and approvals
 
-Chat and goals share one queue for questions and [tool approvals](#tool-approvals).
-Talon presents one prompt at a time per user across conversations on a channel.
-Respond in the originating conversation:
+Talon queues questions and goal approvals per user across conversations on a channel.
+[Tool approvals](#tool-approvals) for live chat arrive immediately, even while a
+question is pending. Reply directly to the prompt or react to it when several
+requests are open in the same conversation.
 
 - **Question:** Choose a numbered option or reply to the question. For a goal,
   you can also use `/goal answer 2 Use the CSV fixture`.

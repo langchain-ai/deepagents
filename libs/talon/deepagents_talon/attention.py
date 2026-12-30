@@ -73,7 +73,7 @@ def completion_request(goal: Goal) -> Attention:
             interrupt_id=goal.revision,
             action_requests=[{"name": "complete_goal", "args": {"goal": goal.number}}],
             task_description=(
-                f"External content influenced this grade. Check the result with /goal "
+                "The grade may rely on external content. Check the result with /goal "
                 f"before marking goal {goal.number} complete. Denying pauses the goal."
             ),
         ),

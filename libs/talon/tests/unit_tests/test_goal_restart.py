@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
@@ -49,8 +50,9 @@ async def _boot(
             await host.stop()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_restart_during_grading_reuses_sqlite_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, legacy: bool
 ) -> None:
     grading = asyncio.Event()
     deployments: list[str] = []
@@ -78,6 +80,13 @@ async def test_restart_during_grading_reuses_sqlite_receipt(
             await chat.say("releases", "/goal Release")
             await asyncio.wait_for(grading.wait(), 3)
 
+    if legacy:
+        ledger = _config(tmp_path).goal_state_path
+        state = json.loads(ledger.read_text())
+        for item in state["items"].values():
+            del item["confirm_completion"]
+        ledger.write_text(json.dumps(state))
+
     resumed = ToolRecorder(
         responses=[
             call(
@@ -88,7 +97,12 @@ async def test_restart_during_grading_reuses_sqlite_receipt(
             )
         ]
     )
-    async with _boot(tmp_path, monkeypatch, resumed, [deploy]) as (_, chat):
+    async with _boot(tmp_path, monkeypatch, resumed, [deploy]) as (host, chat):
+        if legacy:
+            await until(lambda: bool(chat.prompts("releases", "complete_goal")))
+            (goal,) = host.goals.items.values()
+            assert goal.attention
+            await chat.say("releases", f"{goal.attention.code} approve")
         await until(lambda: bool(chat.prompts("releases", "Release verified")))
         assert resumed.schemas == [["GraderResponse"]]
         assert "Receipt 493" in resumed.seen[0][-1].text

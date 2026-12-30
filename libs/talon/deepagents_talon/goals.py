@@ -91,6 +91,10 @@ class Goals:
             Ledger.model_validate_json(self.path.read_bytes()) if self.path.exists() else Ledger()
         )
         self.items = self.ledger.items
+        # Older checkpoints cannot distinguish MCP results from local receipts.
+        for goal in self.items.values():
+            if "confirm_completion" not in goal.model_fields_set:
+                goal.confirm_completion = True
         self.wake = asyncio.Event()
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self._drafting: dict[str, Goal] = {}

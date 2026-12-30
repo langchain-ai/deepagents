@@ -2112,6 +2112,7 @@ def _remote_http_client(
     *,
     follow_redirects: bool = True,
     verify: SSLContext | bool | str = True,
+    discovery_hook: Callable[[httpx2.Response], Awaitable[None]] | None = None,
 ) -> httpx2.AsyncClient:
     """Return an HTTP client with a short connect timeout and unchanged reads."""
     import httpx2
@@ -2124,7 +2125,9 @@ def _remote_http_client(
         auth=auth,
         follow_redirects=follow_redirects,
         # Response hooks run before the OAuth provider can refresh and retry.
-        event_hooks={"response": [_preserve_mcp_401]} if auth is None else None,
+        event_hooks={"response": [discovery_hook]}
+        if auth is None and discovery_hook is not None
+        else None,
         verify=verify,
     )
 
@@ -2137,6 +2140,7 @@ def _build_transport(
     auth: httpx2.Auth | None,
     keep_alive: bool,
     cwd: str | None = None,
+    discovery_hook: Callable[[httpx2.Response], Awaitable[None]] | None = None,
 ) -> ClientTransport:
     """Build the FastMCP transport for one configured server.
 
@@ -2156,6 +2160,7 @@ def _build_transport(
         keep_alive: Whether a stdio server's subprocess outlives one connection.
             A live client reuses it across tool calls; a stateless load does not.
         cwd: Session directory used when a stdio server has no configured cwd.
+        discovery_hook: Inspect unauthenticated responses during discovery.
 
     Returns:
         A transport ready to mount on the router.
@@ -2185,6 +2190,7 @@ def _build_transport(
         if isinstance(transport, (SSETransport, StreamableHttpTransport)):
             transport.httpx_client_factory = functools.partial(
                 _remote_http_client,
+                discovery_hook=discovery_hook,
                 verify=True if transport.verify is None else transport.verify,
             )
         return transport
@@ -2526,6 +2532,14 @@ async def _load_tools_from_config(
     # The resolver reads config files, which `blockbuster` rejects on the loop.
     timeouts = await asyncio.to_thread(_server_startup_timeouts, server_items)
 
+    discovering = True
+
+    async def inspect_discovery_response(response: httpx2.Response) -> None:
+        # The client outlives discovery. Raising on a tools/call 401 would
+        # terminate the SDK transport instead of failing just that request.
+        if discovering:
+            await _preserve_mcp_401(response)
+
     async def _prepare_transport(
         server_name: str,
         server_config: dict[str, Any],
@@ -2627,6 +2641,7 @@ async def _load_tools_from_config(
                     server_type,
                     server_config,
                     auth=auth,
+                    discovery_hook=inspect_discovery_response,
                     keep_alive=not stateless or session_manager is not None,
                 )
             return _build_transport(
@@ -2668,6 +2683,7 @@ async def _load_tools_from_config(
         timeouts=timeouts,
         progress=progress,
     )
+    discovering = False
     runtime_manager.adopt(client, stack)
     from deepagents_code.mcp_tool_cache import (
         read_cached_servers,

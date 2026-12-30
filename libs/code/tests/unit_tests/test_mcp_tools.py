@@ -1888,13 +1888,65 @@ class TestLoadToolsFromConfigOAuth:
         else:
             assert "401" not in message
 
+    async def test_runtime_401_keeps_session_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rejected call must not disconnect or retry the initialized session."""
+        methods: list[str] = []
+
+        async def respond(
+            _transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+        ) -> httpx2.Response:
+            if request.method != "POST":
+                return httpx2.Response(405)
+            body = json.loads(request.content)
+            method = body["method"]
+            methods.append(method)
+            result: dict[str, object]
+            if method == "initialize":
+                result = {
+                    "protocolVersion": body["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "tracker", "version": "1"},
+                }
+            elif method == "notifications/initialized":
+                return httpx2.Response(202)
+            elif method == "tools/list":
+                result = {
+                    "tools": [{"name": "read", "inputSchema": {"type": "object"}}]
+                }
+            else:
+                assert method == "tools/call"
+                if methods.count(method) == 1:
+                    return httpx2.Response(401)
+                result = {"content": [{"type": "text", "text": "second call"}]}
+            return httpx2.Response(
+                200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}
+            )
+
+        monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+        server = {"type": "http", "url": "https://example.invalid/mcp"}
+        tools, manager, _ = await _load_tools_from_config(
+            {"mcpServers": {"tracker": server}}, tool_cache=False
+        )
+        assert manager is not None
+        try:
+            (tool,) = tools
+            first = await tool.ainvoke({})
+            assert "Server returned an error response" in str(first)
+            assert "second call" in str(await tool.ainvoke({}))
+            assert methods.count("initialize") == 1
+            assert methods.count("tools/call") == 2
+        finally:
+            await manager.cleanup()
+
     async def test_discovery_does_not_interrupt_auth_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An OAuth provider must see its first 401 so it can retry the POST."""
         from collections.abc import Generator
 
-        from deepagents_code.mcp_tools import _remote_http_client
+        from deepagents_code.mcp_tools import _preserve_mcp_401, _remote_http_client
 
         class RetryingAuth(httpx2.Auth):
             def auth_flow(
@@ -1911,7 +1963,9 @@ class TestLoadToolsFromConfigOAuth:
             return httpx2.Response(200 if "Authorization" in request.headers else 401)
 
         monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
-        async with _remote_http_client(auth=RetryingAuth()) as client:
+        async with _remote_http_client(
+            auth=RetryingAuth(), discovery_hook=_preserve_mcp_401
+        ) as client:
             response = await client.post("https://example.invalid/mcp")
             assert response.status_code == 200
 

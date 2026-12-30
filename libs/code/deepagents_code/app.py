@@ -26857,7 +26857,7 @@ class DeepAgentsApp(App):
         if self._hosted_agent() is not None:
             # The service runs its agent in its own sandbox and decides what it
             # may do there; nothing on this machine approves its actions.
-            self.notify("You can't change the approval mode for a hosted thread.")
+            self.notify("You can't change the approval mode for this thread.")
             return
         from deepagents_code.approval_mode import (
             ApprovalMode,

@@ -2484,8 +2484,9 @@ def create_cli_agent(
             If `False`, tools pause for user confirmation via the approval menu.
             See `_add_interrupt_on` for the full list of gated tools.
         auto_mode_enabled: Install classifier-backed Auto for local TUI or ACP
-            runtimes. Callers must leave this disabled for headless and
-            sandbox-backed graphs.
+            runtimes. An explicitly supplied, named sandbox in an interactive
+            graph can use the sandbox policy without extensions. Leave this
+            disabled for headless graphs.
         interrupt_shell_only: If `True`, all HITL interrupts are disabled;
             shell commands are validated inline by `ShellAllowListMiddleware`
             against the configured allow-list instead.
@@ -2718,11 +2719,14 @@ def create_cli_agent(
         logger.warning(
             "Skill-only MCP tools are unavailable because skills are disabled"
         )
-    if auto_mode_enabled and sandbox is not None:
-        logger.warning(
-            "Classifier-backed Auto is unavailable with a sandbox; using Manual HITL"
-        )
+    if (
+        auto_mode_enabled
+        and sandbox is not None
+        and (not interactive or sandbox_type is None or extension_registry is not None)
+    ):
+        logger.warning("Sandbox graph is not eligible for Auto; using Manual HITL")
         auto_mode_enabled = False
+    delegated_auto_bypass = auto_mode_enabled and sandbox is None
     effective_cwd = (
         Path(cwd)
         if cwd is not None
@@ -2784,7 +2788,7 @@ def create_cli_agent(
     resolved_interrupt_on = (
         _add_interrupt_on(
             mcp_tools=mcp_tools,
-            auto_mode_enabled=auto_mode_enabled,
+            auto_mode_enabled=delegated_auto_bypass,
         )
         if hitl_active
         else None
@@ -3244,7 +3248,7 @@ def create_cli_agent(
         )
 
     interrupt_on: dict[str, bool | InterruptOnConfig] = {}
-    auto_mode_config: tuple[Path, list[str]] | None = None
+    auto_mode_config: tuple[Path | None, list[str]] | None = None
     if resolved_interrupt_on is not None and auto_mode_enabled:
         configured_allow_list = shell_allow_list or resolved_shell_allow_list
         narrow_allow_list = (
@@ -3255,7 +3259,10 @@ def create_cli_agent(
             if project_context is not None and project_context.project_root is not None
             else effective_cwd or Path.cwd()
         )
-        auto_mode_config = (Path(trusted_root), narrow_allow_list)
+        auto_mode_config = (
+            Path(trusted_root) if sandbox is None else None,
+            narrow_allow_list,
+        )
 
     # Set up composite backend with routing.
     if sandbox is None:
@@ -3356,6 +3363,8 @@ def create_cli_agent(
             AutoModeHITLMiddleware(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
+                sandbox_id=sandbox.id if sandbox is not None else None,
+                sandbox_workspace=trace_cwd if sandbox is not None else None,
                 shell_allow_list=narrow_allow_list,
                 classifier_model=classifier_model,
                 cli_max_retries=cli_max_retries,
@@ -3460,7 +3469,7 @@ def create_cli_agent(
             repository_backend=criteria_backend,
             repository_root=criteria_root,
             context_tools=goal_criteria_tools,
-            auto_mode_enabled=auto_mode_enabled,
+            auto_mode_enabled=delegated_auto_bypass,
             fs_tools=fs_tools,
             model_retries=model_retries,
             cli_max_retries=cli_max_retries,
@@ -3568,7 +3577,7 @@ def create_cli_agent(
             AsyncApprovalHITLMiddleware(
                 interrupt_on=_rubric_interrupt_on(
                     grader_context_tools,
-                    auto_mode_enabled=auto_mode_enabled,
+                    auto_mode_enabled=delegated_auto_bypass,
                 )
             )
         )

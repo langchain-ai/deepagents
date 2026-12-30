@@ -16,6 +16,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from deepagents.backends.protocol import (
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileUploadResponse,
+)
+from deepagents.backends.sandbox import BaseSandbox
 from langchain.agents.middleware.types import (
     ExtendedModelResponse,
     ModelRequest,
@@ -577,6 +583,252 @@ def _allow_result() -> _ClassifierBatch:
     return _single_result(
         decision="allow", category=AutoDecisionCategory.OTHER_POLICY, reason=""
     )
+
+
+class _RecordingSandbox(BaseSandbox):
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+        self.files: dict[str, bytes] = {}
+
+    @property
+    def id(self) -> str:
+        return "test-sandbox"
+
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        del timeout
+        self.commands.append(command)
+        return ExecuteResponse(output="", exit_code=0, truncated=False)
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        self.files.update(files)
+        return [FileUploadResponse(path=path) for path, _ in files]
+
+    def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+        return [
+            FileDownloadResponse(path=path, content=self.files[path]) for path in paths
+        ]
+
+
+@pytest.mark.parametrize("outcome", ["allow", "deny", "unavailable"])
+@pytest.mark.parametrize("tool_name", ["execute", "write_file"])
+async def test_sandbox_side_effect_waits_for_review(
+    tool_name: str, outcome: str
+) -> None:
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+    from langchain.agents import create_agent
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.store.memory import InMemoryStore
+
+    sandbox = _RecordingSandbox()
+    args = (
+        {"command": "git status"}
+        if tool_name == "execute"
+        else {"file_path": "/workspace/result.txt", "content": "result"}
+    )
+    proposal = AIMessage(
+        content="",
+        tool_calls=[{"name": tool_name, "id": "sandbox-action", "args": args}],
+    )
+    model = _ToolBindingFakeModel(messages=iter([proposal, AIMessage(content="done")]))
+    classifier = _StructuredModel(
+        result=_deny_result() if outcome == "deny" else _allow_result(),
+        error=RuntimeError("unavailable") if outcome == "unavailable" else None,
+    )
+    auto = AutoModeHITLMiddleware(
+        {tool_name: {"allowed_decisions": ["approve", "reject"]}},
+        worktree_root=None,
+        sandbox_id=sandbox.id,
+        sandbox_workspace="/workspace",
+        classifier_model=cast("BaseChatModel", classifier),
+    )
+    assert not auto.tools
+    store = InMemoryStore()
+    key = approval_mode_key("sandbox-thread")
+    await store.aput(APPROVAL_MODE_NAMESPACE, key, {"mode": "auto"})
+    agent = create_agent(
+        model=model,
+        middleware=cast(
+            "list[AgentMiddleware[AgentState[Any], CLIContextSchema, Any]]",
+            [FilesystemMiddleware(backend=sandbox), auto],
+        ),
+        context_schema=CLIContextSchema,
+        checkpointer=InMemorySaver(),
+        store=store,
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "sandbox-thread"}}
+    context = CLIContextSchema(
+        approval_mode="auto", approval_mode_key=key, thread_id="sandbox-thread"
+    )
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Run the requested action")]},
+        config,
+        context=context,
+    )
+    assert len(classifier.calls) == 1
+    review = cast("HumanMessage", classifier.calls[0][-1])
+    payload = json.loads(str(review.content))
+    assert payload["trusted_environment"] == {
+        "execution_environment": "remote_sandbox",
+        "sandbox_workspace": "/workspace",
+    }
+    target_key = "command" if tool_name == "execute" else "file_path"
+    assert payload["current_actions"][0]["arguments"][target_key] == args[target_key]
+    if outcome != "allow":
+        assert sandbox.commands == []
+        assert sandbox.files == {}
+    if outcome == "unavailable":
+        (pause,) = result["__interrupt__"]
+        assert [action["name"] for action in pause.value["action_requests"]] == [
+            tool_name
+        ]
+        await agent.ainvoke(
+            Command(resume={"decisions": [{"type": "approve"}]}),
+            config,
+            context=context,
+        )
+    if outcome != "deny":
+        if tool_name == "execute":
+            assert sandbox.commands == ["git status"]
+        else:
+            assert sandbox.files == {"/workspace/result.txt": b"result"}
+
+
+@pytest.mark.parametrize(
+    "name", ["task", "start_async_task", "update_async_task", "cancel_async_task"]
+)
+async def test_sandbox_delegation_is_not_classified(name: str, tmp_path: Path) -> None:
+    classifier = _StructuredModel(result=_allow_result())
+    request, _store, _key = _request(
+        tmp_path, model=classifier, tool_name=name, args={}
+    )
+    middleware = AutoModeHITLMiddleware(
+        {name: {"allowed_decisions": ["approve", "reject"]}},
+        worktree_root=None,
+        sandbox_id="test-sandbox",
+    )
+    calls: list[ToolCall] = [
+        {"name": name, "args": {}, "id": "delegate", "type": "tool_call"}
+    ]
+    plan = await _plan_calls(middleware, request, calls)
+    with patch(
+        "deepagents_code.auto_mode.interrupt",
+        return_value={"decisions": [{"type": "reject"}]},
+    ) as interrupt:
+        update = await middleware.aafter_model(
+            cast(
+                "AgentState[Any]",
+                {
+                    "messages": [AIMessage(content="", tool_calls=calls)],
+                    "_auto_decision_plan": plan,
+                },
+            ),
+            request.runtime,
+        )
+    assert not classifier.calls
+    assert interrupt.call_args.args[0]["action_requests"][0]["name"] == name
+    assert update is not None
+    rejection = update["messages"][-1]
+    assert isinstance(rejection, ToolMessage)
+    assert rejection.tool_call_id == "delegate"
+
+
+@pytest.mark.parametrize("approve_escalated_call", [False, True])
+async def test_sandbox_manual_approval_does_not_reset_classifier_counters(
+    tmp_path: Path, approve_escalated_call: bool
+) -> None:
+    classifier = _StructuredModel(result=_deny_result())
+    request, store, key = _request(
+        tmp_path,
+        model=classifier,
+        tool_name="execute",
+        args={},
+        tools=[_tool("execute"), _tool("task")],
+    )
+    counters = _default_counters(ApprovalMode.AUTO)
+    counters["last_turn_id"] = "turn-1"
+    counters["consecutive_denials"] = 3
+    counters["total_denials"] = 3
+    store.put(AUTO_MODE_COUNTERS_NAMESPACE, key, counters)
+    middleware = AutoModeHITLMiddleware(
+        {"execute": True, "task": True}, worktree_root=None, sandbox_id="sandbox"
+    )
+    calls: list[ToolCall] = [
+        {"name": "task", "args": {}, "id": "delegate", "type": "tool_call"},
+        {
+            "name": "execute",
+            "args": {"command": "git status"},
+            "id": "shell",
+            "type": "tool_call",
+        },
+    ]
+    plan = await _plan_calls(middleware, request, calls)
+    with patch(
+        "deepagents_code.auto_mode.interrupt",
+        return_value={
+            "decisions": [
+                {"type": "approve"},
+                {"type": "approve"}
+                if approve_escalated_call
+                else {"type": "reject", "message": "not approved"},
+            ]
+        },
+    ) as interrupt:
+        await middleware.aafter_model(
+            cast(
+                "AgentState[Any]",
+                {
+                    "messages": [AIMessage(content="", tool_calls=calls)],
+                    "_auto_decision_plan": plan,
+                },
+            ),
+            request.runtime,
+        )
+    assert [
+        action["name"] for action in interrupt.call_args.args[0]["action_requests"]
+    ] == ["task", "execute"]
+    assert not classifier.calls
+    saved = cast("dict[str, object]", store.items[AUTO_MODE_COUNTERS_NAMESPACE, key])
+    assert saved["consecutive_denials"] == (0 if approve_escalated_call else 3)
+    assert saved["total_denials"] == 3
+
+
+async def test_sandbox_plan_cannot_approve_on_another_backend(tmp_path: Path) -> None:
+    request, _store, _key = _request(
+        tmp_path,
+        model=_StructuredModel(result=_allow_result()),
+        tool_name="execute",
+        args={},
+    )
+    config: dict[str, InterruptOnConfig] = {
+        "execute": {"allowed_decisions": ["approve", "reject"]}
+    }
+    original = AutoModeHITLMiddleware(config, worktree_root=None, sandbox_id="original")
+    replacement = AutoModeHITLMiddleware(
+        config, worktree_root=None, sandbox_id="replacement"
+    )
+    calls: list[ToolCall] = [
+        {
+            "name": "execute",
+            "args": {"command": "git status"},
+            "id": "execute",
+            "type": "tool_call",
+        }
+    ]
+    plan = await _plan_calls(original, request, calls)
+    assert plan["decisions"][0]["disposition"] == "classifier_allow"
+    state = cast(
+        "AgentState[Any]",
+        {
+            "messages": [AIMessage(content="", tool_calls=calls)],
+            "_auto_decision_plan": plan,
+        },
+    )
+    with patch(
+        "deepagents_code.auto_mode.interrupt",
+        return_value={"decisions": [{"type": "reject"}]},
+    ) as interrupt:
+        await replacement.aafter_model(state, request.runtime)
+    assert interrupt.call_args.args[0]["action_requests"][0]["name"] == "execute"
 
 
 _DEFAULT_RECEIPT = object()

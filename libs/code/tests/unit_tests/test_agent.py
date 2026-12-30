@@ -4279,6 +4279,7 @@ class TestAutoModeSubagentHITLWiring:
         *,
         subagent_model: str | None = None,
         auto_mode_enabled: bool = False,
+        sandbox: SandboxBackendProtocol | None = None,
     ) -> dict[str, Any]:
         """Build a default agent + custom subagent; capture `create_deep_agent` kwargs.
 
@@ -4323,6 +4324,8 @@ class TestAutoModeSubagentHITLWiring:
                 enable_skills=False,
                 enable_shell=True,
                 auto_mode_enabled=auto_mode_enabled,
+                sandbox=sandbox,
+                sandbox_type="daytona" if sandbox is not None else None,
             )
 
         _, kwargs = mock_create.call_args
@@ -4356,6 +4359,44 @@ class TestAutoModeSubagentHITLWiring:
             assert spec["interrupt_on"] == {}
             assert store.aget_calls == 1
             assert store.get_calls == 0
+
+    async def test_sandbox_auto_keeps_subagent_mutations_gated(
+        self, tmp_path: Path
+    ) -> None:
+        from deepagents.backends.state import StateBackend
+
+        from deepagents_code.auto_mode import AutoModeHITLMiddleware
+
+        class TestSandbox(StateBackend):
+            id = "test-sandbox"
+
+        sandbox = cast("SandboxBackendProtocol", TestSandbox())
+        kwargs = self._capture_create_deep_agent_kwargs(
+            tmp_path, auto_mode_enabled=True, sandbox=sandbox
+        )
+        assert any(
+            isinstance(item, AutoModeHITLMiddleware) for item in kwargs["middleware"]
+        )
+        for spec in kwargs["subagents"]:
+            middleware = next(
+                item
+                for item in spec["middleware"]
+                if isinstance(item, AsyncApprovalHITLMiddleware)
+            )
+            with (
+                patch(
+                    "langchain.agents.middleware.human_in_the_loop.interrupt",
+                    side_effect=GraphInterrupt(()),
+                ),
+                pytest.raises(GraphInterrupt),
+            ):
+                await middleware.aafter_model(
+                    cast("Any", _gated_tool_state()),
+                    cast(
+                        "Any",
+                        _async_hitl_runtime(_LoopBoundAsyncStore({"mode": "auto"})),
+                    ),
+                )
 
     async def test_async_hitl_covers_declarative_and_general_subagents_in_manual(
         self,
@@ -4655,13 +4696,8 @@ class TestCreateCliAgentInterpreterWiring:
 
         assert any(item.name == "MCPToolMiddleware" for item in middleware)
 
-    def test_auto_mode_omitted_with_sandbox(self, tmp_path: Path) -> None:
-        """Auto is refused (no middleware) when a sandbox backend is active.
-
-        This guard is the sole programmatic protection preventing
-        classifier-backed auto-approval from engaging in a sandboxed session,
-        so it is asserted directly rather than relying on upstream callers.
-        """
+    def test_auto_mode_omitted_with_unnamed_sandbox(self, tmp_path: Path) -> None:
+        """Do not enable sandbox Auto for an unnamed backend."""
         from deepagents.backends.filesystem import FilesystemBackend
 
         from deepagents_code.auto_mode import AutoModeHITLMiddleware

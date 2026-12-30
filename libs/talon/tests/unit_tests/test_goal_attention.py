@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ import pytest
 
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.goal_tools import goal_scope, manage_goal
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -40,6 +42,12 @@ class Chat(RecordingChannel):
         metadata = {"quoted_message_id": quote} if quote else {}
         await self.handler(ChannelMessage(chat, text, sender_id=sender, metadata=metadata))
 
+    async def ask(self, text: str, chat: str = "room") -> str:
+        before = len(self.prompts(chat, "Agent: "))
+        await self.say(chat, text)
+        await until(lambda: len(self.prompts(chat, "Agent: ")) > before)
+        return self.prompts(chat, "Agent: ")[-1]
+
     def prompts(self, chat: str, marker: str) -> list[str]:
         return [text for target, text in self.sent if target == chat and marker in text]
 
@@ -50,6 +58,8 @@ class Agent(BlockingAgent):
         self.decisions: list[tuple[str, str]] = []
         self.executed: list[str] = []
         self.answers: list[tuple[Answer, ...] | None] = []
+        self.questions: dict[str, list[Question]] = {}
+        self.selections: list[dict[str, object]] = []
 
     async def discard_private(self, conversation_id: str) -> None:
         assert conversation_id
@@ -65,6 +75,10 @@ class Agent(BlockingAgent):
         if request.metadata.get("trigger") != "goal":
             return await self._main(request)
         self.requests.append(request)
+        for objective, questions in self.questions.items():
+            if questions and objective in request.text:
+                assert request.question_handler is not None
+                await request.question_handler([questions.pop(0)])
         if request.goal_resume or "publish report" in request.text:
             assert request.approval_handler is not None
             thread = request.conversation_id
@@ -106,6 +120,32 @@ class Agent(BlockingAgent):
         return AgentResult(text="Checked the selected outcome.")
 
     async def _main(self, request: AgentRequest) -> AgentResult:
+        actions = {
+            "What's next?": {"action": "queue"},
+            "Defer this question": {"action": "defer"},
+            "Take goal 1 next": {"action": "prioritize", "goal_id": 1},
+        }
+        if request.text == "Use gh for read-only checks on all my Dependabot goals here":
+            with goal_scope(request.goal_handler):
+                if not self.selections:
+                    queue = await manage_goal.ainvoke({"action": "queue"})
+                    for number, key in re.findall(r"Goal (\d+) \[question (\w+)\]", queue):
+                        self.selections.append(
+                            {
+                                "goal_id": int(number),
+                                "question_id": key,
+                                "choice": 2 if number == "2" else 1,
+                            }
+                        )
+                result = await manage_goal.ainvoke(
+                    {"action": "answer_queue", "answers": self.selections}
+                )
+                return AgentResult(text="Agent: " + result)
+        if request.text in actions:
+            with goal_scope(request.goal_handler):
+                return AgentResult(
+                    text="Agent: " + await manage_goal.ainvoke(actions[request.text])
+                )
         if request.text == "ask me":
             assert request.question_handler is not None
             answers = await request.question_handler(
@@ -645,3 +685,88 @@ async def test_removed_room_releases_owner_queue_after_restart(tmp_path: Path, c
         await chat.say("new", "ask me")
         await until(lambda: bool(chat.prompts("new", "Which format?")))
         assert len(chat.prompts("old", "Which database?")) == 1
+
+
+async def test_preview_defer_and_prioritize_questions_across_restart(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "database"
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "/goal select region")
+        await until(lambda: len(agent.requests) == 2)
+        await chat.say("room", "/goal choose storage for analytics")
+        await until(lambda: len(agent.requests) == 3)
+
+        preview = await chat.ask("What's next?")
+        assert preview.index("Current") < preview.index("Goal 1") < preview.index("Queued")
+        assert preview.index("Goal 2") < preview.index("Which region?") < preview.index("Goal 3")
+        assert "choose storage for analytics" in preview
+        assert "eu-west" in preview
+        assert "Postgres (Recommended)" in preview
+        assert await chat.ask("What's next?") == preview
+        elsewhere = await chat.ask("What's next?", "other")
+        assert "elsewhere" in elsewhere
+        assert "storage" not in elsewhere
+        assert "region" not in elsewhere
+
+        chat.next_message_id = "region"
+        assert "Deferred" in await chat.ask("Defer this question")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Deployment")))
+
+    async with running(tmp_path, chat) as (_, agent):
+        preview = await chat.ask("What's next?")
+        assert preview.index("Goal 2") < preview.index("Goal 3") < preview.index("Deferred")
+        assert "Goal 1" in await chat.ask("Take goal 1 next")
+        preview = await chat.ask("What's next?")
+        assert preview.index("Goal 1") < preview.index("Goal 3") < preview.index("Goal 2")
+        assert len(chat.prompts("room", "Goal 1: Storage")) == 1
+        assert len(chat.prompts("room", "Goal 2: Deployment")) == 1
+        assert not chat.prompts("room", "Goal 3: Storage")
+        await chat.say("room", "1", quote="region")
+        await until(lambda: len(agent.requests) == 1)
+        assert "eu-west" in agent.requests[0].text
+        await chat.say("room", "1")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[1].text
+
+
+async def test_shared_answer_only_continues_matching_pending_questions_once(
+    tmp_path: Path, chat: Chat
+) -> None:
+    def decision(question: str, *choices: str) -> Question:
+        return Question(
+            header="Checks", question=question, options=[QuestionOption(label=c) for c in choices]
+        )
+
+    async with running(tmp_path, chat) as (_, agent):
+        agent.questions = {
+            "Dependabot A": [
+                decision("How should I check CI?", "Inspect with gh", "Skip"),
+                decision("Ready to merge?", "Merge", "Wait"),
+            ],
+            "Dependabot B": [decision("What access?", "Read and write", "Read only via gh")],
+            "Dependabot C": [decision("May I check and update?", "Read and write", "Skip")],
+        }
+        for index, objective in enumerate([*agent.questions, "publish report"], start=1):
+            await chat.say("room", f"/goal {objective}")
+            await until(lambda index=index: len(agent.requests) == index)
+        await until(lambda: bool(chat.prompts("room", "How should I check CI?")))
+
+        instruction = "Use gh for read-only checks on all my Dependabot goals here"
+        response = await chat.ask(instruction)
+        assert "Goal 1 continuing" in response
+        assert "Goal 2 continuing" in response
+        await until(lambda: len(agent.requests) == 6)
+        first, second = (r.conversation_id for r in agent.requests[:2])
+        continued = {r.conversation_id: r.text for r in agent.requests[4:]}
+        assert "Answer: Inspect with gh" in continued[first]
+        assert "Answer: Read only via gh" in continued[second]
+        assert "changed" in await chat.ask(instruction)
+        queue = await chat.ask("What's next?")
+        assert "Ready to merge?" in queue
+        assert "May I check and update?" in queue
+        assert "Tool approval" in queue
+        assert not agent.decisions
+        assert len(agent.requests) == 6

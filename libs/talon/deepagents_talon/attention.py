@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from deepagents_talon.channels.base import send_with_retry
 from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.credential_sinks import redact_credentials
+from deepagents_talon.goal_tools import QUESTION_CHOICES, GoalHandoff
 from deepagents_talon.host import (
     _format_tool_approval_prompt,
     _parse_tool_approval_reaction,
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
 
     from deepagents_talon.goal_state import Goal
+    from deepagents_talon.goal_tools import QuestionChoice
     from deepagents_talon.goals import Goals
     from deepagents_talon.interfaces import (
         ChannelAdapter,
@@ -108,12 +111,20 @@ def _prompt(goal: Goal, item: Attention) -> str:
     return redact_credentials(f"Goal {goal.number}: {body}\nUse `/goal defer` to decide later.")
 
 
-def describe(goal: Goal) -> str:
+def _decision(goal: Goal, item: Attention) -> str:
+    body = "Tool approval (use original prompt)" if item.approval else item.session().prompt()
+    key = "" if item.approval or item.recovery else f" [question {item.code}]"
+    return redact_credentials(f"Goal {goal.number}{key} — {goal.objective}\n{body}")
+
+
+def describe(goal: Goal, *, preview: bool = False) -> str:
     """Show outstanding decisions without exposing unpresented approval codes."""
     item = goal.attention
     if goal.status != "blocked" or not item:
         return ""
     if not item.delivered:
+        if preview:
+            return "Queued: " + _decision(goal, item)
         return "Queued: tool approval" if item.approval else "Queued: question"
     return ("Deferred: " if item.deferred else "") + _prompt(goal, item)
 
@@ -139,6 +150,7 @@ class AttentionQueue:
         """Use the goal ledger as the durable part of the queue."""
         self.goals = goals
         self.live: list[LivePrompt] = []
+        self.delivering: set[tuple[str, str]] = set()
 
     @asynccontextmanager
     async def turn(
@@ -185,6 +197,34 @@ class AttentionQueue:
                 due.append(head)
         return due
 
+    def prioritize(self, channel: ChannelAdapter, goal: Goal) -> str:
+        """Bring a question forward, retaining displaced prompts and their reply routes."""
+        item = goal.attention
+        if goal.status != "blocked" or not item or not item.questions or item.approval:
+            return "No matching question here."
+        if item.delivered and not item.deferred:
+            return "Current: " + _decision(goal, item)
+        key = goal.provider, goal.owner
+        if key in self.delivering:
+            return "A prompt is being delivered. Try again once it arrives."
+        if any(
+            (p.provider, p.owner) == key and p.ready.is_set() and not p.deferred for p in self.live
+        ):
+            return "A live prompt is active. Answer or defer it first."
+        for other, pending in _pending(self.goals):
+            if (other.provider, other.owner) != key or not pending.delivered or pending.deferred:
+                continue
+            if other.root != goal.root or not self.goals.authorized(channel, other):
+                return "A prompt is active elsewhere. Answer or defer it there first."
+            pending.deferred = True
+        item.deferred = False
+        item.retry_at_ns = 0
+        item.created = min(entry.created for _, entry in _pending(self.goals)) - 1
+        self.goals.save()
+        return (
+            "Current: " + _decision(goal, item) if item.delivered else f"Goal {goal.number} next."
+        )
+
     def accepts(self, prompt: LivePrompt, quoted: object, *, approval: bool = False) -> bool:
         """Allow implicit replies only when they cannot target a different prompt."""
         if not prompt.delivered:
@@ -224,19 +264,180 @@ class AttentionQueue:
         return False
 
 
+QUEUE_ACTIONS = {"queue", "defer", "prioritize", "answer_queue"}
+
+
+def _answer_scope(instruction: str, numbers: set[int]) -> bool:
+    """Require an explicit owner instruction before extending a reply to a group."""
+    command = re.sub(r"^please,? +", "", instruction.strip().lower()).rstrip(".!")
+    if not command or redact_credentials(instruction) != instruction:
+        return False
+    match = re.fullmatch(r"(?:yes,? )?(?:use|choose|apply|allow) .+ (?:for|on|to) (.+)", command)
+    if not match:
+        return False
+    scope = match[1]
+    if re.fullmatch(r"(?:all|both|each of) (?:.+ )?(?:goals|questions)(?: here)?", scope):
+        return True
+    if not re.fullmatch(r"goals? #?\d{1,9}(?:(?:, | and )#?\d{1,9})*", scope):
+        return False
+    return numbers <= {int(n) for n in re.findall(r"\d+", scope)}
+
+
+def _compatible(item: Attention, choice: int, instruction: str) -> bool:
+    if item.approval or item.recovery or not item.questions:
+        return False
+    options = item.questions[item.index].ordered_options()
+    if not 1 <= choice <= len(options):
+        return False
+    option = options[choice - 1]
+    detail = f"{option.label} {option.description}".casefold()
+    reads = r"\b(?:read|inspect|view|list|check|fetch|checks)\b"
+    writes = (
+        r"\b(?:writ(?:e|ing)|edit|update|merge|review|approve|push|publish|delete"
+        r"|change|modify|post|comment)s?\b"
+    )
+    if not re.search(reads, detail):
+        detail += " " + item.questions[item.index].question.casefold()
+    if re.search(r"\bread[ -]only\b", instruction, re.IGNORECASE):
+        return bool(re.search(reads, detail)) and not re.search(writes, detail)
+    return not re.search(writes, detail) or bool(re.search(writes, instruction, re.IGNORECASE))
+
+
+@dataclass(slots=True)
+class QuestionTurn:
+    """Bind interactive decisions to steps already pending when the owner spoke."""
+
+    goals: Goals
+    channel: ChannelAdapter
+    identity: tuple[str, str]
+    instruction: str
+    seen: dict[int, str] = field(init=False)
+    deferred: bool = False
+
+    def __post_init__(self) -> None:
+        """Snapshot steps before the first tool call."""
+        self.seen = {goal.number: item.code for goal, item in self._local()}
+
+    def _local(self) -> Iterator[tuple[Goal, Attention]]:
+        for goal, item in _pending(self.goals):
+            if (goal.root, goal.owner) == self.identity and self.goals.authorized(
+                self.channel, goal
+            ):
+                yield goal, item
+
+    def current(self, goal: Goal) -> bool:
+        """Check the exact question, including navigation within a session."""
+        return goal.attention is not None and self.seen.get(goal.number) == goal.attention.code
+
+    def control(self, action: str, number: int | None, text: str) -> str:
+        """Apply one queue operation from the interactive Main Agent."""
+        if action == "queue":
+            return self._preview()
+        if action == "answer_queue":
+            return self._submit(QUESTION_CHOICES.validate_json(text))
+        command = re.sub(r"^please,? +", "", self.instruction.strip().lower()).rstrip(".!")
+        if action == "defer":
+            return self._defer(command)
+        if number and re.fullmatch(
+            rf"(?:take|prioritize|bring forward) (?:the question for )?goal #?{number}"
+            r"(?: next| first)?",
+            command,
+        ):
+            for goal, _ in self._local():
+                if goal.number == number and self.current(goal):
+                    return self.goals.host.attention.prioritize(self.channel, goal)
+        return "Specify which question to prioritize, e.g. 'Take goal 2 next'."
+
+    def _defer(self, command: str) -> str:
+        if self.deferred or not re.fullmatch(
+            r"(?:defer|skip|postpone)(?: (?:it|this|the current)(?: question| decision)?)?",
+            command,
+        ):
+            return "Ask the owner to say 'defer this question'."
+        self.deferred = True
+        if self.goals.host.attention.defer_live(*self.identity):
+            return "Deferred. Reply to the original prompt to decide later."
+        return defer(self.goals, self.channel, *self.identity)
+
+    def _other_prompt(self) -> str:
+        root, owner = self.identity
+        key = root.split(":", 1)[0], owner
+        for prompt in self.goals.host.attention.live:
+            if (
+                (prompt.provider, prompt.owner) == key
+                and prompt.ready.is_set()
+                and not prompt.deferred
+            ):
+                return "Live prompt" if prompt.root == root else "Active elsewhere"
+        if any(
+            (goal.provider, goal.owner) == key
+            and goal.root != root
+            and item.delivered
+            and not item.deferred
+            for goal, item in _pending(self.goals)
+        ):
+            return "Active elsewhere"
+        return "none"
+
+    def _preview(self) -> str:
+        current = self._other_prompt()
+        queued: list[str] = []
+        deferred: list[str] = []
+        for goal, item in sorted(self._local(), key=lambda pair: pair[1].created):
+            if item.deferred:
+                deferred.append(_decision(goal, item))
+            elif item.delivered:
+                current = _decision(goal, item)
+            elif item.retry_at_ns <= time_ns():
+                queued.append(_decision(goal, item))
+        return "\n".join(
+            [
+                f"Current: {current}",
+                "Queued:",
+                *(queued or ["none"]),
+                "Deferred:",
+                *(deferred or ["none"]),
+            ]
+        )
+
+    def _submit(self, answers: list[QuestionChoice]) -> str:
+        if not _answer_scope(self.instruction, {c.goal_id for c in answers}):
+            return "Ask once for explicit scope, e.g. 'Use CSV for goals 1 and 3'."
+        pending = {goal.number: goal for goal, _ in self._local()}
+        results = []
+        continued = False
+        for selection in answers:
+            number = selection.goal_id
+            goal = pending.pop(number, None)
+            item = goal.attention if goal else None
+            if not goal or not item or not self.current(goal) or item.code != selection.question_id:
+                results.append(f"Goal {number} changed or unavailable.")
+            elif not _compatible(item, selection.choice, self.instruction):
+                results.append(f"Goal {number} still needs a separate decision.")
+            else:
+                text = f"{selection.choice} {self.instruction}"
+                reply = answer(self.goals, self.channel, goal, text)
+                continued |= goal.status == "active"
+                results.append(
+                    reply if goal.status == "active" else f"Goal {number} still needs input."
+                )
+        report = "\n".join([*results, self._preview()])
+        return GoalHandoff(report) if continued else report
+
+
 async def present(goals: Goals, channels: dict[str, ChannelAdapter]) -> None:
     """Restore reaction routes and send eligible goal prompts."""
     for goal, item in _pending(goals):
         channel = channels.get(goal.provider)
         if item.approval and item.message_id and isinstance(channel, SlackChannel):
             channel.track_tool_approval_prompt(goal.chat, item.message_id)
-    await asyncio.gather(
-        *(
-            _deliver(goals, channels[goal.provider], goal, item)
-            for goal, item in goals.host.attention.advance()
-            if goal.provider in channels
-        )
-    )
+    queue = goals.host.attention
+    due = [(g, i) for g, i in queue.advance() if g.provider in channels]
+    queue.delivering = {(g.provider, g.owner) for g, _ in due}
+    try:
+        await asyncio.gather(*(_deliver(goals, channels[g.provider], g, i) for g, i in due))
+    finally:
+        queue.delivering.clear()
 
 
 async def _deliver(goals: Goals, channel: ChannelAdapter, goal: Goal, item: Attention) -> None:
@@ -246,15 +447,22 @@ async def _deliver(goals: Goals, channel: ChannelAdapter, goal: Goal, item: Atte
         else channel.send_message
     )
 
+    code = item.code
+
     async def send_current() -> SendResult:
-        if goal.attention is not item or goal.status != "blocked" or item.delivered:
+        if (
+            goal.attention is not item
+            or goal.status != "blocked"
+            or item.delivered
+            or item.code != code
+        ):
             return SendResult(success=False)
         if goals.host.is_private(goal.root) or not goals.authorized(channel, goal):
             return SendResult(success=False)
         return await send(goal.chat, _prompt(goal, item))
 
     result = await send_with_retry(send_current)
-    if goal.attention is not item or goal.status != "blocked":
+    if goal.attention is not item or goal.status != "blocked" or item.code != code:
         return
     if not result.success:
         # Yield this owner's slot until the next minute, even across restarts.
@@ -281,10 +489,10 @@ def retire(goal: Goal, channel: ChannelAdapter | None) -> None:
     goal.decision = None
 
 
-def defer(goals: Goals, channel: ChannelAdapter, root: str, owner: str) -> str:  # noqa: ARG001  # Keep the channel's reaction route intact.
+def defer(goals: Goals, channel: ChannelAdapter, root: str, owner: str) -> str:
     """Set aside the current decision without losing its original response route."""
     for goal, item in _shown(goals, root, owner):
-        if not item.deferred:
+        if not item.deferred and goals.authorized(channel, goal):
             item.deferred = True
             goals.save()
             return f"Deferred goal {goal.number}. Use /goal to find it later."
@@ -302,7 +510,12 @@ def _retry_selected(session: QuestionSession, status: str, text: str) -> bool:
 def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
     """Submit an explicitly targeted owner clarification, never a tool decision."""
     item = goal.attention
-    if goal.status != "blocked" or not item or not item.delivered or not text.strip():
+    if (
+        goal.status != "blocked"
+        or not item
+        or not text.strip()
+        or (item.recovery and not item.delivered)
+    ):
         return "No presented question to answer."
     if item.approval:
         return "Use the original tool approval prompt. A clarification cannot authorize it."
@@ -310,6 +523,8 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
         session = item.session()
         step = session.reply(text)
         if step.status == "asking":
+            if session.index != item.index:
+                item.code = uuid4().hex[:10]
             item.index, item.answers = session.index, session.answers
             goals.save()
             return step.message

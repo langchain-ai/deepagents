@@ -603,12 +603,15 @@ class Goals:
         if background:
             return self.background_control(channel, root, message.sender_id, session)
         applied: set[str] = set()
+        questions = attention.QuestionTurn(self, channel, identity, message.text)
 
         async def handle(action: str, number: int | None, text: str) -> str:
             if not _allows_request(channel, message, root):
                 return "Goal access is unavailable here."
             if action == "list":
                 return self._snapshot(*identity)
+            if action in attention.QUEUE_ACTIONS:
+                return questions.control(action, number, text)
             if action == "stop_files":
                 return self._files(*identity, number, "all off" if number is None else "off")
             if (
@@ -618,7 +621,7 @@ class Goals:
             ):
                 return "That operation is unavailable or already applied."
             result = await self._chat_update(
-                channel, message, identity, session, action, number, text, proposal
+                channel, message, identity, session, action, number, text, proposal, questions
             )
             if isinstance(result, GoalHandoff) and action != "resume":
                 applied.add(action)
@@ -636,6 +639,7 @@ class Goals:
         number: int | None,
         text: str,
         proposal: tuple[str, Goal | None] | None,
+        questions: attention.QuestionTurn,
     ) -> str:
         goal = None if action == "create" else self._target(*identity, number)
         if isinstance(goal, str):
@@ -648,6 +652,7 @@ class Goals:
         )
         if (
             payload is None
+            or (action == "answer" and goal and not questions.current(goal))
             or (proposal and proposal[1] is not goal)
             or (goal and not self.authorized(channel, goal))
             or redact_credentials(payload) != payload
@@ -877,6 +882,8 @@ class Goals:
         )
 
     def _transition(self, channel: ChannelAdapter, goal: Goal, action: str, text: str) -> str:
+        if action == "resume" and goal.status == "blocked":
+            return f"Goal {goal.number} needs a decision. {attention.describe(goal, preview=True)}"
         if action == "answer":
             reply = attention.answer(self, channel, goal, text)
             return GoalHandoff(reply) if goal.status == "active" else reply

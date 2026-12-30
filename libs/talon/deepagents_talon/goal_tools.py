@@ -13,6 +13,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
+from pydantic import BaseModel, Field, TypeAdapter
 
 from deepagents_talon.hooks import hook_approval_required
 from deepagents_talon.subagent_control import _IN_SUBAGENT
@@ -27,7 +28,19 @@ GOAL_PROPOSAL = re.compile(
     r"|(?:start a goal|update goal #?(?P<update>[0-9]{1,9})): [^?\n]+)\?",
     re.IGNORECASE,
 )
-CHAT_CHANGES = frozenset({"create", "direct", "resume", "answer", "pause", "clear"})
+CHAT_CHANGES = frozenset(
+    {
+        "create",
+        "direct",
+        "resume",
+        "answer",
+        "pause",
+        "clear",
+        "defer",
+        "prioritize",
+        "answer_queue",
+    }
+)
 GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
 OBSERVE_TOOL: ContextVar[Callable[[ToolMessage, str], None] | None] = ContextVar(
     "talon_observe_tool", default=None
@@ -194,14 +207,39 @@ def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
     return ""
 
 
+class QuestionChoice(BaseModel):
+    """One current question and the option matching the owner's stated intent."""
+
+    goal_id: int
+    question_id: str
+    choice: int = Field(ge=1)
+
+
+QUESTION_CHOICES = TypeAdapter(list[QuestionChoice])
+
+
 @tool
 async def manage_goal(
     action: Literal[
-        "list", "create", "direct", "pause", "resume", "clear", "answer", "stop_files", "wait"
+        "list",
+        "create",
+        "direct",
+        "pause",
+        "resume",
+        "clear",
+        "answer",
+        "queue",
+        "defer",
+        "prioritize",
+        "answer_queue",
+        "stop_files",
+        "wait",
     ],
     goal_id: int | None = None,
     text: str = "",
     seconds: int | None = None,
+    *,
+    answers: list[QuestionChoice] | None = None,
 ) -> str:
     """Manage the owner's finite goals in this conversation.
 
@@ -221,6 +259,19 @@ async def manage_goal(
     Use explicit commands like "pause goal 2", "resume goal 2" or "clear goal 2".
     Clear removes it permanently. If unclear, ask only "Should I clear goal 2?"
     (substitute the action and number). Require a direct reply or an explicit command.
+    Use queue for the current, next or deferred questions. Show the requested
+    decisions with goal IDs, objectives, choices and recommendations. Previewing
+    changes nothing. Use defer to set aside the current decision or prioritize
+    with the requested goal_id to take its question next. Call changes alone.
+    For a shared answer, read queue first. Match only current steps in the
+    owner's explicit scope, including queued and deferred questions. Call
+    answer_queue once with each matching question_id and its own choice number
+    by meaning. Read-only never covers a write, review or merge. Skip a broader
+    request unless it offers the narrower option. Never include recovery retries
+    or tool approvals. A bare reply applies only to an unambiguous current prompt.
+    If scope is uncertain ask once, naming the proposed group and asking for an
+    explicit reply like "Use CSV for goals 1 and 3". Report goals continuing,
+    changed or still pending. Keep question IDs internal.
     For "for goal 2, my answer is CSV", pass the answer verbatim (CSV), never
     use answer for tool approvals. Apply multiple requested changes one at a
     time, then report the results.
@@ -237,19 +288,26 @@ async def manage_goal(
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, create, direct, pause, resume, clear, answer or stop_files.
+        action: In chat: list, create, direct, pause, resume, clear, answer, queue,
+            defer, prioritize, answer_queue or stop_files.
             On unattended turns: list, direct or resume. During goal work: wait.
         goal_id: Conversation-local number. Omit for create, wait or a unique target.
         text: New objective, owner direction, explicit answer or worker finding.
             For wait, identify the pending condition and next permitted check.
             To defer, quote the owner's hold or known future event verbatim in double quotes.
         seconds: Positive delay for wait only. Talon resumes automatically.
+        answers: For answer_queue, copy each goal_id and question_id from queue
+            and select its matching numbered option.
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
         return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
     if action in {"create", "direct", "answer", "wait"} and not text.strip():
         return f"Provide text for {action}."
+    if action == "answer_queue":
+        if not answers:
+            return "Select matching questions from queue."
+        text = QUESTION_CHOICES.dump_json(answers).decode()
     if action == "wait":
         if seconds is None or seconds <= 0:
             return "Provide a positive wait duration in seconds."

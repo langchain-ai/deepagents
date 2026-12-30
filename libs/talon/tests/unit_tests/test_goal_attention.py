@@ -60,6 +60,7 @@ class Agent(BlockingAgent):
         self.answers: list[tuple[Answer, ...] | None] = []
         self.questions: dict[str, list[Question]] = {}
         self.selections: list[dict[str, object]] = []
+        self.instruction = ""
 
     async def discard_private(self, conversation_id: str) -> None:
         assert conversation_id
@@ -75,10 +76,10 @@ class Agent(BlockingAgent):
         if request.metadata.get("trigger") != "goal":
             return await self._main(request)
         self.requests.append(request)
-        for objective, questions in self.questions.items():
-            if questions and objective in request.text:
+        for objective in list(self.questions):
+            if objective in request.text:
                 assert request.question_handler is not None
-                await request.question_handler([questions.pop(0)])
+                await request.question_handler(self.questions.pop(objective))
         if request.goal_resume or "publish report" in request.text:
             assert request.approval_handler is not None
             thread = request.conversation_id
@@ -122,12 +123,14 @@ class Agent(BlockingAgent):
     async def _main(self, request: AgentRequest) -> AgentResult:
         actions = {
             "What's next?": {"action": "queue"},
-            "Defer this question": {"action": "defer"},
+            "Let's skip this one": {"action": "defer"},
             "Take goal 1 next": {"action": "prioritize", "goal_id": 1},
         }
-        if request.text == "Use gh for read-only checks on all my Dependabot goals here":
+        if request.text.startswith(("Use gh ", "Allow ", "CSV ", "yes")):
             with goal_scope(request.goal_handler):
-                if not self.selections:
+                if self.instruction != request.text:
+                    self.instruction = request.text
+                    self.selections.clear()
                     queue = await manage_goal.ainvoke({"action": "queue"})
                     for number, key in re.findall(r"Goal (\d+) \[question (\w+)\]", queue):
                         self.selections.append(
@@ -691,9 +694,22 @@ async def test_preview_defer_and_prioritize_questions_across_restart(
     tmp_path: Path, chat: Chat
 ) -> None:
     async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "format"
+        await chat.say("room", "ask me")
+        await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "whats the active question?")
+        assert "Current:" in chat.sent[-1][1]
+        assert "Which format?" in chat.sent[-1][1]
+        await chat.say("room", "CSV for both goals")
+        assert "live prompt" in chat.sent[-1][1]
         chat.next_message_id = "database"
+        await chat.say("room", "Defer this question")
+        assert "Deferred" in chat.sent[-1][1]
         await chat.say("room", "/goal choose storage")
         await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "2", quote="format")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("CSV",)),)]
         await chat.say("room", "/goal select region")
         await until(lambda: len(agent.requests) == 2)
         await chat.say("room", "/goal choose storage for analytics")
@@ -712,7 +728,7 @@ async def test_preview_defer_and_prioritize_questions_across_restart(
         assert "region" not in elsewhere
 
         chat.next_message_id = "region"
-        assert "Deferred" in await chat.ask("Defer this question")
+        assert "Deferred" in await chat.ask("Let's skip this one")
         await until(lambda: bool(chat.prompts("room", "Goal 2: Deployment")))
 
     async with running(tmp_path, chat) as (_, agent):
@@ -743,17 +759,28 @@ async def test_shared_answer_only_continues_matching_pending_questions_once(
     async with running(tmp_path, chat) as (_, agent):
         agent.questions = {
             "Dependabot A": [
+                decision("Format?", "CSV", "PDF"),
                 decision("How should I check CI?", "Inspect with gh", "Skip"),
-                decision("Ready to merge?", "Merge", "Wait"),
             ],
-            "Dependabot B": [decision("What access?", "Read and write", "Read only via gh")],
-            "Dependabot C": [decision("May I check and update?", "Read and write", "Skip")],
+            "Dependabot B": [
+                decision("File type?", "PDF", "CSV"),
+                decision("What access?", "Read and write", "Read only, no writes"),
+            ],
+            "Dependabot C": [decision("May I check and update?", "Review and merge", "Skip")],
         }
+        chat.next_message_id = "format"
         for index, objective in enumerate([*agent.questions, "publish report"], start=1):
             await chat.say("room", f"/goal {objective}")
             await until(lambda index=index: len(agent.requests) == index)
-        await until(lambda: bool(chat.prompts("room", "How should I check CI?")))
+            if index == 2:
+                await until(lambda: bool(chat.prompts("room", "Format?")))
+                chat.next_message_id = "checks"
+                assert "How should I check CI?" in await chat.ask("CSV for both goals")
+                await chat.say("room", "2", quote="format")
+                assert "How should I check CI?" in await chat.ask("What's next?")
+                await until(lambda: bool(chat.prompts("room", "Goal 1: Question 2")))
 
+        agent.questions["Dependabot A"] = [decision("Ready to merge?", "Merge", "Wait")]
         instruction = "Use gh for read-only checks on all my Dependabot goals here"
         response = await chat.ask(instruction)
         assert "Goal 1 continuing" in response
@@ -761,8 +788,9 @@ async def test_shared_answer_only_continues_matching_pending_questions_once(
         await until(lambda: len(agent.requests) == 6)
         first, second = (r.conversation_id for r in agent.requests[:2])
         continued = {r.conversation_id: r.text for r in agent.requests[4:]}
+        assert all("Answer: CSV" in answer for answer in continued.values())
         assert "Answer: Inspect with gh" in continued[first]
-        assert "Answer: Read only via gh" in continued[second]
+        assert "Answer: Read only, no writes" in continued[second]
         assert "changed" in await chat.ask(instruction)
         queue = await chat.ask("What's next?")
         assert "Ready to merge?" in queue
@@ -770,3 +798,10 @@ async def test_shared_answer_only_continues_matching_pending_questions_once(
         assert "Tool approval" in queue
         assert not agent.decisions
         assert len(agent.requests) == 6
+
+        for instruction in (
+            "yes",
+            "Allow review for goals 1 and 3",
+            "Allow review but do not merge for goals 1 and 3",
+        ):
+            assert "continuing" not in await chat.ask(instruction)

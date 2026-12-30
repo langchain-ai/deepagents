@@ -118,7 +118,15 @@ def _decision(goal: Goal, item: Attention) -> str:
 
 
 def describe(goal: Goal, *, preview: bool = False) -> str:
-    """Show outstanding decisions without exposing unpresented approval codes."""
+    """Show outstanding decisions without exposing unpresented approval codes.
+
+    Args:
+        goal: Goal visible to the owner.
+        preview: Include the current step of an undelivered question.
+
+    Returns:
+        A pending decision or an empty string if none is needed.
+    """
     item = goal.attention
     if goal.status != "blocked" or not item:
         return ""
@@ -141,6 +149,7 @@ class LivePrompt:
     delivered: bool = False
     deferred: bool = False
     message_id: str | None = None
+    session: QuestionSession | None = None
 
 
 class AttentionQueue:
@@ -197,8 +206,67 @@ class AttentionQueue:
                 due.append(head)
         return due
 
+    def active_live(self, key: tuple[str, str]) -> LivePrompt | None:
+        """Find the live turn holding the owner's attention.
+
+        Args:
+            key: Provider and sender ID.
+
+        Returns:
+            The active prompt, if any, including one being delivered.
+        """
+        for prompt in self.live:
+            if (
+                (prompt.provider, prompt.owner) == key
+                and prompt.ready.is_set()
+                and not prompt.deferred
+            ):
+                return prompt
+        return None
+
+    async def live_control(
+        self, channel: ChannelAdapter, message: ChannelMessage, root: str
+    ) -> str | None:
+        """Run a queue command without replacing the turn waiting in this chat.
+
+        Args:
+            channel: Receiving channel.
+            message: Owner's incoming message.
+            root: Conversation containing the waiting turn.
+
+        Returns:
+            A response for the owner or `None` for ordinary replies.
+        """
+        if not any(p.root == root and p.owner == message.sender_id for p in self.live):
+            return None
+        command = _command(message.text)
+        priority = _PRIORITY.fullmatch(command)
+        if _PREVIEW.fullmatch(command):
+            action = "queue"
+        elif _DEFER.fullmatch(command):
+            action = "defer"
+        elif priority:
+            action = "prioritize"
+        elif _SCOPED.fullmatch(command):
+            return "Finish the live prompt, then resend your shared answer."
+        else:
+            return None
+        handle = self.goals.control(channel, message, root)
+        if not handle:
+            return "Goal controls are unavailable here."
+        result = await handle(action, int(priority[1]) if priority else None, "")
+        return re.sub(r" \[question \w+\]", "", result)
+
     def prioritize(self, channel: ChannelAdapter, goal: Goal) -> str:
-        """Bring a question forward, retaining displaced prompts and their reply routes."""
+        """Bring a question forward and retain displaced prompts and reply routes.
+
+        Args:
+            channel: Channel used to recheck access to displaced prompts.
+            goal: Owner's selected Goal in this conversation.
+
+        Returns:
+            The selected question, a delivery confirmation or a reason to wait.
+        """
         item = goal.attention
         if goal.status != "blocked" or not item or not item.questions or item.approval:
             return "No matching question here."
@@ -207,9 +275,7 @@ class AttentionQueue:
         key = goal.provider, goal.owner
         if key in self.delivering:
             return "A prompt is being delivered. Try again once it arrives."
-        if any(
-            (p.provider, p.owner) == key and p.ready.is_set() and not p.deferred for p in self.live
-        ):
+        if self.active_live(key):
             return "A live prompt is active. Answer or defer it first."
         for other, pending in _pending(self.goals):
             if (other.provider, other.owner) != key or not pending.delivered or pending.deferred:
@@ -265,42 +331,71 @@ class AttentionQueue:
 
 
 QUEUE_ACTIONS = {"queue", "defer", "prioritize", "answer_queue"}
+_PAIR_SIZE = 2
+_SCOPED = re.compile(
+    r"(.+?) (?:for|on|to) ((?:all|both|each of) (?:.+ )?(?:goals|questions)(?: here)?"
+    r"|goals? #?\d{1,9}(?:(?:, | and )#?\d{1,9})*)"
+)
+_PREVIEW = re.compile(
+    r"(?:what(?:'?s| is) (?:the )?(?:current|next|active)(?: question| decision)?"
+    r"|(?:show|list|preview)(?: me)? (?:the )?(?:queue|questions|question queue))\??"
+)
+_DEFER = re.compile(
+    r"(?:defer|skip|postpone)(?: (?:it|(?:this|that|the current)(?: one| question| decision)?))?"
+    r"(?: for now)?"
+)
+_PRIORITY = re.compile(
+    r"(?:take|prioritize|bring forward) (?:the question for )?goal #?(\d{1,9})(?: next| first)?"
+)
 
 
-def _answer_scope(instruction: str, numbers: set[int]) -> bool:
-    """Require an explicit owner instruction before extending a reply to a group."""
-    command = re.sub(r"^please,? +", "", instruction.strip().lower()).rstrip(".!")
-    if not command or redact_credentials(instruction) != instruction:
-        return False
-    match = re.fullmatch(r"(?:yes,? )?(?:use|choose|apply|allow) .+ (?:for|on|to) (.+)", command)
-    if not match:
-        return False
-    scope = match[1]
-    if re.fullmatch(r"(?:all|both|each of) (?:.+ )?(?:goals|questions)(?: here)?", scope):
-        return True
-    if not re.fullmatch(r"goals? #?\d{1,9}(?:(?:, | and )#?\d{1,9})*", scope):
-        return False
-    return numbers <= {int(n) for n in re.findall(r"\d+", scope)}
+def _command(instruction: str) -> str:
+    text = " ".join(instruction.casefold().replace("\u2019", "'").split()).rstrip(".!")
+    return re.sub(r"^(?:please,?|let's) ", "", text)
+
+
+def _scoped_answer(instruction: str, numbers: set[int]) -> str:
+    """Separate the owner's answer from the group so scope cannot grant actions."""
+    match = _SCOPED.fullmatch(_command(instruction))
+    if not match or redact_credentials(instruction) != instruction:
+        return ""
+    choice, scope = match.groups()
+    if scope.startswith("both ") and len(numbers) != _PAIR_SIZE:
+        return ""
+    if scope.startswith("goal") and not numbers <= {int(n) for n in re.findall(r"\d+", scope)}:
+        return ""
+    return choice
+
+
+_READ = re.compile(r"\b(?:read|inspect|view|list|check|fetch|checks)\b")
+_ACTION = re.compile(
+    r"\b(writ|edit|updat|merg|review|approv|push|publish|delet|chang|modif|post|comment)"
+    r"(?:e|es|s|ing|y|ying|ies)?\b"
+)
 
 
 def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     if item.approval or item.recovery or not item.questions:
         return False
-    options = item.questions[item.index].ordered_options()
+    question = item.questions[item.index]
+    options = question.ordered_options()
     if not 1 <= choice <= len(options):
         return False
     option = options[choice - 1]
+    if instruction != option.label.casefold() and not re.match(
+        r"(?:yes,? )?(?:use|choose|apply|allow) ", instruction
+    ):
+        return False
     detail = f"{option.label} {option.description}".casefold()
-    reads = r"\b(?:read|inspect|view|list|check|fetch|checks)\b"
-    writes = (
-        r"\b(?:writ(?:e|ing)|edit|update|merge|review|approve|push|publish|delete"
-        r"|change|modify|post|comment)s?\b"
-    )
-    if not re.search(reads, detail):
-        detail += " " + item.questions[item.index].question.casefold()
-    if re.search(r"\bread[ -]only\b", instruction, re.IGNORECASE):
-        return bool(re.search(reads, detail)) and not re.search(writes, detail)
-    return not re.search(writes, detail) or bool(re.search(writes, instruction, re.IGNORECASE))
+    detail = re.sub(r"\b(?:no|without) writes?\b", "", detail)
+    if not _READ.search(detail) and not _ACTION.search(detail):
+        detail += " " + question.question.casefold()
+    required = set(_ACTION.findall(detail))
+    if re.search(r"\bread[ -]only\b", instruction):
+        return bool(_READ.search(detail)) and not required
+    if required and re.search(r"\b(?:no|not|never|without|except|avoid|\w+n't)\b", instruction):
+        return False
+    return required.issubset(_ACTION.findall(instruction))
 
 
 @dataclass(slots=True)
@@ -326,33 +421,43 @@ class QuestionTurn:
                 yield goal, item
 
     def current(self, goal: Goal) -> bool:
-        """Check the exact question, including navigation within a session."""
+        """Check the exact question, including navigation within a session.
+
+        Args:
+            goal: Goal selected for an answer or priority change.
+
+        Returns:
+            Whether this step was pending when the owner spoke.
+        """
         return goal.attention is not None and self.seen.get(goal.number) == goal.attention.code
 
     def control(self, action: str, number: int | None, text: str) -> str:
-        """Apply one queue operation from the interactive Main Agent."""
+        """Apply one queue operation from the interactive Main Agent.
+
+        Args:
+            action: Queue operation requested by the owner.
+            number: Conversation-local Goal ID for prioritization.
+            text: Serialized choices for shared answers.
+
+        Returns:
+            Queue contents or the outcome of the requested change.
+        """
         if action == "queue":
             return self._preview()
         if action == "answer_queue":
             return self._submit(QUESTION_CHOICES.validate_json(text))
-        command = re.sub(r"^please,? +", "", self.instruction.strip().lower()).rstrip(".!")
+        command = _command(self.instruction)
         if action == "defer":
             return self._defer(command)
-        if number and re.fullmatch(
-            rf"(?:take|prioritize|bring forward) (?:the question for )?goal #?{number}"
-            r"(?: next| first)?",
-            command,
-        ):
+        match = _PRIORITY.fullmatch(command)
+        if match and number == int(match[1]):
             for goal, _ in self._local():
                 if goal.number == number and self.current(goal):
                     return self.goals.host.attention.prioritize(self.channel, goal)
         return "Specify which question to prioritize, e.g. 'Take goal 2 next'."
 
     def _defer(self, command: str) -> str:
-        if self.deferred or not re.fullmatch(
-            r"(?:defer|skip|postpone)(?: (?:it|this|the current)(?: question| decision)?)?",
-            command,
-        ):
+        if self.deferred or not _DEFER.fullmatch(command):
             return "Ask the owner to say 'defer this question'."
         self.deferred = True
         if self.goals.host.attention.defer_live(*self.identity):
@@ -362,13 +467,10 @@ class QuestionTurn:
     def _other_prompt(self) -> str:
         root, owner = self.identity
         key = root.split(":", 1)[0], owner
-        for prompt in self.goals.host.attention.live:
-            if (
-                (prompt.provider, prompt.owner) == key
-                and prompt.ready.is_set()
-                and not prompt.deferred
-            ):
-                return "Live prompt" if prompt.root == root else "Active elsewhere"
+        if prompt := self.goals.host.attention.active_live(key):
+            if prompt.root != root:
+                return "Active elsewhere"
+            return redact_credentials(prompt.session.prompt()) if prompt.session else "Live prompt"
         if any(
             (goal.provider, goal.owner) == key
             and goal.root != root
@@ -401,7 +503,8 @@ class QuestionTurn:
         )
 
     def _submit(self, answers: list[QuestionChoice]) -> str:
-        if not _answer_scope(self.instruction, {c.goal_id for c in answers}):
+        instruction = _scoped_answer(self.instruction, {c.goal_id for c in answers})
+        if not instruction:
             return "Ask once for explicit scope, e.g. 'Use CSV for goals 1 and 3'."
         pending = {goal.number: goal for goal, _ in self._local()}
         results = []
@@ -412,7 +515,7 @@ class QuestionTurn:
             item = goal.attention if goal else None
             if not goal or not item or not self.current(goal) or item.code != selection.question_id:
                 results.append(f"Goal {number} changed or unavailable.")
-            elif not _compatible(item, selection.choice, self.instruction):
+            elif not _compatible(item, selection.choice, instruction):
                 results.append(f"Goal {number} still needs a separate decision.")
             else:
                 text = f"{selection.choice} {self.instruction}"
@@ -523,11 +626,14 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
         session = item.session()
         step = session.reply(text)
         if step.status == "asking":
-            if session.index != item.index:
-                item.code = uuid4().hex[:10]
+            if session.index == item.index:
+                return step.message
             item.index, item.answers = session.index, session.answers
+            item.code = uuid4().hex[:10]
+            item.message_id = None
+            item.delivered = False
             goals.save()
-            return step.message
+            return f"Goal {goal.number} still needs input."
         if item.recovery:
             # Never forward a background report as an owner instruction.
             retry = _retry_selected(session, step.status, text)
@@ -621,9 +727,9 @@ async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, 
     if isinstance(channel, SlackChannel) and message.conversation_id.endswith(f":{quoted}"):
         quoted = None
     for goal, item in _shown(goals, root, message.sender_id):
-        if not goals.authorized(channel, goal):
-            continue
-        if quoted is not None and quoted != item.message_id:
+        if not goals.authorized(channel, goal) or (
+            quoted is not None and quoted != item.message_id
+        ):
             continue
         targeted = quoted is not None
         if item.approval:
@@ -642,10 +748,12 @@ async def reply(goals: Goals, channel: ChannelAdapter, message: ChannelMessage, 
             return True
         if targeted or _structured_reply(item, text):
             response = answer(goals, channel, goal, text)
+            if not item.delivered and not item.deferred:
+                return True  # The queue will present the next step with its own reply route.
             sent = await send_with_retry(
                 partial(channel.send_message, goal.chat, redact_credentials(response))
             )
-            if sent.success and goal.attention is item:
+            if sent.success and goal.attention is item and item.delivered:
                 item.message_id = sent.message_id
                 goals.save()
             return True

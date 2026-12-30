@@ -5,12 +5,12 @@ import argparse
 import asyncio
 import contextlib
 import importlib.util
-import json
 import logging
 import os
 import shutil
 import signal
 import sys
+import time
 import traceback
 from enum import Enum
 from pathlib import Path
@@ -91,15 +91,34 @@ class _TrustPromptOutcome(Enum):
 _PROJECT_MCP_PICKER_VISIBLE_ROWS = 8
 
 
-def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
+_REPEAT_SIGNAL_WINDOW = 1.0
+"""Seconds in which another terminating signal counts as the same request.
+
+A process manager often signals both a process and its process group, so one
+request to stop can arrive twice within a millisecond.
+"""
+
+_termination_signal_at: float | None = None
+"""`time.monotonic()` of the last terminating signal that began an unwind."""
+
+
+def _handle_termination_signal(signum: int, _frame: object) -> None:
     """Unwind dcode on a terminating signal so owned resources are cleaned up.
+
+    A repeat within `_REPEAT_SIGNAL_WINDOW` of the signal that began the unwind
+    is ignored. A second `SystemExit` that soon would land while `asyncio.run`
+    cancels its tasks. It escapes that step, and the event loop closes before
+    the app has shut down: Textual's input thread is never stopped, and the
+    terminal is never restored. A later signal still interrupts, so a teardown
+    that hangs can be stopped.
 
     Args:
         signum: Received signal number.
         _frame: Interrupted stack frame, unused.
 
     Raises:
-        SystemExit: Always, using the conventional signal-derived exit code.
+        SystemExit: Using the conventional signal-derived exit code, unless
+            the signal repeats one that just began the unwind.
 
     Note:
         The `SystemExit` is raised at an arbitrary point in the main thread, so
@@ -109,6 +128,14 @@ def _handle_termination_signal(signum: int, _frame: object) -> NoReturn:
         `BaseException` like `SystemExit`), and the app's cleanup `finally` block
         re-invokes `stop()` as the exception unwinds, resuming the teardown.
     """
+    global _termination_signal_at  # noqa: PLW0603  # Module-level state requires global statement
+    now = time.monotonic()
+    if (
+        _termination_signal_at is not None
+        and now - _termination_signal_at < _REPEAT_SIGNAL_WINDOW
+    ):
+        return
+    _termination_signal_at = now
     raise SystemExit(128 + signum)
 
 
@@ -209,9 +236,11 @@ def build_version_text() -> str:
     )
 
     editable = False
+    vcs_source: str | None = None
     try:
         from deepagents_code.config import (
             _get_editable_install_path,
+            _get_vcs_install_source,
             _is_editable_install,
         )
 
@@ -219,6 +248,10 @@ def build_version_text() -> str:
         if editable:
             path = _get_editable_install_path()
             text += f"\nEditable install: {path}" if path else "\nEditable install"
+        else:
+            vcs_source = _get_vcs_install_source()
+            if vcs_source is not None:
+                text += f"\nInstalled from {vcs_source}"
     except Exception:
         logger.warning("Unexpected error detecting editable install", exc_info=True)
 
@@ -230,7 +263,9 @@ def build_version_text() -> str:
             upgrade_command,
         )
 
-        if not editable and is_update_check_enabled():
+        # A release cannot be installed over a version-control install, so the
+        # cached release is not offered: its command would replace the source.
+        if not editable and vcs_source is None and is_update_check_enabled():
             available, latest = get_cached_update_available()
             if available and latest:
                 needs_prereleases = cached_release_requires_prereleases(latest)
@@ -2369,7 +2404,7 @@ def build_parser() -> argparse.ArgumentParser:
     robin_parser.add_argument(
         "backend",
         nargs="?",
-        help="Trusted HTTPS Robin deployment URL (default: the one last used)",
+        help="Trusted HTTPS Robin URL, with optional path prefix (default: last used)",
     )
     # Set by `/robin` inside a session, so `/local` can lead back to it.
     robin_parser.add_argument("--return-to", help=argparse.SUPPRESS)
@@ -3958,11 +3993,43 @@ def _may_open_tui(args: argparse.Namespace) -> bool:
     Returns:
         `False` for ACP mode, `-n`, and launches that start no session.
     """
+    if getattr(args, "command", None) == "robin":
+        return not getattr(args, "sign_out", False)
     return (
         not getattr(args, "acp", False)
         and _is_session_launch(args)
         and not args.non_interactive_message
     )
+
+
+def _read_piped_text(max_bytes: int) -> str | None:
+    """Read piped stdin as text, preferring UTF-8 over the stdin encoding.
+
+    On Windows `sys.stdin` decodes with the ANSI code page (e.g. cp1252), which
+    garbles or rejects the UTF-8 that files and most tools produce. Input that
+    is not valid UTF-8 still uses that encoding, for legacy programs.
+
+    Args:
+        max_bytes: Largest input to accept.
+
+    Returns:
+        The piped text with LF line endings, or `None` when it is too large.
+    """
+    import io
+
+    if not isinstance(sys.stdin, io.TextIOWrapper):
+        # A replaced stdin (e.g. `StringIO`) already holds text.
+        text = sys.stdin.read(max_bytes + 1)
+        return text if len(text) <= max_bytes else None
+
+    data = bytes(sys.stdin.buffer.read(max_bytes + 1))
+    if len(data) > max_bytes:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode(sys.stdin.encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def apply_stdin_pipe(args: argparse.Namespace) -> None:
@@ -4056,7 +4123,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
     max_stdin_bytes = 10 * 1024 * 1024  # 10 MiB
 
     try:
-        stdin_text = sys.stdin.read(max_stdin_bytes + 1)
+        stdin_text = _read_piped_text(max_stdin_bytes)
     except UnicodeDecodeError:
         msg = "Could not read piped input — ensure the input is valid text"
         console.print(f"[bold red]Error:[/bold red] {msg}")
@@ -4070,7 +4137,7 @@ def apply_stdin_pipe(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    if len(stdin_text) > max_stdin_bytes:
+    if stdin_text is None:
         msg = (
             f"Piped input exceeds {max_stdin_bytes // (1024 * 1024)} MiB limit. "
             "Consider writing the content to a file and referencing it instead."
@@ -4469,7 +4536,9 @@ def prompt_for_dep_floor_mismatch(
         console.print(f"  - {escape(v.describe())}", highlight=False)
     refresh = refresh_command()
     console.print(
-        f"\nRefresh the active environment:\n  {escape(refresh)}", highlight=False
+        f"\nRefresh the active environment:\n  {escape(refresh)}",
+        highlight=False,
+        soft_wrap=True,
     )
     console.print(
         "[yellow]\nRunning stale source against older dependencies can break "
@@ -5626,6 +5695,38 @@ def _skip_final_gc() -> None:
     gc.freeze()
 
 
+def _check_editable_deps(*, interactive: bool) -> bool:
+    """Warn or offer an interactive refresh before starting a session.
+
+    Args:
+        interactive: Whether this launch is intended to open a chat UI.
+
+    Returns:
+        `False` if the user chose to abort; `True` if startup should continue.
+
+    Raises:
+        SystemExit: With code 130 if the user pressed Ctrl+C.
+    """
+    from deepagents_code import _dep_floor_check
+
+    if not interactive or not _trust_picker_has_terminal():
+        _dep_floor_check.warn_if_editable_deps_stale()
+        return True
+
+    outcome = _dep_floor_check.prompt_if_editable_deps_stale()
+    if outcome is _TrustPromptOutcome.INTERRUPTED:
+        raise SystemExit(130)
+    if outcome is _TrustPromptOutcome.CANCELLED:
+        from rich.console import Console
+
+        Console(stderr=True).print(
+            "[dim]Aborted; refresh the environment and relaunch.[/dim]",
+            highlight=False,
+        )
+        return False
+    return True
+
+
 def cli_main() -> None:
     """Entry point for console script.
 
@@ -5716,10 +5817,8 @@ def cli_main() -> None:
         # subcommands only. ACP/root-mode invocations may not define `command`,
         # and should fall through to the later handlers instead of raising here.
         command = getattr(args, "command", None)
-        if command is not None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        if command not in {None, "robin"}:
+            _check_editable_deps(interactive=False)
 
         if command == "config":
             from deepagents_code.client.commands.config import run_config_command
@@ -5750,6 +5849,15 @@ def cli_main() -> None:
             _require_managed_config_or_exit()
 
         if command == "robin":
+            if not _check_editable_deps(interactive=not args.sign_out):
+                return
+
+            from deepagents_code.config import defer_langsmith_secret_redaction
+
+            # Robin runs and traces remotely; deferring keeps `robin_enabled()`
+            # bootstrap from importing `langsmith` before the TUI opens.
+            defer_langsmith_secret_redaction()
+
             from deepagents_code.client.commands.robin import run_robin_command
 
             sys.exit(
@@ -5842,21 +5950,15 @@ def cli_main() -> None:
 
             sys.exit(run_auth_command(args))
 
-        model_params: dict[str, Any] | None = None
-        raw_kwargs = getattr(args, "model_params", None)
-        if raw_kwargs:
-            try:
-                model_params = json.loads(raw_kwargs)
-            except json.JSONDecodeError as e:
-                console.print(
-                    f"[bold red]Error:[/bold red] --model-params is not valid JSON: {e}"
-                )
-                sys.exit(1)
-            if not isinstance(model_params, dict):
-                console.print(
-                    "[bold red]Error:[/bold red] --model-params must be a JSON object"
-                )
-                sys.exit(1)
+        from deepagents_code.config import parse_json_object_flag
+
+        try:
+            model_params = parse_json_object_flag(
+                getattr(args, "model_params", None), "--model-params"
+            )
+        except ValueError as e:
+            console.print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
 
         from deepagents_code.config import collect_retry_config_startup
 
@@ -5906,23 +6008,13 @@ def cli_main() -> None:
             getattr(args, "summarization_model", None)
         )
 
-        profile_override: dict[str, Any] | None = None
-        raw_profile = getattr(args, "profile_override", None)
-        if raw_profile:
-            try:
-                profile_override = json.loads(raw_profile)
-            except json.JSONDecodeError as e:
-                console.print(
-                    "[bold red]Error:[/bold red] "
-                    f"--profile-override is not valid JSON: {e}"
-                )
-                sys.exit(1)
-            if not isinstance(profile_override, dict):
-                console.print(
-                    "[bold red]Error:[/bold red] "
-                    "--profile-override must be a JSON object"
-                )
-                sys.exit(1)
+        try:
+            profile_override = parse_json_object_flag(
+                getattr(args, "profile_override", None), "--profile-override"
+            )
+        except ValueError as e:
+            console.print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
 
         if getattr(args, "acp", False):
             # Raw flags are not authoritative here: an explicit `--yolo` or
@@ -6019,45 +6111,14 @@ def cli_main() -> None:
             # It also gets no first frame to end the collector pause.
             resume_startup_gc()
 
-        # Gate on stale editable-install dependencies. Choose the channel from
-        # the launch mode, not from `sys.stdout.isatty()`: a TTY does not imply
-        # the interactive TUI. This runs after `apply_stdin_pipe` so
-        # `non_interactive_message` is final. An interactive launch that can
-        # actually answer a prompt gets a blocking pre-TUI continue/mute/abort
-        # prompt (printed to stderr before the alternate screen mounts);
-        # headless (`-n`) launches and subcommands print the full warning to
-        # stderr once instead — they have no TUI to prompt in and must never
-        # block. Subcommands are warned earlier, before the `config`/`update`
-        # fast paths exit. (ACP exits above, before this point.)
-        #
-        # `_trust_picker_has_terminal()` is part of the condition because a
-        # piped-stdin interactive launch still mounts the TUI: per
-        # `apply_stdin_pipe`, `cat x | dcode -m ...` and `cat x | dcode
-        # --skill ...` set `initial_prompt`, not `non_interactive_message`.
-        # Prompting there would find no TTY for the picker, read EOF from the
-        # text fallback, and abort the launch outright — with no way to answer
-        # the prompt and mute it. Those launches get the warning instead.
-        interactive_tui = (
-            not getattr(args, "command", None) and not args.non_interactive_message
-        )
-        if interactive_tui and _trust_picker_has_terminal():
-            from deepagents_code._dep_floor_check import prompt_if_editable_deps_stale
-
-            dep_floor_outcome = prompt_if_editable_deps_stale()
-            if dep_floor_outcome is _TrustPromptOutcome.INTERRUPTED:
-                sys.exit(130)
-            if dep_floor_outcome is _TrustPromptOutcome.CANCELLED:
-                from rich.console import Console as _Console
-
-                _Console(stderr=True).print(
-                    "[dim]Aborted; refresh the environment and relaunch.[/dim]",
-                    highlight=False,
-                )
-                return
-        elif command is None:
-            from deepagents_code._dep_floor_check import warn_if_editable_deps_stale
-
-            warn_if_editable_deps_stale()
+        # Wait for `apply_stdin_pipe` to settle headless mode. Some piped
+        # launches (e.g. `cat x | dcode -m ...`) still open the TUI but cannot
+        # answer the picker, so `_check_editable_deps` warns instead.
+        # Subcommands were checked earlier; ACP exits above.
+        if command is None and not _check_editable_deps(
+            interactive=not args.non_interactive_message
+        ):
+            return
 
         # Checked *before* the approval-flag warning below, so a run that
         # exits here does not first print a warning about `--auto-approve`
@@ -6296,7 +6357,10 @@ def cli_main() -> None:
 
                 from deepagents_code._env_vars import DEBUG_UPDATE
                 from deepagents_code._version import __version__ as cli_version
-                from deepagents_code.config import _is_editable_install
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     _PRERELEASE_UNSUPPORTED_MESSAGE,
                     create_update_log_file,
@@ -6311,6 +6375,7 @@ def cli_main() -> None:
                     release_requires_prereleases,
                     update_install_lock,
                     upgrade_command,
+                    vcs_install_update_message,
                 )
 
                 if _is_editable_install():
@@ -6319,6 +6384,17 @@ def cli_main() -> None:
                         "[bold yellow]Warning:[/bold yellow] "
                         "Updates are not available for editable installs. "
                         f"Currently on v{cli_version}{age_suffix}."
+                    )
+                    sys.exit(0)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    age_suffix = format_age_suffix(cli_version)
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_update_message(vcs_source))}\n"
+                        f"Currently on v{cli_version}{age_suffix}.",
+                        highlight=False,
                     )
                     sys.exit(0)
 
@@ -6505,16 +6581,31 @@ def cli_main() -> None:
         # and inverts it, no session)
         if args.auto_update:
             try:
-                from deepagents_code.config import _is_editable_install
+                from rich.markup import escape
+
+                from deepagents_code.config import (
+                    _get_vcs_install_source,
+                    _is_editable_install,
+                )
                 from deepagents_code.update_check import (
                     is_auto_update_enabled,
                     set_auto_update,
+                    vcs_install_auto_update_message,
                 )
 
                 if _is_editable_install():
                     console.print(
                         "[bold yellow]Warning:[/bold yellow] "
                         "Auto-updates are not available for editable installs."
+                    )
+                    sys.exit(1)
+
+                vcs_source = _get_vcs_install_source()
+                if vcs_source is not None:
+                    console.print(
+                        "[bold yellow]Warning:[/bold yellow] "
+                        f"{escape(vcs_install_auto_update_message(vcs_source))}",
+                        highlight=False,
                     )
                     sys.exit(1)
 

@@ -1180,6 +1180,9 @@ async def test_scheduled_prompt_replaces_the_background_instructions():
         _SCHEDULED_TURN.reset(token)
 
     assert _SCHEDULED_INSTRUCTIONS in captured["system"]
+    assert "Talon posts your final reply" in captured["system"]
+    assert "return exactly [SILENT]" in captured["system"]
+    assert "requested reports and real errors" in captured["system"]
     assert _INSTRUCTIONS not in captured["system"]
     # Both could only ever report nothing on a run that owns no jobs.
     assert captured["tools"] == ["researcher_tool"]

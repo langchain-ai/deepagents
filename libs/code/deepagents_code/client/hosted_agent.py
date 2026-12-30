@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Mapping
     from datetime import datetime
 
@@ -22,6 +23,22 @@ class HostedError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class HostedPullRequest:
+    """A browser link and display details for a hosted thread's PR."""
+
+    url: str
+    number: str = ""
+    repository: str = ""
+    title: str = ""
+    state: str = ""
+
+    @property
+    def label(self) -> str:
+        """Identify the PR even if another repository uses the same number."""
+        return f"{self.repository}{self.number}" or self.url
+
+
+@dataclass(frozen=True)
 class HostedThread:
     """Where a hosting service runs a thread, and with which model.
 
@@ -31,6 +48,9 @@ class HostedThread:
 
     title: str = ""
     """What the service calls the thread."""
+
+    title_pending: bool = False
+    """Whether the service is still generating a title for the thread."""
 
     started: bool = True
     """Whether the service has the thread yet. One nothing was sent in has no
@@ -62,6 +82,25 @@ class HostedThread:
 
     pull_request: str = ""
     """What to call that pull request, such as `#123`."""
+
+    cost_estimated: bool = False
+    """Whether the total still includes an estimate from the service."""
+
+    resolved_model: str = ""
+    """Model the service last picked for a thread on Auto, when known."""
+
+    resolved_effort: str = ""
+    """Reasoning effort the service picked for that model."""
+
+    pull_requests: tuple[HostedPullRequest, ...] = ()
+    """The thread's known PRs, newest first, including those from its workers."""
+
+    @property
+    def available_pull_requests(self) -> tuple[HostedPullRequest, ...]:
+        """The available PRs, including a legacy single link."""
+        if self.pull_requests or not self.pull_request_url:
+            return self.pull_requests
+        return (HostedPullRequest(self.pull_request_url, self.pull_request),)
 
 
 @dataclass(frozen=True)
@@ -128,12 +167,18 @@ class HostedModelChoice:
     effort: str = ""
     """The reasoning effort the next message runs with."""
 
+    supports_auto: bool = False
+    """Whether the person can leave the choice to the service (Auto mode)."""
+
+    auto: bool = False
+    """Whether the thread is currently on Auto mode."""
+
     def running(self) -> HostedModel | None:
         """Find the offered model the next message runs with.
 
         Returns:
-            The model, or `None` when the thread runs with one the service no
-                longer offers.
+            The model, or `None` when the thread leaves the choice to the
+                service or runs with one the service no longer offers.
         """
         return next((model for model in self.models if model.model == self.model), None)
 
@@ -145,6 +190,12 @@ class HostedAgent(ABC):
     switching, thread management. A hosted agent has none of that, and the
     service hosting it has other clients. So it tells the app which inputs it
     cannot honor, and reports the turns those other clients start.
+    """
+
+    pending_connection: asyncio.Task[None] | None = None
+    """Access check the app must wait for before using this agent.
+
+    The launcher owns the task so it can handle failures outside the TUI.
     """
 
     @property
@@ -229,11 +280,12 @@ class HostedAgent(ABC):
     def choose_model(self, model: str, effort: str) -> None:  # noqa: B027 - optional hook, so the default does nothing
         """Run the thread's next message with another model or effort.
 
-        Only called with a model and an effort `model_choice` offered.
+        Only called with a model and an effort `model_choice` offered, or
+        empty strings when `model_choice` offers Auto mode.
 
         Args:
-            model: The model, as the service names it.
-            effort: The reasoning effort.
+            model: The model, as the service names it, or `""` for Auto mode.
+            effort: The reasoning effort, or `""` for Auto mode.
         """
 
     def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice
@@ -271,7 +323,10 @@ class HostedAgent(ABC):
         thread's other clients still show it.
         """
 
-    def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+    detached: bool = False
+    """Whether the app is closing and leaving the service's work running."""
+
+    def detach(self) -> None:
         """Stop treating the end of a turn as a request to stop the service.
 
         The app calls this when it is closing. Closing cancels the turn in
@@ -279,6 +334,7 @@ class HostedAgent(ABC):
         to the thread, which its other clients still show. Only a person asking
         for it to stop should stop it.
         """
+        self.detached = True
 
     def service_thread(self, thread_id: str | None) -> str | None:  # noqa: PLR6301 - subclasses answer from the threads they created
         """Look up the service's own ID for one of the app's threads.

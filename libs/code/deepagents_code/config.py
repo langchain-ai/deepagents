@@ -1493,26 +1493,71 @@ def _quiet_sdk_logging() -> None:
             sdk_logger.addHandler(logging.NullHandler())
 
 
+@dataclass(slots=True)
+class _ParsedLangSmithProfile:
+    """Concrete `_LangSmithProfileConfig` parsed from `~/.langsmith/config.json`."""
+
+    api_url: str | None = None
+    api_key: str | None = None
+    oauth_access_token: str | None = None
+    oauth_refresh_token: str | None = None
+
+
+def _trim_langsmith_auth_value(value: object) -> str | None:
+    """Return a trimmed LangSmith profile credential string, or `None`."""
+    if not isinstance(value, str) or not value:
+        return None
+    trimmed = value.strip().strip('"').strip("'")
+    return trimmed or None
+
+
 def _load_langsmith_profile_config(
     env: Mapping[str, str] | None = None,
 ) -> _LangSmithProfileConfig | None:
-    """Return the active LangSmith profile client config, if available."""
+    """Return the active LangSmith profile client config without importing `langsmith`.
+
+    Matches `langsmith._internal._profiles.load_profile_client_config` directly
+    from the profile JSON file so bootstrap does not pay `langsmith.client`'s
+    ~350 ms import cost just to inspect tracing credentials or custom endpoints.
+    """
+    source = os.environ if env is None else env
+    config_file = source.get("LANGSMITH_CONFIG_FILE")
     try:
-        client_module = importlib.import_module("langsmith.client")
-    except ImportError:
-        return None
-
-    profiles = getattr(client_module, "_profiles", None)
-    if profiles is None:
-        return None
-
-    if env is None or env is os.environ:
-        return profiles.load_profile_client_config()
-
-    from unittest.mock import patch
-
-    with patch.dict(os.environ, env, clear=True):
-        return profiles.load_profile_client_config()
+        path = (
+            Path(config_file)
+            if config_file
+            else Path.home() / ".langsmith" / "config.json"
+        )
+        resolved = path.expanduser().resolve()
+        if not resolved.exists():
+            return _ParsedLangSmithProfile()
+        raw = json.loads(resolved.read_text(encoding="utf-8"))
+    except OSError, RuntimeError, json.JSONDecodeError:
+        return _ParsedLangSmithProfile()
+    if not isinstance(raw, dict):
+        return _ParsedLangSmithProfile()
+    profiles = raw.get("profiles")
+    if not isinstance(profiles, dict):
+        return _ParsedLangSmithProfile()
+    profile_name = source.get("LANGSMITH_PROFILE")
+    if not profile_name:
+        current = raw.get("current_profile")
+        if isinstance(current, str) and current:
+            profile_name = current
+        elif "default" in profiles:
+            profile_name = "default"
+    selected = profiles.get(profile_name) if profile_name else None
+    if not isinstance(selected, dict):
+        return _ParsedLangSmithProfile()
+    oauth = selected.get("oauth")
+    oauth_dict = oauth if isinstance(oauth, dict) else {}
+    api_url = selected.get("api_url")
+    return _ParsedLangSmithProfile(
+        api_url=api_url if isinstance(api_url, str) else None,
+        api_key=_trim_langsmith_auth_value(selected.get("api_key")),
+        oauth_access_token=_trim_langsmith_auth_value(oauth_dict.get("access_token")),
+        oauth_refresh_token=_trim_langsmith_auth_value(oauth_dict.get("refresh_token")),
+    )
 
 
 def _has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> bool:
@@ -2510,6 +2555,12 @@ _charset_mode_cache: CharsetMode | None = None
 _editable_cache: tuple[bool, str | None] | None = None
 """Module-level cache for editable install info: (is_editable, source_path)."""
 
+_vcs_source_cache: tuple[str | None] | None = None
+"""Module-level cache for the VCS install source.
+
+Wrapped in a tuple so a cached `None` (not a VCS install) differs from unset.
+"""
+
 _langsmith_url_cache: tuple[str, str] | None = None
 """Module-level cache for successful LangSmith project URL lookups."""
 
@@ -2659,6 +2710,80 @@ def _get_editable_install_path() -> str | None:
     determined.
     """
     return _resolve_editable_info()[1]
+
+
+_VCS_SOURCE_RE = re.compile(r"[A-Za-z0-9+._~:/@%#=&?-]+")
+"""Characters allowed in a displayed VCS source; excludes terminal and markup syntax."""
+
+_UNNAMED_VCS_SOURCE = "version control"
+"""Stand-in when the recorded VCS source cannot be shown safely."""
+
+
+def _format_vcs_source(url: str, vcs_info: dict[str, Any]) -> str:
+    """Build the display form of a PEP 610 VCS source.
+
+    Args:
+        url: The recorded repository URL.
+        vcs_info: The recorded `vcs_info` table.
+
+    Returns:
+        A string such as `git+https://github.com/org/repo@main`, with any
+        credentials removed from the URL, or `'version control'` when the
+        recorded values are not safe to display.
+    """
+    parts = urlparse(url)
+    # Installers should strip credentials before recording the URL, but a
+    # token left behind must never reach the terminal or a pasted bug report.
+    host = parts.netloc.rpartition("@")[2]
+    clean_url = parts._replace(netloc=host, query="", fragment="").geturl()
+    vcs = vcs_info.get("vcs")
+    revision = vcs_info.get("requested_revision")
+    if not isinstance(revision, str) or not revision:
+        commit = vcs_info.get("commit_id")
+        revision = commit[:12] if isinstance(commit, str) else ""
+    source = f"{vcs}+{clean_url}" if isinstance(vcs, str) and vcs else clean_url
+    if revision:
+        source = f"{source}@{revision}"
+    if not _VCS_SOURCE_RE.fullmatch(source):
+        return _UNNAMED_VCS_SOURCE
+    return source
+
+
+def _get_vcs_install_source() -> str | None:
+    """Return the version-control source a non-editable install was built from.
+
+    Uses PEP 610 `direct_url.json` metadata. An install from a VCS reference,
+    such as `uv tool install git+https://github.com/org/repo@main`, records
+    `vcs_info` there; an install from a package index records no such file.
+    Release updates must not replace such an install: they would silently move
+    it from the chosen branch or commit onto the package index.
+
+    Returns:
+        The display form of the source (see `_format_vcs_source`), or `None`
+        when the install did not come from version control or the metadata is
+        unavailable.
+    """
+    global _vcs_source_cache  # noqa: PLW0603  # Module-level cache requires global statement
+    if _vcs_source_cache is not None:
+        return _vcs_source_cache[0]
+
+    source: str | None = None
+    try:
+        raw = distribution("deepagents-code").read_text("direct_url.json")
+        data = json.loads(raw) if raw else None
+        if isinstance(data, dict):
+            vcs_info = data.get("vcs_info")
+            url = data.get("url")
+            if isinstance(vcs_info, dict) and isinstance(url, str) and url:
+                source = _format_vcs_source(url, vcs_info)
+    except PackageNotFoundError, FileNotFoundError, ValueError, TypeError:
+        logger.debug(
+            "Failed to read VCS install info from PEP 610 metadata",
+            exc_info=True,
+        )
+
+    _vcs_source_cache = (source,)
+    return source
 
 
 def _detect_charset_mode() -> CharsetMode:
@@ -7203,6 +7328,32 @@ def _apply_profile_overrides(
             model_name,
             exc,
         )
+
+
+def parse_json_object_flag(raw: str | None, flag: str) -> dict[str, Any] | None:
+    """Parse a JSON-object CLI flag such as `--model-params`.
+
+    Args:
+        raw: The flag's value, if given.
+        flag: The flag name, for the error message.
+
+    Returns:
+        The object, or `None` when the flag is absent or empty.
+
+    Raises:
+        ValueError: When `raw` is not JSON or not a JSON object.
+    """
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        msg = f"{flag} is not valid JSON: {exc}"
+        raise ValueError(msg) from exc
+    if not isinstance(value, dict):
+        msg = f"{flag} must be a JSON object"
+        raise ValueError(msg)  # noqa: TRY004  # callers report one invalid-flag error
+    return value
 
 
 def create_model(

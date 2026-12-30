@@ -36,6 +36,27 @@ def test_a_session_is_only_offered_to_the_deployment_that_issued_it() -> None:
     assert robin_session.remembered("https://other.example.com/dashboard/api") is None
 
 
+async def test_a_prefix_separates_sessions_and_trust_on_the_same_host() -> None:
+    typed = "https://Robin.example.com:443/v1/platform/robin/"
+    backend = f"{_ORIGIN}/v1/platform/robin"
+    issuer = "https://api.smith.example.com"
+    api = robin.dashboard_api(typed)
+    robin_session.remember(_API, "old-session", _WEEK)
+    robin_session.remember(api, "new-session", _WEEK)
+    robin_session.share_langsmith(api, issuer)
+    async with httpx.AsyncClient() as http:
+        robin_command._ready(http, robin_command._known_backend(typed))
+
+    assert robin_command._known_backend(None) == backend
+    assert robin_session.remembered(_API) == "old-session"
+    assert robin_session.remembered(robin.dashboard_api(backend)) == "new-session"
+    assert robin_session.shares_langsmith(robin.dashboard_api(backend), issuer)
+    assert not robin_session.shares_langsmith(_API, issuer)
+    assert not robin_session.shares_langsmith(
+        robin.dashboard_api(f"{_ORIGIN}/other"), issuer
+    )
+
+
 def test_an_expired_session_is_not_offered_and_is_dropped_on_the_next_write() -> None:
     robin_session.remember(_API, "about-to-expire", 30)
     robin_session.remember("https://other.example.com/dashboard/api", "live", _WEEK)
@@ -81,6 +102,18 @@ def test_forget_drops_the_session_and_tolerates_having_none() -> None:
     robin_session.forget(_API)
 
     assert robin_session.remembered(_API) is None
+
+    before = robin_session.path().stat()
+    robin_session.forget(_API)
+    after = robin_session.path().stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_shared_issuer_reads_remembered_agreement() -> None:
+    langsmith = "https://api.smith.example.com"
+    assert robin_session.shared_issuer(_API) is None
+    robin_session.share_langsmith(_API, langsmith)
+    assert robin_session.shared_issuer(_API) == langsmith
 
 
 def test_an_agreement_to_share_outlives_the_sessions_around_it() -> None:
@@ -129,7 +162,7 @@ class _Robin:
         self.sign_ins = 0
         self.chatted_with: list[str | None] = []
         self.signed_out: list[str | None] = []
-        client = httpx.Client
+        client, async_client = httpx.Client, httpx.AsyncClient
 
         def sign_in(http: httpx.Client) -> tuple[str, float | None]:
             del http
@@ -143,6 +176,11 @@ class _Robin:
         def offline_client(**kwargs: object) -> httpx.Client:
             return client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
+        def offline_async(**kwargs: object) -> httpx.AsyncClient:
+            transport = httpx.MockTransport(self._answer)
+            return async_client(**kwargs, transport=transport)  # ty: ignore[invalid-argument-type]
+
+        monkeypatch.setattr(robin_command.httpx, "AsyncClient", offline_async)
         monkeypatch.setattr(robin_command, "sign_in", sign_in)
         monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
         monkeypatch.setattr(robin_command.httpx, "Client", offline_client)
@@ -167,6 +205,23 @@ def _run(*, sign_out: bool = False) -> int:
     return robin_command.run_robin_command(
         _ORIGIN, thread=None, repo=None, sign_out=sign_out
     )
+
+
+def test_one_interrupt_stops_the_browser_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    deployment = _Robin(monkeypatch, accepts="first")
+
+    def interrupt(_http: httpx.Client) -> tuple[str, float | None]:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(robin_command, "sign_in", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run()
+    assert robin_session.remembered(_API) is None
+    assert deployment.chatted_with == []
 
 
 def test_a_second_launch_reuses_the_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:

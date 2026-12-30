@@ -1019,10 +1019,11 @@ def show_auth_help() -> None:
     console.print("  set <provider>        Store an API key (read from stdin)")
     console.print("  remove <provider>     Remove a stored credential (rm|delete)")
     console.print(
-        "  login [langsmith]     Sign in to LangSmith through the browser "
+        "  login \\[langsmith]     Sign in to LangSmith through the browser "
         "(turns on tracing)"
     )
-    console.print("  logout [langsmith]    Sign out of LangSmith")
+    console.print("  login <provider>      Store a provider's key and pick a model")
+    console.print("  logout \\[langsmith]    Sign out of LangSmith")
     console.print("  status <provider>     Show resolution source for one provider")
     console.print("  path                  Print the resolved auth.json path")
     console.print()
@@ -1056,6 +1057,7 @@ def show_auth_help() -> None:
     console.print("  echo $LANGSMITH_API_KEY | dcode auth set langsmith --base-url eu")
     console.print("  dcode auth login")
     console.print("  dcode auth login --base-url eu")
+    console.print("  dcode auth login anthropic")
     console.print("  dcode auth status anthropic")
     console.print("  dcode auth remove anthropic")
     console.print("  dcode auth path")

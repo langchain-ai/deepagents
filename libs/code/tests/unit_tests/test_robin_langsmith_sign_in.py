@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 from types import SimpleNamespace
@@ -107,6 +108,8 @@ class _Robin:
         self.robin_sign_ins = 0
         self.langsmith_sign_ins: list[str | None] = []
         self.chats = 0
+        self.opened = asyncio.Event()
+        self.clients = 0
         sync_client, async_client = httpx.Client, httpx.AsyncClient
 
         def robin_sign_in(http: httpx.Client) -> tuple[str, float | None]:
@@ -115,6 +118,11 @@ class _Robin:
             return "robin-session", _WEEK
 
         async def run_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:
+            if agent.pending_connection is not None:
+                self.opened.set()
+                await asyncio.wait({agent.pending_connection})
+                if agent.pending_connection.exception() is not None:
+                    return SimpleNamespace(thread_id=None, relaunch=None)
             self.chats += 1
             # Twice, so a cookie the deployment set would come back if kept.
             await agent._client._http.get("me")
@@ -122,9 +130,11 @@ class _Robin:
             return SimpleNamespace(thread_id=None, relaunch=None)
 
         def offline(**kwargs: object) -> httpx.Client:
+            self.clients += 1
             return sync_client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
         def offline_async(**kwargs: object) -> httpx.AsyncClient:
+            self.clients += 1
             return async_client(**kwargs, transport=httpx.MockTransport(self._answer))  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(robin_command, "sign_in", robin_sign_in)
@@ -182,6 +192,71 @@ def _credentials_sent(deployment: _Robin) -> list[str]:
     ]
 
 
+def test_discovery_access_and_chat_share_one_connection_pool(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    assert _run() == 0
+    assert deployment.clients == 1
+    # The first two requests are discovery and access. Only the chat gets
+    # the long read timeout needed for streaming.
+    assert [r.extensions["timeout"]["read"] for r in deployment.requests] == [
+        15,
+        15,
+        300,
+        300,
+    ]
+
+
+def test_one_interrupt_at_consent_leaves_nothing_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    def interrupt(_prompt: str) -> str:
+        # Inside Runner.run the first Ctrl+C only queues cancellation. It
+        # cannot interrupt input(), so the person could still answer yes.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(builtins, "input", interrupt)
+    assert _run() == 1
+    assert not robin_session.shares_langsmith(_API, _LANGSMITH)
+    assert _credentials_sent(deployment) == []
+    assert deployment.chats == 0
+
+
+def test_ui_import_overlaps_consent_without_taking_over_the_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+) -> None:
+    import threading
+
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+    importing = threading.Event()
+    prompting = threading.Event()
+
+    def load(name: str) -> None:
+        assert name == "deepagents_code.app"
+        importing.set()
+        assert prompting.wait(timeout=5)
+
+    def agree(_prompt: str) -> str:
+        assert threading.current_thread() is threading.main_thread()
+        prompting.set()
+        assert importing.wait(timeout=5)
+        assert deployment.chats == 0
+        return "y"
+
+    monkeypatch.setattr(robin_command, "import_module", load)
+    monkeypatch.setattr(builtins, "input", agree)
+    assert _run() == 0
+    assert deployment.chats == 1
+
+
 def test_a_deployment_gets_the_sign_in_only_once_the_person_agrees(
     monkeypatch: pytest.MonkeyPatch,
     profile_file: Path,
@@ -207,6 +282,19 @@ def test_a_deployment_gets_the_sign_in_only_once_the_person_agrees(
     person.answer = "y"
     assert _run() == 0
     assert _credentials_sent(deployment)
+
+
+def test_consent_names_the_specific_path_prefix(person: _Person) -> None:
+    person.answer = "y"
+    assert robin_command._agrees_to_share(
+        "https://api.smith.example.com/v1/platform/robin/dashboard/api", _LANGSMITH
+    )
+    assert person.asked == [
+        (
+            "Share your LangSmith sign-in with "
+            "api.smith.example.com/v1/platform/robin? [y/N] "
+        )
+    ]
 
 
 def test_someone_who_declines_is_not_sent_to_sign_in(
@@ -617,3 +705,166 @@ def test_only_a_browser_sign_in_is_handed_out(profile_file: Path) -> None:
     with pytest.raises(LangSmithSignInError) as refused:
         langsmith_bearer.authorization(session)
     assert "key-1" not in str(refused.value)
+
+
+@pytest.mark.parametrize("thread", [None, "11111111-1111-4111-8111-111111111111"])
+@pytest.mark.parametrize("quit_early", [False, True])
+def test_cached_access_does_not_block_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_file: Path,
+    quit_early: bool,
+    thread: str | None,
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    robin_session.share_langsmith(_API, _LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="tok")
+    checking = asyncio.Event()
+    cancelled = asyncio.Event()
+    answer = deployment._answer
+
+    async def delayed(request: httpx.Request) -> httpx.Response:
+        if not checking.is_set():
+            checking.set()
+            try:
+                await asyncio.wait_for(deployment.opened.wait(), timeout=5)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return answer(request)
+
+    async def quit_app(*, agent: RobinAgent, **_options: object) -> SimpleNamespace:
+        await asyncio.wait_for(checking.wait(), timeout=5)
+        with pytest.raises(httpx.RequestError, match="Still connecting"):
+            await agent._client._http.post("threads")
+        return SimpleNamespace(thread_id=None, relaunch=None)
+
+    monkeypatch.setattr(deployment, "_answer", delayed)
+    if quit_early:
+        monkeypatch.setattr(dcode_app, "run_textual_app", quit_app)
+    assert robin_command.run_robin_command(_ORIGIN, thread=thread, repo=None) == 0
+    assert cancelled.is_set() is quit_early
+    assert deployment.chats == (0 if quit_early else 1)
+    assert len(deployment.requests) == (0 if quit_early else 3)
+
+
+def test_repeat_launch_skips_discovery_when_issuer_is_cached(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    robin_session.share_langsmith(_API, _LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    assert _run() == 0
+
+    assert deployment.chats == 1
+    assert [r.url.path for r in deployment.requests] == [
+        "/dashboard/api/me",
+        "/dashboard/api/me",
+        "/dashboard/api/me",
+    ]
+
+
+def test_repeat_launch_rediscovers_when_deployment_switches_langsmith(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path, person: _Person
+) -> None:
+    _signed_in(
+        profile_file,
+        default=(_OTHER_LANGSMITH, "old-tok"),
+        work=(_LANGSMITH, "new-tok"),
+    )
+    robin_session.share_langsmith(_API, _OTHER_LANGSMITH)
+    deployment = _Robin(monkeypatch, accepts="new-tok")
+    person.answer = "n"
+
+    assert _run() == 1
+
+    assert deployment.chats == 0
+    assert len(person.asked) == 1
+    assert any(
+        r.url.path == "/dashboard/api/desktop/environments" for r in deployment.requests
+    )
+    assert "Bearer new-tok" not in _credentials_sent(deployment)
+
+
+def test_unexpired_bearer_reads_profile_without_importing_sdk(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    session = LangSmithSession(profile="default", api_url=_LANGSMITH)
+    monkeypatch.setattr(
+        langsmith_bearer,
+        "_sdk_profiles",
+        lambda: pytest.fail("SDK should not load for an unexpired token"),
+    )
+
+    assert langsmith_bearer.authorization(session) == "Bearer tok"
+
+
+def test_expiring_bearer_falls_back_to_sdk_refresh(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    profile_file.write_text(
+        json.dumps(
+            {
+                "current_profile": "default",
+                "profiles": {
+                    "default": {
+                        "api_url": _LANGSMITH,
+                        "oauth": {
+                            "access_token": "old-tok",
+                            "refresh_token": "refresh-tok",
+                            "expires_at": "2000-01-01T00:00:00Z",
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    session = LangSmithSession(profile="default", api_url=_LANGSMITH)
+    called: list[str] = []
+
+    class _FakeProfiles:
+        @staticmethod
+        def load_profile_client_config(*, profile: str) -> SimpleNamespace:
+            called.append(profile)
+            return SimpleNamespace(api_url=_LANGSMITH)
+
+        class ProfileAuth:
+            def __init__(self, _config: object, *, api_key_header: str) -> None:
+                del api_key_header
+
+            @staticmethod
+            def get_auth_headers() -> dict[str, str]:
+                return {"Authorization": "Bearer refreshed-tok"}
+
+    monkeypatch.setattr(langsmith_bearer, "_sdk_profiles", lambda: _FakeProfiles)
+
+    assert langsmith_bearer.authorization(session) == "Bearer refreshed-tok"
+    assert called == ["default"]
+
+
+async def test_pages_url_reuses_startup_discovery_without_second_request() -> None:
+    calls = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "langsmith_sign_in": {"issuer": _LANGSMITH},
+                "dashboard_link_base_url": "https://smith.example.com/robin",
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(answer)
+    async with httpx.AsyncClient(base_url=_API, transport=transport) as http:
+        env = await http.get("desktop/environments")
+        issuer, pages = robin.environment_from(env)
+        assert issuer == _LANGSMITH
+        client = robin.RobinClient(http, pages=(pages,))
+        assert await client.pages_url() == "https://smith.example.com/robin"
+
+    assert calls == 1

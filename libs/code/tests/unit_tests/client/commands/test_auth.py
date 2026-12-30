@@ -10,6 +10,7 @@ import sys
 import textwrap
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,6 +23,13 @@ from deepagents_code.client.commands.auth import (
     _resolution_label,
     run_auth_command,
 )
+from deepagents_code.model_readiness import (
+    MissingProviderKey,
+    NoModelSelected,
+    Ready,
+    UnverifiedProviderAuth,
+)
+from deepagents_code.tui.auth_login import LoginCancelled
 
 
 @pytest.fixture
@@ -928,6 +936,154 @@ def test_no_subcommand_shows_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "dcode auth <command>" in capsys.readouterr().out
 
 
+class _TTY(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class TestProviderLogin:
+    """`auth login <provider>` exits `0` only when a new session would start."""
+
+    @pytest.mark.parametrize("piped", ["stdin", "stdout"])
+    def test_login_refuses_without_a_terminal(
+        self,
+        piped: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        run_login = MagicMock()
+        monkeypatch.setattr("deepagents_code.tui.auth_login.run_login", run_login)
+        monkeypatch.setattr(sys, "stdin", io.StringIO() if piped == "stdin" else _TTY())
+        if piped == "stdin":
+            monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+        code = run_auth_command(_ns(auth_command="login", provider="anthropic"))
+
+        assert code == 1
+        assert "needs an interactive terminal" in capsys.readouterr().err
+        run_login.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            pytest.param(
+                Ready(model_spec="anthropic:claude-x", provider="anthropic"),
+                id="ready",
+            ),
+            pytest.param(
+                UnverifiedProviderAuth(
+                    model_spec="anthropic:claude-x", provider="anthropic"
+                ),
+                id="unverified-auth-still-starts",
+            ),
+        ],
+    )
+    def test_login_exits_zero_when_a_session_can_start(
+        self, outcome: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stdout = _TTY()
+        monkeypatch.setattr(sys, "stdin", _TTY())
+        monkeypatch.setattr(sys, "stdout", stdout)
+        monkeypatch.setattr(
+            "deepagents_code.tui.auth_login.run_login",
+            lambda _provider, **_kwargs: outcome,
+        )
+
+        code = run_auth_command(_ns(auth_command="login", provider="anthropic"))
+
+        assert code == 0
+        assert "anthropic:claude-x" in stdout.getvalue()
+
+    @pytest.mark.parametrize(
+        ("outcome", "expected"),
+        [
+            pytest.param(
+                MissingProviderKey(model_spec="anthropic:x", provider="anthropic"),
+                "no key for anthropic",
+                id="missing-key",
+            ),
+            pytest.param(NoModelSelected(), "no model selected", id="no-model"),
+            pytest.param(LoginCancelled("model"), "cancelled", id="cancelled"),
+        ],
+    )
+    def test_login_not_ready_exits_nonzero(
+        self,
+        outcome: object,
+        expected: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(sys, "stdin", _TTY())
+        monkeypatch.setattr(sys, "stdout", _TTY())
+        monkeypatch.setattr(
+            "deepagents_code.tui.auth_login.run_login",
+            lambda _provider, **_kwargs: outcome,
+        )
+
+        code = run_auth_command(_ns(auth_command="login", provider="anthropic"))
+
+        assert code == 1
+        assert expected in capsys.readouterr().err
+
+    @pytest.mark.parametrize("flag", [{"base_url": "eu"}, {"no_browser": True}])
+    def test_login_rejects_langsmith_only_flags(
+        self,
+        flag: dict[str, object],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        run_login = MagicMock()
+        monkeypatch.setattr("deepagents_code.tui.auth_login.run_login", run_login)
+        monkeypatch.setattr(sys, "stdin", _TTY())
+        monkeypatch.setattr(sys, "stdout", _TTY())
+
+        code = run_auth_command(_ns(auth_command="login", provider="anthropic", **flag))
+
+        assert code == 1
+        assert "only apply to signing in to langsmith" in capsys.readouterr().err
+        run_login.assert_not_called()
+
+    def test_login_checks_the_launch_model_override(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`--acp --model X auth login P` checks X as the session builds it."""
+        from deepagents_code.main import parse_args
+        from deepagents_code.model_readiness import LaunchOptions
+
+        calls: list[tuple[str | None, str | None, LaunchOptions]] = []
+
+        def run_login(
+            provider: str | None, *, model_override: str | None, options: LaunchOptions
+        ) -> object:
+            calls.append((provider, model_override, options))
+            return LoginCancelled("key")
+
+        argv = [
+            "dcode",
+            "--acp",
+            "--model",
+            "openai:gpt-test",
+            "--model-params",
+            '{"temperature": 0}',
+            "auth",
+            "login",
+        ]
+        monkeypatch.setattr(sys, "argv", [*argv, "anthropic"])
+        monkeypatch.setattr(sys, "stdin", _TTY())
+        monkeypatch.setattr(sys, "stdout", _TTY())
+        monkeypatch.setattr("deepagents_code.tui.auth_login.run_login", run_login)
+
+        run_auth_command(parse_args())
+
+        assert calls == [
+            (
+                "anthropic",
+                "openai:gpt-test",
+                LaunchOptions(model_params={"temperature": 0}),
+            )
+        ]
+
+
 # --- Subprocess round-trip (per issue coverage requirements) ----------------
 
 
@@ -1120,16 +1276,26 @@ class TestLangSmithSignIn:
         assert asked == [{"api_url": None, "open_browser": True}]
         assert "Signed in to LangSmith" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("command", ["login", "logout"])
-    def test_nothing_else_is_signed_in_to_through_the_browser(
-        self,
-        command: str,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+    def test_a_model_provider_is_not_signed_in_to_through_the_browser(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked = self._sign_in_as(monkeypatch, AssertionError("not asked"))
+        run_login = MagicMock(return_value=LoginCancelled("key"))
+        monkeypatch.setattr("deepagents_code.tui.auth_login.run_login", run_login)
+        monkeypatch.setattr(sys, "stdin", _TTY())
+        monkeypatch.setattr(sys, "stdout", _TTY())
+
+        run_auth_command(_ns(auth_command="login", provider="anthropic"))
+
+        assert asked == []
+        run_login.assert_called_once()
+
+    def test_logout_is_only_for_langsmith(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         asked = self._sign_in_as(monkeypatch, AssertionError("not asked"))
 
-        code = run_auth_command(_ns(auth_command=command, provider="anthropic"))
+        code = run_auth_command(_ns(auth_command="logout", provider="anthropic"))
 
         assert code == 1
         assert asked == []

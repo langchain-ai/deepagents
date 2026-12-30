@@ -31,6 +31,7 @@ from deepagents_code._env_vars import DISABLE_MOUSE_CONTROLS, is_env_truthy
 from deepagents_code.command_registry import (
     ALWAYS_IMMEDIATE,
     HIDDEN_COMMANDS,
+    PROMPTS,
     CommandEntry,
     get_slash_commands,
 )
@@ -2055,7 +2056,6 @@ class ChatInputBox(Vertical):
         """Fit a manual composer around the prompt search panel."""
         self._prompt_search_rows = event.rows
         self._apply_manual_height()
-        event.stop()
 
     def on_resize(self, _event: events.Resize) -> None:
         """Re-fit a manual height after this box is resized.
@@ -2421,6 +2421,7 @@ class ChatInput(Vertical):
         *,
         defer_cache_warmers: bool = False,
         thread_references: bool = True,
+        slash_commands: list[CommandEntry] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2436,11 +2437,14 @@ class ChatInput(Vertical):
                 frame.
             thread_references: Whether `@@` completes to a thread saved on
                 this machine. Off when the agent cannot read those threads.
+            slash_commands: Initial slash-command entries, overriding the
+                default registry list on mount.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
         self._defer_cache_warmers = defer_cache_warmers
         self._thread_references = thread_references
+        self._initial_slash_commands = slash_commands
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2453,6 +2457,7 @@ class ChatInput(Vertical):
         # Open while painting is held so a draft change and the completion
         # popup that follows it share one frame. See `_hold_paint`.
         self._paint_hold: contextlib.ExitStack | None = None
+        self._waiting_for_prompt_search_paint = False
         self._completion_manager: MultiCompletionManager | None = None
         self._completion_view: _CompletionViewAdapter | None = None
         self._slash_controller: SlashCommandController | None = None
@@ -2601,8 +2606,13 @@ class ChatInput(Vertical):
         self._file_controller = FuzzyFileController(
             self._completion_view, cwd=self._cwd
         )
+        initial_commands = (
+            self._initial_slash_commands
+            if self._initial_slash_commands is not None
+            else get_slash_commands()
+        )
         self._slash_controller = SlashCommandController(
-            get_slash_commands(), self._completion_view
+            initial_commands, self._completion_view
         )
         if self._thread_references:
             self._thread_controller = ThreadCompletionController(self._completion_view)
@@ -2618,7 +2628,7 @@ class ChatInput(Vertical):
             ]  # ty: ignore[invalid-argument-type]  # Controller types are compatible at runtime
         )
 
-        self._rebuild_argument_hints(get_slash_commands())
+        self._rebuild_argument_hints(initial_commands)
 
         if not self._defer_cache_warmers:
             self.start_cache_warmers()
@@ -2933,6 +2943,7 @@ class ChatInput(Vertical):
 
     def _release_paint(self) -> None:
         """End the paint hold and let the screens paint what it held back."""
+        self._waiting_for_prompt_search_paint = False
         hold, self._paint_hold = self._paint_hold, None
         if hold is None:
             return
@@ -2963,10 +2974,21 @@ class ChatInput(Vertical):
         """
         popup = self._popup
         if popup is None:
-            self._release_paint()
+            self._release_edit_paint()
         elif self._paint_hold is not None:
             loop = asyncio.get_running_loop()
-            popup.call_next(popup.call_next, loop.call_soon, self._release_paint)
+            popup.call_next(popup.call_next, loop.call_soon, self._release_edit_paint)
+
+    def _release_edit_paint(self) -> None:
+        if not self._waiting_for_prompt_search_paint:
+            self._release_paint()
+
+    def on_prompt_search_panel_rows_changed(
+        self, event: PromptSearchPanel.RowsChanged
+    ) -> None:
+        """Paint the cleared chat input only after the search rows arrive."""
+        if event.rows and self._waiting_for_prompt_search_paint:
+            self._release_paint()
 
     def on_unmount(self) -> None:
         """End a paint hold so a removed composer cannot stop the screen."""
@@ -3434,9 +3456,6 @@ class ChatInput(Vertical):
             self.notify(self.submission_block_reason, timeout=3, markup=False)
             return
 
-        if self._completion_manager:
-            self._completion_manager.reset()
-
         # Expand collapsed paste placeholders back to their full content so the
         # agent receives the original text, not the compact reference.
         value = expand_paste_refs(value, self._pasted_contents)
@@ -3455,6 +3474,14 @@ class ChatInput(Vertical):
         prefix = MODE_PREFIXES.get(mode, "")
         if prefix and not value.startswith(prefix):
             value = prefix + value
+
+        if mode == "command" and value.lower() == PROMPTS.name:
+            self._release_paint()
+            self._hold_paint()
+            self._waiting_for_prompt_search_paint = self._paint_hold is not None
+
+        if self._completion_manager:
+            self._completion_manager.reset()
 
         # Placeholder spans were captured against the raw draft; the transforms
         # above (whitespace strip, paste expansion, path substitution, prefix)

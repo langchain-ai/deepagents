@@ -1477,8 +1477,11 @@ class AssistantMessage(_StreamedTextParts, Vertical):
     _STREAM_FLUSH_MAX_INTERVAL: ClassVar[float] = 1.0
     """Upper bound in seconds on the render-cost-scaled flush interval."""
 
+    # FinalMarkdown is the only child and always fills the width. Stream layout
+    # skips solving for its 1fr width in every old reply when a prompt arrives.
     DEFAULT_CSS = """
     AssistantMessage {
+        layout: stream;
         height: auto;
         padding: 0 1;
         margin: 0 0 1 0;
@@ -1691,13 +1694,8 @@ class _ReasoningToggle(Static):
 
 
 @lays_out_once()
-class _ReasoningBody(Static):
-    """Plain text of a reasoning message, which grows while it streams."""
-
-
-@lays_out_once()
 class ReasoningMessage(_StreamedTextParts, Vertical):
-    """Collapsible plain-text provider-visible reasoning."""
+    """Collapsible Markdown for provider-visible reasoning."""
 
     DEFAULT_CSS = """
     ReasoningMessage {
@@ -1706,7 +1704,11 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         margin: 0 0 1 0;
         color: $text-muted;
     }
-    ReasoningMessage #reasoning-body { display: none; padding: 0 1; }
+    ReasoningMessage #reasoning-body {
+        display: none;
+        padding: 0 1;
+        color: $text-muted;
+    }
     ReasoningMessage.-expanded #reasoning-body { display: block; }
     ReasoningMessage #reasoning-hint { color: $text-muted; text-style: italic; }
     """
@@ -1727,7 +1729,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         super().__init__(content, **kwargs)
         self._render_pending = False
         self._streaming = not content
-        self._body: Static | None = None
+        self._body: FinalMarkdown | None = None
         self._hint: Static | None = None
         # Last (has_content, expanded) pair written to the hint, so a 10 Hz
         # streaming flush does not rebuild an unchanged line every tick.
@@ -1743,10 +1745,10 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         """Compose the reasoning message.
 
         Yields:
-            Header, plain-text body, and toggle hint widgets.
+            Header, Markdown body, and toggle hint widgets.
         """
         yield _ReasoningToggle(Content.styled("Reasoning", "bold"))
-        yield _ReasoningBody(Content(self._content), id="reasoning-body")
+        yield FinalMarkdown(self._content, id="reasoning-body", literal_html=True)
         # A toggle, not a plain Static: the hint says "click", so clicking the
         # hint itself has to work as well as clicking the header.
         yield _ReasoningToggle(id="reasoning-hint")
@@ -1777,11 +1779,14 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
             return
         if self._body is None or self._hint is None:
             # Cached rather than re-queried: this runs on every streaming tick.
-            self._body = self.query_one("#reasoning-body", Static)
+            self._body = self.query_one("#reasoning-body", FinalMarkdown)
             self._hint = self.query_one("#reasoning-hint", Static)
         content = self._content
         has_content = bool(content) and not content.isspace()
-        self._body.update(Content(content))
+        if self._streaming:
+            self._body.append(content[len(self._body.source) :])
+        else:
+            self._body.update(content)
         hint_state = (has_content, self._expanded)
         if hint_state == self._hint_state:
             return
@@ -1826,7 +1831,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         self._flush_pending_render()
 
     async def set_content(self, content: str) -> None:
-        """Replace the complete plain-text reasoning content."""
+        """Replace the complete reasoning Markdown."""
         self._stop_flush_timer()
         self._render_pending = False
         self._streaming = False

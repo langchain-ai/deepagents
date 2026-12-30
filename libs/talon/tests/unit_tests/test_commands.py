@@ -26,6 +26,9 @@ def test_help_message_lists_every_visible_command():
     message = build_help_message()
 
     assert "/status —" in message
+    assert "/talon privacy on" in message
+    assert "/privacy off" in message
+    assert "checkpoints" in message
     for command in visible_commands():
         assert f"{command.text} — {command.summary}" in message
 

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
 import json
-import ntpath
 import os
 import signal
 from contextlib import suppress
@@ -15,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from deepagents_code._process import terminate_windows_tree
 from deepagents_code.hooks.capabilities import DEFAULT_COMMAND_TIMEOUT_SECONDS
 from deepagents_code.hooks.env import sanitize_hook_environ
 from deepagents_code.hooks.models.adapters import HOOK_WIRE_OUTPUT_ADAPTER
@@ -278,72 +277,12 @@ async def _terminate(process: Process) -> None:
             with suppress(OSError):
                 process.kill()
     elif os.name == "nt":
-        await _terminate_windows_tree(process)
+        await terminate_windows_tree(process)
     elif process.returncode is None:
         with suppress(OSError):
             process.kill()
     with suppress(OSError, TimeoutError):
         await asyncio.wait_for(process.wait(), timeout=_TERMINATE_WAIT_TIMEOUT)
-
-
-async def _terminate_windows_tree(process: Process) -> None:
-    if process.pid is None:
-        return
-    taskkill_path = _windows_taskkill_path()
-    taskkill = None
-    if taskkill_path is not None:
-        with suppress(OSError):
-            taskkill = await asyncio.create_subprocess_exec(
-                taskkill_path,
-                "/PID",
-                str(process.pid),
-                "/T",
-                "/F",
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-    if taskkill is not None:
-        try:
-            returncode = await asyncio.wait_for(
-                taskkill.wait(),
-                timeout=_TERMINATE_WAIT_TIMEOUT,
-            )
-        except TimeoutError:
-            with suppress(OSError):
-                taskkill.kill()
-            with suppress(OSError, TimeoutError):
-                await asyncio.wait_for(
-                    taskkill.wait(),
-                    timeout=_TERMINATE_WAIT_TIMEOUT,
-                )
-        else:
-            if returncode == 0:
-                return
-    if process.returncode is None:
-        with suppress(OSError):
-            process.kill()
-
-
-def _windows_taskkill_path() -> str | None:
-    try:
-        win_dll = getattr(ctypes, "WinDLL", None)
-        if win_dll is None:
-            return None
-        kernel32 = win_dll("kernel32", use_last_error=True)
-        get_system_directory = kernel32.GetSystemDirectoryW
-        get_system_directory.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
-        get_system_directory.restype = ctypes.c_uint
-        size = 260
-        while True:
-            buffer = ctypes.create_unicode_buffer(size)
-            length = get_system_directory(buffer, size)
-            if length == 0:
-                return None
-            if length < size:
-                return ntpath.join(buffer.value, "taskkill.exe")
-            size = length + 1
-    except AttributeError, OSError, TypeError, ValueError:
-        return None
 
 
 def _decode(value: bytes) -> str:

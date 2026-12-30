@@ -469,6 +469,7 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         catalog_loader: Callable[[Sequence[str], str | None], Awaitable[ModelCatalog]]
         | None = None,
         resolve_model: Callable[[str], Awaitable[ModelMetadata]] | None = None,
+        accept_selection: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         """Initialize the ModelSelectorScreen.
 
@@ -507,6 +508,10 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             catalog_loader: Load discovery and readiness from the inference host.
                 Without it, use the shared loader in the current process.
             resolve_model: Validate and normalize a choice before persisting it.
+            accept_selection: Accept a chosen spec before the selector closes,
+                for example by validating and saving it. Returns an error to
+                show in the footer, keeping the selector open, or `None` to
+                close with the choice.
         """
         super().__init__()
         self._current_model = current_model
@@ -526,6 +531,8 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         self._result_callback = result_callback
         self._catalog_loader = catalog_loader
         self._resolve_model = resolve_model
+        self._accept_selection = accept_selection
+        self._accept_worker: Worker[None] | None = None
         self._catalog: ModelCatalog | None = None
         self._catalog_config: ModelConfig | None = None
         self._recommended_only = not curated
@@ -648,10 +655,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         Returns:
             Index of the current model, or 0 if not found.
         """
-        if not self._current_model or not self._current_provider:
+        if self._current_model and self._current_provider:
+            current_spec = f"{self._current_provider}:{self._current_model}"
+        elif self._current_spec:
+            current_spec = self._current_spec
+        else:
             return 0
 
-        current_spec = f"{self._current_provider}:{self._current_model}"
         for i, (model_spec, _) in enumerate(self._filtered_models):
             if model_spec == current_spec:
                 return i
@@ -816,7 +826,10 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             )
             stored_default = None
         return _ModelData(
-            [(spec, spec.split(":", 1)[0]) for spec in catalog.models],
+            [
+                (spec, spec.partition(":")[0] if ":" in spec else "")
+                for spec in catalog.models
+            ],
             stored_default,
             catalog.profile_entries(),
             recent_specs,
@@ -1124,10 +1137,13 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         # masquerade as "no matches".
         haystacks: list[tuple[str, str, str]] = []
         for spec, provider in search_models:
-            label = provider_labels.get(provider)
-            if label is None:
-                label = provider_display_name(provider, config)
-                provider_labels[provider] = label
+            if not provider:
+                label = ""
+            else:
+                label = provider_labels.get(provider)
+                if label is None:
+                    label = provider_display_name(provider, config)
+                    provider_labels[provider] = label
             haystacks.append(
                 (spec, provider, f"{spec} {self._get_model_display_name(spec)} {label}")
             )
@@ -1400,9 +1416,11 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         selected_widget: ModelOption | None = None
 
         # Build current model spec for comparison
-        current_spec = None
-        if self._current_model and self._current_provider:
-            current_spec = f"{self._current_provider}:{self._current_model}"
+        current_spec = (
+            f"{self._current_provider}:{self._current_model}"
+            if self._current_model and self._current_provider
+            else self._current_spec
+        )
 
         # Collect all widgets first, then batch-mount once to avoid
         # individual DOM mutations per widget
@@ -1457,25 +1475,28 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         config = self._presentation_config()
 
         for provider, model_entries in by_provider.items():
-            # Provider header; auth/readiness indicator appended only when non-empty.
+            # Provider header; omitted for providerless options (such as Auto).
             auth_status = auth_statuses[provider]
-            provider_label = provider_display_name(provider, config)
-            if provider in self._install_extras:
-                auth_indicator = self._install_indicator()
-            else:
-                auth_indicator = self._format_auth_indicator(auth_status, glyphs)
-            if auth_indicator:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold] [dim]$auth[/dim]",
-                    provider=provider_label,
-                    auth=auth_indicator,
+            if provider:
+                provider_label = provider_display_name(provider, config)
+                if provider in self._install_extras:
+                    auth_indicator = self._install_indicator()
+                else:
+                    auth_indicator = self._format_auth_indicator(auth_status, glyphs)
+                if auth_indicator:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold] [dim]$auth[/dim]",
+                        provider=provider_label,
+                        auth=auth_indicator,
+                    )
+                else:
+                    header_content = Content.from_markup(
+                        "[bold]$provider[/bold]",
+                        provider=provider_label,
+                    )
+                all_widgets.append(
+                    Static(header_content, classes="model-provider-header")
                 )
-            else:
-                header_content = Content.from_markup(
-                    "[bold]$provider[/bold]",
-                    provider=provider_label,
-                )
-            all_widgets.append(Static(header_content, classes="model-provider-header"))
 
             for model_spec, _prov in model_entries:
                 is_current = model_spec == current_spec
@@ -1807,6 +1828,14 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
             if cap_parts
             else Content("")
         )
+
+        description = profile.get("description")
+        if (
+            isinstance(description, str)
+            and description
+            and not (ctx_parts or modality_parts or cap_parts)
+        ):
+            return Content.assemble(Content.styled(description, "dim"), "\n\n\n")
 
         # Line 4: Override notice
         displayed_keys = {k for k, _ in token_keys + modality_keys + capability_keys}
@@ -2504,8 +2533,40 @@ class ModelSelectorScreen(ModalScreen[tuple[str, str] | None]):
         """Cancel the selection."""
         self._dismiss_with_result(None)
 
+    def _show_selection_error(self, message: str) -> None:
+        """Show a rejected selection in the footer until the next restore."""
+        self._stop_help_restore_timer()
+        self.query_one(".model-selector-help", Static).update(
+            Content.styled(message, f"bold {theme.get_theme_colors(self).error}")
+        )
+        self._help_error_shown = True
+
     def _dismiss_with_result(self, result: tuple[str, str] | None) -> None:
         """Dismiss the selector and notify an optional direct result callback."""
+        if result is not None and self._accept_selection is not None:
+            # One check at a time: each may construct a model or refresh a token.
+            if self._accept_worker is None or self._accept_worker.is_finished:
+                self._accept_worker = self.run_worker(self._accept_then_dismiss(result))
+            return
+        if self._accept_worker is not None:
+            self._accept_worker.cancel()
+        self._finish_dismiss(result)
+
+    async def _accept_then_dismiss(self, result: tuple[str, str]) -> None:
+        """Close with `result` once `accept_selection` takes it; else show why not."""
+        if self._accept_selection is None:
+            return
+        self.query_one(".model-selector-help", Static).update(
+            Content.from_markup("Checking [bold]$spec[/bold]…", spec=result[0])
+        )
+        problem = await self._accept_selection(result[0])
+        if problem is not None:
+            self._show_selection_error(problem)
+            return
+        self._finish_dismiss(result)
+
+    def _finish_dismiss(self, result: tuple[str, str] | None) -> None:
+        """Notify the direct result callback and dismiss with `result`."""
         if self._result_callback is not None:
             self._result_callback(result)
         self.dismiss(result)

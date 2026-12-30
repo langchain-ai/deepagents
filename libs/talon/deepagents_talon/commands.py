@@ -30,6 +30,9 @@ _HELP_PREAMBLE = (
     "Each conversation keeps its context."
 )
 _HELP_TRAILER = (
+    "Privacy pauses LangSmith tracing and searchable history. Database checkpoints survive "
+    "restarts until /new or /privacy off. Chat platforms, model providers and tools may "
+    "retain data. In Slack DMs, use /talon privacy on.\n"
     "MCP: Ask to view, add, update, or remove a server (Linux/macOS), "
     "then approve the change when prompted. Updated tools are available next turn.\n"
     "OAuth: Ask to authenticate a configured MCP server. Open the sign-in link, "
@@ -93,6 +96,11 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         "Show Planner status, or turn it on, off, or reset its thread.",
         argument="on, off, or reset.",
     ),
+    ChatCommand(
+        "privacy",
+        "Check privacy for this conversation. Operators can use /privacy on or /privacy off.",
+        argument="Use on or off to switch modes, or omit to check privacy.",
+    ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
 
@@ -105,6 +113,7 @@ PAIR = CHAT_COMMANDS[5].text
 MODEL = CHAT_COMMANDS[6].text
 EFFORT = CHAT_COMMANDS[7].text
 PLANNER = CHAT_COMMANDS[8].text
+PRIVACY = CHAT_COMMANDS[9].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},
@@ -129,3 +138,21 @@ def build_help_message() -> str:
     """
     listing = "\n".join(f"{command.text} — {command.summary}" for command in visible_commands())
     return f"{_HELP_PREAMBLE}\n\n{listing}\n\n{_HELP_TRAILER}"
+
+
+def command_name(text: str) -> str | None:
+    """Parse a slash command, including bot-addressed variants.
+
+    Args:
+        text: Incoming chat message.
+
+    Returns:
+        Lowercase command without the bot suffix, or `None` for ordinary chat.
+    """
+    parts = text.strip().split(maxsplit=1)
+    if not parts:
+        return None
+    first = parts[0].lower()
+    if not first.startswith("/"):
+        return None
+    return first.split("@", maxsplit=1)[0]

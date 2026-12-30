@@ -35,6 +35,7 @@ from langchain_core.callbacks import AsyncCallbackManager
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
 from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_context
@@ -96,6 +97,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
+    is_private_session,
 )
 from deepagents_talon.mcp import (
     _cancel_mcp_elicitation,
@@ -112,7 +114,7 @@ from deepagents_talon.mcp_middleware import (
     TalonMCPMiddleware,
     deferred_mcp_middleware,
 )
-from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory import PRIVATE_MEMORY, PROMPT_CACHE_TTL, TalonMemoryMiddleware
 from deepagents_talon.memory_backend import ProtectedMemoryBackend
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
@@ -132,6 +134,7 @@ from deepagents_talon.observability import (
     langsmith_tracing_enabled,
     log_event,
     stable_log_ref,
+    suppress_tracing,
 )
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
@@ -1287,6 +1290,9 @@ class DeepAgentRuntime:
             activity.run_started(request.metadata.get("trigger"))
         try:
             with (
+                suppress_tracing()
+                if is_private_session(request.conversation_id)
+                else contextlib.nullcontext(),
                 _track_consumed_results(request.conversation_id, pending),
                 _CRON_EVIDENCE.set(self._cron_evidence(request)),
             ):
@@ -1326,10 +1332,16 @@ class DeepAgentRuntime:
                     f"{refresh_reason}, but the reload failed. The previous tools are still active."
                 )
                 break
+            memory = self._context_diagnostics.memory if self._context_diagnostics else ()
             async with self._turn_scope(
                 request, graph, snapshot, pending=None if replies else pending
             ):
-                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                with (
+                    PRIVATE_MEMORY.set(
+                        memory if is_private_session(request.conversation_id) else None
+                    ),
+                    track_mcp_changes(interactive=request.can_continue is not None) as changes,
+                ):
                     if refresh_reason is None:
                         reply = await self._invoke_until_text(request, activity)
                     elif request.can_continue and request.can_continue():
@@ -1501,12 +1513,29 @@ class DeepAgentRuntime:
             chat: Destination chat identifier.
             text: Successfully delivered text.
         """
+        if is_private_session(conversation_id):
+            return
         if isinstance(self.checkpointer, ConversationSaver) and text:
             await self.checkpointer.archive.record_delivery(
                 ArchiveScope(talon_history_channel=channel, talon_history_chat=chat),
                 conversation_id,
                 text,
             )
+
+    async def discard_private(self, conversation_id: str) -> None:
+        """Erase checkpoints for a stopped private session.
+
+        Args:
+            conversation_id: Private session identifier to discard.
+
+        Raises:
+            ValueError: If the session is not private.
+        """
+        if not is_private_session(conversation_id):
+            msg = "Cannot discard a normal session"
+            raise ValueError(msg)
+        if isinstance(self.checkpointer, BaseCheckpointSaver):
+            await self.checkpointer.adelete_thread(conversation_id)
 
     async def clear_history(self, channel: str, chat: str) -> None:
         """Erase all persisted sessions belonging to a channel and chat.
@@ -1849,6 +1878,8 @@ class DeepAgentRuntime:
             "recursion_limit": self.recursion_limit,
             "configurable": {"thread_id": conversation_id},
         }
+        if is_private_session(conversation_id):
+            return await self._invoke_payload_attempts(payload, conversation_id, config, None)
         planner = PLANNER_TURN_ACTIVE.get()
         if planner:
             config["configurable"] = {"thread_id": conversation_id, "checkpoint_ns": ""}
@@ -2739,10 +2770,11 @@ def _planner_history_context(request: AgentRequest) -> Generator[None]:
 
 @contextlib.contextmanager
 def _history_context(request: AgentRequest) -> Generator[None]:
-    """Expose the host's history scope, archiving into it only on unscheduled turns."""
+    """Read existing history without archiving private or scheduled turns."""
     scope = _history_scope(request)
     history = _HISTORY_SCOPE.set(scope)
-    archive = ACTIVE_ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
+    read_only = _SCHEDULED_TURN.get() or is_private_session(request.conversation_id)
+    archive = ACTIVE_ARCHIVE_SCOPE.set(None if read_only else scope)
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:
         yield
@@ -2782,7 +2814,7 @@ def _delete_conversations_tool(saver: ConversationSaver) -> BaseTool:
             session_ids: One session ID or a list from list_conversations or search_conversations.
         """
         scope = _current_history_scope()
-        if ACTIVE_ARCHIVE_SCOPE.get() is None:
+        if _SCHEDULED_TURN.get():
             msg = "Scheduled runs cannot delete conversations"
             raise RuntimeError(msg)
         return await saver.delete_conversations(

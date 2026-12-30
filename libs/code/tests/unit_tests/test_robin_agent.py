@@ -1291,7 +1291,7 @@ async def test_a_new_thread_already_says_which_repository_it_was_opened_for() ->
     robin = _Robin()
     async with _agent(robin, thread=None, repo="org/repo") as agent:
         assert await agent.describe("dcode-thread") == HostedThread(
-            repository="org/repo", started=False
+            repository="org/repo", model="Auto", started=False
         )
 
 
@@ -1445,6 +1445,37 @@ async def test_pages_named_with_no_address_at_all_are_not_linked_to() -> None:
         page = await agent.thread_url(agent.open_thread(_THREAD))
 
     assert page == f"https://robin.example.com/agents/{_THREAD}"
+
+
+async def test_history_shares_the_watchers_first_run_list() -> None:
+    robin = _Robin()
+    robin.runs = {"web": robin.elsewhere("web", "Continue", status="running")}
+    robin.saved = [
+        {"type": "ai", "content": "Earlier"},
+        {"type": "human", "content": _envelope("Continue")},
+    ]
+    listing = asyncio.Event()
+    release = asyncio.Event()
+    requests = 0
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        if request.url.path.endswith(_RUNS):
+            requests += 1
+            listing.set()
+            await release.wait()
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent) as prompts:
+        await asyncio.wait_for(listing.wait(), timeout=5)
+        # Start loading history before the watcher gets its response.
+        asyncio.get_running_loop().call_soon(release.set)
+        state = await agent.aget_state(_config())
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert requests == 1
+    assert [m["content"] for m in state.values["messages"]] == ["Earlier"]
+    assert prompt.payload == "Continue"
 
 
 async def test_a_threads_state_is_read_after_its_runs_are_listed() -> None:
@@ -1648,13 +1679,16 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
         # Before the first message there is no thread to ask Robin about, and
         # that is an answer: the app tells a first turn that opens a pull
         # request apart by the thread having had none.
-        assert await agent.describe("dcode-thread") == HostedThread(started=False)
+        assert await agent.describe("dcode-thread") == HostedThread(
+            model="Auto", started=False
+        )
         assert robin.started == []
 
         await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
         assert await agent.describe("dcode-thread") == HostedThread(
             title="Fix the flaky test",
+            title_pending=True,
             repository="org/repo",
             branch="fix-flaky-test",
             model="openai:gpt-5",
@@ -1672,9 +1706,79 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
             "costUsd": "free",
             "traceUrl": "file:///etc/hosts",
         }
-        assert await agent.describe("dcode-thread") == HostedThread(model="gpt-5")
+        assert await agent.describe("dcode-thread") == HostedThread(
+            model="gpt-5", title_pending=True
+        )
         robin.summary = None
         assert await agent.describe("dcode-thread") is None
+
+
+async def test_new_thread_title_pending_clears_once_robin_titles_or_renames_it() -> (
+    None
+):
+    prompt = "Investigate why auto thread title generation is not updating\n" + (
+        "x" * 60
+    )
+    seed = prompt[:80]
+    robin = _Robin()
+    robin.summary = {"title": seed, "model": "openai:gpt-5"}
+    async with _agent(robin, thread=None) as agent:
+        await _turn(agent, prompt, thread="dcode-thread")
+
+        first = await agent.describe("dcode-thread")
+        assert first is not None
+        assert first.title_pending is True
+
+        # Once Robin stores the generated title, polling stops.
+        robin.summary = {"title": "Fix auto thread title in dcode robin"}
+        generated = await agent.describe("dcode-thread")
+        assert generated is not None
+        assert generated.title == "Fix auto thread title in dcode robin"
+        assert generated.title_pending is False
+
+        # An explicit backend flag overrides the client-side seed heuristic.
+        robin.summary = {
+            "title": "Fix auto thread title in dcode robin",
+            "titlePending": True,
+        }
+        flagged = await agent.describe("dcode-thread")
+        assert flagged is not None
+        assert flagged.title_pending is True
+
+    # Renaming a newly created thread also clears its pending seed state.
+    robin_renamed = _Robin()
+    robin_renamed.summary = {"title": "Quick question"}
+    async with _agent(robin_renamed, thread=None) as agent:
+        await _turn(agent, "Quick question", thread="dcode-thread")
+        await agent.rename("dcode-thread", "Quick question")
+        described = await agent.describe("dcode-thread")
+        assert described is not None
+        assert described.title_pending is False
+
+
+@pytest.mark.parametrize(
+    ("priced", "expected_cost", "estimated"),
+    [
+        ({}, 2.42, True),
+        ({"first": 1.0}, 2.0, True),
+        ({"first": 0, "second": 0.5}, 0.5, False),
+    ],
+)
+async def test_robin_thread_cost_uses_estimates_only_for_unpriced_runs(
+    priced: dict[str, float], expected_cost: float, *, estimated: bool
+) -> None:
+    robin = _Robin()
+    robin.summary = {
+        "costUsd": sum(priced.values()) if priced else None,
+        "runCosts": priced,
+        "runCostEstimates": {"first": 1.42, "second": 1.0},
+    }
+    async with _agent(robin) as agent:
+        thread = await agent.describe(_THREAD)
+
+    assert thread is not None
+    assert thread.cost_usd == pytest.approx(expected_cost)
+    assert thread.cost_estimated is estimated
 
 
 @pytest.mark.parametrize(
@@ -1696,6 +1800,60 @@ async def test_a_thread_has_a_page_once_robin_has_the_thread(
         await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
         assert await agent.thread_url("dcode-thread") == page
+
+
+async def test_closing_a_replay_closes_its_response_before_returning() -> None:
+    robin = _Robin()
+    robin.starting = [robin.elsewhere("web", "Hello", status="running")]
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=httpx.ByteStream(_sse(_REPLY).content),
+    )
+
+    def served(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{_RUNS}/web/stream"):
+            return response
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent) as prompts:
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+        agent.next_turn_shows(prompt.correlation_id)
+        turn = await _started(agent)
+        assert not response.is_closed
+        await turn.aclose()
+        assert response.is_closed
+
+
+async def test_cancelling_a_run_lookup_closes_the_watch_in_the_watcher() -> None:
+    robin = _Robin()
+    looking_up = asyncio.Event()
+    closed_by = None
+    watcher = None
+
+    class Watch(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield _sse((("run_status", {"run_id": "web"}),)).content
+
+        async def aclose(self) -> None:
+            nonlocal closed_by
+            closed_by = asyncio.current_task()
+
+    async def served(request: httpx.Request) -> httpx.Response:
+        nonlocal watcher
+        if request.url.path.endswith(f"/threads/{_THREAD}/stream"):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Watch()
+            )
+        if request.url.path.endswith(f"/{_RUNS}/web"):
+            watcher = asyncio.current_task()
+            looking_up.set()
+            await asyncio.Event().wait()
+        return robin(request)
+
+    async with _agent(served) as agent, _prompts(agent):
+        await asyncio.wait_for(looking_up.wait(), timeout=5)
+    assert closed_by is watcher
 
 
 async def test_a_run_started_elsewhere_arrives_as_a_prompt_and_is_replayed() -> None:
@@ -1801,6 +1959,18 @@ async def test_opening_a_thread_mid_run_shows_that_run_once_as_a_live_turn() -> 
         ),
         ({"origin": "slack"}, "(Robin was started from Slack)"),
         ({"origin": "dashboard"}, "(Robin was started from its web app)"),
+        (
+            {"origin": "dashboard", "dashboard_client": "web"},
+            "(Robin was started from its web app)",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "desktop"},
+            "(Robin was started from its desktop app)",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "other"},
+            "(Robin was started from outside this terminal)",
+        ),
         # What Robin falls back to when it cannot tell says nothing more.
         ({"origin": "automation"}, "(Robin was started from outside this terminal)"),
         ({"origin": ["slack"]}, "(Robin was started from outside this terminal)"),
@@ -1830,9 +2000,26 @@ async def test_a_run_nobody_typed_is_still_shown(
     [
         ({"origin": "slack"}, "Do the thing", "Sent from Slack"),
         ({"origin": "dashboard"}, "Do the thing", "Sent from Robin's web app"),
+        (
+            {"origin": "dashboard", "dashboard_client": "web"},
+            "Do the thing",
+            "Sent from Robin's web app",
+        ),
+        (
+            {"origin": "dashboard", "dashboard_client": "desktop"},
+            "Do the thing",
+            "Sent from Robin's desktop app",
+        ),
+        # Non-browser dashboard clients without a dcode mark are not the web app.
+        ({"origin": "dashboard", "dashboard_client": "other"}, "Do the thing", None),
+        ({"origin": "dashboard", "dashboard_client": "acp"}, "Do the thing", None),
         # Another dcode session reaches Robin the way its web app does.
         (
-            {"origin": "dashboard", "dcode_client": "another-session"},
+            {
+                "origin": "dashboard",
+                "dashboard_client": "other",
+                "dcode_client": "another-session",
+            },
             "Do the thing",
             "Sent from another terminal",
         ),
@@ -2208,6 +2395,32 @@ async def test_a_model_or_effort_robin_lists_twice_is_offered_once() -> None:
     ]
 
 
+async def test_description_requests_options_while_waiting_for_the_thread() -> None:
+    robin = _Robin()
+    robin.summary = {"model": "a:careful"}
+    robin.options["models"][0]["context_window"] = 400_000
+    requesting_options = asyncio.Event()
+    requesting_thread = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/options"):
+            requesting_options.set()
+            await requesting_thread.wait()
+        else:
+            requesting_thread.set()
+            await requesting_options.wait()
+        return robin(request)
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(answer)
+    ) as http:
+        agent = RobinAgent(RobinClient(http), thread=_THREAD)
+        async with asyncio.timeout(5):
+            described = await agent.describe(_THREAD)
+        assert described is not None
+        assert described.context_window == 400_000
+
+
 async def test_a_thread_is_described_with_how_much_its_model_holds() -> None:
     """Robin's own app sizes its context meter with the same figure."""
     robin = _Robin()
@@ -2321,15 +2534,24 @@ async def test_a_saved_thread_says_how_full_its_context_is(
 
 
 @pytest.mark.parametrize(
-    "summary",
+    ("summary", "expected_auto"),
     [
         # Robin lists a thread left on the deployment's default this way.
-        {"model": "Default", "effort": None},
-        {"model": "z:retired", "effort": "high"},
+        ({"model": "Default", "effort": None}, True),
+        ({"model": "Default", "effort": None, "modelSelection": "auto"}, True),
+        # Once Auto routes a turn, Robin records the routed model alongside
+        # `modelSelection: "auto"`; the thread is still on Auto, not pinned.
+        ({"model": "b:fast", "effort": "medium", "modelSelection": "auto"}, True),
+        # Explicitly pinned retired/unoffered models are not on Auto.
+        ({"model": "z:retired", "effort": "high"}, False),
+        (
+            {"model": "z:retired", "effort": "high", "modelSelection": "explicit"},
+            False,
+        ),
     ],
 )
 async def test_a_thread_robin_picks_the_model_for_names_none(
-    summary: dict[str, Any],
+    summary: dict[str, Any], *, expected_auto: bool
 ) -> None:
     robin = _Robin()
     robin.summary = summary
@@ -2337,8 +2559,82 @@ async def test_a_thread_robin_picks_the_model_for_names_none(
         choice = await agent.model_choice(_THREAD)
 
     assert choice is not None
+    assert choice.supports_auto is True
+    assert choice.auto is expected_auto
     assert (choice.model, choice.effort) == ("", "")
     assert choice.running() is None
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected_window", "expected_resolution"),
+    [
+        (
+            {"model": "Default", "effort": None, "modelSelection": "auto"},
+            None,
+            ("", ""),
+        ),
+        (
+            {"model": "b:fast", "effort": "medium", "modelSelection": "auto"},
+            128_000,
+            ("b:fast", "medium"),
+        ),
+    ],
+)
+async def test_a_thread_on_auto_is_described_as_auto(
+    summary: dict[str, Any],
+    expected_window: int | None,
+    expected_resolution: tuple[str, str],
+) -> None:
+    robin = _Robin()
+    robin.options["models"][1]["context_window"] = 128_000
+    robin.summary = summary
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.effort) == ("Auto", "")
+    assert (described.resolved_model, described.resolved_effort) == expected_resolution
+    assert described.context_window == expected_window
+
+
+async def test_switching_to_auto_goes_to_robin_with_the_next_message_only() -> None:
+    robin = _Robin()
+    robin.summary = {
+        "model": "b:fast",
+        "effort": "medium",
+        "modelSelection": "explicit",
+    }
+    async with _agent(robin) as agent:
+        agent.choose_model("", "")
+        described = await agent.describe(_THREAD)
+        choice = await agent.model_choice(_THREAD)
+        robin.summary = {
+            "model": "b:fast",
+            "effort": "medium",
+            "modelSelection": "auto",
+        }
+        await _turn(agent, "First")
+        await _turn(agent, "Second")
+        after = await agent.describe(_THREAD)
+
+    assert described is not None
+    assert (described.model, described.effort) == ("Auto", "")
+    assert not described.resolved_model
+    assert choice is not None
+    assert choice.auto is True
+    assert (choice.model, choice.effort) == ("", "")
+    assert choice.running() is None
+    assert [run.get("config") for run in robin.started] == [
+        {
+            "configurable": {
+                "model_selection": "auto",
+                "model_selection_changed": True,
+            }
+        },
+        None,
+    ]
+    assert after is not None
+    assert (after.model, after.effort) == ("Auto", "")
 
 
 @pytest.mark.parametrize("enabled", [False, None])
@@ -2387,10 +2683,16 @@ async def test_a_model_chosen_here_goes_to_robin_with_the_next_message_only() ->
 async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None) as agent:
-        assert await agent.describe("local-thread") == HostedThread(started=False)
+        assert await agent.describe("local-thread") == HostedThread(
+            model="Auto", started=False
+        )
+        initial = await agent.model_choice("local-thread")
         agent.choose_model("b:fast", "low")
         described = await agent.describe("local-thread")
 
+    assert initial is not None
+    assert initial.supports_auto is True
+    assert initial.auto is True
     # Shown as what the thread will run with, and not as a thread Robin has.
     assert described == HostedThread(model="b:fast", effort="low", started=False)
 
@@ -2437,3 +2739,40 @@ async def test_a_thread_names_the_pull_request_robin_opened(
 
     assert described is not None
     assert (described.pull_request_url, described.pull_request) == (url, called)
+    assert [pr.url for pr in described.available_pull_requests] == (
+        [url] if url else []
+    )
+
+
+async def test_a_coordinator_lists_distinct_prs_from_readable_workers() -> None:
+    robin = _Robin()
+    assert robin.summary is not None
+    first = {
+        "number": 7,
+        "url": "https://github.com/org/repo/pull/7",
+        "createdAt": "2026-12-26T00:00:00Z",
+    }
+    worker = {
+        "number": 8,
+        "url": "https://github.com/org/other/pull/8",
+        "createdAt": "2026-12-27T00:00:00Z",
+        "repoFullName": "org/other",
+        "title": "Worker fix",
+        "state": "draft",
+    }
+    robin.summary.update(
+        pr=first,
+        pullRequests=[first],
+        taskWorkers=[{"pullRequests": [first, worker, {"url": "file:///etc/passwd"}]}],
+    )
+    async with _agent(robin) as agent:
+        described = await agent.describe(_THREAD)
+
+    assert described is not None
+    listed = described.available_pull_requests
+    assert [pr.url for pr in listed] == [worker["url"], first["url"]]
+    assert (listed[0].label, listed[0].title, listed[0].state) == (
+        "org/other#8",
+        "Worker fix",
+        "draft",
+    )

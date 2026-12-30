@@ -14,7 +14,7 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import Markdown, Static
 
-from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
+from deepagents_code.tui.widgets.final_markdown import FinalMarkdown, _widget
 from deepagents_code.tui.widgets.final_markdown._stream import StreamLayout
 from deepagents_code.tui.widgets.messages import AssistantMessage
 
@@ -328,6 +328,57 @@ def _cells(app: App[None], widget: Widget) -> list[list[Segment]]:
     ]
 
 
+class _OffscreenReplyApp(App[None]):
+    CSS = "#spacer { height: 60; }"
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static("above the reply", id="spacer")
+            yield FinalMarkdown(_CORPUS["fences"], id="reply")
+
+
+@pytest.mark.parametrize("change", ["none", "ansi", "resize", "source"])
+async def test_offscreen_reply_after_palette_switch(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep old heights offscreen, but draw fresh rows and honor geometry changes."""
+    app = _OffscreenReplyApp()
+    async with app.run_test(size=(80, 48)) as pilot:
+        scroller = app.query_one(VerticalScroll)
+        reply = app.query_one("#reply", FinalMarkdown)
+        await pilot.pause()
+        old_height = reply.size.height
+        assert old_height > 0
+        assert reply.region.y >= app.size.height
+        measure = Mock(wraps=_widget.layout)
+        monkeypatch.setattr(_widget, "layout", measure)
+
+        app.theme = "textual-light"
+        app.screen.refresh(layout=True)
+        await pilot.pause()
+        assert reply.size.height == old_height
+        measure.assert_not_called()
+
+        if change == "ansi":
+            app.theme = "ansi-dark"
+        elif change == "resize":
+            await pilot.resize_terminal(40, 48)
+        elif change == "source":
+            reply.update("One line")
+        await pilot.pause()
+
+        fresh = FinalMarkdown(reply.source)
+        await scroller.mount(fresh)
+        await pilot.pause()
+        assert reply.size.height == fresh.size.height
+        assert (reply.size.height == old_height) == (change == "none")
+
+        scroller.scroll_end(animate=False, immediate=True)
+        await pilot.pause()
+        assert _cells(app, reply)
+        assert _cells(app, reply) == _cells(app, fresh)
+
+
 _STREAMS = {
     **{name: source for name, source in _CORPUS.items() if name != "reference_links"},
     "crlf_line_ends": _CORPUS["mixed"].replace("\n", "\r\n"),
@@ -400,6 +451,37 @@ async def test_stream_follows_theme_and_width_changes() -> None:
             finished = await _finished(app, text)
             await pilot.pause()
             assert _cells(app, stream) == _cells(app, finished), text
+
+
+async def test_component_styles_follow_the_reply_and_theme() -> None:
+    """An ancestor selector colors only its own reply, even after a theme switch."""
+    from textual.color import Color
+
+    class StyledReplies(App[None]):
+        CSS = ".marked FinalMarkdown > .strong { color: $primary; }"
+
+        def compose(self) -> ComposeResult:
+            with Vertical(classes="marked"):
+                yield FinalMarkdown("**marked**")
+            yield FinalMarkdown("**plain**")
+
+    app = StyledReplies()
+    async with app.run_test() as pilot:
+        marked, plain = app.query(FinalMarkdown)
+        for theme in ("textual-dark", "textual-light", "ansi-dark"):
+            app.theme = theme
+            await pilot.pause()
+            styled = _cells(app, marked)[0][0].style
+            normal = _cells(app, plain)[0][0].style
+            assert styled is not None
+            assert styled.bold
+            assert normal is not None
+            assert normal.bold
+            assert (
+                styled.color
+                == Color.parse(app.get_css_variables()["primary"]).rich_color
+            )
+            assert normal.color != styled.color
 
 
 async def test_theme_with_new_accents_repaints_kept_rows() -> None:

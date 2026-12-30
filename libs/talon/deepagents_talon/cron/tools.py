@@ -18,6 +18,7 @@ from deepagents_talon.cron.jobs import (
     DeliverTo,
     parse_until,
 )
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL
 
 OriginFactory = Callable[[], CronOrigin]
 _PAIRED_QUOTE_LENGTH = 2
@@ -37,13 +38,23 @@ for later days and thread delivery for short follow-ups."""
 
 SKILLS_HELP = "Pin up to 8 installed skills by name."
 
-_JOB_HELP = f"""{SCHEDULE_HELP}
+_FOLLOW_UP_INPUTS = """In the `{field}`, include the task, constraints, and full lookup
+identifiers with required scope (e.g. workspace ID with issue IDs). For access that depends on
+authorization, tell the follow-up to verify current authorization at run time for the exact
+action and target. Do not store credentials or treat the schedule as authorization."""
+
+_JOB_HELP = f"""{_FOLLOW_UP_INPUTS.format(field="prompt")}
+{SCHEDULE_HELP}
 {UNTIL_HELP}
 {DELIVER_TO_HELP}
 {SKILLS_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+Talon posts each run's final reply to its delivery destination. Include the user's
+notification rules in the job prompt, including any request for a report on every run.
+For a change-only job, for example: "Report errors or blockers and any changes;
+otherwise return exactly {SILENT_SENTINEL} and don't send a recap."
 Only jobs from the active Planner Home conversation can send one outcome or blocker
 receipt via `message_planner`. Scheduled jobs cannot perform actions requiring approval.
 {_JOB_HELP}"""
@@ -271,6 +282,7 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
 
 
 _WAKE_UNTIL_HELP = "For recurring wakes, repeat_times caps runs and until sets a deadline."
+_WAKE_INPUTS = _FOLLOW_UP_INPUTS.format(field="reason")
 
 _WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a direct Planner Wake to resume the Planner thread later.
 Does not run a separate cron LLM turn or post directly to chat.
@@ -278,7 +290,7 @@ Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
 {_WAKE_UNTIL_HELP}
 Tag wakes with a `goal` label so `/planner` groups them by Goal.
-Keep full lookup IDs in the reason so a follow-up Worker can use them.
+{_WAKE_INPUTS}
 A one-shot reuses a recurring wake covering the same Goal and name.
 Use `edit_wake` to change it or a distinct name for a separate follow-up."""
 
@@ -287,7 +299,8 @@ Supply only changes. Set enabled to false to pause a Goal's wake or true to resu
 Clear goal or until with an empty string.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
-{_WAKE_UNTIL_HELP}"""
+{_WAKE_UNTIL_HELP}
+{_WAKE_INPUTS}"""
 
 
 class PlannerWakeTools:

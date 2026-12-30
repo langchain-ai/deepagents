@@ -107,6 +107,10 @@ async def test_task_explains_connector_only_lookups_and_deltas(
         assert "read each artifact with its attached tools" in guidance
         assert "inline the smallest permitted excerpt" in guidance
         assert "baseline and current data, or the exact changed identities" in guidance
+        assert "workspace ID with issue IDs" in guidance
+        assert "non-secret authorization context" in guidance
+        assert "already valid for the exact action and target" in guidance
+        assert "Never pass credentials or infer, grant, or extend permissions" in guidance
         assert "only the tools needed" in guidance
         assert "in the background" in model._seen_messages[0][0].text
     finally:

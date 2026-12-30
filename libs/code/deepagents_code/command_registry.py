@@ -146,6 +146,31 @@ MCP = SlashCommand(
 )
 
 
+RECAP = SlashCommand(
+    name="/recap",
+    description="Summarize this session and its next step",
+    bypass_tier=BypassTier.QUEUED,
+    hidden_keywords="summary summarize catch up",
+)
+
+
+SELECT_MODEL = SlashCommand(
+    name="/model",
+    description="Switch models or edit model settings",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hosted_description="Choose the model {service} runs this thread with",
+    hosted_argument_hint="[<model>]",
+)
+
+
+PROMPTS = SlashCommand(
+    name="/prompts",
+    description="Search and reuse a previous prompt",
+    bypass_tier=BypassTier.IMMEDIATE_UI,
+    hidden_keywords="history clipboard recent recall submitted",
+)
+
+
 COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(
         name="/agents",
@@ -261,19 +286,8 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.IMMEDIATE_UI,
         hidden_keywords="plugin marketplace skills mcp enable disable install",
     ),
-    SlashCommand(
-        name="/prompts",
-        description="Search and reuse a previous prompt",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hidden_keywords="history clipboard recent recall submitted",
-    ),
-    SlashCommand(
-        name="/model",
-        description="Switch models or edit model settings",
-        bypass_tier=BypassTier.IMMEDIATE_UI,
-        hosted_description="Choose the model {service} runs this thread with",
-        hosted_argument_hint="[<model>]",
-    ),
+    PROMPTS,
+    SELECT_MODEL,
     SlashCommand(
         name="/notifications",
         description="Review notifications and configure warning settings",
@@ -295,6 +309,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         bypass_tier=BypassTier.QUEUED,
         hidden_keywords="refresh plugin plugins marketplace",
     ),
+    RECAP,
     SlashCommand(  # Static alias; not auto-generated from skill discovery
         name="/skill-creator",
         description="Create or refine agent skills",
@@ -327,7 +342,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand(
         name="/open",
-        description="Open this Robin thread, or its pull request, outside the terminal",
+        description="Open this Robin thread or a pull request outside the terminal",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="browser link url share view robin pull request github",
         argument_hint="[web|desktop|pr]",

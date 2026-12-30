@@ -14,7 +14,7 @@ from textual.geometry import Offset
 from textual.widgets import Static
 
 from deepagents_code import theme
-from deepagents_code._env_vars import HIDE_CWD
+from deepagents_code._env_vars import HIDE_CWD, HIDE_GIT_BRANCH
 from deepagents_code.config import (
     ASCII_GLYPHS,
     UNICODE_GLYPHS,
@@ -337,6 +337,35 @@ class TestHostedThread:
 
             assert pilot.app.query_one("#cwd-display").display is False
             assert pilot.app.query_one("#branch-display").display is False
+
+    async def test_model_label_stays_right_aligned_without_branch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_model(provider="", model="Auto")
+            await pilot.pause()
+
+            model_label = pilot.app.query_one("#model-display", ModelLabel)
+            assert model_label.region.right == bar.region.right
+
+            bar.set_hosted_thread(repository="org/repo", branch="main")
+            await pilot.pause()
+            assert model_label.region.right == bar.region.right
+
+            bar.set_hosted_thread(repository="", branch="")
+            await pilot.pause()
+            assert model_label.region.right == bar.region.right
+
+        monkeypatch.setenv(HIDE_GIT_BRANCH, "1")
+        async with StatusBarApp().run_test(size=(120, 24)) as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_model(provider="openai", model="gpt-5")
+            await pilot.pause()
+
+            model_label = pilot.app.query_one("#model-display", ModelLabel)
+            assert pilot.app.query_one("#branch-display").display is False
+            assert model_label.region.right == bar.region.right
 
 
 class TestEdgeAlignment:

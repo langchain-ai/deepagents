@@ -286,7 +286,7 @@ def _collect_updates() -> DiagnosticSection:
     Returns:
         The `Updates` section.
     """
-    from deepagents_code.config import _is_editable_install
+    from deepagents_code.config import _get_vcs_install_source, _is_editable_install
     from deepagents_code.update_check import (
         get_cached_update_available,
         get_last_update_check_time,
@@ -295,12 +295,15 @@ def _collect_updates() -> DiagnosticSection:
     )
 
     editable = _is_editable_install()
+    vcs_source = None if editable else _get_vcs_install_source()
     checks_enabled = is_update_check_enabled()
     # Read once and share with both rows below so they cannot straddle a
     # concurrent cache refresh and disagree.
     checked_at = get_last_update_check_time()
     if editable:
         auto_updates = "disabled (editable install)"
+    elif vcs_source is not None:
+        auto_updates = f"disabled (installed from {vcs_source})"
     else:
         auto_updates = "enabled" if is_auto_update_enabled() else "disabled"
 
@@ -320,6 +323,7 @@ def _collect_updates() -> DiagnosticSection:
                     available,
                     latest,
                     editable=editable,
+                    from_vcs=vcs_source is not None,
                     checks_enabled=checks_enabled,
                     checked_at=checked_at,
                 ),
@@ -334,13 +338,17 @@ def _format_latest_version(
     latest: str | None,
     *,
     editable: bool,
+    from_vcs: bool = False,
     checks_enabled: bool,
     checked_at: float | None,
 ) -> str:
     """Describe the cached latest version, or why no answer is available.
 
-    A cached answer is reported whenever one exists, since it is a true
-    statement about the installed version. Otherwise the cause is named:
+    An install from version control is never compared: a release cannot be
+    installed over it, and any cached answer was written by another install
+    sharing the state directory. Otherwise
+    a cached answer is reported whenever one exists, since it is a true
+    statement about the installed version. Failing that the cause is named:
     editable installs and disabled checks never contact PyPI at all, so any
     stamp on disk was written by another install sharing the state directory.
     Failing that, the stamp separates an expired cache (repeated fetch failures
@@ -354,6 +362,7 @@ def _format_latest_version(
         latest: Cached latest version, or `None` when the cache holds no usable
             answer.
         editable: Whether this is an editable install.
+        from_vcs: Whether this install came from version control (e.g. git).
         checks_enabled: Whether update checks are enabled by config and env.
         checked_at: Epoch time of the last recorded check, or `None`.
 
@@ -362,6 +371,8 @@ def _format_latest_version(
     """
     from deepagents_code.update_check import is_update_cache_fresh
 
+    if from_vcs:
+        return "not checked (installed from version control)"
     if latest is not None:
         return f"v{latest} available" if available else "up to date"
     if editable:

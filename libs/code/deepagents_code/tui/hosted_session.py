@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from textual.app import ScreenStackError
+from textual.containers import VerticalScroll
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.style import Style as TStyle
 
 from deepagents_code._session_stats import format_cost
-from deepagents_code.command_registry import RESUME_THREAD
+from deepagents_code.command_registry import RESUME_THREAD, SELECT_MODEL
 from deepagents_code.tui.widgets.messages import AppMessage, ErrorMessage
 
 if TYPE_CHECKING:
@@ -27,6 +31,7 @@ if TYPE_CHECKING:
         HostedAgent,
         HostedModel,
         HostedModelChoice,
+        HostedPullRequest,
         HostedThread,
         HostedThreadEntry,
     )
@@ -43,6 +48,15 @@ _THREAD_ASK_WAIT_SECONDS = 3.0
 """Longest wait for a hosting service to answer about a thread, when a person
 is waiting on the answer.
 """
+
+_TITLE_POLL_DELAYS = (2.0, 4.0, 8.0, 16.0)
+"""Backoff delays in seconds while waiting for a service's generated title."""
+
+_AUTO_MODEL = "auto"
+"""Spec representing a hosting service's Auto model mode in `/model`."""
+
+_AUTO_DESCRIPTION = "Automatically picks the model and effort for this thread."
+"""Detail footer text shown for Auto mode in `/model`."""
 
 
 class HostedSession:
@@ -61,8 +75,8 @@ class HostedSession:
         """What the hosting service last said about the open thread."""
         self.resumed_note: tuple[str, AppMessage] | None = None
         """The thread a "Resumed thread" note was shown for, and the note."""
-        self._pull_request: tuple[str, str] | None = None
-        """The thread last asked about, and the pull request it had then."""
+        self._seen_pull_requests: tuple[str, frozenset[str]] | None = None
+        """The active thread and the PR URLs it already had or announced."""
         self._threads_listed: list[HostedThreadEntry] | None = None
         """The threads the service last listed, shown while it is asked again."""
         self._listed_ahead = False
@@ -71,6 +85,12 @@ class HostedSession:
         """The lists the service is being asked for before anything is shown."""
         self._tasks: set[asyncio.Task[None]] = set()
         """Lookups of the thread's details still in flight."""
+        self._describe_seq = 0
+        """Monotonic counter ordering `describe` requests and local renames."""
+        self._applied_title_seq = 0
+        """Sequence number of the newest title applied to the active thread."""
+        self._title_watch: tuple[str, asyncio.Task[None]] | None = None
+        """Active thread and background task polling while its title is pending."""
 
     def close(self) -> None:
         """Give up on what the service is still being asked, as the app closes.
@@ -78,6 +98,7 @@ class HostedSession:
         Teardown cancels the turn in progress the way Esc does. The service's
         work outlives this app, so it is told that nobody asked it to stop.
         """
+        self._cancel_title_watch()
         for lookup in self._tasks:
             lookup.cancel()
         self.agent.detach()
@@ -89,9 +110,11 @@ class HostedSession:
             command: The raw command text (displayed as user message).
         """
         place = command.strip().lower().partition(" ")[2].strip() or "web"
-        if place == "pr":
-            output: str | Content = await self._open_pull_request()
-        elif place not in {"web", "desktop"}:
+        target, _, number = place.partition(" ")
+        if target == "pr":
+            await self._open_pull_request(command, number.strip())
+            return
+        if place not in {"web", "desktop"}:
             output = "Usage: /open [web|desktop|pr]"
         else:
             output = await self._open_thread(desktop=place == "desktop")
@@ -198,34 +221,57 @@ class HostedSession:
             await self._app._show_command_output(command, output)
             return
         if name.casefold() == "/effort":
-            picked = await self._pick_effort(command, choice, wanted)
+            picked: tuple[HostedModel | None, str] | None = await self._pick_effort(
+                command, choice, wanted
+            )
         else:
             picked = await self._pick_model(command, choice, wanted)
         if picked is None:
             return
         model, effort = picked
+        if model is None:
+            await self._apply_auto_model(command, choice)
+            return
         if (model.model, effort) == (choice.model, choice.effort):
             output = f"This thread already runs with {model.label} ({effort})."
             await self._app._show_command_output(command, output)
             return
         self.agent.choose_model(model.model, effort)
-        try:
-            await self.show_thread()
-        except Exception:
-            # The choice is made either way: only the status bar is behind.
-            logger.warning("Could not show a hosted thread's model", exc_info=True)
+        await self._refresh_chosen_model()
         output = (
             f"{self.agent.label} runs this thread with {model.label} ({effort}) "
             "from your next message."
         )
         await self._app._show_command_output(command, output)
 
+    async def _apply_auto_model(self, command: str, choice: HostedModelChoice) -> None:
+        """Switch a hosted thread back to Auto mode, or report it is already on Auto."""
+        label = self.agent.label
+        if choice.auto:
+            output = f"This thread already lets {label} pick the model (Auto)."
+            await self._app._show_command_output(command, output)
+            return
+        self.agent.choose_model("", "")
+        await self._refresh_chosen_model()
+        output = (
+            f"{label} picks the model for this thread (Auto) from your next message."
+        )
+        await self._app._show_command_output(command, output)
+
+    async def _refresh_chosen_model(self) -> None:
+        """Refresh the status bar after changing a hosted thread's model."""
+        try:
+            await self.show_thread()
+        except Exception:
+            # The choice is made either way: only the status bar is behind.
+            logger.warning("Could not show a hosted thread's model", exc_info=True)
+
     async def _pick_model(
         self,
         command: str,
         choice: HostedModelChoice,
         wanted: str,
-    ) -> tuple[HostedModel, str] | None:
+    ) -> tuple[HostedModel | None, str] | None:
         """Settle which of a hosting service's models the person means.
 
         Args:
@@ -234,9 +280,10 @@ class HostedSession:
             wanted: The model named with the command. Empty opens the list.
 
         Returns:
-            The model and the effort to run it with, or `None` when nothing
-                was chosen. The effort in effect is kept for the same model;
-                another model starts from the effort its service suggests.
+            The model and the effort to run it with, `(None, "")` for Auto
+                mode, or `None` when nothing was chosen. The effort in effect
+                is kept for the same model; another model starts from the
+                effort its service suggests.
         """
         from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
 
@@ -250,22 +297,24 @@ class HostedSession:
                 del recommended, current
                 return await asyncio.to_thread(_model_catalog, choice)
 
+            if choice.running():
+                title = f"Select {label} Model (current: {choice.model})"
+            elif choice.auto:
+                title = f"Select {label} Model (current: Auto)"
+            else:
+                title = f"Select {label} Model"
+            description = (
+                None
+                if choice.running() or choice.supports_auto
+                else f"{label} picks the model for this thread until you choose one."
+            )
             # The app's own model selector, listing what the service offers.
             # The service holds the credentials and keeps no default here, so
             # the selector checks no provider and offers no Ctrl+S.
             picked = await self._app._push_screen_wait(
                 ModelSelectorScreen(
-                    title=(
-                        f"Select {label} Model (current: {choice.model})"
-                        if choice.running()
-                        else f"Select {label} Model"
-                    ),
-                    description=(
-                        None
-                        if choice.running()
-                        else f"{label} picks the model for this thread until "
-                        "you choose one."
-                    ),
+                    title=title,
+                    description=description,
                     recommended_models={},
                     include_recent_models=False,
                     default_scope=None,
@@ -277,6 +326,8 @@ class HostedSession:
                 return None
             wanted = picked[0]
         asked = wanted.casefold()
+        if choice.supports_auto and asked == _AUTO_MODEL:
+            return None, ""
         named = [
             model
             for model in choice.models
@@ -288,7 +339,10 @@ class HostedSession:
             }
         ]
         if len(named) != 1:
-            offered_models = ", ".join(model.model for model in choice.models)
+            offered_names = ([_AUTO_MODEL] if choice.supports_auto else []) + [
+                model.model for model in choice.models
+            ]
+            offered_models = ", ".join(offered_names)
             output = (
                 f"{label} offers no model named {wanted}. It offers: {offered_models}."
             )
@@ -321,7 +375,8 @@ class HostedSession:
         if model is None:
             output = (
                 f"{self.agent.label} picks the model for this thread, and its "
-                "effort with it. Choose a model with /model first."
+                f"effort with it. Choose a model with {SELECT_MODEL.name} to set "
+                "the effort yourself."
             )
             await self._app._show_command_output(command, output)
             return None
@@ -409,6 +464,8 @@ class HostedSession:
         self.agent.thread_shown(shown)
         if not opened:
             return
+        self._cancel_title_watch()
+        self._advance_title_seq()
         # The service names its threads and says where they run. Until it has
         # answered for this one, what it said of the last is not shown.
         self.thread = None
@@ -417,8 +474,10 @@ class HostedSession:
         self._app._update_terminal_title()
         if self._app._status_bar is not None:
             self._app._status_bar.set_hosted_thread(repository="", branch="")
+            self._app._status_bar.set_model(provider="", model="")
             # Nor is the last thread's model the measure of this one's context.
             self._app._status_bar.set_context_limit(None)
+        self.sync_welcome_banner(shown)
         self.refresh_thread()
 
     async def learn_where_thread_works(self) -> None:
@@ -513,19 +572,63 @@ class HostedSession:
         outcome = await self._open_in_browser(thread.trace_url)
         return _with_link(outcome, thread.trace_url)
 
-    async def _open_pull_request(self) -> str | Content:
-        """Open the pull request the hosting service opened in the current thread.
-
-        Returns:
-            What happened, with the pull request's link when there is one.
-        """
+    async def _open_pull_request(self, command: str, number: str) -> None:
+        """Open a PR directly or offer a choice if there are several."""
+        asked = self._app._lc_thread_id
         thread = await self._thread_now()
-        if thread is None or not thread.pull_request_url:
-            return f"{self.agent.label} has not opened a pull request in this thread."
-        outcome = await self._open_in_browser(thread.pull_request_url)
-        if thread.pull_request:
-            outcome = f"Pull request {thread.pull_request}. {outcome}"
-        return _with_link(outcome, thread.pull_request_url)
+        if asked != self._app._lc_thread_id:
+            return
+        pulls = thread.available_pull_requests if thread else ()
+        if number:
+            matches = tuple(
+                pr for pr in pulls if pr.number == f"#{number.removeprefix('#')}"
+            )
+            if not matches:
+                await self._app._show_command_output(
+                    command,
+                    "No matching pull request. Use /open pr to see what is available.",
+                )
+                return
+            pulls = matches
+        if not pulls:
+            await self._app._show_command_output(
+                command,
+                f"{self.agent.label} has not opened a pull request in this thread.",
+            )
+        elif len(pulls) == 1:
+            await self._show_opened_pull_request(command, pulls[0])
+        else:
+            self._app._schedule_off_message_pump(
+                self._pick_pull_request(command, pulls, asked),
+                context="hosted-pull-requests",
+            )
+
+    async def _pick_pull_request(
+        self, command: str, pulls: tuple[HostedPullRequest, ...], asked: str | None
+    ) -> None:
+        from deepagents_code.tui.modals.pull_request_selector import (
+            PullRequestSelectorScreen,
+        )
+
+        try:
+            if asked != self._app._lc_thread_id:
+                return
+            chosen = await self._app._push_screen_wait(PullRequestSelectorScreen(pulls))
+            if chosen is not None and asked == self._app._lc_thread_id:
+                await self._show_opened_pull_request(command, chosen)
+        except Exception:
+            logger.exception("Could not open a hosted pull request")
+            await self._app._show_command_output(
+                command, "Could not open the pull request."
+            )
+
+    async def _show_opened_pull_request(
+        self, command: str, pr: HostedPullRequest
+    ) -> None:
+        outcome = await self._open_in_browser(pr.url)
+        if pr.number:
+            outcome = f"Pull request {pr.label}. {outcome}"
+        await self._app._show_command_output(command, _with_link(outcome, pr.url))
 
     async def _open_in_desktop_app(self, url: str) -> str:
         """Hand a thread's link to the hosting service's desktop app.
@@ -576,6 +679,8 @@ class HostedSession:
             return
         if thread_id != self._app._lc_thread_id:
             return
+        self._cancel_title_watch(thread_id)
+        self._advance_title_seq()
         self._app._thread_name = name
         self._app._thread_name_owner = thread_id
         self._app._update_terminal_title()
@@ -584,6 +689,82 @@ class HostedSession:
                 await self._app._mount_message_unlocked(
                     AppMessage(f"Thread renamed: {name} (F2 to edit)")
                 )
+
+    def sync_welcome_banner(self, thread_id: str | None = None) -> None:
+        """Sync the welcome banner thread ID with the hosting service's ID."""
+        target = self._app._lc_thread_id if thread_id is None else thread_id
+        self._app._update_welcome_banner(
+            target,
+            missing_message="Welcome banner not found during hosted thread sync (%s)",
+            warn_if_missing=False,
+        )
+
+    def on_stream_started(self, thread_id: str) -> None:
+        """Sync banner and thread metadata once a hosted turn begins streaming.
+
+        Args:
+            thread_id: The thread whose turn just emitted its first event.
+        """
+        self.sync_welcome_banner(thread_id)
+        if (
+            self.thread is None
+            or not self.thread.started
+            or self.thread.title_pending
+            or self._app._thread_name_owner != thread_id
+            or not self._app._thread_name
+        ):
+            self.refresh_thread()
+
+    def _advance_title_seq(self) -> None:
+        """Advance the title sequence so older in-flight lookups are ignored."""
+        self._describe_seq += 1
+        self._applied_title_seq = self._describe_seq
+
+    def _cancel_title_watch(self, thread_id: str | None = None) -> None:
+        """Stop polling for a pending title, optionally scoped to `thread_id`."""
+        watch = self._title_watch
+        if watch is None or (thread_id is not None and watch[0] != thread_id):
+            return
+        self._title_watch = None
+        task = watch[1]
+        if task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _ensure_title_watch(self, thread_id: str) -> None:
+        """Start bounded background polling while the service generates a title."""
+        if self._app._exiting:
+            return
+        watch = self._title_watch
+        if watch is not None and watch[0] == thread_id and not watch[1].done():
+            return
+        self._cancel_title_watch()
+        from deepagents_code.app import _log_task_exception
+
+        task = asyncio.create_task(self._poll_pending_title(thread_id))
+        self._title_watch = (thread_id, task)
+        self._tasks.add(task)
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            self._tasks.discard(done)
+            if self._title_watch is not None and self._title_watch[1] is done:
+                self._title_watch = None
+
+        task.add_done_callback(_cleanup)
+        task.add_done_callback(_log_task_exception)
+
+    async def _poll_pending_title(self, thread_id: str) -> None:
+        """Re-fetch thread metadata until the service finishes naming it."""
+        for delay in _TITLE_POLL_DELAYS:
+            await asyncio.sleep(delay)
+            if self._app._exiting or thread_id != self._app._lc_thread_id:
+                return
+            await self.show_thread()
+            if (
+                self.thread is not None
+                and self.thread.started
+                and not self.thread.title_pending
+            ):
+                return
 
     def refresh_thread(self, *, turn_ended: bool = False) -> None:
         """Start showing where a hosted thread runs, without waiting for it.
@@ -599,6 +780,7 @@ class HostedSession:
             # A turn cut short by the app closing still ends, with nothing
             # left to show its thread in.
             return
+        self.sync_welcome_banner()
         from deepagents_code.app import _log_task_exception
 
         def start(lookup: Coroutine[None, None, None]) -> asyncio.Task[None]:
@@ -662,7 +844,8 @@ class HostedSession:
         asked = self._app._lc_thread_id
         if not asked:
             return
-        name_asked_with = (self._app._thread_name, self._app._thread_name_owner)
+        self._describe_seq += 1
+        seq = self._describe_seq
         new = self.agent.service_thread(asked) is None
         thread = await self.agent.describe(asked)
         if thread is None and new and not turn_ended:
@@ -675,24 +858,34 @@ class HostedSession:
             return
         self.thread = thread
         # The service names its threads, so its title is the thread's name: once
-        # it has the thread, and unless the thread was renamed here while the
-        # service was answering, which is newer than what it said.
-        name_now = (self._app._thread_name, self._app._thread_name_owner)
-        if thread.started and name_now == name_asked_with:
+        # it has the thread, and unless a rename or newer lookup already won.
+        if thread.started and seq > self._applied_title_seq:
+            self._applied_title_seq = seq
             self._app._thread_name = thread.title
             self._app._thread_name_owner = asked
+            if thread.title_pending:
+                self._ensure_title_watch(asked)
+            else:
+                self._cancel_title_watch(asked)
         self._app._update_terminal_title()
         self._app._refresh_session_cost_display()
         provider, named, model = thread.model.partition(":")
         if not named:
             provider, model = "", thread.model
+        resolved = " ".join(
+            filter(None, (thread.resolved_model, thread.resolved_effort))
+        )
         self._app._status_bar.set_model(
-            provider=provider, model=model, effort=thread.effort
+            provider=provider,
+            model=model,
+            effort=thread.effort,
+            auto_detail=resolved if thread.resolved_model else "",
         )
         self._app._status_bar.set_context_limit(thread.context_window)
         self._app._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
+        self.sync_welcome_banner(asked)
         # Publish the description before awaiting a notification: the active
         # thread can change while the notification is being mounted.
         await self._note_pull_request(asked, thread, turn_ended=turn_ended)
@@ -725,9 +918,15 @@ class HostedSession:
         named = Content.assemble(
             ("Resumed thread: ", note), (thread.title or asked, linked)
         )
+        at_end = False
+        with suppress(NoMatches, ScreenStackError):
+            chat = self._app.query_one("#chat", VerticalScroll)
+            at_end = chat.scroll_y >= chat.max_scroll_y
         # Keep serialized content in sync with the rendered content.
         widget._content = named
         widget.update(named)
+        if at_end:
+            self._app._schedule_chat_scroll_end()
 
     def _settle_new_thread(self, asked: str) -> None:
         """Settle that a thread the service does not have yet has no pull request.
@@ -740,9 +939,9 @@ class HostedSession:
         Args:
             asked: The thread the hosting service was asked about.
         """
-        known = self._pull_request
+        known = self._seen_pull_requests
         if asked == self._app._lc_thread_id and (known is None or known[0] != asked):
-            self._pull_request = (asked, "")
+            self._seen_pull_requests = (asked, frozenset())
 
     async def _note_pull_request(
         self, asked: str, thread: HostedThread, *, turn_ended: bool
@@ -757,28 +956,30 @@ class HostedSession:
             thread: What the service said about it.
             turn_ended: Whether a turn just ended.
         """
-        found = (asked, thread.pull_request_url)
-        known = self._pull_request
-        if not turn_ended:
-            # Only a turn brings news. Anything else settles what the thread
-            # had when it was opened here, and leaves later changes for the
-            # end of the turn that made them.
-            if known is None or known[0] != asked:
-                self._pull_request = found
-            return
-        self._pull_request = found
+        pulls = thread.available_pull_requests
+        found = frozenset(pr.url for pr in pulls)
+        known = self._seen_pull_requests
         if known is None or known[0] != asked:
-            # What the thread had before this turn was never learned (the
-            # service could not be asked when the thread was opened), so
-            # whether the turn opened this pull request cannot be told.
+            self._seen_pull_requests = (asked, found)
             return
-        if not thread.pull_request_url or known == found:
+        if not turn_ended:
             return
-        named = f" {thread.pull_request}" if thread.pull_request else ""
-        note = f"This thread has pull request{named}. /open pr opens it:"
-        await self._app._mount_message(
-            AppMessage(_with_link(note, thread.pull_request_url))
-        )
+        self._seen_pull_requests = (asked, known[1] | found)
+        new = [pr for pr in pulls if pr.url not in known[1]]
+        if not new:
+            return
+        if len(pulls) == 1:
+            pr = new[0]
+            named = f" {pr.label}" if pr.number else ""
+            note = f"This thread has pull request{named}. /open pr opens it:"
+            content = _with_link(note, pr.url)
+        else:
+            content = Content("Use /open pr to choose a pull request.")
+            for pr in new:
+                content += Content("\n") + _with_link(
+                    f"New pull request {pr.label}:", pr.url
+                )
+        await self._app._mount_message(AppMessage(content))
 
     def cancel_lookup(self) -> bool:
         """Give up on a list a hosting service is still being asked for.
@@ -822,16 +1023,20 @@ class HostedSession:
             return "", None
         return thread.model.partition(":")[2] or thread.model, thread.context_window
 
-    def debug_fields(self) -> list[SnapshotField]:
-        """Describe a hosted thread for the debug console header.
+    def debug_snapshot_sections(
+        self,
+    ) -> tuple[list[SnapshotField], list[SnapshotField], list[SnapshotField]]:
+        """Describe a hosted thread for the debug console header in sections.
 
         Reads only what the hosting service already said, so the header can be
-        rebuilt on every refresh tick without asking it again.
+        rebuilt on every refresh tick without asking it again. Splitting into
+        identity, workspace, and telemetry sections lets the console keep
+        shared rows (`Model`, `Thread`, `Messages`, `Session length`,
+        `Experimental`, `Debug log`) in the same order as a local session.
 
         Returns:
-            Rows naming the service, the thread, and what the service said the
-                thread runs with. A row the service said nothing for is left
-                out.
+            `(identity, workspace, telemetry)` lists of `SnapshotField` rows.
+                A row the service said nothing for is left out.
         """
         from deepagents_code.tui.widgets.debug_console import SnapshotField
 
@@ -844,38 +1049,75 @@ class HostedSession:
             thread_id = self.agent.service_thread(self._app._lc_thread_id)
         except Exception as exc:  # a diagnostic must still open on a bad field
             logger.warning("Debug snapshot field 'Agent' failed", exc_info=True)
-            return [
+            return (
+                [
+                    SnapshotField(
+                        label="Agent", value=f"(unavailable: {type(exc).__name__})"
+                    )
+                ],
+                [],
+                [],
+            )
+        identity = [SnapshotField(label="Agent", value=agent, copyable=True)]
+        if thread is not None:
+            model = " ".join(part for part in (thread.model, thread.effort) if part)
+            identity.append(
                 SnapshotField(
-                    label="Agent", value=f"(unavailable: {type(exc).__name__})"
+                    label="Model",
+                    value=model or f"(chosen by {self.agent.label})",
+                    copyable=bool(model),
                 )
-            ]
+            )
         # No `thread_id` on the row: that links into this machine's LangSmith
         # project, which has no thread by the service's ID.
-        fields = [
-            SnapshotField(label="Agent", value=agent, copyable=True),
+        identity.append(
             SnapshotField(
                 label="Thread",
                 value=thread_id or "(not started)",
                 copyable=bool(thread_id),
-            ),
-        ]
-        if thread is None:
-            return fields
-        model = " ".join(part for part in (thread.model, thread.effort) if part)
-        said = {
-            "Model": model or f"(chosen by {self.agent.label})",
-            "Repository": thread.repository,
-            "Branch": thread.branch,
-            "Pull request": thread.pull_request_url,
-            "Trace": thread.trace_url,
-            "Cost": "" if thread.cost_usd is None else format_cost(thread.cost_usd),
-        }
-        fields.extend(
-            SnapshotField(label=label, value=value, copyable=label != "Cost")
-            for label, value in said.items()
-            if value
+            )
         )
-        return fields
+        if thread is None:
+            return identity, [], []
+        workspace = [
+            SnapshotField(label=label, value=value, copyable=True)
+            for label, value in (
+                ("Repository", thread.repository),
+                ("Branch", thread.branch),
+            )
+            if value
+        ]
+        workspace.extend(
+            SnapshotField(
+                label=f"Pull request {pr.label}" if pr.number else "Pull request",
+                value=pr.url,
+                copyable=True,
+            )
+            for pr in thread.available_pull_requests
+        )
+        telemetry = [
+            SnapshotField(label=label, value=value, copyable=label != "Cost")
+            for label, value in (
+                ("Trace", thread.trace_url),
+                (
+                    "Cost",
+                    ""
+                    if thread.cost_usd is None
+                    else format_cost(thread.cost_usd, estimated=thread.cost_estimated),
+                ),
+            )
+            if value
+        ]
+        return identity, workspace, telemetry
+
+    def debug_fields(self) -> list[SnapshotField]:
+        """Describe a hosted thread as a flat list of debug snapshot fields.
+
+        Returns:
+            All rows returned by `debug_snapshot_sections` in section order.
+        """
+        identity, workspace, telemetry = self.debug_snapshot_sections()
+        return [*identity, *workspace, *telemetry]
 
 
 def _with_link(outcome: str, url: str) -> Content:
@@ -908,22 +1150,41 @@ def _model_catalog(choice: HostedModelChoice) -> ModelCatalog:
             service runs the models with its own credentials, so no provider
             asks for a key on this machine or says where one came from.
     """
-    from deepagents_code.model_catalog import CatalogProvider, ModelCatalog
+    from deepagents_code.model_catalog import (
+        CatalogProfile,
+        CatalogProvider,
+        ModelCatalog,
+    )
     from deepagents_code.model_config import ProviderAuthState, get_model_profiles
 
     published = get_model_profiles()
     # An empty detail: nothing is said after a provider's name.
     held_by_service = CatalogProvider(state=ProviderAuthState.NOT_REQUIRED, detail="")
+    models = [model.model for model in choice.models]
+    profiles = {
+        model.model: _model_profile(model, published.get(model.model))
+        for model in choice.models
+    }
+    providers = {
+        model.model.partition(":")[0]: held_by_service for model in choice.models
+    }
+    if choice.supports_auto:
+        models.insert(0, _AUTO_MODEL)
+        profiles[_AUTO_MODEL] = CatalogProfile(
+            profile={"name": "Auto", "description": _AUTO_DESCRIPTION},
+            overridden_keys=[],
+        )
+        providers[""] = held_by_service
+    current_spec = (
+        choice.model
+        if choice.running()
+        else (_AUTO_MODEL if choice.supports_auto and choice.auto else None)
+    )
     return ModelCatalog(
-        models=[model.model for model in choice.models],
-        profiles={
-            model.model: _model_profile(model, published.get(model.model))
-            for model in choice.models
-        },
-        providers={
-            model.model.partition(":")[0]: held_by_service for model in choice.models
-        },
-        current_spec=choice.model if choice.running() else None,
+        models=models,
+        profiles=profiles,
+        providers=providers,
+        current_spec=current_spec,
     )
 
 

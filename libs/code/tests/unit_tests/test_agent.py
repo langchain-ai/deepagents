@@ -1,6 +1,7 @@
 """Unit tests for agent formatting functions."""
 
 import asyncio
+import inspect
 import logging
 import os
 import sys
@@ -5170,7 +5171,9 @@ class TestCreateCliAgentInterpreterWiring:
         assert "max_iterations" not in kwargs
         assert kwargs["runtime_bootstrap_model"] is fake_model
 
-    def test_rubric_grader_prefix_tracks_artifacts_root(self, tmp_path: Path) -> None:
+    async def test_rubric_grader_prefix_tracks_artifacts_root(
+        self, tmp_path: Path
+    ) -> None:
         """The grader read allow-list follows the backend's `artifacts_root`.
 
         With a non-default `artifacts_root`, offloaded results live under
@@ -5187,7 +5190,9 @@ class TestCreateCliAgentInterpreterWiring:
         read_tool = cast("Any", _create_rubric_grader_tools(backend)[0])
 
         runtime = SimpleNamespace(tool_call_id="grader-read")
-        denied = read_tool.func(file_path="/large_tool_results/x", runtime=runtime)
+        denied = await read_tool.ainvoke(
+            {"file_path": "/large_tool_results/x", "runtime": runtime}
+        )
 
         assert "can only read files under /srv/art/large_tool_results/" in denied
 
@@ -5217,7 +5222,63 @@ class TestCreateCliAgentInterpreterWiring:
         }
         return tools, repo
 
-    def test_rubric_grader_rejects_paths_outside_working_root(
+    def test_rubric_grader_tool_signatures_match_args_schema(
+        self, tmp_path: Path
+    ) -> None:
+        tools, _ = self._grader_repo_tools(tmp_path)
+        assert set(tools) == {"read_file", "ls", "glob", "grep"}
+
+        keyword_kinds = (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+        for name, tool in tools.items():
+            impl = tool.func or tool.coroutine
+            assert impl is not None, f"{name} has no callable implementation"
+            params = inspect.signature(impl).parameters
+            if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                continue
+            accepted = {k for k, p in params.items() if p.kind in keyword_kinds}
+            missing = set(tool.get_input_schema().model_fields) - accepted
+            assert not missing, (
+                f"Rubric grader tool `{name}` does not accept "
+                f"args_schema field(s): {sorted(missing)}"
+            )
+
+    async def test_rubric_grader_repository_tools_invoke_through_schema(
+        self, tmp_path: Path
+    ) -> None:
+        tools, repo = self._grader_repo_tools(tmp_path)
+        runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
+
+        read = await tools["read_file"].ainvoke(
+            {"file_path": str(repo / "app.py"), "runtime": runtime}
+        )
+        listing = await tools["ls"].ainvoke({"path": str(repo), "runtime": runtime})
+        matches = await tools["glob"].ainvoke(
+            {"pattern": "*.py", "path": str(repo), "runtime": runtime}
+        )
+        searched = await tools["grep"].ainvoke(
+            {"pattern": "hello", "path": str(repo), "runtime": runtime}
+        )
+
+        assert "print('hello world')" in read.content
+        assert "app.py" in listing.content
+        assert "app.py" in matches.content
+        assert "app.py" in searched.content
+
+    async def test_rubric_grader_grep_case_sensitivity(self, tmp_path: Path) -> None:
+        tools, repo = self._grader_repo_tools(tmp_path)
+        runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
+        args = {"pattern": "HELLO", "path": str(repo), "runtime": runtime}
+
+        default = await tools["grep"].ainvoke(args)
+        insensitive = await tools["grep"].ainvoke({**args, "ignore_case": True})
+
+        assert "app.py" not in default.content
+        assert "app.py" in insensitive.content
+
+    async def test_rubric_grader_rejects_paths_outside_working_root(
         self, tmp_path: Path
     ) -> None:
         tools, _ = self._grader_repo_tools(tmp_path)
@@ -5225,11 +5286,13 @@ class TestCreateCliAgentInterpreterWiring:
         secret.write_text("secret")
 
         runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
-        denied = tools["read_file"].func(file_path=str(secret), runtime=runtime)
+        denied = await tools["read_file"].ainvoke(
+            {"file_path": str(secret), "runtime": runtime}
+        )
 
         assert "unavailable" in denied
 
-    def test_rubric_grader_rejects_symlink_outside_working_root(
+    async def test_rubric_grader_rejects_symlink_outside_working_root(
         self, tmp_path: Path
     ) -> None:
         tools, repo = self._grader_repo_tools(tmp_path)
@@ -5239,7 +5302,9 @@ class TestCreateCliAgentInterpreterWiring:
         link.symlink_to(secret)
 
         runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
-        denied = tools["read_file"].func(file_path=str(link), runtime=runtime)
+        denied = await tools["read_file"].ainvoke(
+            {"file_path": str(link), "runtime": runtime}
+        )
 
         assert "unavailable" in denied
 
@@ -5271,7 +5336,7 @@ class TestCreateCliAgentInterpreterWiring:
         }
         return tools, repo
 
-    def test_rubric_grader_allowlist_narrows_to_read_file_only(
+    async def test_rubric_grader_allowlist_narrows_to_read_file_only(
         self, tmp_path: Path
     ) -> None:
         # A parent allowlist of just `read_file` exposes only `read_file`, and
@@ -5281,11 +5346,13 @@ class TestCreateCliAgentInterpreterWiring:
         assert set(tools) == {"read_file"}
 
         runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
-        read = tools["read_file"].func(file_path=str(repo / "app.py"), runtime=runtime)
+        read = await tools["read_file"].ainvoke(
+            {"file_path": str(repo / "app.py"), "runtime": runtime}
+        )
 
         assert "print('hello world')" in read.content
 
-    def test_rubric_grader_allowlist_excluding_read_file_does_not_crash(
+    async def test_rubric_grader_allowlist_excluding_read_file_does_not_crash(
         self, tmp_path: Path
     ) -> None:
         # A parent allowlist that keeps search tools but drops `read_file` must
@@ -5298,9 +5365,9 @@ class TestCreateCliAgentInterpreterWiring:
         assert set(tools) == {"read_file", "ls", "grep"}
 
         runtime = SimpleNamespace(tool_call_id="g", state={"messages": []})
-        listing = tools["ls"].func(path=str(repo), runtime=runtime)
-        refused = tools["read_file"].func(
-            file_path=str(repo / "app.py"), runtime=runtime
+        listing = await tools["ls"].ainvoke({"path": str(repo), "runtime": runtime})
+        refused = await tools["read_file"].ainvoke(
+            {"file_path": str(repo / "app.py"), "runtime": runtime}
         )
 
         assert "app.py" in listing.content

@@ -5,21 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.util import find_spec
+from math import isfinite
+from operator import itemgetter
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast, override
 from uuid import UUID, uuid4
 
 import httpx
 
-from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
-from deepagents_code.client import robin_terminal
+from deepagents_code._constants import USER_PROMPT_METADATA_KEY
 from deepagents_code.client.hosted_agent import (
     HostedAgent,
     HostedModel,
     HostedModelChoice,
+    HostedPullRequest,
     HostedThread,
     HostedThreadEntry,
 )
@@ -170,6 +173,12 @@ Robin records that as the run's `origin`. Other origins, and the one it falls
 back to when it cannot tell, keep the general wording.
 """
 
+_DASHBOARD_STARTED_FROM = {
+    "desktop": "(Robin was started from its desktop app)",
+    "web": "(Robin was started from its web app)",
+}
+"""More specific wording for `origin == "dashboard"`, keyed by `dashboard_client`."""
+
 _SENT_FROM = {
     "slack": "Sent from Slack",
     "github": "Sent from GitHub",
@@ -177,6 +186,12 @@ _SENT_FROM = {
     "dashboard": "Sent from Robin's web app",
 }
 """What to say above a person's message that arrived from another client."""
+
+_DASHBOARD_SENT_FROM = {
+    "desktop": "Sent from Robin's desktop app",
+    "web": "Sent from Robin's web app",
+}
+"""More specific wording for `origin == "dashboard"`, keyed by `dashboard_client`."""
 
 _SENT_FROM_A_TERMINAL = "Sent from another terminal"
 """The same, for a message typed into another dcode session."""
@@ -272,6 +287,10 @@ class _Unanswered:
     """What the request has answered so far: nothing yet, when this is made."""
 
 
+_TITLE_SEED_LENGTH = 80
+"""Prefix length Robin uses as a new thread's temporary seed title."""
+
+
 class RobinAgent(HostedAgent):
     """The agent dcode's app talks to, backed by a thread in a Robin deployment.
 
@@ -312,6 +331,8 @@ class RobinAgent(HostedAgent):
         self._working_in: str | None = None
         """Repository Robin last said the open thread works in."""
         self._threads: dict[str, str] = {thread: thread} if thread else {}
+        self._title_seeds: dict[str, str] = {}
+        """Opening prompt prefix sent when creating each thread, cleared once titled."""
         self._followed = thread
         self._opened = asyncio.Event()
         if thread:
@@ -327,17 +348,16 @@ class RobinAgent(HostedAgent):
         """A thread the app is about to show, and what was made of its runs."""
         self._accounting = asyncio.Lock()
         self._chosen: tuple[str, str] | None = None
-        self._listed_with: tuple[str, str, str] | None = None
-        """The thread last described, and the model and effort Robin listed."""
+        self._listed_with: tuple[str, str, str, bool] | None = None
+        """The thread last described, its model and effort, and Auto state."""
         self._follows = False
         self._answered_at: float | None = None
         """When the watch of the thread now under way last had Robin's answer."""
         self._stop_asked = False
         self._in_turn = False
-        self._detached = False
+        self.detached = False
         self._replays: str | None = None
         self._unanswered: _Unanswered | None = None
-        self._reading: asyncio.Task[None] | None = None
         self._late_stops: set[asyncio.Task[None]] = set()
         self._stops: set[asyncio.Task[None]] = set()
         """Requests under way that tell Robin to stop what it is doing."""
@@ -398,7 +418,7 @@ class RobinAgent(HostedAgent):
     @override
     def detach(self) -> None:
         """Leave Robin working when the app closes on a turn in progress."""
-        self._detached = True
+        self.detached = True
 
     @override
     def open_thread(self, thread: str) -> str:
@@ -520,6 +540,7 @@ class RobinAgent(HostedAgent):
             msg = "does not have this thread yet. Send a message first."
             raise RobinError(msg)
         await self._client.rename_thread(thread, title)
+        self._title_seeds.pop(thread, None)
 
     @override
     async def run_shell(self, thread_id: str, command: str) -> tuple[str, int | None]:
@@ -543,6 +564,8 @@ class RobinAgent(HostedAgent):
         if thread is None:
             msg = "has no sandbox for this thread yet. Send a message first."
             raise RobinError(msg)
+        from deepagents_code.client import robin_terminal
+
         terminal = robin_terminal.terminal_from(await self._client.terminal(thread))
         return await robin_terminal.run(terminal, command, origin=self._client.origin)
 
@@ -583,7 +606,7 @@ class RobinAgent(HostedAgent):
             raise
         if reading is not None:
             summary = await reading
-            running = (_named(summary, "model"), _named(summary, "effort"))
+            running = _summary_selection(summary)
         offered = options.get("models")
         # A list names each model once: a second entry could not be told from
         # the first, here or in what is sent to Robin.
@@ -595,20 +618,25 @@ class RobinAgent(HostedAgent):
         if options.get("model_selection_enabled") is not True or not models:
             return None
         if self._chosen is not None:
-            return HostedModelChoice(models, *self._chosen)
-        choice = HostedModelChoice(models, *(running or ()))
-        return choice if choice.running() else HostedModelChoice(models)
+            return HostedModelChoice(
+                models, *self._chosen, supports_auto=True, auto=not self._chosen[0]
+            )
+        model, effort, auto = running if running is not None else ("", "", True)
+        choice = HostedModelChoice(models, model, effort, supports_auto=True, auto=auto)
+        if choice.running():
+            return choice
+        return HostedModelChoice(models, supports_auto=True, auto=auto)
 
     @override
     def choose_model(self, model: str, effort: str) -> None:
-        """Run the thread's next message with another model or effort.
+        """Run the thread's next message with another model or effort, or Auto.
 
         Robin takes the choice with a message, as its own app sends it, and
-        keeps it for the thread from then on.
+        keeps it for the thread from then on. Empty strings select Auto mode.
 
         Args:
-            model: The model, as Robin names it.
-            effort: The reasoning effort.
+            model: The model, as Robin names it, or `""` for Auto mode.
+            effort: The reasoning effort, or `""` for Auto mode.
         """
         self._chosen = (model, effort)
 
@@ -642,24 +670,31 @@ class RobinAgent(HostedAgent):
         shown = thread == self._followed
         # A model chosen here is what the next message runs with, whatever
         # Robin still lists for the thread.
-        model, effort = (self._chosen if shown else None) or ("", "")
+        chosen = self._chosen if shown else None
         if thread is None:
             # Nothing exists in Robin yet, but the person already chose where
-            # the thread will work, and should see that before sending. With
-            # nothing chosen this is still an answer, and not Robin being out
-            # of reach: the thread has no pull request, which is what a first
-            # turn that opens one is told apart by.
+            # the thread will work, and should see that before sending. New
+            # Robin threads start on Auto until an explicit model is chosen.
+            # With nothing chosen this is still an answer, and not Robin being
+            # out of reach: the thread has no pull request, which is what a
+            # first turn that opens one is told apart by.
+            model, effort = (
+                _chosen_display(chosen) if chosen is not None else ("Auto", "")
+            )
             return HostedThread(
                 repository=self._repo or "", model=model, effort=effort, started=False
             )
-        summary = await self._client.thread_summary(thread)
+        # The catalog is deployment-wide. Only the lookup within it needs the
+        # thread's model, so start both requests together on a cold cache.
+        async with asyncio.TaskGroup() as group:
+            catalog = group.create_task(self._model_windows())
+            summary = await self._client.thread_summary(thread)
+            window_model = chosen[0] if chosen is not None else _named(summary, "model")
+            if not summary or not window_model:
+                catalog.cancel()
         if not summary:
             return None
-        self._listed_with = (
-            thread,
-            _named(summary, "model"),
-            _named(summary, "effort"),
-        )
+        self._listed_with = (thread, *_summary_selection(summary))
         opened = summary.get("pr")
         pull_request: dict[str, object] = (
             {str(field): value for field, value in opened.items()}
@@ -669,45 +704,61 @@ class RobinAgent(HostedAgent):
         number = pull_request.get("number")
         if shown:
             self._working_in = _named(summary, "repoFullName") or None
-        running = model or _named(summary, "model")
+        model, effort = (
+            _chosen_display(chosen) if chosen is not None else _summary_display(summary)
+        )
+        resolved_model = (
+            window_model
+            if chosen is None
+            and summary.get("modelSelection") == "auto"
+            and window_model not in {"Default", "Auto"}
+            else ""
+        )
+        windows = catalog.result() if window_model else {}
+        # Robin names a thread's model with or without its provider.
+        bare = window_model.partition(":")[2] or window_model
+        cost, estimated = _spent(summary)
+        title = _named(summary, "title")
         return HostedThread(
-            title=_named(summary, "title"),
+            title=title,
+            title_pending=self._title_pending(thread, summary, title),
             repository=_named(summary, "repoFullName"),
             branch=_named(summary, "branch"),
-            model=running,
-            effort=effort if model else _named(summary, "effort"),
-            context_window=await self._window_of(running),
-            cost_usd=_spent(summary),
+            model=model,
+            effort=effort,
+            resolved_model=resolved_model,
+            resolved_effort=_named(summary, "effort") if resolved_model else "",
+            context_window=windows.get(window_model) or windows.get(bare),
+            cost_usd=cost,
+            cost_estimated=estimated,
             trace_url=_link(summary, "traceUrl"),
             pull_request_url=_link(pull_request, "url"),
             # `bool` is an `int`, and no pull request is numbered `True`.
             pull_request=f"#{number}" if type(number) is int else "",
+            pull_requests=_thread_pull_requests(summary),
         )
 
-    async def _window_of(self, model: str) -> int | None:
-        """Find how many tokens a model's context holds, as Robin lists it.
+    def _title_pending(
+        self, thread: str, summary: dict[str, object], title: str
+    ) -> bool:
+        """Return whether Robin is still generating a title for `thread`."""
+        reported = summary.get("titlePending")
+        seed = self._title_seeds.get(thread)
+        if isinstance(reported, bool):
+            pending = reported
+        else:
+            pending = seed is not None and (not title or title == seed)
+        if seed is not None and not pending:
+            self._title_seeds.pop(thread, None)
+        return pending
 
-        Robin's own app sizes its context meter with this figure. A thread is
-        described after every turn, and Robin is not asked for its models each
-        time: the client keeps the answer for a while.
-
-        Args:
-            model: The model, as Robin names it.
-
-        Returns:
-            The size, or `None` when Robin lists none for the model or could
-                not be asked. The meter then shows a count without a share.
-        """
-        if not model:
-            return None
+    async def _model_windows(self) -> dict[str, int]:
+        """Return context sizes, or none if the meter can only show a token count."""
         try:
             options = await self._client.options()
         except RobinError:
-            return None
-        windows = _windows(options.get("models"))
-        # Robin names a thread's model with or without its provider.
-        bare = model.partition(":")[2] or model
-        return windows.get(model) or windows.get(bare)
+            return {}
+        return _windows(options.get("models"))
 
     @override
     def unavailable_reason(self, value: str, mode: str) -> str | None:
@@ -723,6 +774,8 @@ class RobinAgent(HostedAgent):
         if mode in {"shell", "shell_incognito"}:
             # These run in Robin's sandbox. What its terminal would not take
             # is turned down here, before anything is asked of Robin.
+            from deepagents_code.client import robin_terminal
+
             if find_spec("websockets") is None:
                 return f"Robin {robin_terminal.needs_extra()}"
             prefix = "!!" if mode == "shell_incognito" else "!"
@@ -801,6 +854,7 @@ class RobinAgent(HostedAgent):
         # Until Robin answers, nobody can tell whether a message typed here
         # reached it.
         sent = None if elsewhere is None else True
+        events = None
         try:
             if elsewhere is None:
                 # An answer carries on a run Robin already has, so a model
@@ -836,7 +890,7 @@ class RobinAgent(HostedAgent):
                     thread = self.service_thread(local)
                     if thread is not None:
                         # Nor is Robin asked what the thread runs with now.
-                        self._listed_with = (thread, *chosen)
+                        self._listed_with = (thread, *chosen, not chosen[0])
                     chosen = None
                 if in_history and _message_id(part) in in_history:
                     # The app loaded this message with the thread's history.
@@ -867,12 +921,10 @@ class RobinAgent(HostedAgent):
             raise RobinError(_trouble(exc, sent=sent)) from exc
         finally:
             self._in_turn = False
-            # A turn closed part-way leaves the stream's reader suspended, not
-            # ended. Only a request Robin has not answered is kept going.
-            reading, self._reading = self._reading, None
-            kept = self._unanswered is not None and self._unanswered.reading is reading
-            if reading is not None and not kept:
-                reading.cancel()
+            # A replay can stop at `yield` with the SDK stream still open.
+            # Close it before asyncio finalizes the HTTPX response separately.
+            if isinstance(events, AsyncGenerator):
+                await events.aclose()
 
     async def _send(
         self,
@@ -903,8 +955,9 @@ class RobinAgent(HostedAgent):
             return self._answering(thread, answer, subgraphs=subgraphs)
         turn = _turn(input)
         if thread is None:
+            prompt = _title(input)
             try:
-                thread = await self._client.create_thread(_title(input), self._repo)
+                thread = await self._client.create_thread(prompt, self._repo)
             except httpx.HTTPError as exc:
                 # No thread, so nowhere the message could have gone.
                 raise RobinError(_trouble(exc, sent=False, new=True)) from exc
@@ -912,6 +965,8 @@ class RobinAgent(HostedAgent):
                 msg = f"{exc} Your message was not sent."
                 raise RobinError(msg) from exc
             self._threads[local] = thread
+            if seed := _plain(prompt[:_TITLE_SEED_LENGTH]):
+                self._title_seeds[thread] = seed
             if self._followed is None:
                 self._followed = thread
                 self._opened.set()
@@ -985,7 +1040,6 @@ class RobinAgent(HostedAgent):
         """
         parts: asyncio.Queue[StreamPart | Exception | None] = asyncio.Queue()
         reading = asyncio.create_task(_read(events, parts))
-        self._reading = reading
         answered = False
         kept = False
         try:
@@ -1151,10 +1205,15 @@ class RobinAgent(HostedAgent):
             thread: The Robin thread.
             runs: What was made of the thread's runs so far.
         """
+        history = not runs.listed
         async with self._accounting:
-            latest = await _in_time(self._client.sdk.runs.list(thread, limit=_RECENT))
-            history = not runs.listed
-            runs.listed = True
+            # History and the live watcher can both ask for the first list.
+            # Share it only if it arrived while we waited for the lock. A
+            # reconnect still needs a fresh list to catch runs it missed.
+            if history and runs.listed:
+                return
+            sdk = await self._client.ensure_sdk()
+            latest = await _in_time(sdk.runs.list(thread, limit=_RECENT))
             for run in reversed(latest):
                 finished = run.get("status") not in _ACTIVE
                 self._note(
@@ -1164,6 +1223,7 @@ class RobinAgent(HostedAgent):
                     replay=not (history and finished),
                     under_way=history,
                 )
+            runs.listed = True
 
     def _note(
         self,
@@ -1191,10 +1251,9 @@ class RobinAgent(HostedAgent):
         mark = metadata.get(_STARTED_BY) if isinstance(metadata, dict) else None
         if mark == self._session or not replay:
             return
-        origin = metadata.get("origin") if isinstance(metadata, dict) else None
-        origin = origin if isinstance(origin, str) else ""
+        started_from, default_sent_from = _where_from(metadata)
         said = _asked(run)
-        asked = said or _STARTED_FROM.get(origin) or _ASKED_ELSEWHERE
+        asked = said or started_from
         sent_from = ""
         if said:
             # Another dcode session reaches Robin the way its web app does, so
@@ -1204,7 +1263,7 @@ class RobinAgent(HostedAgent):
             if isinstance(mark, str):
                 sent_from = "" if mark in self._visits else _SENT_FROM_A_TERMINAL
             else:
-                sent_from = _SENT_FROM.get(origin, "")
+                sent_from = default_sent_from
         elsewhere = _Elsewhere(
             thread,
             run_id,
@@ -1310,9 +1369,14 @@ class RobinAgent(HostedAgent):
         watched = await self._client.sdk.threads.join_stream(
             thread, stream_mode="lifecycle"
         )
-        async for part in watched:
-            await self._started(thread, runs, part)
-            await self._announce(runs, announce)
+        try:
+            async for part in watched:
+                await self._started(thread, runs, part)
+                await self._announce(runs, announce)
+        finally:
+            # Cancellation during a run lookup never reaches the stream itself.
+            if isinstance(watched, AsyncGenerator):
+                await watched.aclose()
 
     async def _announce(
         self, runs: _Runs, announce: Callable[[ExternalEvent], Awaitable[None]]
@@ -1370,12 +1434,13 @@ class RobinAgent(HostedAgent):
         Returns:
             The thread's state, or `None` for a thread Robin does not have yet.
         """
-        from langgraph.types import StateSnapshot
-        from langgraph_sdk.errors import NotFoundError
-
         thread = self._threads.get(_require_thread_id(config))
         if thread is None:
             return None
+        sdk = await self._client.ensure_sdk()
+        from langgraph.types import StateSnapshot
+        from langgraph_sdk.errors import NotFoundError
+
         runs = self._runs_of(thread)
         try:
             if self._follows:
@@ -1385,7 +1450,7 @@ class RobinAgent(HostedAgent):
                 # miss the answer of a run that ended in between, which
                 # nothing would then show.
                 await self._account(thread, runs)
-            state = await _in_time(self._client.sdk.threads.get_state(thread))
+            state = await _in_time(sdk.threads.get_state(thread))
         except NotFoundError:
             return None
         saved = state.get("values")
@@ -1489,7 +1554,7 @@ class RobinAgent(HostedAgent):
         thread = self._threads.get(local)
         asked, self._stop_asked = self._stop_asked, False
         unanswered = self._let_go()
-        if thread is None or self._detached or not asked:
+        if thread is None or self.detached or not asked:
             if unanswered is not None:
                 # Nobody asked Robin to stop, so the message stands. Robin
                 # works on whether or not anyone here is listening.
@@ -1713,11 +1778,51 @@ def _count(value: object) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+def _summary_selection(summary: dict[str, object]) -> tuple[str, str, bool]:
+    """Read the thread's active model selection from a Robin summary.
+
+    A thread on Auto (`modelSelection == "auto"`) or without an explicit model
+    (`model` empty or `"Default"`) is treated as Auto, even after Robin has
+    routed a turn to a concrete model.
+
+    Returns:
+        `(model, effort, auto)`.
+    """
+    if summary.get("modelSelection") == "auto":
+        return ("", "", True)
+    model, effort = _named(summary, "model"), _named(summary, "effort")
+    if model in {"", "Default"}:
+        return ("", "", True)
+    return (model, effort, False)
+
+
+def _summary_display(summary: dict[str, object]) -> tuple[str, str]:
+    """Format the model and effort shown for a Robin thread summary.
+
+    Returns:
+        The `(model, effort)` strings to display in the status bar.
+    """
+    if summary.get("modelSelection") == "auto":
+        return ("Auto", "")
+    return (_named(summary, "model"), _named(summary, "effort"))
+
+
+def _chosen_display(chosen: tuple[str, str]) -> tuple[str, str]:
+    """Format a pending local model choice for display.
+
+    Returns:
+        The `(model, effort)` strings to display, or `("Auto", "")` for Auto.
+    """
+    model, effort = chosen
+    return (model, effort) if model else ("Auto", "")
+
+
 def _running_with(chosen: tuple[str, str] | None) -> Config | None:
     """Build the run config that carries a model chosen for the thread.
 
     Args:
-        chosen: The model and effort, as Robin names them.
+        chosen: The model and effort as Robin names them, or empty strings for
+            Auto mode.
 
     Returns:
         The config Robin's own app sends with a message after its model picker
@@ -1726,6 +1831,13 @@ def _running_with(chosen: tuple[str, str] | None) -> Config | None:
     if chosen is None:
         return None
     model, effort = chosen
+    if not model:
+        return {
+            "configurable": {
+                "model_selection": "auto",
+                "model_selection_changed": True,
+            }
+        }
     return {
         "configurable": {
             "agent_model_id": model,
@@ -1854,19 +1966,44 @@ def _time(summary: dict[str, object], key: str) -> datetime | None:
         return None
 
 
-def _spent(summary: dict[str, object]) -> float | None:
-    """Read what Robin says a thread has cost.
-
-    Args:
-        summary: What Robin lists about a thread.
+def _usd(value: object) -> float | None:
+    """Read a nonnegative USD amount from Robin.
 
     Returns:
-        The cost in US dollars, or `None` when Robin gave no usable figure.
+        The amount, or `None` if absent or invalid.
     """
-    cost = summary.get("costUsd")
-    if isinstance(cost, bool) or not isinstance(cost, int | float) or cost < 0:
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(cost)
+    return float(value) if value >= 0 and isfinite(value) else None
+
+
+def _run_costs(value: object) -> dict[str, float]:
+    """Read the valid per-run amounts from a thread summary.
+
+    Returns:
+        Valid amounts keyed by run ID.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {
+        run: cost
+        for run, amount in value.items()
+        if isinstance(run, str) and (cost := _usd(amount)) is not None
+    }
+
+
+def _spent(summary: dict[str, object]) -> tuple[float | None, bool]:
+    """Prefer a finalized cost for each run, as Robin's web app does.
+
+    Returns:
+        The USD total, if known, and whether any included run is estimated.
+    """
+    priced = _run_costs(summary.get("runCosts"))
+    estimated = _run_costs(summary.get("runCostEstimates"))
+    costs = estimated | priced
+    if not costs:
+        return _usd(summary.get("costUsd")), False
+    return sum(costs.values()), bool(estimated.keys() - priced.keys())
 
 
 def _link(summary: dict[str, object], field: str) -> str:
@@ -1884,6 +2021,55 @@ def _link(summary: dict[str, object], field: str) -> str:
     # plain, and a link carrying any is one to drop, not one to repair.
     value = summary.get(field)
     return _https_url(value.strip() if isinstance(value, str) else None) or ""
+
+
+def _pull_requests(summary: dict[str, object]) -> list[tuple[str, HostedPullRequest]]:
+    records = summary.get("pullRequests")
+    pulls = [
+        parsed
+        for record in (reversed(records) if isinstance(records, list) else ())
+        if (parsed := _pull_request(record, summary)) is not None
+    ]
+    if not pulls and (legacy := _pull_request(summary.get("pr"), summary)) is not None:
+        pulls.append(legacy)
+    return pulls
+
+
+def _pull_request(
+    record: object, summary: dict[str, object]
+) -> tuple[str, HostedPullRequest] | None:
+    if not isinstance(record, dict):
+        return None
+    fields = cast("dict[str, object]", record)
+    if not (url := _link(fields, "url")):
+        return None
+    number = fields.get("number")
+    return _named(fields, "createdAt"), HostedPullRequest(
+        url=url,
+        number=f"#{number}" if type(number) is int and number > 0 else "",
+        repository=_named(fields, "repoFullName") or _named(summary, "repoFullName"),
+        title=_named(fields, "title"),
+        state=_named(fields, "state"),
+    )
+
+
+def _thread_pull_requests(summary: dict[str, object]) -> tuple[HostedPullRequest, ...]:
+    """Read PRs from the thread and its readable workers.
+
+    Returns:
+        Distinct PRs, newest first.
+    """
+    workers = summary.get("taskWorkers")
+    entries = _pull_requests(summary)
+    if isinstance(workers, list):
+        for worker in workers:
+            if isinstance(worker, dict):
+                entries.extend(_pull_requests(cast("dict[str, object]", worker)))
+    by_url: dict[str, tuple[str, HostedPullRequest]] = {}
+    for date, pr in entries:
+        by_url.setdefault(pr.url, (date, pr))
+    newest = sorted(by_url.values(), key=itemgetter(0), reverse=True)
+    return tuple(pr for _, pr in newest)
 
 
 def _message_id(part: StreamPart) -> str | None:
@@ -1995,6 +2181,38 @@ def _typed(input: object) -> str:  # noqa: A002 - mirrors `astream`
         if isinstance(literal, str):
             return literal
     return "".join(message_text(content) for content in _said_by_person(input))
+
+
+def _where_from(metadata: object) -> tuple[str, str]:
+    """Read where Robin says a run came from.
+
+    Robin sets `origin` to `dashboard` for both its web and desktop apps and
+    distinguishes them with `dashboard_client` (`web`, `desktop`, `acp`, or
+    `other`). When `dashboard_client` is absent, keep the web-app wording for
+    older deployments and resume runs; when it is present and neither `web` nor
+    `desktop`, avoid claiming the web app.
+
+    Args:
+        metadata: Run metadata as Robin returned it, or `None`.
+
+    Returns:
+        A pair of `(started_from, sent_from)` strings for the run.
+    """
+    if not isinstance(metadata, dict):
+        return _ASKED_ELSEWHERE, ""
+    origin = metadata.get("origin")
+    if not isinstance(origin, str):
+        return _ASKED_ELSEWHERE, ""
+    if origin == "dashboard" and "dashboard_client" in metadata:
+        client = metadata.get("dashboard_client")
+        if isinstance(client, str):
+            return (
+                _DASHBOARD_STARTED_FROM.get(client, _ASKED_ELSEWHERE),
+                _DASHBOARD_SENT_FROM.get(client, ""),
+            )
+        if client is not None:
+            return _ASKED_ELSEWHERE, ""
+    return _STARTED_FROM.get(origin, _ASKED_ELSEWHERE), _SENT_FROM.get(origin, "")
 
 
 def _asked(run: Mapping[str, Any]) -> str | None:

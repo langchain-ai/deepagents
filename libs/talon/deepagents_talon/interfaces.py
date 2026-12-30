@@ -24,6 +24,20 @@ if TYPE_CHECKING:
     from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
 
+PRIVATE_SESSION_PREFIX = "talon-private:"
+
+
+def is_private_session(session_id: str) -> bool:
+    """Identify a private Talon session.
+
+    Args:
+        session_id: Agent session identifier assigned by the host.
+
+    Returns:
+        Whether the identifier uses the reserved private prefix.
+    """
+    return session_id.startswith(PRIVATE_SESSION_PREFIX)
+
 
 @dataclass(frozen=True, slots=True)
 class ChannelMessage:
@@ -371,6 +385,21 @@ class AgentRuntime(Protocol):
 
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Record an interrupted turn after its latest committed checkpoint."""
+
+
+@runtime_checkable
+class PrivacyRuntime(Protocol):
+    """Runtime that keeps private sessions out of tracing and history."""
+
+    async def discard_private(self, conversation_id: str) -> None:
+        """Erase checkpoints for a stopped private session.
+
+        Args:
+            conversation_id: Private session identifier to discard.
+
+        Raises:
+            ValueError: If the session is not private.
+        """
 
 
 @runtime_checkable

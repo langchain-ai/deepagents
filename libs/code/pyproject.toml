@@ -25,11 +25,11 @@ classifiers = [
 ]
 dependencies = [
     # Framework
-    "deepagents==0.7.56",
+    "deepagents==0.7.58",
     "langchain>=1.7.1,<2.0.0",
     # TODO: Remove this temporary floor once the pinned deepagents release
     # requires langchain-core>=1.7.2 for add_notification_metadata.
-    "langchain-core>=1.9.7,<2.0.0",
+    "langchain-core>=1.9.8,<2.0.0",
     "langgraph-checkpoint-sqlite>=3.2.0,<4.0.0",
 
     # Client-server architecture
@@ -75,7 +75,7 @@ dependencies = [
     # compatibility promise, even within a patch release, so re-verify
     # both against `cost_tracking._build_price_overrides` and
     # `cost_tracking._find_override_model` when widening it.
-    "genai-prices>=0.3.0,<0.4.0",
+    "genai-prices>=0.4.2,<0.5.0",
 
     # Clipboard
     "pyperclip>=1.11.0",

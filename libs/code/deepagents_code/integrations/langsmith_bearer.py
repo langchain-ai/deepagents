@@ -23,10 +23,13 @@ Security notes:
 from __future__ import annotations
 
 import importlib
+import json
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from deepagents_code.integrations.langsmith_sign_in import (
     LangSmithSignInError,
+    profile_path,
     same_langsmith,
 )
 
@@ -34,6 +37,80 @@ if TYPE_CHECKING:
     from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
 
 _BEARER = "Bearer "
+_TOKEN_REFRESH_LEEWAY = timedelta(minutes=1)
+"""Matches `langsmith._internal._profiles._TOKEN_REFRESH_LEEWAY`."""
+
+
+def _trim_auth_value(value: object) -> str | None:
+    """Return a trimmed stored credential string, or `None`."""
+    if not isinstance(value, str) or not value:
+        return None
+    trimmed = value.strip().strip('"').strip("'")
+    return trimmed or None
+
+
+def _needs_refresh(oauth: dict[str, Any]) -> bool:
+    """Return whether `oauth` must go through the SDK's locked refresh flow."""
+    if not _trim_auth_value(oauth.get("refresh_token")):
+        return False
+    if not _trim_auth_value(oauth.get("access_token")):
+        return True
+    expires_at = oauth.get("expires_at")
+    if not isinstance(expires_at, str) or not expires_at:
+        return False
+    try:
+        parsed = datetime.fromisoformat(expires_at)
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed <= datetime.now(UTC) + _TOKEN_REFRESH_LEEWAY
+
+
+def _cached_authorization(session: LangSmithSession) -> str | None:
+    """Read an unexpired bearer token straight from the profile file.
+
+    Avoids importing `langsmith.client` (~350-500 ms) on the common path where
+    the stored access token is still fresh.
+
+    Returns:
+        A `Bearer ...` value, or `None` when a refresh is due so the SDK
+        performs renewal under its cross-process lock.
+
+    Raises:
+        LangSmithSignInError: If the profile moved to another LangSmith, holds
+            an API key instead of a browser sign-in, or has no active session.
+    """
+    try:
+        raw = json.loads(profile_path().read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    profiles = raw.get("profiles")
+    if not isinstance(profiles, dict):
+        return None
+    profile = profiles.get(session.profile)
+    if not isinstance(profile, dict):
+        msg = "The LangSmith sign-in has ended. Sign in again."
+        raise LangSmithSignInError(msg)
+    if not same_langsmith(profile.get("api_url"), session.api_url):
+        msg = "The LangSmith sign-in is now with another LangSmith. Sign in again."
+        raise LangSmithSignInError(msg)
+    if _trim_auth_value(profile.get("api_key")):
+        msg = "The LangSmith sign-in has ended. Sign in again."
+        raise LangSmithSignInError(msg)
+    oauth = profile.get("oauth")
+    if not isinstance(oauth, dict):
+        msg = "The LangSmith sign-in has ended. Sign in again."
+        raise LangSmithSignInError(msg)
+    if _needs_refresh(oauth):
+        return None
+    token = _trim_auth_value(oauth.get("access_token"))
+    if not token:
+        msg = "The LangSmith sign-in has ended. Sign in again."
+        raise LangSmithSignInError(msg)
+    return f"{_BEARER}{token}"
 
 
 def authorization(session: LangSmithSession) -> str:
@@ -53,6 +130,9 @@ def authorization(session: LangSmithSession) -> str:
             is now with another LangSmith, or the installed LangSmith SDK
             cannot read it.
     """
+    cached = _cached_authorization(session)
+    if cached is not None:
+        return cached
     profiles = _sdk_profiles()
     try:
         config = profiles.load_profile_client_config(profile=session.profile)

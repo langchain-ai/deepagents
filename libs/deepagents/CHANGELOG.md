@@ -2,6 +2,36 @@
 
 # Deep Agents Changelog
 
+## [0.7.58](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.57...deepagents==0.7.58) (2026-12-27)
+
+### Bug Fixes
+
+- Upgraded wcmatch in the SDK to address CVE-2026-141598 ([#8840](https://github.com/langchain-ai/deepagents/pull/8840)).
+
+### Performance Improvements
+
+- Deferred SDK imports for OpenAI, Bedrock, and Fireworks prompt-caching middleware ([#8979](https://github.com/langchain-ai/deepagents/pull/8979)).
+
+### Dependencies
+
+- Added `bracex` `>=3.2.3`
+- `wcmatch`: `>=11.0,<12.0` → `>=13.0`
+
+## [0.7.57](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.56...deepagents==0.7.57) (2026-12-26)
+
+### Bug Fixes
+
+- Resolve available context before asking. ([#8889](https://github.com/langchain-ai/deepagents/pull/8889))
+- Cap wcmatch below 12.0, pending a fix for a behavioral breaking change. ([#8836](https://github.com/langchain-ai/deepagents/pull/8836))
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langchain-core`: `>=1.9.6,<2.0.0` → `>=1.9.7,<2.0.0`
+- `langgraph`: `>=1.3.5,<2.0.0` → `>=1.3.6,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.3`
+- `wcmatch`: `>=11.0` → `>=11.0,<12.0`
+
 ## [0.7.56](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.55...deepagents==0.7.56) (2026-12-23)
 
 ### Bug Fixes

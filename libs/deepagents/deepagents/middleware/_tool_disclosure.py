@@ -17,22 +17,20 @@ the blocks inline when the model supports it and binds the tools in
 from __future__ import annotations
 
 import logging
-import sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableBinding
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from deepagents.middleware._utils import is_anthropic_chat_model
+from deepagents.middleware._utils import is_anthropic_chat_model, is_openai_chat_model
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from langchain.agents.middleware.types import ContextT, ModelRequest
-    from langchain_openai.chat_models.base import BaseChatOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -182,22 +180,11 @@ def inline_block_builder(model: object) -> Callable[[BaseTool], ToolBlock] | Non
     chat_model = unwrap_bound(model)
     if is_anthropic_chat_model(chat_model):
         build = _anthropic_tool_addition
-    elif _is_openai_chat_model(chat_model):
+    elif is_openai_chat_model(chat_model):
         build = _openai_additional_tools
     else:
         return None
     return build if (chat_model.profile or {}).get("mid_conversation_tools") else None
-
-
-def _is_openai_chat_model(model: object) -> TypeGuard[BaseChatOpenAI]:
-    """Return whether `model` is a `langchain_openai` chat model.
-
-    Reads `sys.modules` rather than importing `langchain_openai`: an instance of
-    its classes implies the module is loaded, and importing it eagerly would add
-    the `openai` SDK to every `deepagents` import.
-    """
-    base = sys.modules.get("langchain_openai.chat_models.base")
-    return base is not None and isinstance(model, base.BaseChatOpenAI)
 
 
 def unwrap_bound(model: object) -> object:

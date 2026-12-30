@@ -3510,14 +3510,16 @@ class TestLangsmithSecretRedaction:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
-        from langsmith import client as client_module
-
         entered = Event()
         updated = Event()
+        real_load = config_module._load_langsmith_profile_config
 
-        def load_profile() -> None:
+        def load_profile(
+            env: dict[str, str] | None = None,
+        ) -> config_module._LangSmithProfileConfig | None:
             entered.set()
             assert updated.wait(timeout=5)
+            return real_load(env)
 
         monkeypatch.setattr(
             config_module,
@@ -3529,7 +3531,7 @@ class TestLangsmithSecretRedaction:
         monkeypatch.setenv("DEEPAGENTS_CODE_LANGSMITH_REDACT", "true")
         monkeypatch.setenv("DCODE_ENV_UPDATE", "before")
         monkeypatch.setattr(
-            client_module._profiles, "load_profile_client_config", load_profile
+            config_module, "_load_langsmith_profile_config", load_profile
         )
         with (
             patch("langsmith.Client"),

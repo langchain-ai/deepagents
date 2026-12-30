@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
+from weakref import WeakValueDictionary
 
 import discord
 from discord import app_commands
@@ -42,7 +43,13 @@ from deepagents_talon.channels.base import (
     validate_media,
     with_media_error,
 )
-from deepagents_talon.commands import COMMANDS_BY_NAME, ChatCommand, visible_commands
+from deepagents_talon.commands import (
+    COMMANDS_BY_NAME,
+    PRIVACY,
+    ChatCommand,
+    command_name,
+    visible_commands,
+)
 from deepagents_talon.interfaces import (
     ChannelMedia,
     ChannelMessage,
@@ -76,6 +83,7 @@ ALL_CHATS = "*"
 _ENV_PREFIX = "DEEPAGENTS_TALON_DISCORD"
 
 _COMMAND_UNAVAILABLE_MESSAGE = "That command is not available here."
+_PRIVACY_LOCATION = "Use /privacy in a DM or an existing thread."
 _UNAUTHORIZED_MESSAGE = "This assistant does not accept commands from you."
 _COMMAND_NO_REPLY_MESSAGE = "Done."
 _COMMAND_FAILED_MESSAGE = "Something went wrong running that command. Check Talon logs."
@@ -774,6 +782,7 @@ class DiscordChannel:
             command_guild_id=config.command_guild_id,
         )
         self._handler: MessageHandler | None = None
+        self._inbound_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._reaction_handler: ReactionHandler | None = None
         self._exposure = config.exposure
         self._status = ChannelStatus(provider="discord", connected=False, detail="disconnected")
@@ -1011,13 +1020,21 @@ class DiscordChannel:
             # answer to every interaction, so a refusal is visible to its sender.
             await inbound.responder.reject(_UNAUTHORIZED_MESSAGE)
             return
+        if command.text == PRIVACY and not inbound.is_dm and inbound.parent_id is None:
+            await inbound.responder.reject(_PRIVACY_LOCATION)
+            return
         log_debug_event(logger, "discord.inbound.interaction.dispatching")
         await inbound.responder.defer()
         sink = _InteractionSink(inbound.channel_id, inbound.responder)
         token = _INTERACTION_SINK.set(sink)
         failed = False
         try:
-            await dispatch_message(self._handler, message, provider="Discord")
+            async with (
+                self._inbound_locks.setdefault(message.conversation_id, asyncio.Lock())
+                if command.text == PRIVACY
+                else contextlib.nullcontext()
+            ):
+                await dispatch_message(self._handler, message, provider="Discord")
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001  # Report the failure through the interaction.
@@ -1068,7 +1085,17 @@ class DiscordChannel:
             if self.config.pairing is not None:
                 await self.config.pairing.offer(message, self.send_message)
             return
+        # A privacy command must not overtake a pending history or media download.
+        async with self._inbound_locks.setdefault(message.conversation_id, asyncio.Lock()):
+            await self._dispatch_message(inbound, message)
+
+    async def _dispatch_message(
+        self, inbound: _DiscordInboundMessage, message: ChannelMessage
+    ) -> None:
         if not inbound.is_dm:
+            if inbound.parent_id is None and command_name(message.text) == PRIVACY:
+                await self.send_message(message.conversation_id, _PRIVACY_LOCATION)
+                return
             # Only after admission, so a refused mention leaves no thread behind.
             message = await self._route_guild_message(message, inbound)
         message = await self._prepare_inbound_media(message, inbound.attachments)

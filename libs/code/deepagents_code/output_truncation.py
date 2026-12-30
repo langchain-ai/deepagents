@@ -22,8 +22,8 @@ from langchain.agents.middleware.types import (
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, ToolMessage
 
+from deepagents_code._constants import FORKED_CONTEXT_KEY
 from deepagents_code.command_registry import COMPACT_CONTEXT
-from deepagents_code.local_context import _FORKED_CONTEXT_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -323,7 +323,7 @@ class EmptyTruncatedReplyMiddleware(AgentMiddleware):
 
     @staticmethod
     def _check(response: ModelResponse, request: ModelRequest) -> None:
-        if request.state.get(_FORKED_CONTEXT_KEY):
+        if request.state.get(FORKED_CONTEXT_KEY):
             return
         EmptyTruncatedReplyMiddleware._check_empty(response, request)
 

@@ -57,6 +57,7 @@ def _make_app() -> MagicMock:
     app = MagicMock(spec=DeepAgentsApp)
     app._skill_trust_denied = set()
     app._pending_skill_row = None
+    app._agent_turn_generation = 0
     mounted_messages: list[object] = []
     app._mounted_messages = mounted_messages
 

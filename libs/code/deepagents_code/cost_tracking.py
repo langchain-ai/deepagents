@@ -563,6 +563,19 @@ def _token_count(value: object) -> int:
     )
 
 
+def _cache_count(details: Mapping[str, Any], key: str) -> int:
+    """Read cache usage, including OpenAI's tier-prefixed counters.
+
+    Returns:
+        The reported count, or zero when missing.
+    """
+    return (
+        _token_count(details.get(key))
+        or _token_count(details.get(f"priority_{key}"))
+        or _token_count(details.get(f"flex_{key}"))
+    )
+
+
 def _cache_write_counts(details: Mapping[str, Any]) -> tuple[int, int, int]:
     """Return generic-only, five-minute, and one-hour cache-write counts.
 
@@ -589,7 +602,7 @@ def _cache_write_counts(details: Mapping[str, Any]) -> tuple[int, int, int]:
     one_hour = _token_count(details.get("ephemeral_1h_input_tokens"))
     if five_minute or one_hour:
         return 0, five_minute, one_hour
-    generic = _token_count(details.get("cache_creation")) or _token_count(
+    generic = _cache_count(details, "cache_creation") or _token_count(
         details.get("cache_write")
     )
     return generic, 0, 0
@@ -647,7 +660,7 @@ def cache_token_counts(
         return 0, (0, 0, 0)
     return _clamp_cache_counts(
         input_tokens,
-        _token_count(details.get("cache_read")),
+        _cache_count(details, "cache_read"),
         _cache_write_counts(details),
     )
 
@@ -764,13 +777,11 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
     """Build an `UpdatePrices` that refuses a catalog smaller than the bundled one.
 
     A fetched snapshot wholesale-replaces the bundled catalog rather than
-    merging into it, and genai-prices validates only that the payload is a JSON
-    array of well-formed providers. An empty or half-published upstream file
-    therefore installs cleanly and makes every subsequent `calc_price` raise
-    `LookupError` -- which this module reports as "no published rates for this
-    model" rather than as a broken catalog, so the user watches costs stop
-    accruing with no indication why. Comparing provider counts is a coarse
-    check, but it is the one that catches that failure.
+    merging into it. genai-prices validates the payload shape but does not
+    check whether providers are missing. An empty or half-published catalog
+    can therefore install cleanly and cause `calc_price` to raise `LookupError`
+    for models that were previously priced. The provider count catches that
+    failure without discarding the last good catalog.
 
     Args:
         update_prices_cls: The lazily imported `genai_prices.UpdatePrices`.
@@ -825,7 +836,7 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
             raise ValueError(msg)
 
     return _GuardedUpdatePrices(
-        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v2/data.json",
+        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v3/data.json",
     )
 
 
@@ -1877,7 +1888,7 @@ def _estimate_cost(
     input_details = usage_metadata.get("input_token_details")
     cache_details_reported = isinstance(input_details, Mapping)
     if cache_details_reported:
-        cache_read_tokens = _token_count(input_details.get("cache_read"))
+        cache_read_tokens = _cache_count(input_details, "cache_read")
         cache_writes = _cache_write_counts(input_details)
         input_audio_tokens = _clamped_detail(
             input_details.get("audio"),

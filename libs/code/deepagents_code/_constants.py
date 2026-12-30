@@ -13,6 +13,9 @@ from typing import Final
 DEFAULT_AGENT_NAME: Final[str] = "agent"
 """Default agent / assistant identifier when no `-a` flag is given."""
 
+USER_PROMPT_METADATA_KEY: Final[str] = "deepagents_code_user_prompt"
+"""Key for the original user prompt metadata in a message's `additional_kwargs`."""
+
 DEFAULT_THREAD_LIMIT: Final[int] = 100
 """Fallback for `get_thread_limit()`, the thread switcher batch size."""
 
@@ -94,6 +97,13 @@ Such messages are written to the `messages` channel for the agent's benefit on
 resume but are not user-authored, so they are filtered out of both the rendered
 transcript and a thread's initial prompt. Shared here so the single producer
 (`textual_adapter`) and its consumers (`app`, `sessions`) agree on one literal.
+"""
+
+FORKED_CONTEXT_KEY: Final[str] = "_deepagents_forked_context"
+"""State key the SDK sets on a forked subagent's initial state.
+
+Keep this here so the TUI can import output-truncation helpers without loading
+local context middleware and racing transcript restore's SDK import.
 """
 
 LOCAL_CONTEXT_MESSAGE_SOURCE: Final[str] = "local_context"

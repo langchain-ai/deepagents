@@ -121,6 +121,7 @@ class _Robin:
         (_THREAD, Target(_ORIGIN, thread=_THREAD)),
         (_THREAD.upper(), Target(_ORIGIN, thread=_THREAD)),
         (f"{_ORIGIN}/threads/{_THREAD}", Target(_ORIGIN, thread=_THREAD)),
+        (f"smith.example.com/o/ws/agents/{_THREAD}", Target(_ORIGIN, thread=_THREAD)),
         (
             f"https://smith.example.com/o/ws/agents/{_THREAD}",
             Target(_ORIGIN, thread=_THREAD),
@@ -145,8 +146,9 @@ def test_what_was_typed_after_the_command_says_where_to_go(
         ("two words", "usage: /robin"),
         ("not-a-thing", "usage: /robin"),
         ("-x/y", "usage: /robin"),
-        ("http://robin.example.com", "HTTPS origin"),
-        ("https://user@robin.example.com", "HTTPS origin"),
+        ("http://robin.example.com", "HTTPS URL"),
+        ("https://user@robin.example.com", "HTTPS URL"),
+        ("https://robin.example.com/prefix/../other", "HTTPS URL"),
     ],
 )
 def test_something_that_makes_no_sense_is_refused(typed: str, problem: str) -> None:
@@ -194,11 +196,41 @@ def test_an_address_is_read_the_way_a_person_types_one(typed: str) -> None:
 
 @pytest.mark.parametrize(
     "typed",
-    ["http://robin.example.com", "robin.example.com/threads/1", "two words", ""],
+    ["http://robin.example.com", "robin.example.com/prefix//robin", "two words", ""],
 )
 def test_what_is_not_a_deployments_address_is_refused(typed: str) -> None:
     with pytest.raises(RobinError):
         robin_switch.named(typed)
+
+
+def test_switch_connects_to_a_prefixed_deployment(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    backend = f"{_ORIGIN}/v1/platform/robin"
+    typed = "https://Robin.example.com:443/v1/platform/robin/"
+    target = robin_switch.target(typed, "/work")
+    assert (
+        robin_switch.named(typed.removeprefix("https://")) == target.origin == backend
+    )
+    assert robin_switch.arguments(target, return_to=None) == (
+        "robin",
+        backend,
+        "--repo",
+        "org/repo",
+    )
+    _signed_in(profile_file)
+    deployment = _Robin(monkeypatch)
+    assert robin_switch.needs(target.origin) == Needs(issuer=_LANGSMITH, agreement=True)
+    robin_switch.agree(target.origin, _LANGSMITH)
+    robin_switch.check_access(target.origin, _THREAD)
+
+    assert [str(request.url) for request in deployment.requests] == [
+        f"{backend}/dashboard/api/{endpoint}"
+        for endpoint in ("desktop/environments", "me", f"threads/{_THREAD}")
+    ]
+    assert {request.headers["Origin"] for request in deployment.requests} == {_ORIGIN}
+    assert "authorization" not in deployment.requests[0].headers
+    assert deployment.credentials == ["Bearer tok", "Bearer tok"]
 
 
 def test_a_thread_link_cannot_stand_in_for_the_deployment() -> None:
@@ -420,6 +452,7 @@ def test_the_sign_in_is_not_sent_to_a_deployment_nobody_agreed_to(
     robin_switch.agree(_ORIGIN, _LANGSMITH)
     robin_switch.check_access(_ORIGIN)
     assert deployment.credentials == ["Bearer tok"]
+    assert [r.url.path for r in deployment.requests[-1:]] == ["/dashboard/api/me"]
 
 
 def test_agreeing_to_one_langsmith_does_not_cover_another(
@@ -508,9 +541,18 @@ def test_a_chat_remembers_its_deployment_for_the_next_launch(
     assert chat.restarted_with == []
 
 
-@pytest.mark.parametrize("typed", [_ORIGIN, _ORIGIN.removeprefix("https://") + " "])
+@pytest.mark.parametrize(
+    ("typed", "backend"),
+    [
+        (_ORIGIN, _ORIGIN),
+        ("Robin.example.com:443/v1/platform/robin/ ", f"{_ORIGIN}/v1/platform/robin"),
+    ],
+)
 def test_a_first_launch_at_a_terminal_asks_where_robin_is(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    typed: str,
+    backend: str,
 ) -> None:
     chat = _Chat(monkeypatch, leaves_for=None)
     asked: list[str] = []
@@ -526,9 +568,9 @@ def test_a_first_launch_at_a_terminal_asks_where_robin_is(
     # Remembered, so the next launch does not ask.
     assert robin_command.run_robin_command(None, thread=None, repo=None) == 0
 
-    assert asked == ["Robin deployment URL: "]
+    assert asked == ["Robin HTTPS deployment URL (optional path prefix): "]
     assert "does not know where your Robin is yet" in capsys.readouterr().out
-    assert robin_session.recent() == _ORIGIN
+    assert robin_session.recent() == backend
     assert len(chat.agents) == 2
 
 

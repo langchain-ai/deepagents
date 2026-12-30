@@ -122,6 +122,7 @@ class Agent(BlockingAgent):
 
     async def _main(self, request: AgentRequest) -> AgentResult:
         actions = {
+            "we want to use gh for all of them": {"action": "answer_queue"},
             "What's next?": {"action": "queue"},
             "Let's skip this one": {"action": "defer"},
             "Use 3 for goals 1 and 2": {"action": "answer_queue"},
@@ -137,6 +138,8 @@ class Agent(BlockingAgent):
             "Send the approval again": {"action": "ask", "goal_id": 3},
             "Take goal 1 next": {"action": "prioritize", "goal_id": 1},
         }
+        if request.text == "What's blocked?":
+            return AgentResult(text="Agent: **Goals 1 and 2** need gh. **Goal 3** needs a review.")
         if request.text not in actions and request.text.startswith(
             ("Use ", "Allow ", "CSV ", "yes", "For ", "Option ", "1 for ")
         ):
@@ -1055,3 +1058,41 @@ async def test_resume_blocked_restores_questions_without_deciding_approvals(
         await chat.say("room", "deny", quote="approval")
         await until(lambda: bool(agent.decisions))
         assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]
+
+
+async def test_followup_applies_only_the_requested_method_to_listed_questions(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in range(1, 5):
+            name = f"Repo {index}"
+            label = "Review and merge" if index == 3 else "Authorize scoped gh CLI"
+            agent.questions[name] = [
+                Question(
+                    header="Access",
+                    question="May I post a review?" if index == 3 else "May I use gh?",
+                    options=[
+                        QuestionOption(label=label, description="Includes eligible merges"),
+                        QuestionOption(label="Skip"),
+                    ],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        instruction = "we want to use gh for all of them"
+        assert "continuing" not in await chat.ask(instruction)
+        await chat.ask("What's blocked?")
+        await chat.say("room", instruction, "bob")
+        await until(lambda: len(chat.prompts("room", "No clear group")) == 2)
+        assert "continuing" not in await chat.ask(instruction)
+        await chat.ask("What's blocked?")
+        result = await chat.ask(instruction)
+        assert "Goal 1 continuing" in result
+        assert "Goal 2 continuing" in result
+        await until(lambda: len(agent.requests) == 6)
+        for request in agent.requests[4:]:
+            assert f"Answer: Other: {instruction}" in request.text
+            assert "Answer: Authorize" not in request.text
+        queue = await chat.ask("What's next?")
+        assert "Goal 3" in queue
+        assert "Goal 4" in queue

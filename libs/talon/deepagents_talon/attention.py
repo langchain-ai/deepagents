@@ -365,8 +365,9 @@ class AttentionQueue:
 
 QUEUE_ACTIONS = {"queue", "defer", "prioritize", "ask", "answer_queue"}
 _PAIR_SIZE = 2
+_IDS = r"goals? #?\d{1,9}(?:(?:, ?(?:and )?| and | & )#?\d{1,9})*"
 _SCOPE = (
-    r"(?:(?P<ids>goals? #?\d{1,9}(?:(?:, ?(?:and )?| and | & )#?\d{1,9})*)"
+    rf"(?:(?P<ids>{_IDS})"
     r"|(?P<group>all|both|each)(?: of)? (?:(?:my|the|these|those) )?"
     r"(?:(?:pending|open) )?(?:(?P<name>.+) )?(?:goals|questions)(?: here)?)"
 )
@@ -412,19 +413,49 @@ def _scoped_match(command: str) -> re.Match[str] | None:
     return _CHOICE_FIRST.fullmatch(command) or _SCOPE_FIRST.fullmatch(command)
 
 
-def _scoped_answer(instruction: str, objectives: dict[int, str]) -> tuple[str, set[int]]:
-    """Resolve scope from owner instructions and objectives before considering tool selections."""
-    match = _scoped_match(_command(instruction))
-    if not match or redact_credentials(instruction) != instruction:
-        return "", set()
-    if match["ids"]:
-        return match["choice"], {int(n) for n in re.findall(r"\d+", match["ids"])}
-    name = match["name"]
-    numbers = {
-        number
-        for number, objective in objectives.items()
-        if not name or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", objective.casefold())
+@dataclass(frozen=True, slots=True)
+class QuestionGroup:
+    """Question steps named in the last reply delivered to this owner."""
+
+    steps: dict[int, str]
+
+
+def mentioned_goals(reply: str) -> set[int]:
+    """Extract goal numbers from a delivered chat reply."""
+    return {
+        int(n)
+        for group in re.findall(rf"\b{_IDS}\b", reply.casefold().replace("**", ""))
+        for n in re.findall(r"\d+", group)
     }
+
+
+_FOLLOWUP = re.compile(
+    r"(?P<choice>use .+?) for "
+    r"(?P<group>all|both|each)(?: of)? (?:them|those|these)"
+)
+
+
+def _scoped_answer(
+    instruction: str, objectives: dict[int, str], previous: dict[int, str], seen: dict[int, str]
+) -> tuple[str, set[int]]:
+    """Resolve scope from owner instructions and objectives before considering tool selections."""
+    if redact_credentials(instruction) != instruction:
+        return "", set()
+    command = re.sub(r"^(?:we|i) (?:want|would like) to ", "", _command(instruction))
+    if match := _FOLLOWUP.fullmatch(command):
+        numbers = {n for n, code in previous.items() if seen.get(n) == code and n in objectives}
+    else:
+        match = _scoped_match(command)
+        if not match:
+            return "", set()
+        if match["ids"]:
+            return match["choice"], {int(n) for n in re.findall(r"\d+", match["ids"])}
+        name = match["name"]
+        numbers = {
+            number
+            for number, objective in objectives.items()
+            if not name or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", objective.casefold())
+        }
     if match["group"] == "both" and len(numbers) != _PAIR_SIZE:
         return "", set()
     return match["choice"], numbers
@@ -436,6 +467,10 @@ _READ_ONLY = re.compile(
 )
 
 
+def _method_only(instruction: str) -> bool:
+    return instruction in {"use gh", "use gh cli", "use the gh cli", "use `gh`"}
+
+
 def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     if item.approval or item.recovery or not item.questions:
         return False
@@ -444,6 +479,8 @@ def _compatible(item: Attention, choice: int, instruction: str) -> bool:
         return False
     option = options[choice - 1]
     label = option.label.casefold()
+    if _method_only(instruction):
+        return bool(re.match(r"^(?:authorize|allow|use|inspect with) (?:scoped )?`?gh\b", label))
     requested = re.sub(
         r"^(?:yes,? )?(?:my answer is|use|choose|pick|select|apply|allow) ", "", instruction
     )
@@ -454,13 +491,11 @@ def _compatible(item: Attention, choice: int, instruction: str) -> bool:
         return label == value if by_label else choice == int(value)
     if label in {instruction, requested} and label not in {"yes", "no"}:
         return True
-    if re.search(r"\bread[ -]only\b", instruction):
-        detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
-        return bool(
-            re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested)
-            and _READ_ONLY.fullmatch(detail)
-        )
-    return False
+    detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
+    return bool(
+        re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested)
+        and _READ_ONLY.fullmatch(detail)
+    )
 
 
 def _question_order(pair: tuple[Goal, Attention]) -> tuple[bool, bool, int]:
@@ -476,6 +511,7 @@ class QuestionTurn:
     channel: ChannelAdapter
     identity: tuple[str, str]
     instruction: str
+    previous: dict[int, str] = field(default_factory=dict, kw_only=True)
     seen: dict[int, str] = field(init=False)
     deferred: bool = False
     scope: tuple[str, set[int]] = field(init=False)
@@ -491,6 +527,8 @@ class QuestionTurn:
                 for goal, item in pending
                 if item.questions and not item.approval and not item.recovery
             },
+            self.previous,
+            self.seen,
         )
 
     def _local(self) -> Iterator[tuple[Goal, Attention]]:
@@ -658,7 +696,9 @@ class QuestionTurn:
             elif not _compatible(item, selection.choice, instruction):
                 results.append(f"Goal {number} still needs a separate decision.")
             else:
-                text = f"{selection.choice}: {self.instruction}"
+                # A method preference cannot select a bundled write or merge permission.
+                prefix = "other" if _method_only(instruction) else str(selection.choice)
+                text = f"{prefix}: {self.instruction}"
                 reply = answer(self.goals, self.channel, goal, text)
                 continued |= goal.status == "active"
                 results.append(

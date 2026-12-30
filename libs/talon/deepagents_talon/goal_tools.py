@@ -278,7 +278,10 @@ async def manage_goal(  # noqa: PLR0913  # Keep existing tool arguments and add 
     current decision or prioritize to take a question next. Call changes alone.
     For an explicit shared option or label like "For goals 1 and 3, option 1
     for each", call answer_queue without arguments and Talon matches the owner's
-    message against current questions. Otherwise read queue first and supply
+    message against current questions. For "use gh for all of them", use the
+    same action without IDs. Talon limits this to the last reply's goals and
+    records the method alone, without granting write or merge permissions.
+    Otherwise read queue first and supply
     answers for matching questions in the owner's explicit scope, including
     deferred questions. Never infer a group from a bare yes.
     Read-only never covers a write, review or merge. Skip a broader

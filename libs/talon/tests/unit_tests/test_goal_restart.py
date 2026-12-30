@@ -744,6 +744,14 @@ async def test_owner_hold_or_known_future_event_defers_an_early_wake(
         assert quote in goal.wait_reason
         assert len(chat.sent) == 1
 
+    model = ToolRecorder(responses=[call("manage_goal", action="check"), AIMessage("Checked.")])
+    async with _boot(tmp_path, monkeypatch, model, [schedule]) as (host, chat):
+        await chat.say("jobs", "check waiting goals")
+        await until(lambda: bool(chat.prompts("jobs", "Checked.")))
+        (goal,) = host.goals.items.values()
+        assert goal.due == 3600
+        assert goal.status == "waiting"
+
 
 @pytest.mark.parametrize("verified", [False, True])
 async def test_worker_completion_requires_a_tool_receipt(

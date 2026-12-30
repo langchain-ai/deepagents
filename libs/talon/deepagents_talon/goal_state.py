@@ -72,6 +72,7 @@ class Goal(BaseModel):
     latest_review: ReviewedResult | None = None
     last_check: Observation | None = None
     wait_reason: str = ""
+    wait_until_due: bool = False
     retry_reason: str = ""
     owner_answer: str = ""
     owner_answer_consumed: bool = False
@@ -111,6 +112,7 @@ class Goal(BaseModel):
         self.latest_review = None
         self.feedback = ""
         self.wait_reason = self.retry_reason = ""
+        self.wait_until_due = False
         self.owner_answer = ""
         self.owner_answer_consumed = False
         self.files_enabled = False

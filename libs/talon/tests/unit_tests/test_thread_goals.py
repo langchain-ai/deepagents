@@ -1578,3 +1578,37 @@ async def test_group_resume_requires_owner_direction(script: Script, message: st
     chat = await script.next_turn()
     chat.finish(await chat.act("resume", ""))
     assert script.statuses() == {1: "paused"}
+
+
+async def test_recheck_distinguishes_owner_holds_from_shell_quotes(script: Script) -> None:
+    await script.send("/goal review")
+    review = await script.next_turn()
+    assert review.request.question_handler
+    with pytest.raises(goals.GoalSuspendedError) as suspended:
+        await review.request.question_handler(
+            [
+                Question(
+                    header="Review",
+                    question="When should I check again?",
+                    options=[
+                        QuestionOption(label="Wait an hour before checking again"),
+                        QuestionOption(label="Now"),
+                    ],
+                )
+            ]
+        )
+    review.result.set_exception(suspended.value)
+    await script.send("/goal answer 1 1")
+    held = await script.next_turn()
+    await held.act("wait", "3600 Owner answered 'Wait an hour before checking again'.")
+    await script.send("/goal verify CI")
+    build = await script.next_turn()
+    await build.act("wait", '1800 CI pending after go -C "$p" test')
+    await script.host.stop()
+    await script.open_host()
+    await script.send("check waiting goals")
+    chat = await script.next_turn()
+    chat.finish(await chat.act("check", ""))
+    check = await script.next_turn()
+    assert check.request.conversation_id == build.request.conversation_id
+    assert script.statuses() == {1: "waiting", 2: "active"}

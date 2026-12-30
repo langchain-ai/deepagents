@@ -1,9 +1,10 @@
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.store.memory import InMemoryStore
 
+from deepagents import create_deep_agent
 from deepagents.backends.composite import CompositeBackend, _route_for_path
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import (
@@ -17,6 +18,7 @@ from deepagents.backends.protocol import (
 )
 from deepagents.backends.store import StoreBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from tests.unit_tests.chat_model import GenericFakeChatModel
 
 
 def test_composite_state_backend_routes_and_search(tmp_path: Path):  # noqa: ARG001  # Pytest fixture
@@ -102,6 +104,49 @@ def test_composite_backend_filesystem_plus_store(tmp_path: Path):
     assert any(i["path"] == "/memories/notes.md" for i in gl)
     gl_default = comp.glob("*.md").matches
     assert gl_default == gl
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["invoke", "ainvoke"])
+async def test_agent_ls_lists_nested_mounts(tmp_path: Path, *, async_mode: bool) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "brief.txt").write_text("Project brief", encoding="utf-8")
+    (workspace / "knowledge").write_text("Shadowed local file", encoding="utf-8")
+    store = InMemoryStore()
+    backend = CompositeBackend(
+        default=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
+        routes={
+            "/workspace/knowledge/": StoreBackend(store=store, namespace=lambda _: ("knowledge",)),
+            "/workspace/knowledge/notes/": StoreBackend(store=store, namespace=lambda _: ("notes",)),
+        },
+    )
+    assert backend.write("/workspace/knowledge/guide.txt", "Retrieval guide").error is None
+    assert backend.write("/workspace/knowledge/notes/topic.txt", "Topic notes").error is None
+    model = GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "ls", "args": {"path": "/workspace"}, "id": "workspace"},
+                        {"name": "ls", "args": {"path": "/workspace/knowledge"}, "id": "knowledge"},
+                        {"name": "read_file", "args": {"file_path": "/workspace/knowledge/notes/topic.txt"}, "id": "read"},
+                    ],
+                ),
+                AIMessage(content="Done."),
+            ]
+        )
+    )
+    agent = create_deep_agent(model, backend=backend)
+    request = {"messages": [{"role": "user", "content": "Find the project knowledge base."}]}
+    result = await agent.ainvoke(request) if async_mode else agent.invoke(request)
+    tool_results = {msg.tool_call_id: msg for msg in result["messages"] if isinstance(msg, ToolMessage)}
+
+    assert "Topic notes" in tool_results["read"].text
+    assert {call_id: msg.text for call_id, msg in tool_results.items() if msg.name == "ls"} == {
+        "workspace": "['/workspace/brief.txt', '/workspace/knowledge/']",
+        "knowledge": "['/workspace/knowledge/guide.txt', '/workspace/knowledge/notes/']",
+    }
 
 
 def test_composite_backend_store_to_store():

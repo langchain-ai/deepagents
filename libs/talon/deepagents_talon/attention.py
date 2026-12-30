@@ -377,17 +377,28 @@ def _live_reply(active: LivePrompt | None, text: str, quoted: object) -> bool:
     )
 
 
-def _scoped_answer(instruction: str, numbers: set[int]) -> str:
-    """Separate the owner's answer from the group so scope cannot grant actions."""
+def _scoped_answer(instruction: str, objectives: dict[int, str]) -> tuple[str, set[int]]:
+    """Resolve scope from owner instructions and objectives before considering tool selections."""
     match = _SCOPED.fullmatch(_command(instruction))
     if not match or redact_credentials(instruction) != instruction:
-        return ""
+        return "", set()
     choice, scope = match.groups()
-    if scope.startswith("both ") and len(numbers) != _PAIR_SIZE:
-        return ""
-    if scope.startswith("goal") and not numbers <= {int(n) for n in re.findall(r"\d+", scope)}:
-        return ""
-    return choice
+    if scope.startswith("goal"):
+        return choice, {int(n) for n in re.findall(r"\d+", scope)}
+    group = re.fullmatch(
+        r"(all|both|each of) (?:(?:my|the) )?(?:(.+) )?(?:goals|questions)(?: here)?", scope
+    )
+    if not group:
+        return "", set()
+    name = group[2]
+    numbers = {
+        number
+        for number, objective in objectives.items()
+        if not name or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", objective.casefold())
+    }
+    if group[1] == "both" and len(numbers) != _PAIR_SIZE:
+        return "", set()
+    return choice, numbers
 
 
 _READ_ONLY = re.compile(
@@ -405,13 +416,15 @@ def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     option = options[choice - 1]
     label = option.label.casefold()
     requested = re.sub(r"^(?:yes,? )?(?:use|choose|apply|allow) ", "", instruction)
+    if label in {instruction, requested} and label not in {"yes", "no"}:
+        return True
     if re.search(r"\bread[ -]only\b", instruction):
         detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
         return bool(
             re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested)
             and _READ_ONLY.fullmatch(detail)
         )
-    return label in {instruction, requested} and label not in {"yes", "no"}
+    return False
 
 
 @dataclass(slots=True)
@@ -424,10 +437,20 @@ class QuestionTurn:
     instruction: str
     seen: dict[int, str] = field(init=False)
     deferred: bool = False
+    scope: tuple[str, set[int]] = field(init=False)
 
     def __post_init__(self) -> None:
-        """Snapshot steps before the first tool call."""
-        self.seen = {goal.number: item.code for goal, item in self._local()}
+        """Snapshot steps and owner scope before the first tool call."""
+        pending = list(self._local())
+        self.seen = {goal.number: item.code for goal, item in pending}
+        self.scope = _scoped_answer(
+            self.instruction,
+            {
+                goal.number: goal.objective
+                for goal, item in pending
+                if item.questions and not item.approval and not item.recovery
+            },
+        )
 
     def _local(self) -> Iterator[tuple[Goal, Attention]]:
         for goal, item in _pending(self.goals):
@@ -523,20 +546,17 @@ class QuestionTurn:
 
     def _answer_while_waiting(self) -> str:
         # Starting another Main Agent turn would cancel the deferred live prompt.
-        match = _SCOPED.fullmatch(_command(self.instruction))
-        if not match or not (
-            match[2].startswith("goal") or re.fullmatch(r"(?:both|all) goals(?: here)?", match[2])
-        ):
+        instruction, numbers = self.scope
+        if not numbers:
             return "Name the goals to answer while a live prompt is pending."
-        numbers = {int(n) for n in re.findall(r"\d+", match[2])}
         choices = []
         for goal, item in self._local():
-            if (numbers and goal.number not in numbers) or not item.questions:
+            if goal.number not in numbers or not item.questions:
                 continue
             matches = [
                 i
                 for i in range(1, len(item.questions[item.index].options) + 1)
-                if _compatible(item, i, match[1])
+                if _compatible(item, i, instruction)
             ]
             if len(matches) == 1:
                 choices.append(
@@ -547,14 +567,17 @@ class QuestionTurn:
         return self._submit(choices)
 
     def _submit(self, answers: list[QuestionChoice]) -> str:
-        instruction = _scoped_answer(self.instruction, {c.goal_id for c in answers})
-        if not instruction:
+        instruction, numbers = self.scope
+        if not instruction or not numbers:
             return "Ask once for explicit scope, e.g. 'Use CSV for goals 1 and 3'."
         pending = {goal.number: goal for goal, _ in self._local()}
         results = []
         continued = False
         for selection in answers:
             number = selection.goal_id
+            if number not in numbers:
+                results.append(f"Goal {number} outside the requested group.")
+                continue
             goal = pending.pop(number, None)
             item = goal.attention if goal else None
             if not goal or not item or not self.current(goal) or item.code != selection.question_id:

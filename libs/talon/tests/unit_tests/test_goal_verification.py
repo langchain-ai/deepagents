@@ -21,6 +21,9 @@ from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from deepagents_talon.goal_state import Goal
+    from tests.unit_tests.test_goal_attention import Chat
+
 
 def test_saved_web_results_are_excluded_from_rechecks() -> None:
     search = evidence_search(
@@ -106,6 +109,20 @@ async def test_recover_evicted_test_output_after_restart_without_repeating_work(
         assert not goal.archived_evidence
 
 
+@tool
+def build() -> str:
+    """Build the release without checking test results."""
+    return "Build complete"
+
+
+async def _confirm_result(goal: Goal, chat: Chat) -> None:
+    assert goal.status == "blocked"
+    await until(lambda: bool(chat.prompts("room", "complete_goal")))
+    assert goal.attention
+    await chat.say("room", f"{goal.attention.code} approve")
+    await until(lambda: bool(chat.prompts("room", "Goal 1 completed")))
+
+
 @pytest.mark.parametrize("allowed", [True, False])
 async def test_private_grader_reads_only_owner_named_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, allowed: bool
@@ -116,14 +133,14 @@ async def test_private_grader_reads_only_owner_named_files(
     model = ToolRecorder(
         responses=[
             _proposal(),
-            call("ls", path=str(tmp_path)),
+            call("build"),
             AIMessage("Build complete"),
             _grade(passed=False),
             call("read_file", file_path="/report.txt" if allowed else "/other.txt"),
             _grade(passed=True),
         ]
     )
-    async with _boot(tmp_path, monkeypatch, model, []) as (host, chat):
+    async with _boot(tmp_path, monkeypatch, model, [build]) as (host, chat):
         assert chat.handler
         await chat.handler(
             ChannelMessage("room", "/goal Verify report.txt", "alice", metadata={"is_dm": True})
@@ -133,7 +150,7 @@ async def test_private_grader_reads_only_owner_named_files(
         assert set(model.schemas[-1]) == {"read_file", "GraderResponse"}
         assert "unrelated material" not in model.seen[-1][-1].text
         if allowed:
-            assert goal.status == "completed"
+            await _confirm_result(goal, chat)
             assert "13 passed" in model.seen[-1][-1].text
         else:
             assert goal.status == "waiting"
@@ -151,7 +168,7 @@ async def test_sequential_rechecks_leave_room_for_a_corrected_verdict(
     model = ToolRecorder(
         responses=[
             _proposal(),
-            call("ls", path=str(tmp_path)),
+            call("build"),
             AIMessage("Build complete"),
             _grade(passed=False),
             *(call("read_file", file_path="/report.txt", offset=i, limit=1) for i in range(6)),
@@ -159,7 +176,7 @@ async def test_sequential_rechecks_leave_room_for_a_corrected_verdict(
             _grade(passed=True) if recover else invalid,
         ]
     )
-    async with _boot(tmp_path, monkeypatch, model, []) as (host, chat):
+    async with _boot(tmp_path, monkeypatch, model, [build]) as (host, chat):
         assert chat.handler
         await chat.handler(
             ChannelMessage("room", "/goal Verify report.txt", "alice", metadata={"is_dm": True})
@@ -167,7 +184,7 @@ async def test_sequential_rechecks_leave_room_for_a_corrected_verdict(
         (goal,) = host.goals.items.values()
         await until(lambda: goal.status != "active")
         if recover:
-            assert goal.status == "completed"
+            await _confirm_result(goal, chat)
             assert any("13 passed" in message.text for message in model.seen[-1])
         else:
             assert goal.status == "waiting"
@@ -195,7 +212,7 @@ async def test_grader_mcp_requires_explicit_read_only_access(
     model = ToolRecorder(
         responses=[
             _proposal(),
-            call("ls", path=str(tmp_path)),
+            call("build"),
             AIMessage("Build complete"),
             _grade(passed=False),
             AIMessage(
@@ -208,7 +225,7 @@ async def test_grader_mcp_requires_explicit_read_only_access(
             _grade(passed=True),
         ]
     )
-    async with _boot(tmp_path, monkeypatch, model, [builds_status]) as (host, chat):
+    async with _boot(tmp_path, monkeypatch, model, [build, builds_status]) as (host, chat):
         assert isinstance(host.agent, DeepAgentRuntime)
         host.agent.env["DEEPAGENTS_TALON_GOAL_GRADER_MCP_TOOLS"] = "builds_status"
         assert chat.handler
@@ -219,7 +236,7 @@ async def test_grader_mcp_requires_explicit_read_only_access(
         await until(lambda: goal.status != "active")
         assert len(checks) == (6 if parallel else 1)
         assert all(checks)
-        assert goal.status == "completed"
+        await _confirm_result(goal, chat)
         assert any(m.text == "CI verified [redacted]" for m in model.seen[-1])
 
 

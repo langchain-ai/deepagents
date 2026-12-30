@@ -85,6 +85,7 @@ class VerificationChecks(AgentMiddleware):
         self.permitted = permitted
         self.remaining = 6
         self.checked = False
+        self.external = False
 
     async def awrap_tool_call(
         self,
@@ -117,6 +118,7 @@ class VerificationChecks(AgentMiddleware):
         ):
             return unavailable
         self.checked = True
+        self.external |= call["name"] != "search_goal_evidence"
         text = redact_credentials(result.text)
         limit = 4200
         if len(text) > limit:

@@ -14,7 +14,6 @@ from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon.hooks import hook_approval_required
-from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.subagent_control import _IN_SUBAGENT
 
 if TYPE_CHECKING:
@@ -112,6 +111,9 @@ class GoalSuspensionMiddleware(AgentMiddleware):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
     ) -> ToolMessage | Command:
         """Apply goal-specific rules to mixed tool batches."""
+        # MCP startup imports the scheduler, which loads this middleware.
+        from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY  # noqa: PLC0415
+
         call = request.tool_call
         chat = _CHAT.get()
         if chat and chat.handoff:

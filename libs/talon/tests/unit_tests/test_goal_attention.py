@@ -125,6 +125,7 @@ class Agent(BlockingAgent):
             "we want to use gh for all of them": {"action": "answer_queue"},
             "What's next?": {"action": "queue"},
             "Let's skip this one": {"action": "defer"},
+            "Use gh for goals 1 and 2": {"action": "answer_queue"},
             "Use 3 for goals 1 and 2": {"action": "answer_queue"},
             "3 for goals 1 and 2": {"action": "answer_queue"},
             "Option 3 for goals 1 and 2": {"action": "answer_queue"},
@@ -1096,3 +1097,27 @@ async def test_followup_applies_only_the_requested_method_to_listed_questions(
         queue = await chat.ask("What's next?")
         assert "Goal 3" in queue
         assert "Goal 4" in queue
+
+
+async def test_plain_gh_option_precedes_bundled_permissions(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index, label in enumerate(("gh", "GH CLI"), 1):
+            name = f"Repo {index}"
+            agent.questions[name] = [
+                Question(
+                    header="Tool",
+                    question="Which tool?",
+                    options=[
+                        QuestionOption(label="Authorize scoped gh CLI and merge"),
+                        QuestionOption(label=label),
+                        QuestionOption(label="git"),
+                    ],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask("Use gh for goals 1 and 2")
+        assert response.count("continuing") == 2
+        await until(lambda: len(agent.requests) == 4)
+        assert "Answer: gh" in agent.requests[2].text
+        assert "Answer: GH CLI" in agent.requests[3].text

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         ChannelReaction,
         ToolApprovalDecision,
     )
+    from deepagents_talon.questions import QuestionOption
 
 
 MAX_STALLS = 3
@@ -467,20 +468,34 @@ _READ_ONLY = re.compile(
 )
 
 
-def _method_only(instruction: str) -> bool:
-    return instruction in {"use gh", "use gh cli", "use the gh cli", "use `gh`"}
+def _gh_answer(options: list[QuestionOption], choice: int, method: str) -> str | None:
+    """Prefer the tool itself over any option bundling additional permissions."""
+    labels = [opt.label.casefold().strip("`") for opt in options]
+    for name in (method, f"use {method}", "gh", "gh cli"):
+        if name in labels:
+            if choice != labels.index(name) + 1:
+                return None
+            return "other" if options[choice - 1].description else str(choice)
+    if re.match(r"^(?:authorize|allow|use|inspect with) (?:scoped )?`?gh\b", labels[choice - 1]):
+        return "other"
+    return None
 
 
-def _compatible(item: Attention, choice: int, instruction: str) -> bool:
+def _answer_prefix(item: Attention, choice: int, instruction: str) -> str | None:
     if item.approval or item.recovery or not item.questions:
-        return False
+        return None
     options = item.questions[item.index].ordered_options()
     if not 1 <= choice <= len(options):
-        return False
+        return None
+    method = instruction.removeprefix("use ").removeprefix("the ").replace("`", "")
+    if method in {"gh", "gh cli"}:
+        return _gh_answer(options, choice, method)
+    return str(choice) if _compatible(options, choice, instruction) else None
+
+
+def _compatible(options: list[QuestionOption], choice: int, instruction: str) -> bool:
     option = options[choice - 1]
     label = option.label.casefold()
-    if _method_only(instruction):
-        return bool(re.match(r"^(?:authorize|allow|use|inspect with) (?:scoped )?`?gh\b", label))
     requested = re.sub(
         r"^(?:yes,? )?(?:my answer is|use|choose|pick|select|apply|allow) ", "", instruction
     )
@@ -667,7 +682,7 @@ class QuestionTurn:
             matches = [
                 i
                 for i in range(1, len(item.questions[item.index].options) + 1)
-                if _compatible(item, i, instruction)
+                if _answer_prefix(item, i, instruction)
             ]
             if len(matches) == 1:
                 choices.append(
@@ -693,11 +708,9 @@ class QuestionTurn:
             item = goal.attention if goal else None
             if not goal or not item or not self.current(goal) or item.code != selection.question_id:
                 results.append(f"Goal {number} changed or unavailable.")
-            elif not _compatible(item, selection.choice, instruction):
+            elif not (prefix := _answer_prefix(item, selection.choice, instruction)):
                 results.append(f"Goal {number} still needs a separate decision.")
             else:
-                # A method preference cannot select a bundled write or merge permission.
-                prefix = "other" if _method_only(instruction) else str(selection.choice)
                 text = f"{prefix}: {self.instruction}"
                 reply = answer(self.goals, self.channel, goal, text)
                 continued |= goal.status == "active"

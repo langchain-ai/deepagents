@@ -143,10 +143,7 @@ class TestGlobSearchFilesMatrix:
     def test_matrix(self, pattern: str, path: str, expected: set[str]) -> None:
         files = {p: _file_data(c) for p, c in _TREE_FILES.items()}
         result = _glob_search_files(files, pattern, path)
-        if expected:
-            assert set(result.strip().split("\n")) == expected
-        else:
-            assert result == "No files found"
+        assert set(result) == expected
 
 
 class TestStateBackendGlobMatrix:
@@ -582,3 +579,13 @@ def test_glob_script_does_not_prune_pseudo_fs_names_below_root(tmp_path: Path) -
     rows = _run_glob_script(tmp_path, "*.py")
 
     assert {r["path"] for r in rows if "path" in r} == {"proc/f.py", "sys/f.py", "dev/f.py"}
+
+
+def test_glob_preserves_newline_in_filename(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = "/notes/first\nsecond.txt"
+    state = StateBackend()
+    monkeypatch.setattr(state, "_read_files", lambda: {path: _file_data("hello")})
+    store = StoreBackend(store=InMemoryStore(), namespace=lambda _rt: ("filesystem",))
+    assert store.write(path, "hello").error is None
+    for backend in (state, store):
+        assert _paths_from_infos(backend.glob("*.txt").matches) == {path}

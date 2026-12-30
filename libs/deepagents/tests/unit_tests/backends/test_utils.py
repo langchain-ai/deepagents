@@ -211,14 +211,9 @@ class TestGlobSearchFiles:
             "/test.py": {"modified_at": "2024-01-01T12:00:00"},
         }
 
-    def _paths(self, result: str) -> set[str]:
-        if result == "No files found":
-            return set()
-        return set(result.strip().split("\n"))
-
     def test_slashless_basename_glob_matches_at_any_depth(self, sample_files: dict[str, Any]) -> None:
         """`*.py` matches nested and top-level Python files."""
-        assert self._paths(_glob_search_files(sample_files, "*.py", "/")) == {
+        assert set(_glob_search_files(sample_files, "*.py", "/")) == {
             "/test.py",
             "/src/main.py",
             "/src/utils/helper.py",
@@ -227,14 +222,14 @@ class TestGlobSearchFiles:
 
     def test_globstar_matches_same_python_set(self, sample_files: dict[str, Any]) -> None:
         """`**/*.py` matches the same files as bare `*.py`."""
-        bare = self._paths(_glob_search_files(sample_files, "*.py", "/"))
-        recursive = self._paths(_glob_search_files(sample_files, "**/*.py", "/"))
+        bare = set(_glob_search_files(sample_files, "*.py", "/"))
+        recursive = set(_glob_search_files(sample_files, "**/*.py", "/"))
         assert bare == recursive
 
     def test_path_filter_still_matches_nested_under_root(self, sample_files: dict[str, Any]) -> None:
         """Path scopes the tree; bare patterns still match nested basenames under it."""
         result = _glob_search_files(sample_files, "*.py", "/src/")
-        assert self._paths(result) == {
+        assert set(result) == {
             "/src/main.py",
             "/src/utils/helper.py",
             "/src/utils/common.py",
@@ -244,27 +239,27 @@ class TestGlobSearchFiles:
     def test_path_filter_nested_directory(self, sample_files: dict[str, Any]) -> None:
         """Scoping to a nested directory excludes sibling trees."""
         result = _glob_search_files(sample_files, "*.py", "/src/utils/")
-        assert self._paths(result) == {"/src/utils/helper.py", "/src/utils/common.py"}
+        assert set(result) == {"/src/utils/helper.py", "/src/utils/common.py"}
         assert "/src/main.py" not in result
 
     def test_no_matches(self, sample_files: dict[str, Any]) -> None:
         """Test no matches returns message."""
-        assert _glob_search_files(sample_files, "*.xyz", "/") == "No files found"
+        assert _glob_search_files(sample_files, "*.xyz", "/") == []
 
     def test_sorted_by_modification_time(self, sample_files: dict[str, Any]) -> None:
         """Test results sorted by modification time (most recent first)."""
         result = _glob_search_files(sample_files, "*.py", "/")
-        assert result.strip().split("\n")[0] == "/test.py"
+        assert result[0] == "/test.py"
 
     def test_path_traversal_rejected(self, sample_files: dict[str, Any]) -> None:
         """Test that path traversal in path parameter is rejected."""
         result = _glob_search_files(sample_files, "*.py", "../etc/")
-        assert result == "No files found"
+        assert result == []
 
     def test_path_relative_pattern(self, sample_files: dict[str, Any]) -> None:
         """Patterns containing `/` match relative to the search root."""
         result = _glob_search_files(sample_files, "src/**/*.py", "/")
-        assert self._paths(result) == {
+        assert set(result) == {
             "/src/main.py",
             "/src/utils/helper.py",
             "/src/utils/common.py",
@@ -273,7 +268,7 @@ class TestGlobSearchFiles:
 
     def test_leading_slash_anchors_to_root(self, sample_files: dict[str, Any]) -> None:
         """A leading `/` anchors to the search root (top-level only for `/*.py`)."""
-        assert self._paths(_glob_search_files(sample_files, "/*.py", "/")) == {"/test.py"}
+        assert set(_glob_search_files(sample_files, "/*.py", "/")) == {"/test.py"}
 
     def test_leading_slash_with_globstar(self, sample_files: dict[str, Any]) -> None:
         """Patterns with a leading slash and `**` match from the root."""

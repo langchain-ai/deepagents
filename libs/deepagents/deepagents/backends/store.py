@@ -657,7 +657,7 @@ class StoreBackend(BackendProtocol):
             except ValueError:
                 continue
         try:
-            result = _glob_search_files(files, pattern, path)
+            paths = _glob_search_files(files, pattern, path)
         except InvalidGlobPatternError as exc:
             # `glob` is a tool boundary: report a refused pattern as a result
             # rather than raising, matching FilesystemBackend and SandboxBackend.
@@ -665,9 +665,6 @@ class StoreBackend(BackendProtocol):
             # capture path-normalization failures and mislabel them as pattern
             # errors, sending the model off rewriting a glob that was fine.
             return GlobResult(error=str(exc))
-        if result == "No files found":
-            return GlobResult(matches=[])
-        paths = result.split("\n")
         infos: list[FileInfo] = []
         for p in paths:
             fd = files.get(p)

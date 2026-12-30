@@ -1098,7 +1098,7 @@ def _glob_search_files(
     files: dict[str, Any],
     pattern: str,
     path: str | None = None,
-) -> str:
+) -> list[str]:
     r"""Search files dict for paths matching glob pattern.
 
     Uses the shared backend contract from `compile_grep_include_glob`:
@@ -1113,26 +1113,26 @@ def _glob_search_files(
         path: Base path to search from. `None` defaults to root.
 
     Returns:
-        Newline-separated file paths, sorted by modification time (most recent first).
+        File paths, sorted by modification time (most recent first).
 
-            `"No files found"` if no matches.
+            `[]` if no matches.
 
     Raises:
         InvalidGlobPatternError: If the matcher refuses `pattern` (see
             `compile_grep_include_glob`). Note an unparseable `path` is *not*
-            raised -- it returns `"No files found"`.
+            raised -- it returns `[]`.
 
     Example:
         ```python
         files = {"/src/main.py": FileData(...), "/test.py": FileData(...)}
         _glob_search_files(files, "*.py", "/")
-        # Returns: "/test.py\n/src/main.py" (sorted by modified_at)
+        # Returns: ["/test.py", "/src/main.py"] (sorted by modified_at)
         ```
     """
     try:
         normalized_path = _normalize_path(path)
     except ValueError:
-        return "No files found"
+        return []
 
     filtered = _filter_files_by_path(files, normalized_path)
     matcher = compile_grep_include_glob(pattern)
@@ -1150,10 +1150,7 @@ def _glob_search_files(
 
     matches.sort(key=lambda x: x[1], reverse=True)
 
-    if not matches:
-        return "No files found"
-
-    return "\n".join(fp for fp, _ in matches)
+    return [fp for fp, _ in matches]
 
 
 def _format_grep_results(

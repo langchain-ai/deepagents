@@ -11,6 +11,7 @@ from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon.credential_sinks import redact_credentials
+from deepagents_talon.goal_grading import WEB_SOURCES
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -50,6 +51,7 @@ def evidence_search(history: Sequence[Observation]) -> BaseTool:
     entries = [
         f"{item.source} {item.message().text}"
         for item in sorted(history, key=lambda item: item.checked_at, reverse=True)
+        if item.source not in WEB_SOURCES
     ]
 
     @tool

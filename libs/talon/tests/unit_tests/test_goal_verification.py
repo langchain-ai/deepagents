@@ -10,6 +10,8 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
 from deepagents_talon.authorization import current_authorization_invocation
+from deepagents_talon.goal_grading import Observation
+from deepagents_talon.goal_verification import evidence_search
 from deepagents_talon.interfaces import ChannelMessage
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.unit_tests.test_goal_attention import until
@@ -18,6 +20,14 @@ from tests.unit_tests.test_skill_mcp import ToolRecorder, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_saved_web_results_are_excluded_from_rechecks() -> None:
+    search = evidence_search(
+        [Observation("fetch_url", "build page", 2), Observation("ci", "build passed", 1)]
+    )
+    assert "build passed" in search.invoke({"query": "build"})
+    assert not search.invoke({"query": "page"})
 
 
 def _grade(*, passed: bool) -> AIMessage:

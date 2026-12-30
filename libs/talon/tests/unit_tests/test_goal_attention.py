@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ import pytest
 
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.goal_grading import Verdict
+from deepagents_talon.goal_tools import goal_scope, manage_goal
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -40,6 +42,12 @@ class Chat(RecordingChannel):
         metadata = {"quoted_message_id": quote} if quote else {}
         await self.handler(ChannelMessage(chat, text, sender_id=sender, metadata=metadata))
 
+    async def ask(self, text: str, chat: str = "room") -> str:
+        before = len(self.prompts(chat, "Agent: "))
+        await self.say(chat, text)
+        await until(lambda: len(self.prompts(chat, "Agent: ")) > before)
+        return self.prompts(chat, "Agent: ")[-1]
+
     def prompts(self, chat: str, marker: str) -> list[str]:
         return [text for target, text in self.sent if target == chat and marker in text]
 
@@ -50,6 +58,9 @@ class Agent(BlockingAgent):
         self.decisions: list[tuple[str, str]] = []
         self.executed: list[str] = []
         self.answers: list[tuple[Answer, ...] | None] = []
+        self.questions: dict[str, list[Question]] = {}
+        self.selections: list[dict[str, object]] = []
+        self.instruction = ""
 
     async def discard_private(self, conversation_id: str) -> None:
         assert conversation_id
@@ -65,6 +76,10 @@ class Agent(BlockingAgent):
         if request.metadata.get("trigger") != "goal":
             return await self._main(request)
         self.requests.append(request)
+        for objective in list(self.questions):
+            if objective in request.text:
+                assert request.question_handler is not None
+                await request.question_handler(self.questions.pop(objective))
         if request.goal_resume or "publish report" in request.text:
             assert request.approval_handler is not None
             thread = request.conversation_id
@@ -106,6 +121,51 @@ class Agent(BlockingAgent):
         return AgentResult(text="Checked the selected outcome.")
 
     async def _main(self, request: AgentRequest) -> AgentResult:
+        actions = {
+            "we want to use gh for all of them": {"action": "answer_queue"},
+            "What's next?": {"action": "queue"},
+            "Let's skip this one": {"action": "defer"},
+            "Use gh for goals 1 and 2": {"action": "answer_queue"},
+            "Use 3 for goals 1 and 2": {"action": "answer_queue"},
+            "3 for goals 1 and 2": {"action": "answer_queue"},
+            "Option 3 for goals 1 and 2": {"action": "answer_queue"},
+            "Use 2 for goals 1 and 2": {"action": "answer_queue"},
+            "For goals 1, 2": {"action": "answer_queue"},
+            "For goals 1 and 2, pick option 1": {"action": "answer_queue"},
+            "Resume the blocked goals": {"action": "resume"},
+            "Send me the questions": {"action": "ask"},
+            "Ask about storage again": {"action": "ask", "goal_id": 1},
+            "Walk me through region then storage": {"action": "ask", "goal_ids": [2, 1]},
+            "Send the approval again": {"action": "ask", "goal_id": 3},
+            "Take goal 1 next": {"action": "prioritize", "goal_id": 1},
+        }
+        if request.text == "What's blocked?":
+            return AgentResult(text="Agent: **Goals 1 and 2** need gh. **Goal 3** needs a review.")
+        if request.text not in actions and request.text.startswith(
+            ("Use ", "Allow ", "CSV ", "yes", "For ", "Option ", "1 for ")
+        ):
+            with goal_scope(request.goal_handler):
+                if self.instruction != request.text:
+                    self.instruction = request.text
+                    self.selections.clear()
+                    queue = await manage_goal.ainvoke({"action": "queue"})
+                    for number, key in re.findall(r"Goal (\d+) \[question (\w+)\]", queue):
+                        self.selections.append(
+                            {
+                                "goal_id": int(number),
+                                "question_id": key,
+                                "choice": 2 if number == "2" else 1,
+                            }
+                        )
+                result = await manage_goal.ainvoke(
+                    {"action": "answer_queue", "answers": self.selections}
+                )
+                return AgentResult(text="Agent: " + result)
+        if request.text in actions:
+            with goal_scope(request.goal_handler):
+                return AgentResult(
+                    text="Agent: " + await manage_goal.ainvoke(actions[request.text])
+                )
         if request.text == "ask me":
             assert request.question_handler is not None
             answers = await request.question_handler(
@@ -113,7 +173,7 @@ class Agent(BlockingAgent):
                     Question(
                         header="Format",
                         question="Which format?",
-                        options=[QuestionOption(label="PDF"), QuestionOption(label="CSV")],
+                        options=[QuestionOption(label=label) for label in ("PDF", "CSV", "Skip")],
                     )
                 ]
             )
@@ -155,7 +215,7 @@ async def running(tmp_path: Path, chat: Chat) -> AsyncGenerator[tuple[TalonHost,
 async def until(ready: Callable[[], bool]) -> None:
     async with asyncio.timeout(3):
         while not ready():  # noqa: ASYNC110  # The host exposes no goal delivery event.
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)  # Let the SQLite worker run between polls.
 
 
 async def test_owner_queue_survives_restart_with_deferred_question_and_pending_approval(
@@ -645,3 +705,419 @@ async def test_removed_room_releases_owner_queue_after_restart(tmp_path: Path, c
         await chat.say("new", "ask me")
         await until(lambda: bool(chat.prompts("new", "Which format?")))
         assert len(chat.prompts("old", "Which database?")) == 1
+        await chat.say("new", "1")
+        await chat.say("new", "/goal select region")
+        await until(lambda: bool(chat.prompts("new", "Which region?")))
+        await chat.say("new", "/goal defer")
+        assert "elsewhere" not in await chat.ask("What's next?", "new")
+        assert "Current: Goal 1" in await chat.ask("Take goal 1 next", "new")
+
+
+async def test_preview_defer_and_prioritize_questions_across_restart(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "format"
+        await chat.say("room", "ask me")
+        await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "whats the active question?")
+        assert "Current:" in chat.sent[-1][1]
+        assert "Which format?" in chat.sent[-1][1]
+        await chat.say("room", "CSV for both goals")
+        assert "live prompt" in chat.sent[-1][1]
+        chat.next_message_id = "database"
+        await chat.say("room", "Defer this question")
+        assert "Deferred" in chat.sent[-1][1]
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "2", quote="format")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("CSV",)),)]
+        await chat.say("room", "/goal select region")
+        await until(lambda: len(agent.requests) == 2)
+        await chat.say("room", "/goal choose storage for analytics")
+        await until(lambda: len(agent.requests) == 3)
+
+        preview = await chat.ask("What's next?")
+        assert preview.index("Current") < preview.index("Goal 1") < preview.index("Queued")
+        assert preview.index("Goal 2") < preview.index("Which region?") < preview.index("Goal 3")
+        assert "choose storage for analytics" in preview
+        assert "eu-west" in preview
+        assert "Postgres (Recommended)" in preview
+        assert await chat.ask("What's next?") == preview
+        elsewhere = await chat.ask("What's next?", "other")
+        assert "elsewhere" in elsewhere
+        assert "storage" not in elsewhere
+        assert "region" not in elsewhere
+
+        chat.next_message_id = "region"
+        assert "Deferred" in await chat.ask("Let's skip this one")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Deployment")))
+
+    async with running(tmp_path, chat) as (_, agent):
+        preview = await chat.ask("What's next?")
+        assert preview.index("Goal 2") < preview.index("Goal 3") < preview.index("Deferred")
+        assert "Goal 1" in await chat.ask("Take goal 1 next")
+        preview = await chat.ask("What's next?")
+        assert preview.index("Goal 1") < preview.index("Goal 3") < preview.index("Goal 2")
+        assert len(chat.prompts("room", "Goal 1: Storage")) == 1
+        assert len(chat.prompts("room", "Goal 2: Deployment")) == 1
+        assert not chat.prompts("room", "Goal 3: Storage")
+        await chat.say("room", "1", quote="region")
+        await until(lambda: len(agent.requests) == 1)
+        assert "eu-west" in agent.requests[0].text
+        await chat.say("room", "1")
+        await until(lambda: len(agent.requests) == 2)
+        assert "Postgres" in agent.requests[1].text
+
+
+async def test_shared_answer_only_continues_matching_pending_questions_once(
+    tmp_path: Path, chat: Chat
+) -> None:
+    def decision(question: str, *choices: str) -> Question:
+        return Question(
+            header="Checks",
+            question=question,
+            options=[
+                QuestionOption(label=c, description="Comma separated" if c == "CSV" else "")
+                for c in choices
+            ],
+        )
+
+    async with running(tmp_path, chat) as (_, agent):
+        agent.questions = {
+            "Dependabot A": [
+                decision("Format?", "CSV", "PDF"),
+                decision("How should I check CI?", "Inspect with gh", "Skip"),
+            ],
+            "Dependabot B": [
+                decision("File type?", "PDF", "CSV"),
+                decision("What access?", "Read and write", "Read only, no writes"),
+            ],
+            "Dependabot C": [decision("May I check and update?", "Review and merge", "Skip")],
+        }
+        chat.next_message_id = "format"
+        for index, objective in enumerate([*agent.questions, "publish report"], start=1):
+            await chat.say("room", f"/goal {objective}")
+            await until(lambda index=index: len(agent.requests) == index)
+            if index == 2:
+                await until(lambda: bool(chat.prompts("room", "Format?")))
+                chat.next_message_id = "checks"
+                assert "How should I check CI?" in await chat.ask("CSV for both goals")
+                await chat.say("room", "2", quote="format")
+                assert "How should I check CI?" in await chat.ask("What's next?")
+                await until(lambda: bool(chat.prompts("room", "Goal 1: Question 2")))
+
+        agent.questions["Dependabot A"] = [decision("Ready to merge?", "Merge", "Wait")]
+        instruction = "Use gh for read-only checks on all my Dependabot goals here"
+        response = await chat.ask(instruction)
+        assert "Goal 1 continuing" in response
+        assert "Goal 2 continuing" in response
+        await until(lambda: len(agent.requests) == 6)
+        first, second = (r.conversation_id for r in agent.requests[:2])
+        continued = {r.conversation_id: r.text for r in agent.requests[4:]}
+        assert all("Answer: CSV" in answer for answer in continued.values())
+        assert "Answer: Inspect with gh" in continued[first]
+        assert "Answer: Read only, no writes" in continued[second]
+        assert "changed" in await chat.ask(instruction)
+        queue = await chat.ask("What's next?")
+        assert "Ready to merge?" in queue
+        assert "May I check and update?" in queue
+        assert "Tool approval" in queue
+        assert not agent.decisions
+        assert len(agent.requests) == 6
+
+        for instruction in (
+            "yes",
+            "Allow review for goals 1 and 3",
+            "Allow review but do not merge for goals 1 and 3",
+        ):
+            assert "continuing" not in await chat.ask(instruction)
+
+
+async def test_deferred_question_rejoins_queue_after_quoted_answer(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        options = [QuestionOption(label="Skip"), QuestionOption(label="Continue")]
+        agent.questions["settings"] = [
+            Question(header="Settings", question=q, options=options)
+            for q in ("Configure storage?", "Configure alerts?")
+        ]
+        chat.next_message_id = "storage"
+        await chat.say("room", "/goal settings")
+        await until(lambda: bool(chat.prompts("room", "Configure storage?")))
+        await chat.say("room", "/goal defer")
+        chat.next_message_id = "format"
+        await chat.say("room", "ask me")
+        await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "Skip", quote="storage")
+        await chat.say("room", "Skip")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(other="Skip"),)]
+        await until(lambda: bool(chat.prompts("room", "Configure alerts?")))
+
+
+async def test_shared_answer_preserves_deferred_live_prompt(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "format"
+        await chat.say("room", "ask me")
+        await until(lambda: bool(chat.prompts("room", "Which format?")))
+        await chat.say("room", "Defer this question", quote="format")
+        assert "Deferred" in chat.sent[-1][1]
+        chat.next_message_id = "database"
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "/goal choose storage again")
+        await until(lambda: len(agent.requests) == 2)
+        await chat.say("room", "Use Postgres for goals 1 and 2")
+        assert "Goal 1 continuing" in chat.sent[-1][1]
+        assert "Goal 2 continuing" in chat.sent[-1][1]
+        await chat.say("room", "2", quote="format")
+        await until(lambda: bool(agent.answers))
+        assert agent.answers == [(Answer(("CSV",)),)]
+
+
+async def test_shared_answers_require_a_matching_choice(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        agent.questions["check"] = [
+            Question(
+                header="Check",
+                question="Which operation?",
+                options=[QuestionOption(label="Check and deploy"), QuestionOption(label="Skip")],
+            )
+        ]
+        agent.questions["branch"] = [
+            Question(
+                header="Branch",
+                question="What next?",
+                options=[
+                    QuestionOption(label="Keep"),
+                    QuestionOption(label="Remove the old branch"),
+                ],
+            )
+        ]
+        await chat.say("room", "/goal check")
+        await until(lambda: bool(chat.prompts("room", "Which operation?")))
+        await chat.say("room", "/goal branch")
+        await until(lambda: len(agent.requests) == 2)
+        for text in ("Use gh for read-only checks on all goals", "Use CSV for goals 1 and 2"):
+            response = await chat.ask(text)
+            assert "Goal 1 still needs a separate decision" in response
+            assert "Goal 2 still needs a separate decision" in response
+
+
+@pytest.mark.parametrize(
+    "group", ["all my Analytics", "both of the Analytics", "all pending Analytics"]
+)
+async def test_shared_choice_is_limited_to_owner_named_goals(
+    tmp_path: Path, chat: Chat, group: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index, name in enumerate(("Analytics A", "Analytics B", "Billing"), 1):
+            options = [QuestionOption(label="Read-only token"), QuestionOption(label="PDF")]
+            if index == 2:
+                options.reverse()
+            agent.questions[name] = [
+                Question(header="Analytics", question="Choose an Analytics option", options=options)
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        assert "continuing" not in await chat.ask("Use read-only token for both goals")
+        response = await chat.ask(f"Use read-only token for {group} goals")
+        assert "Goal 1 continuing" in response
+        assert "Goal 2 continuing" in response
+        assert "Goal 3 continuing" not in response
+        assert "Billing" in response
+        assert "Goal 3 continuing" in await chat.ask("Use read-only token for all of my goals")
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "For goals 1, 3, 4 and 5, my answer is option 1 for each",
+        "Option 1 for goals 1, 3, 4, and 5",
+        "1 for goals 1, 3, 4 and 5",
+    ],
+)
+async def test_numbered_answer_applies_only_to_named_goals(
+    tmp_path: Path, chat: Chat, instruction: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in range(1, 6):
+            await chat.say("room", f"/goal choose storage {index}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask(instruction)
+        assert "Goal 2 outside" in response
+        await until(lambda: len(agent.requests) == 9)
+        assert all("Answer: Postgres" in r.text for r in agent.requests[5:])
+        assert "Goal 2" in await chat.ask("What's next?")
+
+
+async def test_host_matches_explicit_options_without_agent_selections(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "/goal select region")
+        await until(lambda: len(agent.requests) == 2)
+        assert "continuing" not in await chat.ask("For goals 1, 2")
+        response = await chat.ask("For goals 1 and 2, pick option 1")
+        assert "Goal 1 continuing" in response
+        assert "Goal 2 continuing" in response
+        await until(lambda: len(agent.requests) == 4)
+        assert "Answer: Postgres" in agent.requests[2].text
+        assert "Answer: eu-west" in agent.requests[3].text
+
+
+@pytest.mark.parametrize(
+    ("instruction", "expected"),
+    [("Use 3", "3"), ("3", "3"), ("Option 3", "5"), ("Use 2", "3")],
+)
+async def test_shared_numeric_labels_and_positions(
+    tmp_path: Path, chat: Chat, instruction: str, expected: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in (1, 2):
+            name = f"Job {index}"
+            agent.questions[name] = [
+                Question(
+                    header="Retries",
+                    question="How many retries?",
+                    options=[QuestionOption(label=n) for n in ("1", "3", "5")],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask(f"{instruction} for goals 1 and 2")
+        assert response.count("continuing") == 2
+        await until(lambda: len(agent.requests) == 4)
+        for request in agent.requests[2:]:
+            assert f"Answer: {expected}" in request.text
+
+
+async def test_numbered_answer_rejects_mismatched_selection(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        assert "still needs" in await chat.ask("For goal 1, choose option 2")
+        assert "continuing" not in await chat.ask("Option 1 for all goals except goal 1")
+        assert len(agent.requests) == 1
+
+
+async def test_ask_reposts_structured_questions_in_order(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "old"
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Goal 1: Storage")))
+        await chat.say("room", "/goal select region")
+        await chat.say("room", "/goal publish report")
+        await until(lambda: len(agent.requests) == 3)
+        assert "No matching" in await chat.ask("Ask about storage again", "elsewhere")
+        assert "No matching" in await chat.ask("Send the approval again")
+        chat.next_message_id = "new"
+        await chat.ask("Send me the questions")
+        await until(lambda: len(chat.prompts("room", "Goal 1: Storage")) == 2)
+        assert not chat.prompts("room", "Goal 2: Deployment")
+        await chat.ask("Walk me through region then storage")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Deployment")))
+        await chat.say("room", "1")
+        await until(lambda: len(chat.prompts("room", "Goal 1: Storage")) == 3)
+        await chat.say("room", "2", quote="old")
+        assert "Which database?" in await chat.ask("What's next?")
+        await chat.say("room", "1", quote="new")
+        await until(lambda: len(agent.requests) == 5)
+        assert "Answer: eu-west" in agent.requests[3].text
+        assert "Answer: Postgres" in agent.requests[4].text
+        assert not agent.decisions
+
+
+async def test_resume_blocked_restores_questions_without_deciding_approvals(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "approval"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        await chat.say("room", "/goal choose storage")
+        await chat.say("room", "/goal select region")
+        await until(lambda: sum(g.status == "blocked" for g in host.goals.items.values()) == 3)
+        await chat.say("room", "/goal defer")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Storage")))
+        await chat.say("room", "/goal defer")
+        await until(lambda: bool(chat.prompts("room", "Goal 3: Deployment")))
+        chat.next_message_id = "new"
+        response = await chat.ask("Resume the blocked goals")
+        assert "Goal 1" in response
+        assert "approval" in response
+        await until(lambda: len(chat.prompts("room", "Goal 3: Deployment")) == 2)
+        assert len(agent.requests) == 3
+        await chat.say("room", "1")
+        await until(lambda: len(chat.prompts("room", "Goal 2: Storage")) == 2)
+        assert not agent.decisions
+        await chat.say("room", "deny", quote="approval")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]
+
+
+async def test_followup_applies_only_the_requested_method_to_listed_questions(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in range(1, 5):
+            name = f"Repo {index}"
+            label = "Review and merge" if index == 3 else "Authorize scoped gh CLI"
+            agent.questions[name] = [
+                Question(
+                    header="Access",
+                    question="May I post a review?" if index == 3 else "May I use gh?",
+                    options=[
+                        QuestionOption(label=label, description="Includes eligible merges"),
+                        QuestionOption(label="Skip"),
+                    ],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        instruction = "we want to use gh for all of them"
+        assert "continuing" not in await chat.ask(instruction)
+        await chat.ask("What's blocked?")
+        await chat.say("room", instruction, "bob")
+        await until(lambda: len(chat.prompts("room", "No clear group")) == 2)
+        assert "continuing" not in await chat.ask(instruction)
+        await chat.ask("What's blocked?")
+        result = await chat.ask(instruction)
+        assert "Goal 1 continuing" in result
+        assert "Goal 2 continuing" in result
+        await until(lambda: len(agent.requests) == 6)
+        for request in agent.requests[4:]:
+            assert f"Answer: Other: {instruction}" in request.text
+            assert "Answer: Authorize" not in request.text
+        queue = await chat.ask("What's next?")
+        assert "Goal 3" in queue
+        assert "Goal 4" in queue
+
+
+async def test_plain_gh_option_precedes_bundled_permissions(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index, label in enumerate(("gh", "GH CLI"), 1):
+            name = f"Repo {index}"
+            agent.questions[name] = [
+                Question(
+                    header="Tool",
+                    question="Which tool?",
+                    options=[
+                        QuestionOption(label="Authorize scoped gh CLI and merge"),
+                        QuestionOption(label=label),
+                        QuestionOption(label="git"),
+                    ],
+                )
+            ]
+            await chat.say("room", f"/goal {name}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask("Use gh for goals 1 and 2")
+        assert response.count("continuing") == 2
+        await until(lambda: len(agent.requests) == 4)
+        assert "Answer: gh" in agent.requests[2].text
+        assert "Answer: GH CLI" in agent.requests[3].text

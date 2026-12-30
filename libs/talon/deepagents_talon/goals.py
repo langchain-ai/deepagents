@@ -128,8 +128,51 @@ def _chat_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
 _VERBS = {"pause": "pause", "resume": "resume", "clear": "clear", "delete": "clear"}
 
 
+def _scheduled_wait(goal: Goal) -> bool:
+    """Recognize reviewed holds and owner instructions in first or legacy waits."""
+    if goal.wait_until_due:
+        return True
+    reason = goal.wait_reason.casefold().translate(
+        str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
+    )
+    owner = f"{goal.objective}\n{goal.owner_answer}".casefold()
+    for quote in re.findall(r"""["']([^"'\n]+)["']""", reason):
+        if quote in owner and re.search(
+            r"\b(?:wait|until|hold|after|before|defer|tomorrow)\b", quote
+        ):
+            return True
+    return any(
+        answer in reason and answer.startswith(("wait ", "hold ", "defer ", "do not check "))
+        for answer in re.findall(r"(?m)^\s*answer: (?:other: )?(.+)$", goal.owner_answer.casefold())
+    )
+
+
+def _group_request(message: str) -> tuple[str, str] | None:
+    """Bind a group operation to the owner's complete request."""
+    match = re.fullmatch(
+        r"(?:(?:can|could|would) you )?(?:please,? )?"
+        r"(resume|check(?: on)?) (?:all (?:of )?)?(?:(?:the|my) )?"
+        r"(blocked|paused|disabled|waiting) goals(?: here)?(?: now)?[.!?]?",
+        " ".join(message.casefold().split()),
+    )
+    if not match:
+        return None
+    action, status = match.groups()
+    if action == "resume" and status != "waiting":
+        return action, "paused" if status == "disabled" else status
+    if action.startswith("check") and status == "waiting":
+        return "check", status
+    return None
+
+
 def _owner_changes(text: str) -> set[tuple[str, int]]:
     """Accept only complete instructions, never a command embedded in other prose."""
+    text = re.sub(r"^goal (pause|resume) ", r"\1 goal ", text)
+    request = re.fullmatch(
+        r"(?:can|could|would) you (?:please )?((?:pause|resume) goals? [#\d ,&]+)\??", text
+    )
+    if request:
+        text = request[1]
     changes = set()
     for clause in re.split(r"(?:,? and |, )(?=[a-z])", text):
         match = re.fullmatch(
@@ -191,6 +234,9 @@ def _owner_text(
     return "" if (action, goal.number) in _owner_changes(command) else None
 
 
+type GoalReply = tuple[str, Goal | None] | attention.QuestionGroup
+
+
 class Goals:
     """Single-writer ledger and scheduler for a Talon host."""
 
@@ -214,42 +260,57 @@ class Goals:
         self._drafting: dict[str, Goal] = {}
         self.scheduler: asyncio.Task[None] | None = None
         self.channels: dict[str, ChannelAdapter] = {}
-        self._proposals: dict[str, tuple[str, str, Goal | None, float, str]] = {}
+        self._proposals: dict[str, tuple[str, GoalReply, float, str | None]] = {}
 
     def record_proposal(
         self, root: str, owner: str | None, reply: str, *, message_id: str | None = None
     ) -> None:
-        """Bind a delivered, standalone question to one owner and goal until the next turn."""
+        """Remember one delivered proposal or group of current questions for the next turn."""
         self._proposals.pop(root, None)
-        match = GOAL_PROPOSAL.fullmatch(reply.strip())
-        if not owner or not message_id or not match:
+        if not owner:
             return
-        number = match["id"] or match["update"]
-        goal = self._target(root, owner, int(number)) if number else None
-        if isinstance(goal, str) or (goal and goal.review_pending):
-            return
-        self._proposals[root] = (
-            owner,
-            match["command"],
-            goal,
-            time() + _PROPOSAL_SECONDS,
-            message_id,
-        )
+        context: GoalReply
+        if match := GOAL_PROPOSAL.fullmatch(reply.strip()):
+            number = match["id"] or match["update"]
+            goal = self._target(root, owner, int(number)) if number else None
+            if not message_id or isinstance(goal, str) or (goal and goal.review_pending):
+                return
+            context = match["command"], goal
+        else:
+            numbers = attention.mentioned_goals(reply)
+            steps = {
+                g.number: g.attention.code
+                for g in self._owned(root, owner)
+                if g.number in numbers
+                and g.status == "blocked"
+                and g.attention
+                and g.attention.questions
+                and not g.attention.recovery
+                and not g.attention.approval
+            }
+            if not steps:
+                return
+            context = attention.QuestionGroup(steps)
+        self._proposals[root] = owner, context, time() + _PROPOSAL_SECONDS, message_id
 
-    def take_proposal(self, root: str, message: ChannelMessage) -> tuple[str, Goal | None] | None:
-        """Consume a proposal once, even when the next message is not an approval."""
+    def take_proposal(self, root: str, message: ChannelMessage) -> GoalReply | None:
+        """Consume the previous reply once, keeping explicit approvals bound to their message."""
         pending = self._proposals.pop(root, None)
         if not pending:
             return None
-        owner, command, goal, expires, message_id = pending
+        owner, context, expires, message_id = pending
+        if message.sender_id != owner or time() >= expires:
+            return None
+        quoted = message.metadata.get("quoted_message_id")
+        if isinstance(context, attention.QuestionGroup):
+            return context if quoted is None or quoted == message_id else None
+        _, goal = context
         if (
-            message.sender_id == owner
-            and message.metadata.get("quoted_message_id") == message_id
-            and time() < expires
+            quoted == message_id
             and (not goal or not goal.attention)
             and re.fullmatch(r"yes(?:,? (?:please|do that))?[.!]?", message.text.strip().lower())
         ):
-            return command, goal
+            return context
         return None
 
     @property
@@ -588,7 +649,7 @@ class Goals:
         root: str,
         *,
         session: str | None = None,
-        proposal: tuple[str, Goal | None] | None = None,
+        proposal: GoalReply | None = None,
         background: bool = False,
     ) -> GoalHandler | None:
         """Bind interactive tools to the actual operator, never model-provided identity."""
@@ -602,13 +663,36 @@ class Goals:
         session = session or root
         if background:
             return self.background_control(channel, root, message.sender_id, session)
+        return self._chat_control(channel, message, identity, session, proposal)
+
+    def _chat_control(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        identity: tuple[str, str],
+        session: str,
+        proposal: GoalReply | None,
+    ) -> GoalHandler:
         applied: set[str] = set()
+        previous = proposal.steps if isinstance(proposal, attention.QuestionGroup) else {}
+        command = proposal if isinstance(proposal, tuple) else None
+        questions = attention.QuestionTurn(self, channel, identity, message.text, previous=previous)
+        group = _group_request(message.text)
+        targets = []
+        if group and group[1] != "blocked":
+            targets = [
+                (g, g.due)
+                for g in self._owned(*identity)
+                if g.status == group[1] and self.authorized(channel, g)
+            ]
 
         async def handle(action: str, number: int | None, text: str) -> str:
-            if not _allows_request(channel, message, root):
+            if not _allows_request(channel, message, identity[0]):
                 return "Goal access is unavailable here."
             if action == "list":
                 return self._snapshot(*identity)
+            if action in attention.QUEUE_ACTIONS:
+                return questions.control(action, number, text)
             if action == "stop_files":
                 return self._files(*identity, number, "all off" if number is None else "off")
             if (
@@ -617,14 +701,55 @@ class Goals:
                 or (action == "create" and number is not None)
             ):
                 return "That operation is unavailable or already applied."
-            result = await self._chat_update(
-                channel, message, identity, session, action, number, text, proposal
-            )
+            if group and action == group[0] and number is None:
+                applied.add(action)
+                result = (
+                    questions.resume_blocked()
+                    if group[1] == "blocked"
+                    else self._run_group(channel, group[1], targets)
+                )
+            else:
+                result = await self._chat_update(
+                    channel, message, identity, session, action, number, text, command, questions
+                )
             if isinstance(result, GoalHandoff) and action != "resume":
                 applied.add(action)
             return result
 
         return handle
+
+    def _run_group(
+        self, channel: ChannelAdapter, status: str, targets: list[tuple[Goal, float]]
+    ) -> str:
+        results = []
+        changed = False
+        for goal, due in targets:
+            if (
+                self.items.get(goal.thread) is not goal
+                or goal.status != status
+                or goal.due != due
+                or not self.authorized(channel, goal)
+            ):
+                continue
+            if goal.resume_when or goal.review_pending or goal.thread in self._drafting:
+                results.append(f"Goal {goal.number} remains on hold.")
+            elif status == "paused":
+                goal.status = "active"
+                results.append(f"Goal {goal.number} resumed.")
+                changed = True
+            elif (
+                not goal.wait_reason or goal.retry_reason or goal.failures or _scheduled_wait(goal)
+            ):
+                results.append(f"Goal {goal.number} kept its scheduled retry or hold.")
+            else:
+                goal.due = 0
+                results.append(f"Goal {goal.number} scheduled for a fresh check.")
+                changed = True
+        report = "\n".join(results) or f"No matching {status} goals here."
+        if changed:
+            self.save()
+            return GoalHandoff(report)
+        return report
 
     async def _chat_update(  # noqa: PLR0913  # Separate host identity from tool arguments.
         self,
@@ -636,6 +761,7 @@ class Goals:
         number: int | None,
         text: str,
         proposal: tuple[str, Goal | None] | None,
+        questions: attention.QuestionTurn,
     ) -> str:
         goal = None if action == "create" else self._target(*identity, number)
         if isinstance(goal, str):
@@ -648,6 +774,7 @@ class Goals:
         )
         if (
             payload is None
+            or (action == "answer" and goal and not questions.current(goal))
             or (proposal and proposal[1] is not goal)
             or (goal and not self.authorized(channel, goal))
             or redact_credentials(payload) != payload
@@ -877,6 +1004,8 @@ class Goals:
         )
 
     def _transition(self, channel: ChannelAdapter, goal: Goal, action: str, text: str) -> str:
+        if action == "resume" and goal.status == "blocked":
+            return f"Goal {goal.number} needs a decision. {attention.describe(goal, preview=True)}"
         if action == "answer":
             reply = attention.answer(self, channel, goal, text)
             return GoalHandoff(reply) if goal.status == "active" else reply
@@ -982,6 +1111,7 @@ class Goals:
         if turn.current():
             goal.interrupted = False
             goal.wait_reason = goal.retry_reason = ""
+            goal.wait_until_due = False
             goal.last_check = None
             goal.owner_answer_consumed = bool(goal.owner_answer)
             goal.seed.clear()
@@ -1371,7 +1501,10 @@ Recorded status and owner input (not tool authorization):
         check = self.observations[-1] if self.observations else None
         return self._wait(int(seconds), reason, check)
 
-    def _wait(self, seconds: int, reason: str, check: Observation | None) -> Never:
+    def _wait(
+        self, seconds: int, reason: str, check: Observation | None, *, until_due: bool = False
+    ) -> Never:
+        self.goal.wait_until_due = until_due
         self.goal.rejected_waits = 0
         self.goal.due = time() + seconds
         self.goal.last_check = check
@@ -1397,9 +1530,9 @@ Recorded status and owner input (not tool authorization):
                 checks = [*reversed(self.observations), goal.last_check]
                 for item in checks:
                     if item and quote in item.observation:
-                        return self._wait(seconds, reason, item)
+                        return self._wait(seconds, reason, item, until_due=True)
             if quote in goal.objective or quote in goal.owner_answer:
-                return self._wait(seconds, reason, goal.last_check)
+                return self._wait(seconds, reason, goal.last_check, until_due=True)
         return self._reject_wait(redact_credentials(review.detail))
 
     async def _review_wait(self, reason: str) -> WaitReview:

@@ -115,6 +115,7 @@ if TYPE_CHECKING:
     from deepagents_talon.cron.jobs import CronJob, CronOrigin
     from deepagents_talon.goal_state import Goal
     from deepagents_talon.goal_tools import GoalHandler
+    from deepagents_talon.goals import GoalReply
     from deepagents_talon.questions import Question, QuestionHandler
     from deepagents_talon.speech import VoiceTranscriber
 
@@ -265,7 +266,7 @@ class _BackgroundRoute:
         provider: Channel provider name, when the adapter reports one.
         metadata: Turn metadata; a scheduled turn pins its cron identity here.
         parent_goal: Originating goal whose file policy applies to the breakout.
-        goal_proposal: Standalone question delivered immediately before this turn.
+        goal_proposal: Proposal or goal references delivered immediately before this turn.
     """
 
     channel: ChannelAdapter
@@ -275,7 +276,7 @@ class _BackgroundRoute:
     provider: str | None
     metadata: Mapping[str, object] = field(default_factory=dict)
     parent_goal: Goal | None = None
-    goal_proposal: tuple[str, Goal | None] | None = None
+    goal_proposal: GoalReply | None = None
 
 
 @dataclass(slots=True)
@@ -2466,6 +2467,11 @@ class TalonHost:
             and await self.goals.reply(channel, message, root)
         ):
             return True
+        if not self._privacy.get(root) and (
+            response := await self.attention.live_control(channel, message, root)
+        ):
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, response))
+            return True
         key = self._agent_conversation_id(root)
         if await self._intercept_tool_approval_reply(channel, message, key):
             return True
@@ -2589,6 +2595,7 @@ class TalonHost:
                 session=QuestionSession(questions),
                 sender_id=message.sender_id,
             )
+            prompt.session = pending.session
             self._pending_questions[conversation_id] = pending
             try:
                 text = pending.session.prompt() + "\nUse `/goal defer` to decide later."

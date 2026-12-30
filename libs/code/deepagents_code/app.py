@@ -26854,15 +26854,10 @@ class DeepAgentsApp(App):
         if self._pending_ask_user_widget is not None:
             self._pending_ask_user_widget.action_previous_question()
             return
-        hosted = self._hosted_agent()
-        if hosted is not None:
+        if self._hosted_agent() is not None:
             # The service runs its agent in its own sandbox and decides what it
             # may do there; nothing on this machine approves its actions.
-            self.notify(
-                f"{hosted.label} decides what its agent may do, so there is "
-                "no approval mode to change in this thread.",
-                markup=False,
-            )
+            self.notify("You can't change the approval mode for a hosted thread.")
             return
         from deepagents_code.approval_mode import (
             ApprovalMode,

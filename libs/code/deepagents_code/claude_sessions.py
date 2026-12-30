@@ -298,6 +298,7 @@ async def import_session(session: ClaudeSession, *, agent_name: str, cwd: str) -
     Raises:
         ClaudeSessionError: The transcript contains no supported history.
     """
+    from deepagents_code.cost_tracking import _empty_cost_breakdown
     from deepagents_code.sessions import save_thread_seed, thread_exists
 
     thread_id = session.thread_id
@@ -307,6 +308,15 @@ async def import_session(session: ClaudeSession, *, agent_name: str, cwd: str) -
             msg = "The Claude Code session has no supported conversation history."
             raise ClaudeSessionError(msg)
         await save_thread_seed(
-            thread_id, {"messages": messages}, agent_name=agent_name, cwd=cwd
+            thread_id,
+            {
+                "messages": messages,
+                "_session_cost_usd": 0.0,
+                "_session_cost_breakdown": _empty_cost_breakdown(
+                    imported_from="Claude Code"
+                ),
+            },
+            agent_name=agent_name,
+            cwd=cwd,
         )
     return thread_id

@@ -3,6 +3,9 @@
 import math
 from collections.abc import Mapping
 
+from deepagents_code._markdown import escape_markdown
+from deepagents_code.cost_tracking import _imported_from
+
 _SMALL_COST = 0.0001
 """Smallest cost the four-decimal table format can show without rounding to 0."""
 
@@ -142,7 +145,9 @@ def _rows(view: _BreakdownView, total_usd: float) -> list[_Row]:
     return rows
 
 
-def _notes(view: _BreakdownView, total_usd: float) -> list[str]:
+def _notes(
+    view: _BreakdownView, total_usd: float, *, imported_from: str = ""
+) -> list[str]:
     """Explain how to read the table and what it leaves out.
 
     Returns:
@@ -175,8 +180,13 @@ def _notes(view: _BreakdownView, total_usd: float) -> list[str]:
             if priced is None or requests is None
             else f"{priced} of {requests} requests"
         )
+        scope = (
+            f"since the {escape_markdown(imported_from)} import"
+            if imported_from
+            else "in this thread"
+        )
         notes.append(
-            f"{counts} in this thread, including side questions and thread "
+            f"{counts} {scope}, including side questions and thread "
             "names, had price data; costs are partial."
         )
     return notes
@@ -196,15 +206,23 @@ def format_cost_breakdown_table(
         or breakdown.get("historical_complete") is not True
     ):
         return ""
+    imported_from = _imported_from(breakdown)
     view = _BreakdownView(breakdown, total_usd)
+    if imported_from and (view.count("request_count") or 0) == 0 and total_usd <= 0:
+        return ""
+    heading = (
+        f"Estimated breakdown (since {escape_markdown(imported_from)} import)"
+        if imported_from
+        else "Entire-thread estimated breakdown"
+    )
     rendered = [
         "| Category | % cost | Tokens | Cost (USD) |",
         "| :--- | ---: | ---: | ---: |",
         *("| " + " | ".join(row) + " |" for row in _rows(view, total_usd)),
     ]
     return (
-        "Entire-thread estimated breakdown\n\n"
+        f"{heading}\n\n"
         + "\n".join(rendered)
         + "\n\n"
-        + "\n\n".join(_notes(view, total_usd))
+        + "\n\n".join(_notes(view, total_usd, imported_from=imported_from))
     )

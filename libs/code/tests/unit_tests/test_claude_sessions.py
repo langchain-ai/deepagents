@@ -223,3 +223,59 @@ def test_rejects_ambiguous_resume_args(
     with pytest.raises(SystemExit) as error:
         parse_args()
     assert error.value.code == 2
+
+
+async def test_import_preserves_complete_cost_history_for_dcode_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    from deepagents_code import cost_tracking
+    from deepagents_code.cost_tracking import CostTrackingMiddleware
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    monkeypatch.setattr(cost_tracking, "estimate_cost", lambda *_args, **_kw: 0.12)
+    _write_session(tmp_path, tmp_path)
+    session = select_session(_SESSION, Console())
+    assert session is not None
+    thread_id = await import_session(session, agent_name="agent", cwd=str(tmp_path))
+
+    lease = ensure_owned(thread_id)
+    try:
+        async with sessions.get_checkpointer() as saver:
+            reply = AIMessage(
+                content="Continuing",
+                usage_metadata={
+                    "input_tokens": 120,
+                    "output_tokens": 30,
+                    "total_tokens": 150,
+                },
+                response_metadata={
+                    "model_name": "claude-sonnet-4-6",
+                    "model_provider": "anthropic",
+                },
+            )
+            graph = create_agent(
+                GenericFakeChatModel(messages=iter([reply])),
+                middleware=[CostTrackingMiddleware()],
+                checkpointer=saver,
+            )
+            config: RunnableConfig = {
+                "configurable": {"thread_id": thread_id, OWNER_KEY: lease.token}
+            }
+            initial = (await graph.aget_state(config)).values
+            assert initial["_session_cost_usd"] == pytest.approx(0.0)
+            assert initial["_session_cost_breakdown"]["historical_complete"] is True
+            assert initial["_session_cost_breakdown"]["imported_from"] == "Claude Code"
+
+            await graph.ainvoke({"messages": [HumanMessage("Continue")]}, config)
+            after = (await graph.aget_state(config)).values
+            breakdown = after["_session_cost_breakdown"]
+            assert after["_session_cost_usd"] == pytest.approx(0.12)
+            assert breakdown["request_count"] == 1
+            assert breakdown["priced_request_count"] == 1
+            assert breakdown["historical_complete"] is True
+            assert breakdown["imported_from"] == "Claude Code"
+    finally:
+        lease.release()

@@ -133,3 +133,17 @@ def test_zero_cost_and_unavailable_details() -> None:
     assert format_cost_breakdown_table(0, None) == ""
     breakdown["historical_complete"] = False
     assert format_cost_breakdown_table(0, breakdown) == ""
+
+
+def test_imported_breakdown_omits_empty_table_and_scopes_dcode_usage() -> None:
+    seeded = _empty_cost_breakdown(imported_from="Claude Code")
+    assert format_cost_breakdown_table(0.0, seeded) == ""
+
+    priced = _merge_cost_breakdowns(seeded, _priced_side_request())
+    table = format_cost_breakdown_table(0.00029, priced)
+    assert table.startswith("Estimated breakdown (since Claude Code import)\n\n")
+    assert "| **Total** | 100% | 115 | 0.0003 |" in table
+
+    mixed = _merge_cost_breakdowns(priced, _unpriced_main_request())
+    mixed_table = format_cost_breakdown_table(0.00029, mixed)
+    assert "1 of 2 requests since the Claude Code import" in mixed_table

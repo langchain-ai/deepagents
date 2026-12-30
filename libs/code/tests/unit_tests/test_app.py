@@ -29115,6 +29115,74 @@ class TestChatScrollAnchoring:
             assert not chat.is_anchored
             assert app.query_one("#welcome").region.y == 0
 
+    async def test_queued_interactive_prompt_jumps_to_bottom_and_anchors(self) -> None:
+        """Queuing a prompt while busy jumps to the tail and anchors `#chat`."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            for index in range(30):
+                await app._mount_message(AppMessage(f"row {index}\nline 2"))
+            chat = app.query_one("#chat", _ChatScroll)
+            await pilot.pause()
+            assert chat.max_scroll_y > 0
+
+            # Resumed transcripts sit at the bottom unanchored; queuing a
+            # multi-line prompt while busy must anchor and reveal it.
+            chat.release_anchor()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            app._agent_running = True
+            await app._submit_input(
+                "queued line 1\nqueued line 2\nqueued line 3", "normal"
+            )
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.is_anchored
+            assert chat.scroll_y == chat.max_scroll_y
+
+            # Queuing from scrollback also jumps back to the tail.
+            chat.release_anchor()
+            chat.scroll_home(animate=False)
+            await pilot.pause()
+            assert chat.scroll_y == 0
+
+            await app._submit_input("queued from scrollback", "normal")
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.is_anchored
+            assert chat.scroll_y == chat.max_scroll_y
+            assert not app._message_store.has_messages_below
+            queued = list(app.query(QueuedUserMessage))
+            assert len(queued) == 2
+            assert queued[-1].region.bottom <= chat.content_region.bottom
+
+    async def test_queued_external_prompt_preserves_scrollback(self) -> None:
+        """An external prompt queued while reading scrollback keeps scroll position."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            for index in range(30):
+                await app._mount_message(AppMessage(f"row {index}\nline 2"))
+            chat = app.query_one("#chat", _ChatScroll)
+            await pilot.pause()
+            assert chat.max_scroll_y > 0
+
+            chat.release_anchor()
+            chat.scroll_home(animate=False)
+            await pilot.pause()
+            assert chat.scroll_y == 0
+
+            app._agent_running = True
+            await app._submit_input("from slack", "normal", origin="external")
+            await pilot.pause()
+            await pilot.pause()
+
+            assert chat.scroll_y == 0
+            assert not chat.is_anchored
+            assert len(app.query(QueuedUserMessage)) == 1
+
 
 class TestThreadSwitchPaint:
     """Thread switches and resumes change the screen in as few frames as possible."""

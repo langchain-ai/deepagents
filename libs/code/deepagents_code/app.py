@@ -15146,16 +15146,22 @@ class DeepAgentsApp(App):
         cost warning applies.
         """
         hosted = self._hosted_agent()
-        if hosted is not None and message.mode == "normal":
-            # Only a prompt the service itself announced is work it already
-            # has. The same words typed here are a new message to send.
-            sent_from = hosted.next_turn_shows(
-                message.correlation_id if message.origin == "external" else None
-            )
-            if sent_from:
-                # A prompt nobody typed here would otherwise read as one that
-                # was. The words are the agent's own, not the service's.
-                await self._mount_message(AppMessage(sent_from))
+        if hosted is not None:
+            if message.mode == "normal":
+                # Only a prompt the service itself announced is work it already
+                # has. The same words typed here are a new message to send.
+                sent_from = hosted.next_turn_shows(
+                    message.correlation_id if message.origin == "external" else None
+                )
+                if sent_from:
+                    # A prompt nobody typed here would otherwise read as one that
+                    # was. The words are the agent's own, not the service's.
+                    await self._mount_message(AppMessage(sent_from))
+            # Hosted services pick their own model and manage prompt caching
+            # remotely, so skip local cache-expiry / cold-cache checks before
+            # mounting the prompt.
+            await self._process_message(message.text, message.mode)
+            return
         mode = _load_cache_prompt_mode()
         if mode == "off":
             await self._process_message(message.text, message.mode)
@@ -15309,7 +15315,9 @@ class DeepAgentsApp(App):
             )
             queued_widget = QueuedUserMessage(value)
             self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
+            await self._mount_message(
+                queued_widget, jump_to_tail=origin == "interactive"
+            )
             self._sync_status_queued()
             if self._connecting:
                 self._reveal_connection_status()
@@ -16820,7 +16828,11 @@ class DeepAgentsApp(App):
                 deferred when graph middleware must first repair dangling tool
                 calls.
         """
-        if not self._agent or not self._lc_thread_id:
+        if (
+            not self._agent
+            or not self._lc_thread_id
+            or self._hosted_agent() is not None
+        ):
             return True
         thread_id = self._lc_thread_id
         # Skip and mark only when this call reads the thread itself. A caller
@@ -22601,7 +22613,7 @@ class DeepAgentsApp(App):
                 if not hosted:
                     await self._sync_session_cost_from_checkpoint()
                     await self._refresh_cache_timing()
-            elif not detaching_hosted and turn_stats.request_count > 0:
+            elif not hosted and turn_stats.request_count > 0:
                 # An interrupted turn never reads the checkpoint back (its
                 # last step is not stored), but the model *was* reached,
                 # and the checkpoint read is the only other thing that advances
@@ -24407,7 +24419,13 @@ class DeepAgentsApp(App):
         if isinstance(widget, QueuedUserMessage):
             # Queued placeholders mount at the bottom and stay out of the
             # message store; drain remounts them as real UserMessage widgets.
+            if jump_to_tail and self._message_store.has_messages_below:
+                await self._ensure_transcript_spacers(messages)
+                await self._move_transcript_window_to_tail(messages, jump_to_tail=True)
             await messages.mount(widget)
+            if jump_to_tail:
+                with suppress(NoMatches, ScreenStackError):
+                    self.query_one("#chat", VerticalScroll).anchor()
             try:
                 input_container = self.query_one("#bottom-app-container", Container)
                 input_container.scroll_visible()

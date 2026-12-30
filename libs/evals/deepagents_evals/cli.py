@@ -647,7 +647,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "trials_summary.json file or a directory containing per-trial reports."
         ),
     )
-    p_trials.add_argument("pytest_extra", nargs=argparse.REMAINDER)
+    p_trials.add_argument(
+        "pytest_extra",
+        nargs=argparse.REMAINDER,
+        help="Extra pytest args (use `--` to separate).",
+    )
     p_trials.set_defaults(func=lambda a: _cmd_trials(a, p_trials))
 
     # aggregate
@@ -715,8 +719,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "trials" and args.trials is None:
         parser.error("--trials is required")
-    # `argparse.REMAINDER` keeps a leading `--`; downstream callers don't want it.
-    if hasattr(args, "pytest_extra") and args.pytest_extra and args.pytest_extra[0] == "--":
+    # `run` invokes pytest directly. `trials` passes the separator to run_trials for parsing.
+    if args.command == "run" and args.pytest_extra and args.pytest_extra[0] == "--":
         args.pytest_extra = args.pytest_extra[1:]
     return args.func(args)
 

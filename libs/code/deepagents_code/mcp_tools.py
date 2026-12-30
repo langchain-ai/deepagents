@@ -27,7 +27,7 @@ import re
 import shutil
 import time
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
 from itertools import starmap
@@ -183,6 +183,24 @@ class MCPServerInfo:
     `None` for servers that never attempted a connection (disabled, untrusted,
     config errors).
     """
+
+    plugin_alias: str | None = field(default=None, kw_only=True)
+    """Readable login argument for a plugin server. `name` remains its stable ID."""
+
+    @property
+    def display_name(self) -> str:
+        """Human-readable server name for prompts and UI, never for storage."""
+        if not self.plugin_alias:
+            return self.name
+        label, _, plugin = self.plugin_alias.partition(":")
+        return f"{label[:1].upper()}{label[1:]} ({plugin or 'plugin'})"
+
+    @property
+    def display_error(self) -> str | None:
+        """Use the same login argument in diagnostics as in the sign-in hint."""
+        if self.plugin_alias and self.error:
+            return self.error.replace(self.name, self.plugin_alias)
+        return self.error
 
     def __post_init__(self) -> None:
         """Enforce the status/error/tools consistency invariant.
@@ -3376,6 +3394,12 @@ async def resolve_and_load_mcp_tools(
     if not merged.get("mcpServers"):
         return [], None, _untrusted_infos() + _bad_config_infos()
 
+    aliases: dict[str, str] = {}
+    if additional_configs:
+        from deepagents_code.plugins.adapters.mcp import plugin_server_aliases
+
+        aliases = plugin_server_aliases(additional_configs, merged["mcpServers"])
+
     if disabled_policy_unreadable:
         # The managed deny list is unreadable, so no server can be shown to be
         # permitted. Deny every one rather than start the servers an
@@ -3390,6 +3414,7 @@ async def resolve_and_load_mcp_tools(
                 disabled_infos.append(
                     MCPServerInfo(
                         name=server_name,
+                        plugin_alias=aliases.get(server_name),
                         transport=_resolve_server_type(server_config)
                         if isinstance(server_config, dict)
                         else "unknown",
@@ -3422,6 +3447,10 @@ async def resolve_and_load_mcp_tools(
         session_manager=session_manager,
         progress=progress,
     )
+    if aliases:
+        server_infos = [
+            replace(info, plugin_alias=aliases.get(info.name)) for info in server_infos
+        ]
     server_infos.extend(disabled_infos)
     server_infos.extend(_untrusted_infos())
     server_infos.extend(_bad_config_infos())

@@ -268,8 +268,8 @@ def _mcp_row(
     deferred_by: str | None = None,
 ) -> ContextDoctorRow:
     if server.status != "ok":
-        detail = _bounded(server.error or server.status.replace("_", " "))
-        return ContextDoctorRow(_bounded(f"MCP: {server.name}"), 0, detail)
+        detail = _bounded(server.display_error or server.status.replace("_", " "))
+        return ContextDoctorRow(_bounded(f"MCP: {server.display_name}"), 0, detail)
     names = [tool.name for tool in server.tools]
     definitions = [
         json.dumps(
@@ -289,7 +289,7 @@ def _mcp_row(
     ]
     tool_count = len(server.tools)
     noun = "tool" if tool_count == 1 else "tools"
-    label = _bounded(f"MCP: {server.name} ({tool_count} {noun})")
+    label = _bounded(f"MCP: {server.display_name} ({tool_count} {noun})")
     tokens = count("".join(definitions))
 
     def row(sent: int, texts: Sequence[str], detail: str = "") -> ContextDoctorRow:
@@ -326,14 +326,14 @@ def _mcp_rows(
     disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
     for server in servers:
         if server.status == "disabled" and not server.pending_reconnect:
-            disabled[server.error or "disabled"].append(server)
+            disabled[server.display_error or "disabled"].append(server)
         else:
             rows.append(_mcp_row(server, count=count, deferred_by=deferred_by))
     for reason, group in disabled.items():
         if len(group) == 1:
             rows.append(_mcp_row(group[0], count=count))
         else:
-            names = ", ".join(server.name for server in group)
+            names = ", ".join(server.display_name for server in group)
             rows.append(
                 ContextDoctorRow(
                     f"MCP: {len(group)} disabled servers",

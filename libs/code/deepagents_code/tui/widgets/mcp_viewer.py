@@ -200,7 +200,7 @@ def _visible_tools_for(
     if not tokens:
         return server.tools
 
-    if all(token in server.name.lower() for token in tokens):
+    if all(token in server.display_name.lower() for token in tokens):
         return server.tools
 
     matching = tuple(
@@ -467,10 +467,7 @@ def _render_server_header(
         Styled `Content` ready to mount inside a `Static`.
     """
     dim_style = "" if selected else "dim"
-    name = Content.assemble(
-        (server.name, "bold"),
-        (" (plugin)", dim_style) if server.name.startswith("plugin__") else "",
-    )
+    name = Content.assemble((server.display_name, "bold"))
     tool_count = len(visible_tools)
     t_label = "tool" if tool_count == 1 else "tools"
     if server.status == "ok":
@@ -512,7 +509,7 @@ def _render_server_header(
         )
     if server.status == "disabled":
         error_text = sanitize_control_chars(
-            server.error or "", max_length=_INLINE_TEXT_LIMIT
+            server.display_error or "", max_length=_INLINE_TEXT_LIMIT
         )
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
@@ -523,7 +520,7 @@ def _render_server_header(
         )
     if server.status == "untrusted":
         error_text = sanitize_control_chars(
-            server.error or "", max_length=_INLINE_TEXT_LIMIT
+            server.display_error or "", max_length=_INLINE_TEXT_LIMIT
         )
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
@@ -598,7 +595,7 @@ class MCPServerErrorScreen(ModalScreen[None]):
         super().__init__()
         self._server = server
         self._error = sanitize_control_chars(
-            server.error or "No error details were reported.",
+            server.display_error or "No error details were reported.",
             keep_newlines=True,
             collapse_whitespace=False,
         )
@@ -615,7 +612,7 @@ class MCPServerErrorScreen(ModalScreen[None]):
                 Content.from_markup(
                     "MCP Server Error: $server",
                     server=sanitize_control_chars(
-                        self._server.name, max_length=_INLINE_TEXT_LIMIT
+                        self._server.display_name, max_length=_INLINE_TEXT_LIMIT
                     ),
                 ),
                 classes="mcp-error-title",

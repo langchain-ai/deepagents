@@ -185,7 +185,7 @@ async def run_mcp_login_list(*, config_path: str | None) -> int:
             unreadable += 1
             continue
         if tokens is None:
-            needs_login.append(server_name)
+            needs_login.append(resolution.plugin_aliases.get(server_name, server_name))
 
     if needs_login:
         console.print("MCP servers needing login:")
@@ -287,7 +287,7 @@ async def run_mcp_login(*, server: str, config_path: str | None) -> int:
         print(  # noqa: T201
             f"Login failed: cannot write to the MCP tokens store ({exc}). "
             f"Check permissions on {token_store_display} and "
-            f"retry `dcode mcp login {selection.server_name}`.",
+            f"retry `dcode mcp login {server}`.",
             file=sys.stderr,
         )
         return 1

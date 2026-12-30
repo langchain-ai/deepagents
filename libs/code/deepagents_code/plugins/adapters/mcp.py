@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,6 +14,8 @@ from deepagents_code.plugins._json import json_object, json_value
 from deepagents_code.plugins.substitution import plugin_environment, substitute_json
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from deepagents_code.plugins.models import JsonObject, JsonValue, PluginInstance
 
 logger = logging.getLogger(__name__)
@@ -246,13 +249,73 @@ def plugin_mcp_configs(
             )
         servers = _plugin_mcp_server_map(plugin)
         scoped: JsonObject = {}
+        labels: JsonObject = {}
         for name, server in servers.items():
             if not isinstance(name, str):
                 continue
             scoped_name = scoped_mcp_server_name(plugin.plugin_id, name)
+            labels[scoped_name] = name
             scoped[scoped_name] = _normalize_server(
                 server, plugin=plugin, project_dir=project_dir
             )
         if scoped:
-            configs.append({"mcpServers": scoped})
+            # Keep provenance outside the transport config and its trust fingerprint.
+            configs.append(
+                {
+                    "mcpServers": scoped,
+                    "pluginId": plugin.plugin_id,
+                    "pluginServerLabels": labels,
+                }
+            )
     return configs
+
+
+def plugin_server_aliases(
+    layers: Sequence[Mapping[str, object]], servers: Mapping[str, object]
+) -> dict[str, str]:
+    """Name plugin servers that survived trust checks and config precedence.
+
+    Args:
+        layers: Original plugin layers, never user or project config files.
+        servers: Merged server map. The merge retains each winning definition.
+
+    Returns:
+        Scoped IDs mapped to unique login arguments, qualified by plugin ID
+        when two servers share a label. Exact config keys always take priority.
+    """
+    candidates: dict[str, tuple[str, str]] = {}
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        definitions = layer.get("mcpServers")
+        labels = layer.get("pluginServerLabels")
+        plugin = layer.get("pluginId")
+        if (
+            not isinstance(definitions, dict)
+            or not isinstance(labels, dict)
+            or not isinstance(plugin, str)
+        ):
+            continue
+        for name, label in labels.items():
+            # A later project or explicit config may have replaced this server.
+            if (
+                not isinstance(name, str)
+                or name not in servers
+                or definitions.get(name) is not servers[name]
+            ):
+                continue
+            # Keep login arguments single words safe for the shell and prompt.
+            if (
+                isinstance(label, str)
+                and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", label)
+                and re.fullmatch(r"[a-zA-Z0-9_@.-]+", plugin)
+            ):
+                candidates[name] = label, plugin
+    counts = Counter(label.lower() for label, _ in candidates.values())
+    reserved = {name.lower() for name in servers}
+    return {
+        name: f"{label}:{plugin}"
+        if counts[label.lower()] > 1 or label.lower() in reserved
+        else label
+        for name, (label, plugin) in candidates.items()
+    }

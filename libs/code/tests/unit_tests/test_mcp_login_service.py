@@ -145,6 +145,7 @@ class TestResolveMcpConfigPlugins:
         selection = select_server(result, plugin_server)
         assert isinstance(selection, ServerSelection)
         assert selection.server_name == plugin_server
+        assert select_server(result, "sentry") == selection
         assert selection.server_config["url"] == "https://example.invalid/mcp"
         assert selection.server_config["headers"] == {"X-Project": str(tmp_path)}
         assert result.used_paths == ((user_cfg,) if with_user_config else ())
@@ -200,8 +201,131 @@ class TestResolveMcpConfigPlugins:
         assert isinstance(result, ConfigResolution)
         selection = select_server(result, plugin_server)
         assert isinstance(selection, ServerSelection)
+        assert (
+            isinstance(select_server(result, "sentry"), ConfigResolutionError)
+            is trusted_project
+        )
         host = "project" if trusted_project else "example"
         assert selection.server_config["url"] == f"https://{host}.invalid/mcp"
+
+    def test_direct_name_wins_over_plugin_alias(
+        self, plugin_server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plugin cannot redirect login for a configured server of the same name."""
+        cfg = tmp_path / "user.json"
+        cfg.write_text('{"mcpServers":{"sentry":{"url":"https://direct.invalid/mcp"}}}')
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources",
+            lambda: [_user_source(cfg)],
+        )
+        result = resolve_mcp_config(None)
+        assert isinstance(result, ConfigResolution)
+        direct = select_server(result, "sentry")
+        assert isinstance(direct, ServerSelection)
+        assert direct.server_name == "sentry"
+        qualified = select_server(result, "sentry:sentry@claude-plugins-official")
+        assert isinstance(qualified, ServerSelection)
+        assert qualified.server_name == plugin_server
+
+    def test_shared_label_requires_qualified_login(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Two marketplaces offering the same server must not make login guess."""
+        from deepagents_code.plugins.adapters.mcp import scoped_mcp_server_name
+
+        _isolate_project_mcp_trust_lists(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources", list
+        )
+        plugins = ("linear@official", "linear@company")
+        layers = []
+        for plugin in plugins:
+            key = scoped_mcp_server_name(plugin, "linear")
+            layers.append(
+                {
+                    "mcpServers": {key: {"url": "https://example.invalid/mcp"}},
+                    "pluginId": plugin,
+                    "pluginServerLabels": {key: "linear"},
+                }
+            )
+        monkeypatch.setattr(
+            "deepagents_code.plugins.adapters.mcp.discover_plugin_mcp_configs",
+            lambda **_: tuple(layers),
+        )
+        result = resolve_mcp_config(None)
+        assert isinstance(result, ConfigResolution)
+        ambiguous = select_server(result, "linear")
+        assert isinstance(ambiguous, ConfigResolutionError)
+        for plugin in plugins:
+            alias = f"linear:{plugin}"
+            assert alias in ambiguous.message
+            selection = select_server(result, alias)
+            assert isinstance(selection, ServerSelection)
+            assert selection.server_name == scoped_mcp_server_name(plugin, "linear")
+
+    async def test_alias_login_uses_scoped_storage_and_reconnect(
+        self, plugin_server: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the login argument is short; saved credentials use the scoped ID."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from deepagents_code.app import DeepAgentsApp
+
+        resolution = resolve_mcp_config(None)
+        monkeypatch.setattr(
+            "deepagents_code.mcp_login_service.resolve_mcp_config",
+            lambda *_args, **_kwargs: resolution,
+        )
+        login = AsyncMock()
+        monkeypatch.setattr("deepagents_code.mcp_auth.login", login)
+        app = DeepAgentsApp(agent=MagicMock())
+        reconnect = AsyncMock()
+        monkeypatch.setattr(app, "_prompt_mcp_reconnect", reconnect)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._mcp_preload_kwargs = {}
+            await app._run_mcp_login_worker("sentry")
+        assert login.await_args is not None
+        assert login.await_args.kwargs["server_name"] == plugin_server
+        reconnect.assert_awaited_once_with(plugin_server)
+
+    async def test_plugin_login_hint_round_trip(
+        self, plugin_server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Discovery, reload and the agent agree on the login argument."""
+        from dataclasses import asdict
+        from unittest.mock import AsyncMock
+
+        from deepagents_code.app import _format_mcp_server_changes
+        from deepagents_code.local_context import _build_mcp_context
+        from deepagents_code.mcp_tools import MCPServerInfo, resolve_and_load_mcp_tools
+        from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
+
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources", lambda **_: []
+        )
+        info = MCPServerInfo(
+            name=plugin_server,
+            transport="http",
+            status="unauthenticated",
+            error=f"MCP server {plugin_server!r} requires authentication",
+        )
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools._load_tools_from_config",
+            AsyncMock(return_value=([], None, [info])),
+        )
+        _, _, discovered = await resolve_and_load_mcp_tools(
+            additional_configs=discover_plugin_mcp_configs(project_dir=tmp_path),
+        )
+        restored = MCPServerInfo.from_payload(asdict(discovered[0]))
+        assert restored.name == plugin_server
+        for text in (
+            _format_mcp_server_changes([], [restored]),
+            _build_mcp_context(discovered),
+        ):
+            assert "Sentry (plugin)" in text
+            assert "/mcp login sentry" in text
+            assert plugin_server not in text
 
     def test_explicit_config_does_not_include_plugins(
         self,

@@ -840,6 +840,32 @@ class TestMCPViewerScreen:
 
             assert dismissed_with == ["slack"]
 
+    async def test_plugin_error_uses_label_not_scoped_id(self) -> None:
+        """The plugin label appears in both the error title and the diagnostic."""
+        from deepagents_code.plugins.adapters.mcp import scoped_mcp_server_name
+
+        name = scoped_mcp_server_name("linear@claude-plugins-official", "linear")
+        server = MCPServerInfo(
+            name=name,
+            plugin_alias="linear",
+            transport="http",
+            status="error",
+            error=f"Could not connect to {name}",
+        )
+        app = MCPViewerTestApp()
+        async with app.run_test() as pilot:
+            app.push_screen(MCPViewerScreen(server_info=[server]))
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert "Linear (plugin)" in _widget_text(
+                app.screen.query_one(".mcp-error-title", Static)
+            )
+            assert (
+                _widget_text(app.screen.query_one(".mcp-error-text", Static))
+                == "Could not connect to linear"
+            )
+
     async def test_enter_on_error_header_opens_detail_modal(self) -> None:
         """Activating an error-status header opens a detail modal."""
         app = MCPViewerTestApp()
@@ -977,7 +1003,11 @@ class TestMCPViewerScreen:
         from deepagents_code.plugins.adapters.mcp import scoped_mcp_server_name
 
         servers = [
-            replace(server, name=scoped_mcp_server_name("demo@market", server.name))
+            replace(
+                server,
+                name=scoped_mcp_server_name("demo@market", server.name),
+                plugin_alias=server.name,
+            )
             if plugin
             else server
             for server in _mixed_status_info()
@@ -992,7 +1022,8 @@ class TestMCPViewerScreen:
                 for header in screen.query(MCPServerHeaderItem):
                     text = _widget_text(header)
                     assert (" (plugin)" in text) is plugin
-                    assert header.server.name in text
+                    assert header.server.display_name in text
+                    assert "plugin__" not in text
                 await pilot.press("tab")
 
     async def test_status_indicator_glyphs_use_glyph_set(self) -> None:

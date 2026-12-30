@@ -32,7 +32,6 @@ from deepagents_talon.goal_grading import (
     criteria,
     evidence_messages,
     grade,
-    is_evidence,
     is_observation,
     needs_confirmation,
     retain,
@@ -803,7 +802,7 @@ class Goals:
         if prompt is not None:
             # Each cron occurrence has a fresh thread. Exclude goal listings and failed calls.
             messages = await self.agent.goal_snapshot(session)
-            checks = [f"{m.name}: {m.text}" for m in messages if is_evidence(m)]
+            checks = [f"{m.name}: {m.text}" for m in messages if is_observation(m)]
         elif isinstance(self.host.agent, BackgroundRuntime):
             checks = list(self.host.agent.background.results(session).values())
         else:

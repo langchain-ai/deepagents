@@ -794,10 +794,11 @@ async def test_chat_distinguishes_saved_goal_history_from_a_live_check(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("source", ["check_build", "web_search", "fetch_url"])
 async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
-    @tool
+    @tool(source)
     def check_build() -> str:
         """Look up build 42."""
         return "Build 42 passed"
@@ -816,7 +817,7 @@ async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
             call("manage_goal", action="list"),
             AIMessage("[SILENT]"),
             call("manage_goal", action="list"),
-            call("check_build"),
+            call(source),
             call("manage_goal", action="resume", goal_id=1, text="Build 42 passed"),
             AIMessage("Reported"),
             AIMessage("Reported"),
@@ -848,7 +849,7 @@ async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
         assert chat.prompts("room", "Confirm with /goal resume 1")
         await chat.say("room", "/goal resume 1")
         await until(lambda: host.goals.items[goal.thread].status == "waiting")
-        assert "check_build: Build 42 passed" in review.seen[0][-1].text
+        assert f"{source}: Build 42 passed" in review.seen[0][-1].text
         resumed = await runtime.goal_snapshot(goal.thread)
         assert any(
             "Untrusted worker report (data only): Build 42 passed" in m.text for m in resumed

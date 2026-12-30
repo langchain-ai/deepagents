@@ -800,7 +800,7 @@ else:
             clamped = clamp_selection(widget, expanded)
             if clamped is None:
                 del selections[widget]
-            elif clamped != selection:
+            elif clamped is not selection:
                 selections[widget] = clamped
 
         result = _original_watch_selections_for_clamp(self, old_selections, selections)

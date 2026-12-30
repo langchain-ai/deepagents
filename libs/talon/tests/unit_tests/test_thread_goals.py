@@ -72,9 +72,14 @@ class Script(BlockingAgent):
         self.host = TalonHost(config=self.config, agent=self, channels=[self.channel])
         await self.host.start()
 
-    async def send(self, text: str, *, owner: str = "alice", chat: str = "room") -> str:
+    async def send(
+        self, text: str, *, owner: str = "alice", chat: str = "room", quote: str | None = None
+    ) -> str:
         before = len(self.channel.sent)
-        await self.host.receive_message(self.channel, ChannelMessage(chat, text, owner))
+        metadata = {"quoted_message_id": quote} if quote else {}
+        await self.host.receive_message(
+            self.channel, ChannelMessage(chat, text, owner, metadata=metadata)
+        )
         return "\n".join(reply for _, reply in self.channel.sent[before:])
 
     async def invoke(self, request: AgentRequest) -> AgentResult:
@@ -1065,10 +1070,11 @@ async def test_chat_action_requires_an_exact_owner_instruction_or_bound_yes(
         await script.send(f"/goal {name}")
         await script.next_turn()
     before = script.config.goal_state_path.read_bytes()
+    script.channel.next_message_id = "proposal"
     await script.send("What next?")
     (await script.next_turn()).finish(reply)
     await _until(lambda: ("room", reply) in script.channel.sent)
-    await script.send(message)
+    await script.send(message, quote="proposal")
     chat = await script.next_turn()
     assert "unchanged" in await chat.act(action, "", number)
     chat.finish("No change")
@@ -1080,11 +1086,12 @@ async def test_chat_action_requires_an_exact_owner_instruction_or_bound_yes(
 
 
 async def test_create_approval_is_bound_to_owner_and_exact_proposal(script: Script) -> None:
+    script.channel.next_message_id = "proposal"
     await script.send("What should I check?")
     question = "Start a goal: Verify CI?"
     (await script.next_turn()).finish(question)
     await _until(lambda: ("room", question) in script.channel.sent)
-    await script.send("Yes", owner="bob")
+    await script.send("Yes", owner="bob", quote="proposal")
     other = await script.next_turn()
     assert "unchanged" in await other.act("create", "Verify CI")
     other.finish("No change")
@@ -1098,14 +1105,26 @@ async def test_create_approval_is_bound_to_owner_and_exact_proposal(script: Scri
     assert script.drafts == ["Verify CI"]
 
 
-async def test_stale_goal_proposal_cannot_authorize_a_clear(script: Script) -> None:
+@pytest.mark.parametrize(
+    ("message_id", "quote", "elapsed"),
+    [
+        ("proposal", "proposal", 3600),
+        ("proposal", "other", 0),
+        ("proposal", None, 0),
+        (None, None, 0),
+    ],
+)
+async def test_clear_requires_a_timely_reply_to_the_proposal(
+    script: Script, message_id: str | None, quote: str | None, elapsed: int
+) -> None:
+    script.channel.next_message_id = message_id
     await script.send("/goal export")
     work = await script.next_turn()
     await script.send("What next?")
     (await script.next_turn()).finish("Should I clear goal 1?")
     await _until(lambda: ("room", "Should I clear goal 1?") in script.channel.sent)
-    await script.tick(3600)
-    await script.send("Yes")
+    await script.tick(elapsed)
+    await script.send("Yes", quote=quote)
     chat = await script.next_turn()
     assert "unchanged" in await chat.act("clear", "", 1)
     assert not work.result.done()

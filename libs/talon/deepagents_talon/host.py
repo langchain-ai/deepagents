@@ -1560,13 +1560,16 @@ class TalonHost:
                     channel, reply_conversation_id, result, turn=turn
                 )
                 if delivered and self._turn_reaches_chat(turn, agent_conversation_id):
+                    text, message_id = delivered
                     if not is_private_session(agent_conversation_id):
-                        self.goals.record_proposal(turn.conversation_root, owner, delivered)
+                        self.goals.record_proposal(
+                            turn.conversation_root, owner, text, message_id=message_id
+                        )
                     await self._record_delivery(
                         agent_conversation_id,
                         _channel_key(channel, turn.provider),
                         history_chat,
-                        delivered,
+                        text,
                     )
         except asyncio.CancelledError:
             # Cancelled between the model finishing and this reply going out -- the
@@ -2647,7 +2650,7 @@ class TalonHost:
         result: AgentResult,
         *,
         turn: _Turn,
-    ) -> str | None:
+    ) -> tuple[str, str | None] | None:
         if not result.text:
             return None
         text = redact_credentials(result.text)
@@ -2658,7 +2661,7 @@ class TalonHost:
             return await channel.send_message(conversation_id, text)
 
         sent = await send_with_retry(send)
-        return text if sent.success else None
+        return (text, sent.message_id) if sent.success else None
 
     def _track_conversation_task(
         self,

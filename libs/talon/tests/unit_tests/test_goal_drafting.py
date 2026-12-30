@@ -209,9 +209,12 @@ async def test_chat_saves_criteria_without_another_prompt(
         await chat.say("room", "/goal Check CI")
         await until(lambda: len(model.seen) >= 2)
     if approval:
+        chat.next_message_id = "proposal"
         await chat.say("room", "What would you suggest?")
         await until(lambda: bool(chat.prompts("room", request)))
-    await chat.say("room", "Yes, do that" if approval else request)
+        await chat.say("room", "Yes, do that", quote="proposal")
+    else:
+        await chat.say("room", request)
     await until(
         lambda: any(
             "- Build 42 passes" in row[-1].text
@@ -246,9 +249,10 @@ async def test_chat_can_clear_a_goal_on_explicit_proposal_approval(drafting: Dra
     )
     await chat.say("room", "/goal Check CI")
     await until(lambda: len(model.seen) >= 2)
+    chat.next_message_id = "proposal"
     await chat.say("room", "We no longer need this build.")
     await until(lambda: bool(chat.prompts("room", "Should I delete goal 1?")))
-    await chat.say("room", "Yes, please.")
+    await chat.say("room", "Yes, please.", quote="proposal")
     await until(lambda: bool(chat.prompts("room", "Cleared.")))
     await chat.say("room", "/goal list all")
     assert chat.prompts("room", "No goals")

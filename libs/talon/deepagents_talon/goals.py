@@ -214,28 +214,37 @@ class Goals:
         self._drafting: dict[str, Goal] = {}
         self.scheduler: asyncio.Task[None] | None = None
         self.channels: dict[str, ChannelAdapter] = {}
-        self._proposals: dict[str, tuple[str, str, Goal | None, float]] = {}
+        self._proposals: dict[str, tuple[str, str, Goal | None, float, str]] = {}
 
-    def record_proposal(self, root: str, owner: str | None, reply: str) -> None:
+    def record_proposal(
+        self, root: str, owner: str | None, reply: str, *, message_id: str | None = None
+    ) -> None:
         """Bind a delivered, standalone question to one owner and goal until the next turn."""
         self._proposals.pop(root, None)
         match = GOAL_PROPOSAL.fullmatch(reply.strip())
-        if not owner or not match:
+        if not owner or not message_id or not match:
             return
         number = match["id"] or match["update"]
         goal = self._target(root, owner, int(number)) if number else None
         if isinstance(goal, str) or (goal and goal.review_pending):
             return
-        self._proposals[root] = (owner, match["command"], goal, time() + _PROPOSAL_SECONDS)
+        self._proposals[root] = (
+            owner,
+            match["command"],
+            goal,
+            time() + _PROPOSAL_SECONDS,
+            message_id,
+        )
 
     def take_proposal(self, root: str, message: ChannelMessage) -> tuple[str, Goal | None] | None:
         """Consume a proposal once, even when the next message is not an approval."""
         pending = self._proposals.pop(root, None)
         if not pending:
             return None
-        owner, command, goal, expires = pending
+        owner, command, goal, expires, message_id = pending
         if (
             message.sender_id == owner
+            and message.metadata.get("quoted_message_id") == message_id
             and time() < expires
             and (not goal or not goal.attention)
             and re.fullmatch(r"yes(?:,? (?:please|do that))?[.!]?", message.text.strip().lower())

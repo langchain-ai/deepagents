@@ -651,9 +651,10 @@ You can say "Start a goal: verify build 42" or "For goal 2, use the CSV
 fixture." Talon checks that the objective or change matches your message or
 an explicitly approved proposal before drafting the testing criteria. You can also say "pause goal 2", "resume goal 2",
 "clear goal 2", or "for goal 2, my answer is CSV". A short "yes" only confirms
-an action when it immediately follows a standalone question in the same chat
-within five minutes, such as "Should I clear goal 2?" or "Start a goal: verify CI?". Tool approvals still require a response to the
-original approval prompt.
+a standalone proposal if your next message replies directly to it within five
+minutes. If your channel cannot identify replies, repeat the full instruction,
+such as "clear goal 2". Tool approvals still require a response to the original
+approval prompt.
 
 Use `/goal direct 2 Use the CSV fixture` to send the direction
 straight to the background goal without starting a chat turn. A direction

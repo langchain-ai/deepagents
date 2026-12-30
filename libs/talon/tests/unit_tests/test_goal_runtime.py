@@ -22,7 +22,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
-from deepagents_talon.goal_grading import Verdict, criteria, grade
+from deepagents_talon.goal_grading import Verdict, criteria, goal_context, grade
 from deepagents_talon.goal_tools import GoalHandoff
 from deepagents_talon.goals import GoalSuspendedError
 from deepagents_talon.host import TalonHost
@@ -38,6 +38,18 @@ from tests.unit_tests.test_tool_approval_runtime import ToolModel, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_goal_context_keeps_the_request_across_tool_rounds() -> None:
+    context = goal_context(
+        [
+            HumanMessage("Prepare the quarterly report"),
+            *[call("lookup"), ToolMessage("Raw data", tool_call_id="lookup")] * 4,
+            AIMessage("Done."),
+        ]
+    )
+    assert "quarterly report" in context
+    assert "Raw data" not in context
 
 
 async def test_goal_draft_and_grade_do_not_inherit_global_tracing(

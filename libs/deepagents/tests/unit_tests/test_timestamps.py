@@ -172,8 +172,8 @@ def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None
     assert sent[2] is ai_prev
     assert sent[3] is tool_prev
     assert sent[4].content == [
-        {"type": "text", "text": "describe this"},
         {"type": "text", "text": '<turn_context timestamp="2026-12-29T19:00:00Z" day="Tuesday" />'},
+        {"type": "text", "text": "describe this"},
     ]
 
     # Returned AIMessage is stamped and no unnecessary state command is emitted.
@@ -181,13 +181,15 @@ def test_wrap_model_call_renders_human_messages_and_stamps_ai_response() -> None
     assert get_message_timestamp(result.result[0]) == "2026-12-29T18:59:00.000Z"
 
 
-def test_wrap_model_call_idempotent_and_respects_include_in_prompt_false() -> None:
+@pytest.mark.parametrize("content_blocks", [False, True])
+def test_wrap_model_call_idempotent_and_respects_include_in_prompt_false(*, content_blocks: bool) -> None:
     clock = _SteppingClock(datetime(2026, 12, 29, 18, 59, 0, tzinfo=UTC))
     mw_prompt = MessageTimestampMiddleware(clock=clock, include_in_prompt=True)
     mw_silent = MessageTimestampMiddleware(clock=clock, include_in_prompt=False)
 
+    tag = '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />'
     already_prefixed = HumanMessage(
-        content='<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nhello',
+        content=[{"type": "text", "text": tag}, {"type": "text", "text": "hello"}] if content_blocks else f"{tag}\nhello",
         response_metadata={"created_at": "2026-12-29T18:59:00Z"},
     )
     plain = HumanMessage(content="hello", response_metadata={"created_at": "2026-12-29T18:59:00Z"})

@@ -78,11 +78,11 @@ def _has_turn_context_tag(content: str | list[str | dict[Any, Any]]) -> bool:
     if isinstance(content, str):
         return content.startswith(_TURN_CONTEXT_PREFIX)
     if isinstance(content, list) and content:
-        last = content[-1]
-        if isinstance(last, str):
-            return last.startswith(_TURN_CONTEXT_PREFIX)
-        if isinstance(last, dict) and last.get("type") == "text":
-            text = last.get("text")
+        first = content[0]
+        if isinstance(first, str):
+            return first.startswith(_TURN_CONTEXT_PREFIX)
+        if isinstance(first, dict) and first.get("type") == "text":
+            text = first.get("text")
             return isinstance(text, str) and text.startswith(_TURN_CONTEXT_PREFIX)
     return False
 
@@ -108,7 +108,7 @@ def _render_human_message(message: HumanMessage) -> HumanMessage:
     if isinstance(content, str):
         new_content: str | list[str | dict[Any, Any]] = f"{tag}\n{content}" if content else tag
     elif isinstance(content, list):
-        new_content = [*content, {"type": "text", "text": tag}]
+        new_content = [{"type": "text", "text": tag}, *content]
     else:
         return message
     return message.model_copy(update={"content": new_content})
@@ -138,21 +138,12 @@ class _TimestampState(AgentState[ResponseT]):
 
 
 class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], ContextT, ResponseT]):
-    """Record `response_metadata.created_at` and render human turn times for the model.
+    """Timestamp messages in `response_metadata.created_at`.
 
-    Timestamps are UTC ISO 8601 strings. Existing non-empty strings are preserved;
-    numeric provider values are not treated as agent timestamps.
-
-    - `wrap_model_call`: runs after all `before_model` hooks, stamps trailing unstamped
-      `HumanMessage`s after the last `AIMessage` (leaving pre-existing unstamped
-      checkpoint history untouched), projects each stamped `HumanMessage` into a
-      deterministic `<turn_context ... />` prefix on request copies (leaving stored
-      content untouched and keeping prompt-cache prefixes stable), stamps returned
-      `AIMessage`s, and queues human timestamps for persistence.
-    - `after_model`: applies queued timestamps to stored `HumanMessage`s after
-      other model-call middleware state updates have been applied.
-    - `wrap_tool_call`: stamps returned `ToolMessage`s (including those inside a
-      `Command.update["messages"]`).
+    New human turns get a prompt tag before the model call and a stored timestamp
+    after it. Model replies and tool results are stamped when they return.
+    Existing non-empty string timestamps and stored message content are preserved.
+    Set `include_in_prompt=False` to record timestamps without tags.
     """
 
     state_schema = _TimestampState
@@ -164,18 +155,12 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
         self,
         *,
         include_in_prompt: bool = True,
-        clock: Callable[[], datetime] | None = None,
+        clock: Callable[[], datetime] = _default_clock,
     ) -> None:
-        """Initialize the middleware.
-
-        Args:
-            include_in_prompt: Whether to prepend `<turn_context ... />` to
-                `HumanMessage` copies sent to the model.
-            clock: Callable returning the current UTC `datetime`.
-        """
+        """Configure prompt tags and the clock used for timestamps."""
         super().__init__()
         self._include_in_prompt = include_in_prompt
-        self._clock = clock or _default_clock
+        self._clock = clock
 
     def _now(self) -> str:
         """Return the current timestamp formatted as RFC 3339 / ISO-8601 UTC."""
@@ -187,7 +172,11 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
     ) -> tuple[ModelRequest[ContextT], dict[str, str]]:
         """Stamp trailing unstamped `HumanMessage`s and project `<turn_context />` tags."""
         messages = request.messages
-        tail_start = next((idx + 1 for idx in range(len(messages) - 1, -1, -1) if isinstance(messages[idx], AIMessage)), 0)
+        tail_start = 0
+        for index in range(len(messages) - 1, -1, -1):
+            if isinstance(messages[index], AIMessage):
+                tail_start = index + 1
+                break
         tail = messages[tail_start:]
         stamped_tail, timestamp = _stamp_message_sequence(
             tail,
@@ -208,7 +197,9 @@ class MessageTimestampMiddleware(AgentMiddleware[_TimestampState[ResponseT], Con
             rendered = [_render_human_message(msg) if isinstance(msg, HumanMessage) else msg for msg in messages]
             if any(new is not old for new, old in zip(rendered, messages, strict=True)):
                 messages = rendered
-        return (request if messages is request.messages else request.override(messages=messages)), pending
+        if messages is not request.messages:
+            request = request.override(messages=messages)
+        return request, pending
 
     def _finalize_model_response(
         self,

@@ -1340,7 +1340,11 @@ class DeepAgentRuntime:
                 progress_messages(None if goal else request.message_handler, self.verbosity),
                 question_scope(_question_handler_from_request(request)),
                 file_scope(request.file_handler),
-                goal_scope(request.goal_handler, execution=goal),
+                goal_scope(
+                    request.goal_handler,
+                    execution=goal,
+                    unattended=scheduled or request.metadata.get("background_delivery") is True,
+                ),
                 _history_context(request),
             ):
                 async with (

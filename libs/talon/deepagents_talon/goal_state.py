@@ -59,6 +59,7 @@ class Goal(BaseModel):
     effort: str | None
     seed: list[AnyMessage] = Field(default_factory=list)
     status: Literal["active", "waiting", "paused", "blocked", "completed"] = "active"
+    resume_when: str = ""
     due: float = 0
     verification: Verification | None = None
     evidence: list[Observation] = Field(default_factory=list)
@@ -181,7 +182,11 @@ class Goal(BaseModel):
 
     def _next_step(self) -> str:
         if self.status == "paused":
-            return f"/goal resume {self.number}"
+            return (
+                f"Resume when {self.resume_when}"
+                if self.resume_when
+                else f"/goal resume {self.number}"
+            )
         if self.status == "blocked" and self.attention:
             item = self.attention
             if item.delivered and item.questions:
@@ -223,6 +228,8 @@ class Goal(BaseModel):
     def details(self, *, for_turn: bool = False) -> list[str]:
         """Keep results, rubric feedback, and owner input separate."""
         details = []
+        if self.resume_when:
+            details.append(f"Resume when {self.resume_when}")
         if self.review_pending:
             details.append(
                 f"Review these file-derived criteria. Send /goal resume {self.number} "

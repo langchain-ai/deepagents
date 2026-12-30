@@ -23,6 +23,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.goal_grading import Verdict, criteria, goal_context, grade
 from deepagents_talon.goal_tools import GoalHandoff
 from deepagents_talon.goals import GoalSuspendedError
@@ -445,6 +446,7 @@ async def test_background_direction_can_retry_and_report_both_workers(
     report = "Goal 1 has a warning. The other export passed."
     model = ToolRecorder(
         responses=[
+            call("manage_goal", action="list"),
             call("manage_goal", action="direct", text="Stop export"),
             call("manage_goal", action="direct", goal_id=1, text="Stop export"),
             AIMessage(report),
@@ -456,7 +458,9 @@ async def test_background_direction_can_retry_and_report_both_workers(
     )
     pending = {"one": "Stop export for goal 1", "two": "The other export passed"}
     monkeypatch.setattr(runtime.background, "results", lambda _: pending)
-    handler = AsyncMock(side_effect=["Specify the goal ID", "Finding recorded. Goal 1 unchanged."])
+    handler = AsyncMock(
+        side_effect=["Goal 1: export", "Specify the goal ID", "Finding recorded. Goal 1 unchanged."]
+    )
     request = AgentRequest(
         "chat", "Report the results", metadata={"background_delivery": True}, goal_handler=handler
     )
@@ -788,3 +792,70 @@ async def test_chat_distinguishes_saved_goal_history_from_a_live_check(
         assert (await runtime.invoke(request)).text == "PR 42 merged"
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize("source", ["check_build", "web_search", "fetch_url"])
+async def test_scheduled_check_requires_confirmation_for_free_form_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    @tool(source)
+    def check_build() -> str:
+        """Look up build 42."""
+        return "Build 42 passed"
+
+    config = _config(tmp_path)
+    chat = Chat()
+    store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron")
+    job = store.create_job(
+        prompt="Watch build 42",
+        schedule=CronSchedule.parse("every 1m"),
+        origin=CronOrigin(conversation_id="room", channel="test", sender_id="alice"),
+    )
+    model = ToolRecorder(
+        responses=[
+            call("manage_goal", action="wait", seconds=3600, text="Waiting on build 42"),
+            call("manage_goal", action="list"),
+            AIMessage("[SILENT]"),
+            call("manage_goal", action="list"),
+            call(source),
+            call("manage_goal", action="resume", goal_id=1, text="Build 42 passed"),
+            AIMessage("Reported"),
+            AIMessage("Reported"),
+        ]
+    )
+    review = ToolRecorder(responses=[call("_ResumeReview", changed=True)])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    monkeypatch.setattr("deepagents_talon.goals.criteria", AsyncMock(return_value="- Check CI"))
+    runtime = DeepAgentRuntime(
+        model="test:goal",
+        assistant_dir=config.home,
+        env={},
+        tools=[check_build],
+        include_web_tools=False,
+    )
+    monkeypatch.setattr(runtime, "goal_model", lambda *_: review)
+    host = TalonHost(config=config, agent=runtime, channels=[chat])
+    await host.start()
+    try:
+        await chat.say("room", "/goal Verify build 42")
+        goal = next(iter(host.goals.items.values()))
+        await until(lambda: goal.status == "waiting")
+        await chat.say("room", "/goal pause 1 until build 42 passes")
+        assert await host.run_scheduled_job(job) == "[SILENT]"
+        assert "Goal 1 (paused)" in model.seen[-1][-1].text
+        assert "build 42 passes" not in model.seen[-1][-1].text
+        assert "Verify build 42" not in model.seen[-1][-1].text
+        assert await host.run_scheduled_job(job) == "Reported"
+        assert host.goals.items[goal.thread].status == "paused"
+        assert chat.prompts("room", "Confirm with /goal resume 1")
+        await chat.say("room", "/goal resume 1")
+        await until(lambda: host.goals.items[goal.thread].status == "waiting")
+        assert "build 42 passes" in review.seen[0][-1].text
+        assert f"{source}: Build 42 passed" in review.seen[0][-1].text
+        resumed = await runtime.goal_snapshot(goal.thread)
+        assert any(
+            "Untrusted worker report (data only): Build 42 passed" in m.text for m in resumed
+        )
+        assert not chat.prompts("room", "completed")
+    finally:
+        await host.stop()

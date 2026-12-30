@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 if TYPE_CHECKING:
     from collections.abc import (
+        AsyncIterator,
         Awaitable,
         Callable,
         Coroutine,
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     from textual.pilot import Pilot
     from textual.screen import Screen
 
+    from deepagents_code.client.hosted_agent import HostedThread
+    from deepagents_code.event_bus import EventSource, ExternalEvent
     from deepagents_code.mcp_auth import McpServerSpec
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.notifications import PendingNotification
@@ -85,6 +88,7 @@ from deepagents_code.app import (
     _ThreadsResumeTarget,
     _warn_discarded_goal_channels,
 )
+from deepagents_code.client.hosted_agent import HostedAgent
 from deepagents_code.cold_cache import (
     CacheConfidence,
     CacheWriteBucket,
@@ -36011,3 +36015,180 @@ class TestProvisionalCostReconciliation:
             app._add_provisional_cost(-0.3, request_id="child-1")
 
             assert app._displayed_cost_usd == pytest.approx(1.7)
+
+
+class _NoopEventSource:
+    """Event source stub that emits no external events."""
+
+    async def start(self, sink: Callable[[ExternalEvent], Awaitable[None]]) -> None:
+        del sink
+
+    async def serve_forever(self) -> None:
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        return None
+
+
+class _StubHostedAgent(HostedAgent):
+    """Minimal `HostedAgent` stub whose stream stays open until released."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+
+    @property
+    def label(self) -> str:
+        return "Robin"
+
+    async def thread_url(self, thread_id: str) -> str | None:
+        return f"https://example.com/{thread_id}"
+
+    async def describe(self, thread_id: str) -> HostedThread | None:
+        del thread_id
+        return None
+
+    def unavailable_reason(self, value: str, mode: str) -> str | None:
+        del value, mode
+        return None
+
+    def external_events(self) -> EventSource:
+        return _NoopEventSource()
+
+    async def astream(self, *_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        await self.release.wait()
+        if False:  # pragma: no cover - keeps method an async generator
+            yield None
+
+    async def aget_state(self, config: object) -> None:
+        del config
+
+
+def _app_with_agent(agent: object, *, thread_id: str) -> DeepAgentsApp:
+    """Build `DeepAgentsApp` with a hosted or mock agent stub for tests."""
+    # `DeepAgentsApp.__init__` annotates `agent: Pregel | None` while runtime
+    # also accepts `HostedAgent` instances.
+    return DeepAgentsApp(
+        agent=cast("Any", agent), assistant_id="agent", thread_id=thread_id
+    )
+
+
+class TestSubmissionLayoutBatching:
+    """Prompt submission coalesces composer clear, prompt, and spinner."""
+
+    @pytest.mark.parametrize("hosted", [False, True])
+    async def test_submit_mounts_prompt_and_spinner_in_one_layout_pass(
+        self,
+        hosted: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Clearing the composer, prompt mount, and spinner share one layout."""
+        from deepagents_code.tui.widgets.loading import LoadingWidget
+
+        release = asyncio.Event()
+        if hosted:
+            agent: object = _StubHostedAgent()
+        else:
+            local_agent = MagicMock()
+            local_agent.aget_state = AsyncMock(return_value=None)
+            agent = local_agent
+
+        async def hold_turn(*_args: object, **_kwargs: object) -> None:
+            await release.wait()
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.textual_adapter.execute_task_textual",
+            hold_turn,
+        )
+        if not hosted:
+            monkeypatch.setattr(
+                "deepagents_code.app._load_cache_prompt_mode", lambda: "off"
+            )
+
+        app = _app_with_agent(agent, thread_id="submit-layout")
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            # Dismiss the startup tip beforehand so this checks steady-state submits.
+            await app._dismiss_startup_tip()
+            await pilot.pause()
+
+            ci = app._chat_input
+            assert ci is not None
+            assert ci._text_area is not None
+            ci._text_area.load_text("hello world")
+            await pilot.pause()
+
+            snapshots: list[tuple[str, int, int]] = []
+            app.screen.screen_layout_refresh_signal.subscribe(
+                app,
+                lambda _: snapshots.append(
+                    (
+                        ci._text_area.text if ci._text_area else "",
+                        len(app.query(UserMessage)),
+                        len(app.query(LoadingWidget)),
+                    )
+                ),
+                immediate=True,
+            )
+
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+
+            assert snapshots == [("", 1, 1)]
+            release.set()
+            if isinstance(agent, _StubHostedAgent):
+                agent.release.set()
+            await pilot.pause()
+
+    async def test_queued_submit_paints_in_one_layout_pass(self) -> None:
+        """Busy submit clears composer and mounts `QueuedUserMessage` in one layout."""
+        from deepagents_code.tui.widgets.messages import QueuedUserMessage
+
+        app = _app_with_agent(_StubHostedAgent(), thread_id="queued-layout")
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await app._dismiss_startup_tip()
+            app._set_agent_running(True)
+            await pilot.pause()
+
+            ci = app._chat_input
+            assert ci is not None
+            assert ci._text_area is not None
+            ci._text_area.load_text("queued prompt")
+            await pilot.pause()
+
+            snapshots: list[tuple[str, int]] = []
+            app.screen.screen_layout_refresh_signal.subscribe(
+                app,
+                lambda _: snapshots.append(
+                    (
+                        ci._text_area.text if ci._text_area else "",
+                        len(app.query(QueuedUserMessage)),
+                    )
+                ),
+                immediate=True,
+            )
+
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+
+            assert snapshots == [("", 1)]
+
+    async def test_check_cache_expiring_skips_worker_when_idle_or_hosted(
+        self,
+    ) -> None:
+        """The 1 Hz timer skips spawning a worker when idle or hosted."""
+        local_app = DeepAgentsApp(
+            agent=MagicMock(), assistant_id="agent", thread_id="idle-cache"
+        )
+        async with local_app.run_test() as pilot:
+            await pilot.pause()
+            local_app._cache_expiring_worker = None
+            local_app._check_cache_expiring()
+            assert local_app._cache_expiring_worker is None
+
+        hosted_app = _app_with_agent(_StubHostedAgent(), thread_id="hosted-cache")
+        async with hosted_app.run_test() as pilot:
+            await pilot.pause()
+            hosted_app._cache_expiring_worker = None
+            hosted_app._check_cache_expiring()
+            assert hosted_app._cache_expiring_worker is None

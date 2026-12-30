@@ -22994,7 +22994,6 @@ class DeepAgentsApp(App):
         from deepagents_code.client.robin_replies import extract_robin_reply
         from deepagents_code.client.robin_workers import (
             WORKER_LAUNCH_TOOL,
-            WorkerLaunchResult,
             WorkerResult,
         )
         from deepagents_code.file_ops import compute_unified_diff, format_display_path
@@ -23128,7 +23127,7 @@ class DeepAgentsApp(App):
                     result.append(data)
                     if tc_id:
                         pending_tool_indices[tc_id] = len(result) - 1
-                    elif not data.tool_worker_launch:
+                    else:
                         data.tool_status = ToolStatus.REJECTED
 
             elif isinstance(msg, ToolMessage):
@@ -23146,11 +23145,6 @@ class DeepAgentsApp(App):
                             else str(msg.content)
                         )
                     )
-                    if (
-                        data.tool_worker_launch
-                        and WorkerLaunchResult.parse(content).failed
-                    ):
-                        status = "error"
                     if status == "success":
                         data.tool_status = ToolStatus.SUCCESS
                         if (
@@ -23203,8 +23197,7 @@ class DeepAgentsApp(App):
                 )
 
         for idx in pending_tool_indices.values():
-            if not result[idx].tool_worker_launch:
-                result[idx].tool_status = ToolStatus.REJECTED
+            result[idx].tool_status = ToolStatus.REJECTED
 
         collapsed: list[MessageData] = []
         for groupable, rows in groupby(

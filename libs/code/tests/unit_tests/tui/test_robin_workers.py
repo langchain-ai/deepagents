@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import json
 from html import escape
-from typing import Literal
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import httpx
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from textual.app import App, ComposeResult
-from textual.content import Content
-from textual.widgets import Static
 
 from deepagents_code.app import DeepAgentsApp, TextualSessionState
 from deepagents_code.client.robin import RobinClient
@@ -174,32 +170,7 @@ async def test_worker_completion_on_external_replay(delivery: str) -> None:
             assert shown.index(worker_launch) < shown.index(row)
 
 
-@pytest.mark.parametrize(
-    ("output", "tool_message_status", "status", "label"),
-    [
-        (
-            json.dumps({"worker_thread_id": _WORKER}),
-            "success",
-            ToolStatus.SUCCESS,
-            f"Started (worker {_WORKER})",
-        ),
-        (
-            json.dumps({"success": False, "detail": "Refused"}),
-            "success",
-            ToolStatus.ERROR,
-            "Launch failed",
-        ),
-        ("API timeout", "error", ToolStatus.ERROR, "Launch failed"),
-        ("{}", "success", ToolStatus.SUCCESS, "Launch status unknown"),
-        (None, "success", ToolStatus.PENDING, "Launch status unknown"),
-    ],
-)
-async def test_restoring_a_launch_preserves_worker_outcome_and_local_tools(
-    output: str | None,
-    tool_message_status: Literal["success", "error"],
-    status: ToolStatus,
-    label: str,
-) -> None:
+def test_restoring_a_worker_launch_keeps_it_out_of_tool_groups() -> None:
     ai = AIMessage(
         content="",
         tool_calls=[
@@ -211,35 +182,14 @@ async def test_restoring_a_launch_preserves_worker_outcome_and_local_tools(
             {"name": "task", "id": "task", "args": {"description": "Local subagent"}},
         ],
     )
-    messages: list[AIMessage | ToolMessage] = [ai]
-    if output is not None:
-        messages.append(
-            ToolMessage(
-                content=output, tool_call_id="launch", status=tool_message_status
-            )
-        )
+    output = json.dumps({"worker_thread_id": _WORKER})
+    messages = [ai, ToolMessage(content=output, tool_call_id="launch")]
     launch, task = DeepAgentsApp._convert_messages_to_data(messages, robin=True)
+    assert launch.type == MessageType.TOOL
     assert launch.tool_worker_launch
-    assert launch.tool_status == status
+    assert launch.tool_status == ToolStatus.SUCCESS
+    assert launch.tool_output == output
     assert not task.tool_worker_launch
-    row = launch.to_widget()
-    assert isinstance(row, ToolCallMessage)
-    assert row.worker_launch
-
-    class LaunchApp(App[None]):
-        def compose(self) -> ComposeResult:
-            yield row
-
-    async with LaunchApp().run_test():
-        heading = row.query_one("#tool-header", Static).render()
-        assert isinstance(heading, Content)
-        assert heading.plain == "Worker launch"
-        details = row.query_one("#task-desc", Static).render()
-        assert isinstance(details, Content)
-        assert details.plain == "Run unit tests"
-        outcome = row.query_one("#status", Static).render()
-        assert isinstance(outcome, Content)
-        assert label in outcome.plain
     assert not DeepAgentsApp._convert_messages_to_data(messages)[0].tool_worker_launch
 
 

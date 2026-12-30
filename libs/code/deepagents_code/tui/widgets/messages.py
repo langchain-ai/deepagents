@@ -2267,9 +2267,7 @@ class ToolCallMessage(Vertical):
                     self._status_widget.add_class("error")
                     error_icon = get_glyphs().error
                     self._status_widget.update(
-                        Content.styled(
-                            f"{error_icon} {self._error_label}", colors.error
-                        )
+                        Content.styled(f"{error_icon} Error", colors.error)
                     )
                     self._status_widget.display = True
                 self._update_output_display()
@@ -2307,8 +2305,6 @@ class ToolCallMessage(Vertical):
                         Content.styled(f"{frame} Running...", color)
                     )
                     self._status_widget.display = True
-            case "pending" if self.worker_launch:
-                self._show_worker_launch_status()
             case _:
                 # pending or unknown - leave as default
                 pass
@@ -2350,8 +2346,7 @@ class ToolCallMessage(Vertical):
             if elapsed_secs >= self._RUNNING_TIMER_THRESHOLD_SECS:
                 elapsed = f" ({format_duration(elapsed_secs)})"
 
-        activity = "Starting worker" if self.worker_launch else "Running"
-        text = f"{frame} {activity}...{elapsed}"
+        text = f"{frame} Running...{elapsed}"
         colors = theme.get_theme_colors(self)
         color = colors.skill if self.has_class("-skill-read") else colors.warning
         update_in_place(self._status_widget, Content.styled(text, color))
@@ -2500,12 +2495,6 @@ class ToolCallMessage(Vertical):
             # in `textual_adapter`); ignore it so the row keeps its terminal
             # rejected/skipped state instead of flipping.
             return
-        if self.worker_launch:
-            from deepagents_code.client.robin_workers import WorkerLaunchResult
-
-            if WorkerLaunchResult.parse(result).failed:
-                self.set_error(result)
-                return
         elapsed = time() - self._start_time if self._start_time is not None else None
         self._stop_animation()
         self._status = "success"
@@ -2561,9 +2550,6 @@ class ToolCallMessage(Vertical):
         if self._status_widget is None:
             return
         self._status_widget.remove_class("pending")
-        if self.worker_launch:
-            self._show_worker_launch_status()
-            return
         if self._superseded_by_diff:
             self._apply_own_visibility()
             return
@@ -2575,19 +2561,6 @@ class ToolCallMessage(Vertical):
         colors = theme.get_theme_colors(self)
         self._status_widget.add_class("success")
         self._status_widget.update(Content.styled(f"{glyph} Success!", colors.success))
-        self._status_widget.display = True
-
-    def _show_worker_launch_status(self) -> None:
-        from deepagents_code.client.robin_workers import WorkerLaunchResult
-
-        if self._status_widget is None:
-            return
-        thread_id = WorkerLaunchResult.parse(self._output).thread_id
-        if thread_id:
-            status = Content.from_markup("Started (worker $thread)", thread=thread_id)
-        else:
-            status = Content.styled("Launch status unknown", "dim")
-        self._status_widget.update(status)
         self._status_widget.display = True
 
     @staticmethod
@@ -2630,10 +2603,6 @@ class ToolCallMessage(Vertical):
             return
         self._diff_superseded = True
         self._apply_own_visibility()
-
-    @property
-    def _error_label(self) -> str:
-        return "Launch failed" if self.worker_launch else "Error"
 
     def set_error(self, error: str) -> None:
         """Mark the tool call as failed.
@@ -2681,7 +2650,7 @@ class ToolCallMessage(Vertical):
             error_icon = get_glyphs().error
             colors = theme.get_theme_colors(self)
             self._status_widget.update(
-                Content.styled(f"{error_icon} {self._error_label}", colors.error)
+                Content.styled(f"{error_icon} Error", colors.error)
             )
             self._status_widget.display = True
         # Always show full error - errors should be visible
@@ -3029,7 +2998,7 @@ class ToolCallMessage(Vertical):
         # which prefixes each branch with two spaces) renders with line 0 flush
         # and the rest indented beside the fixed glyph gutter.
         output = output.rstrip().lstrip("\n")
-        if not output or (self.worker_launch and self._status == "success"):
+        if not output:
             return FormattedOutput(content=Content(""))
 
         # Tool-specific formatting using dispatch table
@@ -3118,11 +3087,7 @@ class ToolCallMessage(Vertical):
     def _has_expandable_output(self) -> bool:
         """Return whether collapsed output has hidden content to expand."""
         output = self._output.strip()
-        if (
-            not output
-            or (self.worker_launch and self._status == "success")
-            or self._is_search_no_result_output(output)
-        ):
+        if not output or self._is_search_no_result_output(output):
             return False
 
         # Tools in `_COLLAPSE_OUTPUT_BY_DEFAULT` (read_file, grep, glob) collapse

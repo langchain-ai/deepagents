@@ -1,8 +1,7 @@
-"""Translate Robin's worker tool results and task event metadata."""
+"""Translate Robin's worker launch tool name and completion metadata."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
@@ -27,31 +26,6 @@ def _thread_id(value: object) -> str | None:
     except ValueError:
         return None
     return normalized if normalized == value.lower() else None
-
-
-@dataclass(frozen=True, slots=True)
-class WorkerLaunchResult:
-    """Outcome decoded from the worker launch tool's JSON result."""
-
-    thread_id: str | None = None
-    failed: bool = False
-
-    @classmethod
-    def parse(cls, output: str) -> WorkerLaunchResult:
-        """Read a launch result, leaving malformed or missing results unknown.
-
-        Returns:
-            The worker ID or failure reported by the tool, if available.
-        """
-        try:
-            data: object = json.loads(output)
-        except json.JSONDecodeError, RecursionError:
-            return cls()
-        if not isinstance(data, dict):
-            return cls()
-        if data.get("success") is False:
-            return cls(failed=True)
-        return cls(thread_id=_thread_id(data.get("worker_thread_id")))
 
 
 @dataclass(frozen=True, slots=True)

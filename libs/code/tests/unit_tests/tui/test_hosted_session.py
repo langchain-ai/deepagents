@@ -1126,6 +1126,63 @@ class TestHostedAgent:
             # Nor this machine's token breakdown or MCP servers to open.
             assert not app.screen.query(".debug-console-details")
 
+    async def test_debug_console_shows_compact_pull_requests_and_copies_urls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dataclasses import replace
+
+        from deepagents_code.tui.widgets import debug_console
+
+        urls = (
+            "https://github.com/langchain-ai/deepagents/pull/9010",
+            "https://github.com/another-org/deepagents/pull/9010",
+            "https://elsewhere.test/pulls/legacy",
+        )
+        agent = _Hosted()
+        thread = await agent.describe("t1")
+        assert thread is not None
+        monkeypatch.setattr(
+            agent,
+            "describe",
+            AsyncMock(
+                return_value=replace(
+                    thread,
+                    pull_requests=(
+                        HostedPullRequest(urls[0], "#9010", "langchain-ai/deepagents"),
+                        HostedPullRequest(urls[1], "#9010", "another-org/deepagents"),
+                        HostedPullRequest(urls[2]),
+                    ),
+                )
+            ),
+        )
+        copied: list[str] = []
+        monkeypatch.setattr(
+            debug_console,
+            "copy_text_to_clipboard",
+            lambda _app, text: (copied.append(text) or True, None),
+        )
+        app = _hosted_app(agent)
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            await _session(app).show_thread()
+            await pilot.press("ctrl+backslash")
+            snapshot = app.screen.query_one(".debug-console-snapshot", Static)
+            lines = str(snapshot.render()).splitlines()
+            rows = [(y, line) for y, line in enumerate(lines) if "Pull request" in line]
+            values = (
+                "langchain-ai/deepagents#9010",
+                "another-org/deepagents#9010",
+                urls[2],
+            )
+            assert [line.strip() for _, line in rows] == [
+                f"Pull request  {value}" for value in values
+            ]
+            for (y, line), value in zip(rows, values, strict=True):
+                await pilot.click(snapshot, offset=(line.index(value), y))
+
+        assert copied == list(urls)
+
     async def test_the_debug_console_of_a_new_hosted_thread_says_what_is_known(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

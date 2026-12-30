@@ -63,10 +63,8 @@ r"""Textual key name for the `Ctrl+\` chord that toggles the console."""
 class SnapshotField(NamedTuple):
     """A single row in the console's session snapshot.
 
-    The four named fields keep the display strings and their interaction metadata
-    explicit at construction sites. `copyable` opts a row into click-to-copy, and
-    `thread_id` enables a resolvable `(open in langsmith)` trace link for the
-    thread row.
+    `copyable` opts a row into click-to-copy, and `thread_id` enables a
+    resolvable `(open in langsmith)` trace link for the thread row.
     """
 
     label: str
@@ -76,6 +74,8 @@ class SnapshotField(NamedTuple):
     thread_id: str | None = None
     """A LangSmith thread id whose ``(open in langsmith)`` trace link is appended
     to the row once the URL resolves. `None` disables the link."""
+    display_value: str | None = None
+    """Optional text to show instead of `value`, which is still copied verbatim."""
 
 
 _REFRESH_INTERVAL = 0.5
@@ -1238,10 +1238,11 @@ class DebugConsoleScreen(ModalScreen[None]):
         parts: list[str | tuple[str, str | TStyle]] = [
             (f"{field.label:>{width}}  ", "bold")
         ]
+        display = field.display_value or field.value
         if field.copyable and field.value:
-            parts.append((field.value, copy_span_style(field.value, field.label)))
+            parts.append((display, copy_span_style(field.value, field.label)))
         else:
-            parts.append(field.value)
+            parts.append(display)
         url = self._langsmith_urls.get(field.thread_id) if field.thread_id else None
         if url:
             parts.extend(("  ", ("(open in langsmith)", TStyle(link=url))))

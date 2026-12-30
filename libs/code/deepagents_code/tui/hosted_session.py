@@ -1089,9 +1089,10 @@ class HostedSession:
         ]
         workspace.extend(
             SnapshotField(
-                label=f"Pull request {pr.label}" if pr.number else "Pull request",
+                label="Pull request",
                 value=pr.url,
                 copyable=True,
+                display_value=pr.label if pr.number else None,
             )
             for pr in thread.available_pull_requests
         )

@@ -198,7 +198,7 @@ async def running(tmp_path: Path, chat: Chat) -> AsyncGenerator[tuple[TalonHost,
 async def until(ready: Callable[[], bool]) -> None:
     async with asyncio.timeout(3):
         while not ready():  # noqa: ASYNC110  # The host exposes no goal delivery event.
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)  # Let the SQLite worker run between polls.
 
 
 async def test_owner_queue_survives_restart_with_deferred_question_and_pending_approval(

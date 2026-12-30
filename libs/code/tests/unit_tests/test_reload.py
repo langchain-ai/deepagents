@@ -2868,11 +2868,15 @@ class TestReloadPluginsViaReload:
         )
         from deepagents_code.client.remote_client import RemoteAgent
         from deepagents_code.plugins.models import (
+            BrokenPluginInstall,
             ComponentInventory,
             PluginDiscoveryResult,
             PluginInstance,
         )
 
+        broken = BrokenPluginInstall(
+            plugin_id="missing@official", install_path=str(tmp_path / "missing")
+        )
         plugin = PluginInstance(
             plugin_id="linear@official",
             name="linear",
@@ -2902,7 +2906,7 @@ class TestReloadPluginsViaReload:
             monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
             monkeypatch.setattr(
                 "deepagents_code.plugins.discover_plugins",
-                lambda: PluginDiscoveryResult(plugins=(plugin,)),
+                lambda: PluginDiscoveryResult(plugins=(plugin,), broken=(broken,)),
             )
 
             async def restart() -> _ServerRespawnResult:
@@ -2938,6 +2942,70 @@ class TestReloadPluginsViaReload:
             app._set_agent_running(False)
             app._agent_worker = None
             app._pending_messages.clear()
+
+    @pytest.mark.parametrize("shutdown", [False, True])
+    async def test_plugin_restart_survives_turn_cancellation_but_not_shutdown(
+        self, monkeypatch: pytest.MonkeyPatch, *, shutdown: bool
+    ) -> None:
+        from deepagents_code.app import DeepAgentsApp, _PluginFingerprint
+        from deepagents_code.client.remote_client import RemoteAgent
+        from deepagents_code.plugins.models import PluginDiscoveryResult
+
+        app = DeepAgentsApp(agent=MagicMock(spec=RemoteAgent))
+        replacement = MagicMock(spec=RemoteAgent)
+        detached = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def restart(*, at_plugin_checkpoint: bool) -> None:
+            assert at_plugin_checkpoint
+            app._agent = None
+            detached.set()
+            await finish.wait()
+            app._agent = replacement
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_proc = MagicMock()
+            app._server_kwargs = {}
+            app._session_plugin_ids = frozenset()
+            app._lc_thread_id = "thread-1"
+            fingerprints = {"linear@official": _PluginFingerprint("1", None, ())}
+            monkeypatch.setattr(
+                app,
+                "_discover_plugins_with_fingerprints",
+                lambda: (PluginDiscoveryResult(plugins=()), fingerprints),
+            )
+            answer = asyncio.get_running_loop().create_future()
+            answer.set_result({"type": "answered", "answers": ["Reload and continue"]})
+            monkeypatch.setattr(
+                app, "_request_ask_user", AsyncMock(return_value=answer)
+            )
+            monkeypatch.setattr(app, "_run_reload_unlocked", restart)
+            request = asyncio.create_task(
+                app._request_plugin_reload("thread-1", "linear@official")
+            )
+            try:
+                async with asyncio.timeout(5):
+                    await detached.wait()
+                    request.cancel()
+                    await asyncio.sleep(0)
+                    request.cancel()
+                    await asyncio.sleep(0)
+                    assert not request.done()
+                    assert app._environment_mutation_lock.locked()
+                    if shutdown:
+                        app.exit()
+                    else:
+                        finish.set()
+                    await asyncio.wait((request,))
+                    with pytest.raises(asyncio.CancelledError):
+                        request.result()
+                assert not app._environment_mutation_lock.locked()
+                assert app._agent is (None if shutdown else replacement)
+                replacement.aensure_thread.assert_not_awaited()
+            finally:
+                finish.set()
+                await asyncio.gather(request, return_exceptions=True)
 
     async def test_no_reload_for_unowned_server_or_unchanged_plugins(
         self, monkeypatch: pytest.MonkeyPatch

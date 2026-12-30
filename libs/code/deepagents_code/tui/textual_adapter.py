@@ -2718,11 +2718,14 @@ async def execute_task_textual(
                                     and iv.get("type") == "plugin_reload"
                                 ):
                                     plugin_id = iv.get("plugin_id")
-                                    pending_reloads[interrupt_obj.id] = (
-                                        plugin_id
-                                        if is_main_agent and isinstance(plugin_id, str)
-                                        else None
-                                    )
+                                    # A child interrupt also appears at the root
+                                    # with the same ID. Never undo its rejection.
+                                    if is_main_agent and isinstance(plugin_id, str):
+                                        pending_reloads.setdefault(
+                                            interrupt_obj.id, plugin_id
+                                        )
+                                    else:
+                                        pending_reloads[interrupt_obj.id] = None
                                     interrupt_occurred = True
                                     continue
                                 if is_hook_interrupt_payload(iv):

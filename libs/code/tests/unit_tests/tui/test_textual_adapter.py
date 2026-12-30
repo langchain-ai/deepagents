@@ -2444,8 +2444,9 @@ class TestPluginReload:
 
     async def test_subagent_cannot_restart_the_parent(self) -> None:
         request = {"type": "plugin_reload", "plugin_id": "linear@official"}
-        _, mode, data = _hitl_interrupt_chunk(request)
-        agent = _SequencedAgent([[(("task:child",), mode, data)], []])
+        root = _hitl_interrupt_chunk(request)
+        _, mode, data = root
+        agent = _SequencedAgent([[(("tools:child",), mode, data), root], []])
         reload_plugin = AsyncMock()
         await execute_task_textual(
             user_input="hello",

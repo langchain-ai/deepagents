@@ -20477,6 +20477,8 @@ class DeepAgentsApp(App):
         """
         import re
 
+        from deepagents_code._async import _join_task_deferring_cancellation
+
         original = self._remote_agent()
         if (
             original is None
@@ -20489,13 +20491,14 @@ class DeepAgentsApp(App):
         ):
             return None, "Plugin reload requires a local interactive session."
 
-        discovered, fingerprints = await asyncio.to_thread(
+        _, fingerprints = await asyncio.to_thread(
             self._discover_plugins_with_fingerprints
         )
+        # Only usable plugins have fingerprints. A broken install elsewhere
+        # should still appear in the reload report, not block this request.
         if (
             plugin_id in self._session_plugin_ids
             or fingerprints.keys() != self._session_plugin_ids | {plugin_id}
-            or discovered.broken
         ):
             return None, "No single newly enabled plugin matches. Check /plugins."
         confirm = "Reload and continue"
@@ -20530,7 +20533,18 @@ class DeepAgentsApp(App):
             ):
                 msg = "Session changed before plugin reload."
                 raise RuntimeError(msg)
-            await self._run_reload_unlocked(at_plugin_checkpoint=True)
+            # Esc can cancel the turn while the old agent is detached. Keep the
+            # lock until its replacement is installed. App shutdown can still
+            # cancel the restart directly through the restart task tracker.
+            reload_task = asyncio.create_task(
+                self._run_reload_unlocked(at_plugin_checkpoint=True),
+                name="plugin-reload",
+            )
+            self._track_server_restart_task(reload_task)
+            cancellation = await _join_task_deferring_cancellation(reload_task)
+            reload_task.result()
+            if cancellation is not None:
+                raise cancellation
             replacement = self._remote_agent()
             if replacement is original:
                 return (

@@ -264,6 +264,13 @@ class TestVimOperatorsAndEditing:
                     await pilot.press("a", "d", "d", "escape")
                     assert ta.text == expected, (keys, text)
 
+            ta.text = ""
+            ta.move_cursor((0, 0))
+            for obj in ("w", "W"):
+                await pilot.press("c", "a", obj)
+                assert ta.vim_mode == VimMode.NORMAL
+                assert ta.text == ""
+
             # `.` repeats the change on another blank line.
             ta.text = "\n\nend"
             ta.move_cursor((0, 0))

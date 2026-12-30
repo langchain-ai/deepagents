@@ -1271,7 +1271,7 @@ class VimController:
         )
         if span is None:
             # A blank line has no word to remove, but `ciw` still starts typing.
-            if op == "c" and obj in {"w", "W"}:
+            if op == "c" and not around and obj in {"w", "W"}:
                 self._enter_insert(loc, record=record)
             return
         self._apply_char_range_operator(op, span[0], span[1], record=record)

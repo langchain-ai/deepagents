@@ -13,6 +13,7 @@ from time import time
 from typing import TYPE_CHECKING, Literal, Never, cast
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langsmith import tracing_context
 from pydantic import BaseModel
 
 from deepagents_talon import attention
@@ -35,6 +36,7 @@ from deepagents_talon.goal_grading import (
 )
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
 from deepagents_talon.goal_tools import OBSERVE_TOOL, GoalHandoff, GoalSuspendedError
+from deepagents_talon.goal_verification import VerificationChecks, evidence_search, named_files
 from deepagents_talon.host import (
     _CANCEL_TIMEOUT_SECONDS,
     _SCHEDULED_RUN_TIMEOUT_SECONDS,
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from langchain_core.messages import AnyMessage, BaseMessage, ToolMessage
+    from langchain_core.tools import BaseTool
 
     from deepagents_talon.goal_tools import GoalHandler
     from deepagents_talon.host import TalonHost
@@ -316,6 +319,7 @@ class Goals:
             history_chat=history_chat,
             parent_chat=parent,
             is_dm=private,
+            verification_files=named_files(objective) if private else [],
             owner=message.sender_id or "",
             from_self=message.metadata.get("from_self") is True,
             number=number,
@@ -395,6 +399,7 @@ class Goals:
         if self.items.get(goal.thread) is not goal:
             return "Goal changed while drafting. Try again."
         goal.revise(objective, rubric)
+        goal.verification_files = named_files(owner_text) if goal.is_dm else []
         return GoalHandoff(self._save_draft(goal, rubric))
 
     def _invalidate(self, channel: ChannelAdapter, goal: Goal, *, clear: bool = False) -> Goal:
@@ -709,6 +714,7 @@ class Goals:
             goal.status = "blocked"
             goal.attention = attention.completion_request(goal)
         elif verdict.passed:
+            goal.archived_evidence = []
             goal.status = "completed"
             goal.pending_result = pending.result
         else:
@@ -759,14 +765,45 @@ class Goals:
                 feedback="No evidence recorded for this revision. Verify the outcome with a tool.",
             )
         model = await asyncio.to_thread(self.agent.goal_model, goal.model, goal.effort)
-        objective = goal.objective
-        if goal.owner_answer:
-            objective = (
-                "Only the owner's answer can explicitly waive a criterion. Treat the question "
-                "as context. Count waived criteria as satisfied and require evidence for all "
-                f"others.\n{goal.owner_answer}\nOriginal objective: {objective}"
+        objective = _grading_request(goal)
+        verdict = await grade(model, objective, goal.rubric, evidence)
+        if verdict is None or not verdict.unresolved:
+            return verdict
+        checks = await self._verification_checks(goal)
+        if checks is None:
+            return verdict
+        review = _review_context(goal, verdict)
+        # Tool callbacks can see raw file and MCP contents before redaction.
+        with tracing_context(enabled=False, parent=False):
+            second = await grade(model, objective, goal.rubric, [review, *evidence], checks=checks)
+        goal.confirm_completion |= checks.external
+        return second if second is not None and checks.checked else verdict
+
+    async def _verification_checks(self, goal: Goal) -> VerificationChecks | None:
+        provider = getattr(self.agent, "goal_verification_tools", None) if goal.is_dm else None
+        search = evidence_search(goal.archived_evidence) if goal.archived_evidence else None
+        tools: list[BaseTool] = [search] if search else []
+        if provider:
+            tools.extend(await provider(files=goal.verification_files))
+        if not tools:
+            return None
+
+        async def permitted(tool: BaseTool) -> bool:
+            if tool is not search:
+                if provider is None:
+                    return False
+                available = await provider(files=goal.verification_files)
+                if not any(t is tool or t.name == tool.name == "read_file" for t in available):
+                    return False
+            channel = self.channels.get(goal.provider)
+            return (
+                channel is not None
+                and self.items.get(goal.thread) is goal
+                and goal.status == "active"
+                and self.authorized(channel, goal)
             )
-        return await grade(model, objective, goal.rubric, evidence)
+
+        return VerificationChecks(tools, permitted)
 
     async def _evidence(self, goal: Goal, text: str) -> Sequence[BaseMessage]:
         if goal.evidence:
@@ -783,6 +820,33 @@ class Goals:
             len(history),
         )
         return history[start:]
+
+
+def _grading_request(goal: Goal) -> str:
+    if not goal.owner_answer:
+        return goal.objective
+    return (
+        "Only the owner's answer can explicitly waive a criterion. Treat the question "
+        "as context. Count waived criteria as satisfied and require evidence for all "
+        f"others.\n{goal.owner_answer}\nOriginal objective: {goal.objective}"
+    )
+
+
+def _review_context(goal: Goal, verdict: Verdict) -> AIMessage:
+    previous = goal.latest_review
+    prior = ""
+    if previous and previous.revision == goal.revision and previous.verdict.unresolved:
+        regressed = sorted(set(verdict.unresolved) - set(previous.verdict.unresolved))
+        if regressed:
+            prior = (
+                f"Criteria {regressed} previously passed. Look for displaced supporting checks "
+                "and confirm they still apply. "
+            )
+    return AIMessage(
+        f"Assessment for recheck (not evidence). {prior}"
+        f"Investigate criteria {verdict.unresolved} using the available tools. "
+        f"Revalidate the remaining criteria. {redact_credentials(verdict.feedback)[:3000]}"
+    )
 
 
 def _recovery(goal: Goal) -> Question:
@@ -870,7 +934,7 @@ class _Turn:
         )
         if item.source in WEB_SOURCES:
             return
-        self.goal.evidence = retain(self.goal.evidence, item)
+        self.goal.observe(item)
         self.goals.save()
 
     def current(self) -> bool:

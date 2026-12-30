@@ -10,15 +10,13 @@ from pydantic import BaseModel, Field, model_validator
 from deepagents_code.formatting import format_duration
 from deepagents_talon.attention import Attention  # noqa: TC001  # Pydantic resolves at runtime.
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.goal_grading import (  # noqa: TC001  # Pydantic resolves at runtime.
-    Observation,
-    Verdict,
-)
+from deepagents_talon.goal_grading import Observation, Verdict, retain
 from deepagents_talon.interfaces import (
     ToolApprovalDecision,  # noqa: TC001  # Pydantic resolves at runtime.
 )
 
 _BRIEF_WIDTH = 80
+_ARCHIVE_LIMIT = 128
 
 
 def _short(text: str) -> str:
@@ -64,6 +62,8 @@ class Goal(BaseModel):
     due: float = 0
     verification: Verification | None = None
     evidence: list[Observation] = Field(default_factory=list)
+    archived_evidence: list[Observation] = Field(default_factory=list)
+    verification_files: list[str] = Field(default_factory=list)
     failures: int = 0
     stalls: int = 0
     rejected_waits: int = 0
@@ -102,6 +102,8 @@ class Goal(BaseModel):
         self.objective, self.rubric = objective, rubric
         self.revision = uuid4().hex
         self.evidence = []
+        self.archived_evidence = []
+        self.verification_files = []
         self.last_check = None
         self.confirm_completion = False
         self.pending_result = ""
@@ -114,6 +116,23 @@ class Goal(BaseModel):
         self.files_enabled = False
         self.best_score = self.rejected_waits = 0
         self.status = "active"
+
+    def observe(self, item: Observation) -> None:
+        """Keep displaced checks searchable without widening the grading transcript.
+
+        Args:
+            item: Redacted tool observation for this revision.
+        """
+        kept = retain(self.evidence, item)
+        if len(kept) <= len(self.evidence):
+            remaining = set(kept)
+            displaced = [
+                check
+                for check in self.evidence
+                if check not in remaining and check.source not in {"task", "start_async_task"}
+            ]
+            self.archived_evidence = [*self.archived_evidence, *displaced][-_ARCHIVE_LIMIT:]
+        self.evidence = kept
 
     def _title(self, objective: str) -> str:
         when = (

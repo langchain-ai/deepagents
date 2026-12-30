@@ -358,6 +358,7 @@ def _decide(
             and review.verdict.passed
         ):
             goal.status = "completed"
+            goal.archived_evidence = []
             goal.pending_result = review.result
         else:
             goal.status = "paused"

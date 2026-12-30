@@ -847,10 +847,11 @@ class TestMCPViewerScreen:
         name = scoped_mcp_server_name("linear@claude-plugins-official", "linear")
         server = MCPServerInfo(
             name=name,
+            plugin_label="Linear (plugin)",
             plugin_alias="linear",
             transport="http",
             status="error",
-            error=f"Could not connect to {name}",
+            error=f"MCP server {name!r} could not connect",
         )
         app = MCPViewerTestApp()
         async with app.run_test() as pilot:
@@ -863,7 +864,7 @@ class TestMCPViewerScreen:
             )
             assert (
                 _widget_text(app.screen.query_one(".mcp-error-text", Static))
-                == "Could not connect to linear"
+                == "MCP server 'linear' could not connect"
             )
 
     async def test_enter_on_error_header_opens_detail_modal(self) -> None:
@@ -1006,7 +1007,7 @@ class TestMCPViewerScreen:
             replace(
                 server,
                 name=scoped_mcp_server_name("demo@market", server.name),
-                plugin_alias=server.name,
+                plugin_label=f"{server.name} (plugin)",
             )
             if plugin
             else server

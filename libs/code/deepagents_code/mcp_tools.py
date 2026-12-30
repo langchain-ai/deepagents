@@ -184,23 +184,35 @@ class MCPServerInfo:
     config errors).
     """
 
+    plugin_label: str | None = field(default=None, kw_only=True)
+    """Display name including plugin provenance. Never used as a login argument."""
+
     plugin_alias: str | None = field(default=None, kw_only=True)
     """Readable login argument for a plugin server. `name` remains its stable ID."""
 
     @property
     def display_name(self) -> str:
         """Human-readable server name for prompts and UI, never for storage."""
-        if not self.plugin_alias:
-            return self.name
-        label, _, plugin = self.plugin_alias.partition(":")
-        return f"{label[:1].upper()}{label[1:]} ({plugin or 'plugin'})"
+        return self.plugin_label or self.name
 
     @property
     def display_error(self) -> str | None:
         """Use the same login argument in diagnostics as in the sign-in hint."""
-        if self.plugin_alias and self.error:
-            return self.error.replace(self.name, self.plugin_alias)
-        return self.error
+        if not self.error or not (self.plugin_label or self.plugin_alias):
+            return self.error
+        # Token filenames also contain the scoped ID. Only rewrite server
+        # references and complete login arguments, never arbitrary substrings.
+        label = self.plugin_alias or self.display_name
+        message = self.error.replace(
+            f"MCP server {self.name!r}", f"MCP server {label!r}"
+        )
+        if not self.plugin_alias:
+            return message
+        return re.sub(
+            rf"(/mcp login |dcode mcp login ){re.escape(self.name)}(?=`|\s|$)",
+            rf"\g<1>{self.plugin_alias}",
+            message,
+        )
 
     def __post_init__(self) -> None:
         """Enforce the status/error/tools consistency invariant.
@@ -3394,11 +3406,12 @@ async def resolve_and_load_mcp_tools(
     if not merged.get("mcpServers"):
         return [], None, _untrusted_infos() + _bad_config_infos()
 
+    labels: dict[str, str] = {}
     aliases: dict[str, str] = {}
     if additional_configs:
-        from deepagents_code.plugins.adapters.mcp import plugin_server_aliases
+        from deepagents_code.plugins.adapters.mcp import plugin_server_names
 
-        aliases = plugin_server_aliases(additional_configs, merged["mcpServers"])
+        labels, aliases = plugin_server_names(additional_configs, merged["mcpServers"])
 
     if disabled_policy_unreadable:
         # The managed deny list is unreadable, so no server can be shown to be
@@ -3414,6 +3427,7 @@ async def resolve_and_load_mcp_tools(
                 disabled_infos.append(
                     MCPServerInfo(
                         name=server_name,
+                        plugin_label=labels.get(server_name),
                         plugin_alias=aliases.get(server_name),
                         transport=_resolve_server_type(server_config)
                         if isinstance(server_config, dict)
@@ -3447,9 +3461,14 @@ async def resolve_and_load_mcp_tools(
         session_manager=session_manager,
         progress=progress,
     )
-    if aliases:
+    if labels:
         server_infos = [
-            replace(info, plugin_alias=aliases.get(info.name)) for info in server_infos
+            replace(
+                info,
+                plugin_label=labels.get(info.name),
+                plugin_alias=aliases.get(info.name),
+            )
+            for info in server_infos
         ]
     server_infos.extend(disabled_infos)
     server_infos.extend(_untrusted_infos())

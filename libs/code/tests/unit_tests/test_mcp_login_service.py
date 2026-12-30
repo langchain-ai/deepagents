@@ -327,6 +327,79 @@ class TestResolveMcpConfigPlugins:
             assert "/mcp login sentry" in text
             assert plugin_server not in text
 
+    def test_display_error_preserves_token_filename(self, plugin_server: str) -> None:
+        """Delete instructions must point at the actual scoped file on disk."""
+        from deepagents_code.mcp_tools import MCPServerInfo
+
+        path = f"/tmp/mcp-tokens/{plugin_server}-12345678.json"
+        info = MCPServerInfo(
+            name=plugin_server,
+            plugin_alias="sentry",
+            transport="http",
+            status="error",
+            error=(
+                f"Failed to read MCP token file {path}: invalid JSON. "
+                f"Delete the file and run `/mcp login {plugin_server}` "
+                f"in the TUI (or `dcode mcp login {plugin_server}`)."
+            ),
+        )
+        assert info.display_error == (
+            f"Failed to read MCP token file {path}: invalid JSON. "
+            "Delete the file and run `/mcp login sentry` "
+            "in the TUI (or `dcode mcp login sentry`)."
+        )
+
+    @pytest.mark.parametrize(
+        ("plugin", "label", "expected"),
+        [
+            ("drive@official", "Google Drive", "Google Drive (plugin)"),
+            ("drive@local market", "drive", "Drive (plugin)"),
+            ("drive@official", "Google\nDrive", "Google Drive (plugin)"),
+        ],
+    )
+    async def test_display_label_without_login_alias(
+        self, monkeypatch: pytest.MonkeyPatch, plugin: str, label: str, expected: str
+    ) -> None:
+        """A display label is not a shell argument, even after serialization."""
+        from dataclasses import asdict
+        from unittest.mock import AsyncMock
+
+        from deepagents_code.app import _format_mcp_server_changes
+        from deepagents_code.mcp_tools import MCPServerInfo, resolve_and_load_mcp_tools
+        from deepagents_code.plugins.adapters.mcp import scoped_mcp_server_name
+
+        name = scoped_mcp_server_name(plugin, label)
+        layer = {
+            "mcpServers": {name: {"url": "https://example.invalid/mcp"}},
+            "pluginId": plugin,
+            "pluginServerLabels": {name: label},
+        }
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources", lambda **_: []
+        )
+        info = MCPServerInfo(
+            name=name,
+            transport="http",
+            status="unauthenticated",
+            error=(
+                f"MCP server {name!r} requires authentication; run `/mcp login {name}`."
+            ),
+        )
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools._load_tools_from_config",
+            AsyncMock(return_value=([], None, [info])),
+        )
+        _, _, discovered = await resolve_and_load_mcp_tools(additional_configs=(layer,))
+        restored = MCPServerInfo.from_payload(asdict(discovered[0]))
+        assert restored.display_name == expected
+        assert restored.plugin_alias is None
+        assert restored.display_error == (
+            f"MCP server {expected!r} requires authentication; run `/mcp login {name}`."
+        )
+        report = _format_mcp_server_changes([], [restored])
+        assert expected in report
+        assert f"/mcp login {name}," in report
+
     def test_explicit_config_does_not_include_plugins(
         self,
         plugin_server: str,

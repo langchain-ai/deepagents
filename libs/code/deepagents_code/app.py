@@ -31911,6 +31911,7 @@ class DeepAgentsApp(App):
                 updated.append(
                     MCPServerInfo(
                         name=entry.name,
+                        plugin_label=entry.plugin_label,
                         plugin_alias=entry.plugin_alias,
                         transport=entry.transport,
                         status="disabled",
@@ -31932,6 +31933,7 @@ class DeepAgentsApp(App):
                     updated.append(
                         MCPServerInfo(
                             name=entry.name,
+                            plugin_label=entry.plugin_label,
                             plugin_alias=entry.plugin_alias,
                             transport=entry.transport,
                             status="disabled",
@@ -31967,6 +31969,7 @@ class DeepAgentsApp(App):
             updated.append(
                 MCPServerInfo(
                     name=entry.name,
+                    plugin_label=entry.plugin_label,
                     plugin_alias=entry.plugin_alias,
                     transport=entry.transport,
                     status="awaiting_reconnect",
@@ -32179,7 +32182,7 @@ class DeepAgentsApp(App):
         from deepagents_code.mcp_tools import _resolve_server_type
 
         server_name = selection.server_name
-        label = resolution.plugin_aliases.get(server_name, server_name)
+        label = resolution.plugin_labels.get(server_name, server_name)
         transport = _resolve_server_type(selection.server_config)
         if transport not in {"http", "sse"}:
             await self._mount_message(

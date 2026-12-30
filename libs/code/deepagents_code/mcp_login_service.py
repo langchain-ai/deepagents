@@ -148,6 +148,9 @@ class ConfigResolution:
     the reason is already embedded in `message`, so the field lives only here.
     See `format_load_errors_notice`."""
 
+    plugin_labels: dict[str, str] = field(default_factory=dict, kw_only=True)
+    """Display names for plugin servers, including those without aliases."""
+
     plugin_aliases: dict[str, str] = field(default_factory=dict, kw_only=True)
     """Scoped server names mapped to readable login arguments."""
 
@@ -241,7 +244,7 @@ def resolve_mcp_config(
 
     from deepagents_code.plugins.adapters.mcp import (
         discover_plugin_mcp_configs,
-        plugin_server_aliases,
+        plugin_server_names,
     )
 
     found = discover_mcp_config_sources()
@@ -381,9 +384,11 @@ def resolve_mcp_config(
         )
 
     merged = merge_mcp_configs(configs)
+    labels, aliases = plugin_server_names(plugin_configs, merged["mcpServers"])
     return ConfigResolution(
         config=merged,
-        plugin_aliases=plugin_server_aliases(plugin_configs, merged["mcpServers"]),
+        plugin_labels=labels,
+        plugin_aliases=aliases,
         used_paths=tuple(used_paths),
         includes_plugins=includes_plugins,
         untrusted_project_paths=untrusted,

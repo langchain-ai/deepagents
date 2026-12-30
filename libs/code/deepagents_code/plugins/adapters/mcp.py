@@ -270,9 +270,9 @@ def plugin_mcp_configs(
     return configs
 
 
-def plugin_server_aliases(
+def plugin_server_names(
     layers: Sequence[Mapping[str, object]], servers: Mapping[str, object]
-) -> dict[str, str]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """Name plugin servers that survived trust checks and config precedence.
 
     Args:
@@ -280,8 +280,8 @@ def plugin_server_aliases(
         servers: Merged server map. The merge retains each winning definition.
 
     Returns:
-        Scoped IDs mapped to unique login arguments, qualified by plugin ID
-        when two servers share a label. Exact config keys always take priority.
+        Display labels and login aliases keyed by scoped ID. Only single-word
+        names safe to pass to the CLI can serve as login arguments.
     """
     candidates: dict[str, tuple[str, str]] = {}
     for layer in layers:
@@ -304,18 +304,21 @@ def plugin_server_aliases(
                 or definitions.get(name) is not servers[name]
             ):
                 continue
-            # Keep login arguments single words safe for the shell and prompt.
-            if (
-                isinstance(label, str)
-                and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", label)
-                and re.fullmatch(r"[a-zA-Z0-9_@.-]+", plugin)
-            ):
+            if isinstance(label, str):
                 candidates[name] = label, plugin
     counts = Counter(label.lower() for label, _ in candidates.values())
     reserved = {name.lower() for name in servers}
-    return {
-        name: f"{label}:{plugin}"
-        if counts[label.lower()] > 1 or label.lower() in reserved
-        else label
-        for name, (label, plugin) in candidates.items()
-    }
+    display: dict[str, str] = {}
+    aliases: dict[str, str] = {}
+    for name, (label, plugin) in candidates.items():
+        qualify = counts[label.lower()] > 1 or label.lower() in reserved
+        # Names appear in terminal output and model context. Allow spaces, but
+        # strip control characters and markup even for display-only labels.
+        title = re.sub(r"[^\w .@+-]+", " ", label).strip() or "Unnamed"
+        source = re.sub(r"[^\w .@+-]+", " ", plugin).strip() if qualify else ""
+        display[name] = f"{title[:1].upper()}{title[1:]} ({source or 'plugin'})"
+        if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", label) and re.fullmatch(
+            r"[a-zA-Z0-9_@.-]+", plugin
+        ):
+            aliases[name] = f"{label}:{plugin}" if qualify else label
+    return display, aliases

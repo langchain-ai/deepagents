@@ -1278,6 +1278,7 @@ class RemoteAgent:
                         error=item.get("error"),
                         pending_reconnect=item.get("pending_reconnect", False),
                         uses_oauth=item.get("uses_oauth", False),
+                        plugin_label=item.get("plugin_label"),
                         plugin_alias=item.get("plugin_alias"),
                         duration_ms=_optional_int(item.get("duration_ms")),
                     )

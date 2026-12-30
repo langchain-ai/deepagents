@@ -237,19 +237,12 @@ class AttentionQueue:
             A response for the owner or `None` for ordinary replies.
         """
         prompts = [p for p in self.live if p.root == root and p.owner == message.sender_id]
-        if not prompts or _quoted(channel, message) is not None:
+        if not prompts:
             return None
         active = next((p for p in prompts if p.delivered and not p.deferred), None)
-        if (
-            active
-            and active.session
-            and any(
-                message.text.strip().casefold() == option.label.casefold()
-                for option in active.session.questions[active.session.index].options
-            )
-        ):
-            return None
         command = _command(message.text)
+        if _live_reply(active, message.text, _quoted(channel, message)):
+            return None
         priority = _PRIORITY.fullmatch(command)
         if _PREVIEW.fullmatch(command):
             action = "queue"
@@ -366,6 +359,22 @@ def _command(instruction: str) -> str:
     return re.sub(r"^(?:please,?|let's) ", "", text)
 
 
+def _live_reply(active: LivePrompt | None, text: str, quoted: object) -> bool:
+    if active and active.session:
+        options = active.session.questions[active.session.index].options
+        if any(text.strip().casefold() == option.label.casefold() for option in options):
+            return True
+    if quoted is None:
+        return False
+    command = _command(text)
+    return not (
+        active
+        and quoted == active.message_id
+        and command.startswith("defer")
+        and _DEFER.fullmatch(command)
+    )
+
+
 def _scoped_answer(instruction: str, numbers: set[int]) -> str:
     """Separate the owner's answer from the group so scope cannot grant actions."""
     match = _SCOPED.fullmatch(_command(instruction))
@@ -394,10 +403,13 @@ def _compatible(item: Attention, choice: int, instruction: str) -> bool:
     option = options[choice - 1]
     label = option.label.casefold()
     requested = re.sub(r"^(?:yes,? )?(?:use|choose|apply|allow) ", "", instruction)
-    detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
-    if re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested):
-        return bool(_READ_ONLY.fullmatch(detail))
-    return detail in {instruction, requested} and label not in {"yes", "no"}
+    if re.search(r"\bread[ -]only\b", instruction):
+        detail = f"{label} {option.description.casefold()}".strip().rstrip(".")
+        return bool(
+            re.fullmatch(r"(?:gh for )?read[ -]only(?: checks)?", requested)
+            and _READ_ONLY.fullmatch(detail)
+        )
+    return label in {instruction, requested} and label not in {"yes", "no"}
 
 
 @dataclass(slots=True)

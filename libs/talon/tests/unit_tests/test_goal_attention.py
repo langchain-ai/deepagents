@@ -753,7 +753,12 @@ async def test_shared_answer_only_continues_matching_pending_questions_once(
 ) -> None:
     def decision(question: str, *choices: str) -> Question:
         return Question(
-            header="Checks", question=question, options=[QuestionOption(label=c) for c in choices]
+            header="Checks",
+            question=question,
+            options=[
+                QuestionOption(label=c, description="Comma separated" if c == "CSV" else "")
+                for c in choices
+            ],
         )
 
     async with running(tmp_path, chat) as (_, agent):
@@ -835,7 +840,8 @@ async def test_shared_answer_preserves_deferred_live_prompt(tmp_path: Path, chat
         chat.next_message_id = "format"
         await chat.say("room", "ask me")
         await until(lambda: bool(chat.prompts("room", "Which format?")))
-        await chat.say("room", "Defer this question")
+        await chat.say("room", "Defer this question", quote="format")
+        assert "Deferred" in chat.sent[-1][1]
         chat.next_message_id = "database"
         await chat.say("room", "/goal choose storage")
         await until(lambda: bool(chat.prompts("room", "Which database?")))

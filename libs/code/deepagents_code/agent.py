@@ -378,6 +378,9 @@ def _rubric_grader_system_prompt(
     """
     prompt = (
         GRADER_SYSTEM_PROMPT
+        + "\n\nEvaluate the current work. When a later response corrects or "
+        "replaces an earlier one, grade the replacement using any evidence "
+        "that still applies."
         + "\n\nWhen the transcript says a tool result was saved under "
         + f"`{read_file_prefix}`, use the `read_file` tool to inspect "
         + "the referenced evidence before deciding that a criterion lacks support. "

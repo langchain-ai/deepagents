@@ -3419,7 +3419,7 @@ class TestCommandsOfferedInAHostedThread:
             assert not isinstance(app.screen, ModalScreen)
             assert app._approval_mode is before is ApprovalMode.MANUAL
             said = [str(note.message) for note in app._notifications]
-            assert said == ["You can't change the approval mode for this thread."]
+            assert said == ["The approval mode for this thread can't be changed."]
 
     @pytest.mark.parametrize(
         ("app", "completes"),

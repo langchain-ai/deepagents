@@ -1018,6 +1018,43 @@ class TestReloadFromEnvironment:
             == "anthropic:claude-haiku-4-5"
         )
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "ALL_PROXY",
+            "CURL_CA_BUNDLE",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "NO_PROXY",
+            "REQUESTS_CA_BUNDLE",
+            "SSL_CERT_DIR",
+            "SSL_CERT_FILE",
+        ],
+    )
+    def test_dotenv_network_settings_require_a_trusted_source(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+    ) -> None:
+        """Only trusted sources configure proxy and CA settings."""
+        from deepagents_code.config import _dotenv_environment
+
+        (tmp_path / ".env").write_text(f"{key}=project-value\nPROJECT_SETTING=ok\n")
+        global_env = tmp_path / "global.env"
+        global_env.write_text(f"{key.upper()}=user-value\n")
+        monkeypatch.setattr("deepagents_code.config._GLOBAL_DOTENV_PATH", global_env)
+        project: dict[str, str] = {}
+
+        env = _dotenv_environment(
+            start_path=tmp_path, environ={}, project_layer=project
+        )
+
+        assert project == {"PROJECT_SETTING": "ok"}
+        assert env == {"PROJECT_SETTING": "ok", key.upper(): "user-value"}
+        env = _dotenv_environment(
+            start_path=tmp_path, environ={key.upper(): "shell-value"}
+        )
+        assert env[key.upper()] == "shell-value"
+
     def test_preview_project_dotenv_cannot_set_mcp_trust_lists(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

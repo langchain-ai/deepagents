@@ -421,6 +421,14 @@ _PROJECT_DOTENV_DENIED_ENV_KEYS = frozenset(
         PLUGIN_CACHE_DIR,
         SHELL_ALLOW_LIST,
         EXTRA_SKILLS_DIRS,
+        "ALL_PROXY",
+        "CURL_CA_BUNDLE",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
     }
 )
 """Env keys a *project* `.env` must not inject, even though they are otherwise

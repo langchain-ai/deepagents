@@ -684,7 +684,7 @@ class TestWorkspaceDotenvEnvironment:
         import deepagents_code.config_manifest as manifest
 
         (tmp_path / ".env").write_text(
-            "proxy_url=http://proxy:8080\nHTTPS_PROXY=${proxy_url}\n",
+            "project_name=sample\nPROJECT_LABEL=${project_name}\n",
             encoding="utf-8",
         )
         monkeypatch.setattr(sys, "platform", "win32")
@@ -695,7 +695,7 @@ class TestWorkspaceDotenvEnvironment:
 
         env = config_mod._dotenv_environment(start_path=tmp_path, environ={})
 
-        assert env["HTTPS_PROXY"] == "http://proxy:8080"
+        assert env["PROJECT_LABEL"] == "sample"
 
     def test_preview_interpolates_prior_dotenv_values(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

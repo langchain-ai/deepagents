@@ -170,6 +170,8 @@ class CostBreakdown(TypedDict):
     Breakdowns written before these keys existed lack them. Such a source
     counts as known only when all of its requests were priced.
     """
+    imported_from: NotRequired[str]
+    """External tool whose prior transcript was imported without cost history."""
 
 
 _UNPRICED_TOKEN_KEYS = (
@@ -199,9 +201,13 @@ class _CostEstimate:
     reasoning_cost_usd: float | None
 
 
-def _empty_cost_breakdown(*, historical_complete: bool = True) -> CostBreakdown:
+def _empty_cost_breakdown(
+    *,
+    historical_complete: bool = True,
+    imported_from: str = "",
+) -> CostBreakdown:
     """Return the additive identity for the private breakdown channel."""
-    return {
+    result: CostBreakdown = {
         "version": COST_BREAKDOWN_VERSION,
         "request_count": 0,
         "priced_request_count": 0,
@@ -237,6 +243,17 @@ def _empty_cost_breakdown(*, historical_complete: bool = True) -> CostBreakdown:
         "unpriced_reasoning_tokens": 0,
         "unpriced_tokens_known": True,
     }
+    if source := imported_from.strip():
+        result["imported_from"] = source
+    return result
+
+
+def _imported_from(breakdown: Mapping[str, object] | None) -> str:
+    """Return the external transcript source recorded on a breakdown, if any."""
+    if breakdown is None or breakdown.get("version") != COST_BREAKDOWN_VERSION:
+        return ""
+    source = breakdown.get("imported_from")
+    return source.strip() if isinstance(source, str) and source.strip() else ""
 
 
 def _model_costs(breakdown: Mapping[str, object] | None) -> dict[str, float]:
@@ -323,6 +340,8 @@ def _merge_cost_breakdowns(
             result[key] = bool(result[key] and source.get(key) is True)  # type: ignore[literal-required]
         _merge_unpriced_tokens(result, source)
         _merge_priced_cost_completeness(result, source)
+        if "imported_from" not in result and (imported := _imported_from(source)):
+            result["imported_from"] = imported
         for label, cost in _model_costs(source).items():
             models = result.setdefault("by_model_usd", {})
             models[label] = models.get(label, 0.0) + cost

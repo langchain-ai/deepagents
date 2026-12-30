@@ -10438,6 +10438,12 @@ class DeepAgentsApp(App):
                 self._displayed_cost_usd, partial=self._thread_cost_is_partial()
             )
 
+    def _imported_cost_source(self) -> str:
+        """Return the external transcript source recorded on this thread's breakdown."""
+        from deepagents_code.cost_tracking import _imported_from
+
+        return _imported_from(self._session_cost_breakdown)
+
     def _has_unknown_restored_usage(self) -> bool:
         """Report restored model usage whose pricing details were not persisted.
 
@@ -10451,7 +10457,9 @@ class DeepAgentsApp(App):
             and not (
                 breakdown is not None
                 and breakdown.get("historical_complete") is True
-                and breakdown.get("by_model_usd")
+                and (
+                    breakdown.get("by_model_usd") or bool(self._imported_cost_source())
+                )
             )
         )
 
@@ -10708,12 +10716,18 @@ class DeepAgentsApp(App):
         request_count = self._thread_stats.request_count
         priced_request_count = self._thread_stats.priced_request_count
         has_unknown_restored_usage = self._has_unknown_restored_usage()
+        imported_from = self._imported_cost_source()
+        imported_note = (
+            f"Earlier turns imported from {imported_from} are not included."
+            if imported_from
+            else ""
+        )
         if (
             displayed_cost_usd <= 0
             and not priced_request_count
             and not stored_model_costs
         ):
-            if not request_count:
+            if not request_count and not self._breakdown_has_unpriced_requests():
                 if has_unknown_restored_usage:
                     return (
                         "Cost estimate unavailable\n\n"
@@ -10722,12 +10736,25 @@ class DeepAgentsApp(App):
                         "not mean the usage was free."
                     )
                 if self._thread_has_completed_turn:
-                    return (
+                    msg = (
                         "We couldn't track the requests so far because the provider "
                         "didn't report token usage. Requests from providers that "
                         "report usage will appear here."
                     )
+                    return f"{msg}\n\n{imported_note}" if imported_note else msg
+                if imported_note:
+                    return (
+                        "No dcode model usage recorded for this thread yet.\n\n"
+                        f"{imported_note}"
+                    )
                 return "No model usage recorded for this thread yet."
+            if not request_count and has_unknown_restored_usage:
+                return (
+                    "Cost estimate unavailable\n\n"
+                    "Earlier model usage was restored for this thread, but its "
+                    "request and pricing details were not persisted. This does "
+                    "not mean the usage was free."
+                )
             lines = [
                 # A failed `genai-prices` import makes *every* request
                 # unpriceable, which is a broken install rather than a gap in
@@ -10751,6 +10778,8 @@ class DeepAgentsApp(App):
                         ),
                     ]
                 )
+            elif imported_note:
+                lines.extend(["", imported_note])
             return "\n".join(lines)
 
         # A breakdown that settled these requests but priced fewer of them
@@ -10760,11 +10789,18 @@ class DeepAgentsApp(App):
             and self._breakdown_has_unpriced_requests()
         )
         is_partial = self._thread_cost_is_partial()
-        heading = (
-            "Estimated cost for priced requests"
-            if is_partial
-            else "Estimated thread cost"
-        )
+        if is_partial:
+            heading = (
+                f"Estimated cost for priced requests since {imported_from} import"
+                if imported_from
+                else "Estimated cost for priced requests"
+            )
+        else:
+            heading = (
+                f"Estimated cost since {imported_from} import"
+                if imported_from
+                else "Estimated thread cost"
+            )
         lines = [f"{heading}: {format_cost(displayed_cost_usd)}"]
         if has_unpriced_requests:
             lines.extend(
@@ -10785,6 +10821,8 @@ class DeepAgentsApp(App):
                     ),
                 ]
             )
+        elif imported_note:
+            lines.extend(["", imported_note])
         if has_unpriced_requests and self._pricing_is_broken():
             # Reachable whenever pricing broke partway through a thread: earlier
             # requests priced, later ones could not. Gating this on a zero total
@@ -10884,7 +10922,13 @@ class DeepAgentsApp(App):
         Returns:
             Model rows and any coverage notes.
         """
-        lines = ["", "By model (thread total):"]
+        imported_from = self._imported_cost_source()
+        heading = (
+            f"By model (since {imported_from} import):"
+            if imported_from
+            else "By model (thread total):"
+        )
+        lines = ["", heading]
         lines.extend(
             f"- {label}: {format_cost(cost)}" for label, cost in sorted(costs.items())
         )

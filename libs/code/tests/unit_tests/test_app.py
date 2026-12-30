@@ -2055,6 +2055,117 @@ class TestFooterCostBreakdown:
             assert expected in body._markdown
             assert "| Category |" not in body._markdown
 
+    async def test_cost_modal_for_imported_claude_code_thread(self) -> None:
+        """Imported Claude Code threads show clean dcode-scoped cost details."""
+        from textual.widgets import Markdown
+
+        from deepagents_code.config import get_glyphs
+        from deepagents_code.cost_tracking import (
+            _breakdown_for_estimate,
+            _CostEstimate,
+            _empty_cost_breakdown,
+            _merge_cost_breakdowns,
+        )
+        from deepagents_code.tui.modals.cost_breakdown import CostBreakdownScreen
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        seeded = _empty_cost_breakdown(imported_from="Claude Code")
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app._reset_thread_usage(
+                0.0, has_restored_model_usage=True, breakdown=seeded
+            )
+            await pilot.pause()
+
+            footer = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert get_glyphs().warning not in footer
+
+            await pilot.press("/", "c", "o", "s", "t", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, CostBreakdownScreen)
+            body = app.screen.query_one(".cost-breakdown-body", Markdown)
+            assert (
+                "No dcode model usage recorded for this thread yet." in body._markdown
+            )
+            assert (
+                "Earlier turns imported from Claude Code are not included."
+                in body._markdown
+            )
+            assert "persisted" not in body._markdown
+            assert "| Category |" not in body._markdown
+            await pilot.press("escape")
+            await pilot.pause()
+
+            turn = _merge_cost_breakdowns(
+                seeded,
+                _breakdown_for_estimate(
+                    _CostEstimate(
+                        total_cost_usd=0.14,
+                        input_cost_usd=0.10,
+                        output_cost_usd=0.04,
+                        input_tokens=42_100,
+                        output_tokens=2_580,
+                        cache_creation_tokens=0,
+                        cache_read_tokens=0,
+                        reasoning_tokens=0,
+                        cache_creation_cost_usd=0.0,
+                        cache_read_cost_usd=0.0,
+                        reasoning_cost_usd=0.0,
+                    ),
+                    model="claude-sonnet-4-6",
+                    provider="anthropic",
+                ),
+            )
+            app._thread_stats.record_request(
+                "claude-sonnet-4-6", 42_100, 2_580, provider="anthropic", cost_usd=0.14
+            )
+            app._set_session_cost(0.14, breakdown=turn)
+            await pilot.pause()
+
+            footer = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert "$0.14" in footer
+            assert get_glyphs().warning not in footer
+
+            await pilot.press("/", "c", "o", "s", "t", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, CostBreakdownScreen)
+            body = app.screen.query_one(".cost-breakdown-body", Markdown)
+            assert "Estimated breakdown (since Claude Code import)" in body._markdown
+            assert "| Category |" in body._markdown
+            assert "Estimated cost since Claude Code import: $0.14" in body._markdown
+            assert (
+                "Earlier turns imported from Claude Code are not included."
+                in body._markdown
+            )
+            assert "By model (since Claude Code import):" in body._markdown
+            assert "Earlier restored model usage" not in body._markdown
+            assert "The full thread cost may be higher." not in body._markdown
+            await pilot.press("escape")
+            await pilot.pause()
+
+            unpriced_only = _merge_cost_breakdowns(
+                seeded,
+                _breakdown_for_estimate(
+                    None,
+                    usage_metadata={"input_tokens": 500, "output_tokens": 50},
+                    provider="custom",
+                ),
+            )
+            app._reset_thread_usage(
+                0.0, has_restored_model_usage=True, breakdown=unpriced_only
+            )
+            await pilot.pause()
+
+            footer = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert get_glyphs().warning in footer
+            summary = app._format_cost_summary()
+            assert "pricing isn't available" in summary
+            assert (
+                "Earlier turns imported from Claude Code are not included." in summary
+            )
+            assert "No dcode model usage" not in summary
+
 
 class TestStatusBarPickerActions:
     """Tests for status-bar actions that open existing picker flows."""

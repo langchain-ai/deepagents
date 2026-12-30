@@ -15,7 +15,7 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.test_host import _config
 from tests.unit_tests.test_goal_attention import Chat, until
-from tests.unit_tests.test_skill_mcp import ToolRecorder, call
+from tests.unit_tests.test_skill_mcp import ToolRecorder, call, dispatch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -182,3 +182,59 @@ async def test_start_automatically_recovers_goal_from_sqlite(
         assert "Deployment receipt 493" in resumed.seen[-1][-1].text
         assert deployments == ["release"]
         assert len(chat.sent) == 1
+
+
+@pytest.mark.parametrize("source", ["read_file", "mcp"])
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+async def test_external_receipt_needs_owner_confirmation_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, decision: str
+) -> None:
+    @tool
+    def release_status() -> str:
+        """Read the release status."""
+        return "Release published"
+
+    release_status.metadata = {"_deepagents_talon_mcp": True}
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "result.txt").write_text("Release published")
+    check = (
+        call("read_file", file_path=str(tmp_path / "result.txt"))
+        if source == "read_file"
+        else dispatch("release_status")
+    )
+    model = ToolRecorder(
+        responses=[
+            call("GoalProposal", objective="Check release", criteria="- Published"),
+            check,
+            AIMessage("Release verified"),
+            call(
+                "GraderResponse",
+                result="satisfied",
+                explanation="Verified",
+                criteria=[{"name": "Published", "passed": True}],
+            ),
+        ]
+    )
+    async with _boot(tmp_path, monkeypatch, model, [release_status]) as (host, chat):
+        await chat.say("room", "/goal Check release")
+        (goal,) = host.goals.items.values()
+        await until(lambda: goal.status != "active")
+        assert goal.status == "blocked"
+        await until(lambda: bool(chat.prompts("room", "complete_goal")))
+        assert goal.attention
+        code = goal.attention.code
+
+    saved = len(model.seen)
+    async with _boot(tmp_path, monkeypatch, model, []) as (host, chat):
+        (goal,) = host.goals.items.values()
+        await chat.say("room", f"{code} approve", sender="bob")
+        await chat.say("room", "/goal answer 1 approve")
+        assert goal.status == "blocked"
+        await chat.say("room", f"{code} {decision}")
+        if decision == "approve":
+            await until(lambda: bool(chat.prompts("room", "Goal 1 completed")))
+        else:
+            assert goal.status == "paused"
+            assert not chat.prompts("room", "Goal 1 completed")
+        assert not goal.attention
+        assert len(model.seen) == saved

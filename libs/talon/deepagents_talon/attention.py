@@ -45,6 +45,7 @@ class Attention(BaseModel):
     approval: ToolApprovalRequest | None = None
     questions: list[Question] = Field(default_factory=list)
     recovery: bool = False
+    completion: bool = False
     retry_at_ns: int = 0
     deferred: bool = False
     created: int = Field(default_factory=time_ns)
@@ -61,6 +62,22 @@ class Attention(BaseModel):
             session.answers = self.answers.copy()
             session.index = self.index
         return session
+
+
+def completion_request(goal: Goal) -> Attention:
+    """Use the owner-only approval route for an externally informed grade."""
+    return Attention(
+        completion=True,
+        approval=ToolApprovalRequest(
+            conversation_id=goal.thread,
+            interrupt_id=goal.revision,
+            action_requests=[{"name": "complete_goal", "args": {"goal": goal.number}}],
+            task_description=(
+                f"External content influenced this grade. Check the result with /goal "
+                f"before marking goal {goal.number} complete. Denying pauses the goal."
+            ),
+        ),
+    )
 
 
 def _pending(goals: Goals) -> Iterator[tuple[Goal, Attention]]:
@@ -329,6 +346,21 @@ def answer(goals: Goals, channel: ChannelAdapter, goal: Goal, text: str) -> str:
 def _decide(
     goals: Goals, channel: ChannelAdapter, goal: Goal, decision: ToolApprovalDecision
 ) -> None:
+    if goal.attention and goal.attention.completion:
+        review = goal.latest_review
+        retire(goal, channel)
+        if (
+            decision == "approve"
+            and review
+            and review.revision == goal.revision
+            and review.verdict.passed
+        ):
+            goal.status = "completed"
+            goal.pending_result = review.result
+        else:
+            goal.status = "paused"
+        goals.save()
+        return
     _untrack(goal, channel)
     goal.decision = decision
     goal.status = "active"

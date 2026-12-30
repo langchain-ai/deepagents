@@ -18,7 +18,7 @@ from deepagents_talon._files import atomic_write_private_json, ensure_private_di
 from deepagents_talon.background import _MAX_RUNNING
 from deepagents_talon.channels.base import ExposureMode, send_with_retry
 from deepagents_talon.credential_sinks import redact_credentials
-from deepagents_talon.goal_grading import Verdict, criteria, grade
+from deepagents_talon.goal_grading import Verdict, criteria, grade, needs_confirmation
 from deepagents_talon.goal_state import Goal, Ledger, ReviewedResult, Verification
 from deepagents_talon.goal_tools import GoalHandoff, GoalSuspendedError
 from deepagents_talon.host import (
@@ -292,6 +292,7 @@ class Goals:
         goal.revision = uuid4().hex
         goal.pending_result = ""
         goal.verification = None
+        goal.confirm_completion = False
         goal.latest_review = None
         goal.feedback = ""
         goal.owner_direction = goal.owner_answer = ""
@@ -593,7 +594,10 @@ class Goals:
                 missing=redact_credentials(verdict.missing),
             ),
         )
-        if verdict.passed:
+        if verdict.passed and goal.confirm_completion:
+            goal.status = "blocked"
+            goal.attention = attention.completion_request(goal)
+        elif verdict.passed:
             goal.status = "completed"
             goal.pending_result = pending.result
         else:
@@ -648,6 +652,7 @@ class Goals:
             len(history),
         )
         evidence = history[start:]
+        goal.confirm_completion |= any(needs_confirmation(m) for m in evidence)
         if not evidence:
             return Verdict(
                 passed=False,

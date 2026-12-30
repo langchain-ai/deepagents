@@ -44,6 +44,7 @@ class Goal(BaseModel):
     rubric: str
     revision: str = Field(default_factory=lambda: uuid4().hex)
     pending_result: str = ""
+    confirm_completion: bool = False
     model: str | None
     effort: str | None
     seed: list[AnyMessage] = Field(default_factory=list)

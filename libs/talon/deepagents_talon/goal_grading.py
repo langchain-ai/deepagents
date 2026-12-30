@@ -13,6 +13,7 @@ from langsmith import tracing_context
 
 from deepagents_code.goal_rubric import GoalProposal, create_goal_criteria_fallback_agent
 from deepagents_code.goal_state_limits import validate_goal_application
+from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -25,6 +26,14 @@ if TYPE_CHECKING:
 WEB_SOURCES = frozenset({"fetch_url", "web_search"})
 _REPORT_CHUNK_CHARS = 3_800
 _MAX_REPORT_CHUNKS = 8
+
+
+def needs_confirmation(message: BaseMessage) -> bool:
+    """Require owner review when file, shell or MCP content can influence the verdict."""
+    return isinstance(message, ToolMessage) and (
+        message.name in {"read_file", "grep", "ls", "glob", "execute", "call_tool"}
+        or message.additional_kwargs.get(MCP_TOOL_METADATA_KEY) is True
+    )
 
 
 def _grader_evidence(evidence: list[AIMessage | ToolMessage]) -> list[AIMessage | ToolMessage]:

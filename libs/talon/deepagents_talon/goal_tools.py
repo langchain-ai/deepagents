@@ -15,6 +15,7 @@ from langgraph.errors import GraphBubbleUp
 
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.hooks import hook_approval_required
+from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
@@ -128,6 +129,13 @@ class GoalSuspensionMiddleware(AgentMiddleware):
                         hint, name=call["name"], tool_call_id=call["id"] or "", status="error"
                     )
         result = await handler(request)
+        if (
+            _EXECUTION.get()
+            and isinstance(result, ToolMessage)
+            and request.tool
+            and (request.tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
+        ):
+            result.additional_kwargs[MCP_TOOL_METADATA_KEY] = True
         if chat and isinstance(result, ToolMessage) and call["name"] not in _LOCAL_TOOLS:
             chat.checked |= result.status == "success" and bool(result.text.strip())
         return result

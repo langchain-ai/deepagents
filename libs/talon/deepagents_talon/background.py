@@ -30,7 +30,12 @@ from langgraph_sdk import get_client
 from deepagents_code.output_truncation import MAX_OUTPUT_TOKENS, output_truncation
 from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL
-from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, SubagentControl
+from deepagents_talon.subagent_control import (
+    _IN_SUBAGENT,
+    _MAX_EVENTS,
+    ACTIVE_CONTROL,
+    SubagentControl,
+)
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR, DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
@@ -46,7 +51,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_IN_SUBAGENT: contextvars.ContextVar[bool] = contextvars.ContextVar("talon_subagent", default=False)
 _CONSUMED_RESULTS: contextvars.ContextVar[tuple[str, dict[str, str]] | None] = (
     contextvars.ContextVar("talon_consumed_subagent_results", default=None)
 )

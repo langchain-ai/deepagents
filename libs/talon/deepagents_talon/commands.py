@@ -94,7 +94,7 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ChatCommand(
         "goal",
         "Operator only: list goals in this conversation, start one, or manage existing goals.",
-        argument="An objective, list all, pause, resume, amend, or clear.",
+        argument="An objective, show <ID>, list all, pause, resume, amend, or clear.",
     ),
     ChatCommand(
         "privacy",

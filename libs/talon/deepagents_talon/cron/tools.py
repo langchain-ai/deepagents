@@ -19,6 +19,7 @@ from deepagents_talon.cron.jobs import (
     parse_until,
 )
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL
+from deepagents_talon.goal_tools import _EXECUTION
 
 OriginFactory = Callable[[], CronOrigin]
 _PAIRED_QUOTE_LENGTH = 2
@@ -75,6 +76,15 @@ class CronTools:
         self.store = store
         self.origin = origin
 
+    def _write_origin(self) -> CronOrigin:
+        if _EXECUTION.get():
+            msg = (
+                "Cron jobs are read-only during goal work. Workers should return findings "
+                "so the goal can schedule its next check with manage_goal(wait)."
+            )
+            raise ValueError(msg)
+        return self.origin()
+
     def create_job(  # noqa: PLR0913  # agent tool exposes optional job fields
         self,
         *,
@@ -103,7 +113,7 @@ class CronTools:
         job = self.store.create_job(
             prompt=prompt,
             schedule=CronSchedule.parse(schedule),
-            origin=self.origin(),
+            origin=self._write_origin(),
             name=name,
             repeat_times=repeat_times,
             until=parse_until(until) if until else None,
@@ -154,7 +164,7 @@ class CronTools:
         parsed = None if schedule is None else CronSchedule.parse(schedule)
         job = self.store.edit_job(
             job_id,
-            origin=self.origin(),
+            origin=self._write_origin(),
             name=name,
             prompt=prompt,
             schedule=parsed,
@@ -176,7 +186,7 @@ class CronTools:
         Returns:
             Removed job as a JSON-compatible dictionary.
         """
-        return _tool_job(self.store.remove_job(job_id, origin=self.origin()))
+        return _tool_job(self.store.remove_job(job_id, origin=self._write_origin()))
 
     def as_langchain_tools(self) -> list[BaseTool]:
         """Return LangChain tools bound to this cron helper.

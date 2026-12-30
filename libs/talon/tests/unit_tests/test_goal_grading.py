@@ -24,7 +24,7 @@ async def test_draft_only_offers_structured_output() -> None:
         responses=[call("GoalProposal", objective="Changed", criteria="- CI passes")]
     )
     assert await criteria(model, "Fix it", [HumanMessage("CI is red")]) == "- CI passes"
-    assert model.schemas == [["GoalProposal"]]
+    assert set(model.schemas[0]) == {"GoalProposal", "Clarification", "OngoingMonitoring"}
     prompt = model.seen[0][-1].text
     assert "Fix it" in prompt
     assert "CI is red" in prompt

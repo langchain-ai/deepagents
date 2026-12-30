@@ -185,6 +185,10 @@ async def test_owner_queue_survives_restart_with_deferred_question_and_pending_a
     async with running(tmp_path, chat) as (_, agent):
         await chat.say("db", "/goal")
         assert chat.prompts("db", "Which database?")
+        assert not chat.prompts("db", "Postgres")
+        await chat.say("db", "/goal show 1")
+        assert "Deferred" in chat.sent[-1][1]
+        assert "Postgres" in chat.sent[-1][1]
         await chat.say("db", "/goal answer 1 Postgres", "bob")
         await chat.say("report", "/goal answer 1 Postgres")
         await chat.say("report", "approve", "bob", quote="approval")

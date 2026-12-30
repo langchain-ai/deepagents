@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
@@ -85,9 +86,15 @@ async def test_goal_draft_and_grade_do_not_inherit_global_tracing(
 
 @pytest.mark.parametrize("outcome", ["wait", "question", "approval", "failure"])
 async def test_goal_turn_trace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    env = {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key", "LANGSMITH_PROJECT": "goals"}
+    caplog.set_level(logging.INFO, logger="deepagents_talon.runtime")
+    env = {
+        "DEEPAGENTS_TALON_AGENT_ACTIVITY_LOGGING": "true",
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_API_KEY": "key",
+        "LANGSMITH_PROJECT": "goals",
+    }
     config = _config(tmp_path, env)
     client = Mock()
     monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
@@ -163,6 +170,16 @@ async def test_goal_turn_trace(
         assert "check failed unexpectedly" in final["error"]
     else:
         assert not final.get("error")
+    events = {
+        name
+        for name in ("agent.run.failed", "agent.tool.failed", "agent.run.suspended")
+        if name in caplog.text
+    }
+    assert events == (
+        {"agent.run.failed", "agent.tool.failed"}
+        if outcome == "failure"
+        else {"agent.run.suspended"}
+    )
     assert root["session_name"] == "goals"
     assert set(root["tags"]) >= {"deepagents-talon", "assistant:test", "trigger:goal"}
     assert (

@@ -2337,7 +2337,7 @@ Shared by every such command -- `/effort`, `/offload model` -- so the
 habit transfers and the accepted spellings cannot drift apart.
 """
 
-_UNKNOWN_EFFORT_LABEL = "effort?"
+_UNKNOWN_EFFORT_LABEL = "default"
 
 
 def _parse_reconnect_args(rest: str) -> tuple[bool, bool]:
@@ -11776,8 +11776,6 @@ class DeepAgentsApp(App):
         from deepagents_code.cold_cache import parse_cache_timestamp
         from deepagents_code.sessions import refresh_thread_activity
 
-        if self._hosted_agent() is not None:
-            return
         thread_id = self._lc_thread_id
         if not self._agent or not thread_id:
             return
@@ -22606,28 +22604,23 @@ class DeepAgentsApp(App):
                 # Merged counts can newly make the total partial; an
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
-            hosted_agent = self._hosted_agent() is not None
-            detaching_hosted = self._exiting and hosted_agent
-            # Settle the display on the committed total. Only a completed turn
-            # is read back: a cancelled run does not store the step it was in,
-            # and the streamed totals already seen are closer to what was
-            # actually spent than that turn's stale checkpoint. Hosted services
-            # do not persist dcode's local cost or prompt-cache channels in
-            # graph state (`session.refresh_thread` below refreshes hosted cost
-            # asynchronously), so skip checkpoint reconciliation for them.
-            if not hosted_agent:
-                if turn_completed and self._lc_thread_id is not None:
+            hosted = self._hosted_agent() is not None
+            detaching_hosted = self._exiting and hosted
+            # Settle the local display on the committed total after a completed
+            # turn. A cancelled run has a stale checkpoint, and hosted turns
+            # get their displayed cost from the background thread refresh.
+            if turn_completed and self._lc_thread_id is not None:
+                if not hosted:
                     await self._sync_session_cost_from_checkpoint()
                     await self._refresh_cache_timing()
-                elif turn_stats.request_count > 0:
-                    # An interrupted turn never reads the checkpoint back (its
-                    # last step is not stored), but the model *was* reached,
-                    # and the checkpoint read is the only other thing that
-                    # advances the in-memory request time. Leaving it stale
-                    # would make the very next send report "no record of when
-                    # this thread last reached the model" seconds after a turn
-                    # that plainly did.
-                    await self._stamp_cache_identity_locally()
+            elif not hosted and turn_stats.request_count > 0:
+                # An interrupted turn never reads the checkpoint back (its
+                # last step is not stored), but the model *was* reached,
+                # and the checkpoint read is the only other thing that advances
+                # the in-memory request time. Leaving it stale would make the
+                # very next send report "no record of when this thread last
+                # reached the model" seconds after a turn that plainly did.
+                await self._stamp_cache_identity_locally()
             if not detaching_hosted:
                 # Finalize any subagent rows left "running" — an interrupt
                 # cancels the worker before the bridge emits terminal events (a

@@ -1382,25 +1382,6 @@ class TestHostedAgent:
         # Not blamed on an agent of this machine's: the sentence stands alone.
         assert shown == [said]
 
-    async def test_a_hosted_turn_skips_post_turn_checkpoint_state_reads(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        agent = _Hosted()
-        get_state = AsyncMock()
-        monkeypatch.setattr(agent, "aget_state", get_state, raising=False)
-        app = _hosted_app(agent)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            with patch(
-                "deepagents_code.tui.textual_adapter.execute_task_textual",
-                new_callable=AsyncMock,
-            ):
-                await app._run_agent_task("hello")
-                await pilot.pause()
-
-            assert not app._agent_running
-            get_state.assert_not_awaited()
-
     async def test_a_hosted_prompt_skips_local_cold_cache_checks(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1477,6 +1458,27 @@ class TestAHostedTurnStopsToAsk:
             await asyncio.wait_for(turn, timeout=5)
 
         assert agent.answers == [{"ask-1": {"decisions": [{"type": "approve"}]}}]
+
+
+async def test_hosted_turn_finishes_without_reading_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _hosted_app(_Hosted())
+    checkpoint = AsyncMock(return_value={})
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._lc_thread_id = "t1"
+        monkeypatch.setattr(app, "_get_thread_state_values", checkpoint)
+        app._set_agent_running(True)
+        with patch(
+            "deepagents_code.tui.textual_adapter.execute_task_textual",
+            new_callable=AsyncMock,
+        ) as execute:
+            await app._run_agent_task("hello", goal_notice_current=True)
+
+        execute.assert_awaited_once()
+        assert not app._agent_running
+        checkpoint.assert_not_awaited()
 
 
 async def test_live_context_uses_the_latest_hosted_answer() -> None:

@@ -1,0 +1,208 @@
+"""Turn-scoped access to existing conversation goals."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from langgraph.errors import GraphBubbleUp
+
+from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.hooks import hook_approval_required
+from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
+
+if TYPE_CHECKING:
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
+    from langchain_core.messages import ToolCall
+    from langgraph.types import Command
+
+GoalHandler = Callable[[str, int | None, str], Awaitable[str]]
+_HANDLER: ContextVar[GoalHandler | None] = ContextVar("talon_goal_handler", default=None)
+_EXECUTION: ContextVar[bool] = ContextVar("talon_goal_execution", default=False)
+
+
+@dataclass(slots=True)
+class _GoalChat:
+    """Track handoff and snapshot use across tool steps in one chat turn."""
+
+    handoff: bool = False
+    listed: bool = False
+    checked: bool = False
+    prompted: bool = False
+
+
+_CHAT: ContextVar[_GoalChat | None] = ContextVar("talon_goal_chat", default=None)
+
+
+_LOCAL_TOOLS = {
+    "manage_goal",
+    "ask_user",
+    "write_todos",
+    "send_message",
+    "read_file",
+    "ls",
+    "glob",
+    "grep",
+}
+
+
+class GoalHandoff(str):
+    """Receipt for work transferred to a goal after a successful amendment."""
+
+    __slots__ = ()
+
+
+class GoalSuspendedError(GraphBubbleUp):
+    """Stop graph execution at a durable wait, question or approval boundary."""
+
+
+@contextmanager
+def goal_scope(handler: GoalHandler | None, *, execution: bool = False) -> Generator[None]:
+    """Bind the host's authorized goal operations for this turn."""
+    with (
+        _CHAT.set(_GoalChat() if handler and not execution else None),
+        _HANDLER.set(handler),
+        _EXECUTION.set(execution),
+    ):
+        yield
+
+
+def goal_breakout_approval(request: ToolCallRequest) -> bool:
+    """Require owner approval before a goal creates a thread."""
+    return _EXECUTION.get() and hook_approval_required(request)
+
+
+class GoalSuspensionMiddleware(AgentMiddleware):
+    """Keep goal suspension and handoff from racing tools in the same step."""
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelResponse | AIMessage:
+        """Let chat report all results after handoff without starting another writer."""
+        chat = _CHAT.get()
+        if chat and chat.handoff:
+            return await handler(request.override(tools=[]))
+        response = await handler(request)
+        if not chat or not chat.listed or chat.checked or not _final(response):
+            return response
+        if chat.prompted:
+            return AIMessage("I couldn't verify the current status. Use /goal for saved progress.")
+        chat.prompted = True
+        reminder = HumanMessage(
+            "Only saved goal history is available. For live status, check the source now. "
+            "Otherwise summarize only what was recorded, in the past tense."
+        )
+        retry = await handler(request.override(messages=[*request.messages, reminder]))
+        if reply := _final(retry):
+            return AIMessage(f"Saved goal history. External status is unverified.\n\n{reply.text}")
+        return retry
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        """Apply goal-specific rules to mixed tool batches."""
+        call = request.tool_call
+        chat = _CHAT.get()
+        if chat and chat.handoff:
+            return ToolMessage(
+                "The goal owns this work. Report the results without calling more tools.",
+                name=call["name"],
+                tool_call_id=call["id"] or "",
+                status="error",
+            )
+        if _EXECUTION.get() or _HANDLER.get() is not None:
+            batch = next(
+                (m for m in reversed(request.state["messages"]) if isinstance(m, AIMessage)), None
+            )
+            if batch is not None and len(batch.tool_calls) > 1:
+                hint = _mixed_batch_hint(call, batch)
+                if hint:
+                    return ToolMessage(
+                        hint, name=call["name"], tool_call_id=call["id"] or "", status="error"
+                    )
+        result = await handler(request)
+        if (
+            _EXECUTION.get()
+            and isinstance(result, ToolMessage)
+            and request.tool
+            and (request.tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
+        ):
+            result.additional_kwargs[MCP_TOOL_METADATA_KEY] = True
+        if chat and isinstance(result, ToolMessage) and call["name"] not in _LOCAL_TOOLS:
+            chat.checked |= result.status == "success" and bool(result.text.strip())
+        return result
+
+
+def _final(response: ModelResponse) -> AIMessage | None:
+    last = response.result[-1] if response.result else None
+    return last if isinstance(last, AIMessage) and not last.tool_calls else None
+
+
+def _mixed_batch_hint(call: ToolCall, batch: AIMessage) -> str:
+    if not _EXECUTION.get() and any(
+        item["name"] == "manage_goal" and item["args"].get("action") == "direct"
+        for item in batch.tool_calls
+    ):
+        return "Call manage_goal(direct) on its own. Leave execution to the goal."
+    if _EXECUTION.get() and (
+        call["name"] == "ask_user"
+        or (call["name"] == "manage_goal" and call["args"].get("action") == "wait")
+    ):
+        return "Call this tool on its own after the other tool results arrive."
+    return ""
+
+
+@tool
+async def manage_goal(
+    action: Literal["list", "direct", "pause", "resume", "clear", "stop_files", "wait"],
+    goal_id: int | None = None,
+    text: str = "",
+    seconds: int | None = None,
+) -> str:
+    """Inspect or direct existing goals. Only the user can create one with /goal.
+
+    In chat, list goals or follow an explicit owner instruction for one goal.
+    List shows Talon's saved goal state, not live PR, CI, or other external state.
+    Check the source for live status; never infer completion from the list.
+    When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
+    for a standing preference covering all their goals here, even if also saving it in memory.
+    Only the owner can send /goal pause, /goal resume, /goal answer or /goal clear.
+    For an explicit direction to a background goal, call direct and report its result.
+    On background delivery, direct with an explicit ID only records an advisory note.
+    In chat, direct asks the owner to confirm the change. The goal is the only worker.
+    Do not execute, delegate, or repeat its work from chat.
+    Ask which goal if ambiguous. Never forward unrelated chat or infer approval.
+    During goal work, use wait for external changes, then end the turn. Try
+    authorized fixes first. Use ask_user for a necessary owner decision.
+
+    Args:
+        action: In chat: list, direct or stop_files. During goal
+            work: wait for an external change.
+        goal_id: Conversation-local number. Omit for wait or a unique target.
+        text: Owner direction, worker finding or wait reason.
+        seconds: Positive delay for wait only. Talon resumes automatically.
+    """
+    handler = _HANDLER.get()
+    if handler is None or _IN_SUBAGENT.get():
+        return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
+    if action in {"direct", "wait"} and not text.strip():
+        return f"Provide text for {action}."
+    if action == "wait":
+        if seconds is None or seconds <= 0:
+            return "Provide a positive wait duration in seconds."
+        text = f"{seconds} {text.strip()}"
+    result = await handler(action, goal_id, text)
+    if chat := _CHAT.get():
+        if action == "direct":
+            chat.handoff = isinstance(result, GoalHandoff)
+        elif action == "list":
+            chat.listed = True
+    return result

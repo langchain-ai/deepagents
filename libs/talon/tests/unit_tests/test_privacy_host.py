@@ -100,6 +100,9 @@ async def test_private_session_does_not_forward_to_other_threads(tmp_path: Path)
     await chat.send(host, "/privacy on")
     await chat.send(host, "secret")
     assert agent.requests[-1].breakout_handler is None
+    assert agent.requests[-1].goal_handler is None
+    assert "privacy mode" in await chat.send(host, "/goal private task")
+    assert not config.goal_state_path.exists()
     await chat.send(host, "/privacy off")
     await chat.send(host, "resume")
     assert agent.requests[-1].breakout_handler is not None

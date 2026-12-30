@@ -547,7 +547,7 @@ normally. The destination is fixed by the host, and sending is disabled once the
 originating turn finishes or is superseded. Runs without a channel cannot send updates.
 
 Send `/help` for a brief guide to Talon, its built-in commands (`/new`, `/stop`,
-`/privacy`, `/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration
+`/goal`, `/privacy`, `/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration
 and OAuth through chat. Help does not interrupt current work or consume a pending
 approval or sign-in response.
 
@@ -605,7 +605,112 @@ Shell commands and other tools can still change those files.
 Tools and approvals still work. Files, media, offloaded content, hook logs and tool actions
 can persist. Chat platforms, model providers and external services may retain data. Scheduled
 jobs save their instructions and run independently. Private turns cannot open breakout
-threads.
+threads or manage goals. Existing goals run independently with their own history.
+
+## Conversation goals
+
+**Upgrading from planner mode?** `/planner` is retired. You no longer need a
+Home DM or a setup command. Talon ignores old planner wakes and does not import
+Markdown goals. Start any work you want to continue with `/goal` in the chat
+where you want to receive decisions and results.
+
+### Start and manage a goal
+
+An operator can start a finite task in any authorized conversation with
+`/goal Fix the failing export test and verify the full suite passes`. Talon
+shows the numeric ID and completion criteria (the rubric), accepts the rubric
+automatically, and starts work. On Slack, use `/talon goal <objective>` in a
+DM or `@Talon /goal <objective>` in a thread. Ordinary messages never create
+goals. For recurring monitoring, use [cron](#cron-schedules).
+
+IDs are local to the conversation. Only the operator who started a goal can
+change it or answer its requests. Omit an optional ID only when the target is
+unambiguous. `/stop` and `/new` affect chat work, not goals or their IDs.
+
+| Command | Effect |
+| --- | --- |
+| `/goal` | Show unfinished goals and outstanding requests here. |
+| `/goal list all` | Include completed goals. |
+| `/goal pause [ID]` | Stop work until resumed. |
+| `/goal resume [ID]` | Continue paused work. |
+| `/goal direct [ID] <direction>` | Update a running or waiting goal without starting a chat turn. |
+| `/goal amend [ID] <objective>` | Keep the ID and history, replace the rubric, discard previous grades, and continue. |
+| `/goal clear [ID]` | Cancel work and remove the goal from the list. |
+| `/goal pause all`, `/goal clear all` | Pause or clear only your goals in this conversation. |
+| `/goal answer ID <answer>` | Answer a clarification for that goal. |
+| `/goal files [ID] on` or `/goal files [ID] off` | Allow or stop file delivery for that goal. Delivery is off by default. |
+| `/goal files all off` | Stop file delivery for all your goals here, including running ones. |
+| `/goal defer` | Set the current request aside without resolving it and show the next one, if any. |
+
+You can also ask "What's left on goal 2?" or say "For goal 2, use the CSV
+fixture." Talon asks you to confirm the proposed wording. Use `/goal direct 2 Use the CSV fixture` to send the direction
+straight to the background goal without starting a chat turn. A direction
+updates the objective and criteria. Use `/goal amend 2 Export both CSV and JSON`
+to replace the objective instead. Talon asks which
+goal you mean if several match. Unrelated chat messages don't become instructions
+for running goals.
+
+A background report can add a note to a goal. Only you can act on it with
+`/goal pause` or `/goal direct`. File delivery settings also apply to breakout
+threads started by the goal.
+
+### Execution and completion
+
+Each goal starts from a snapshot of the conversation and runs in its own
+thread with the chat's model, reasoning, skills, tools, and normal permissions.
+Goals can run concurrently and delegate bounded tasks to Workers. Agents can't
+create child goals or rewrite the rubric. **Only a passing grade on that goal's
+own evidence against its current rubric completes it.** Grading requires a
+nonempty, successful tool result from the current revision. Talon excludes raw
+`fetch_url` and `web_search` results from grading. A claim of success,
+a wait, a clarification, or a to-do update alone doesn't qualify. Every criterion
+must pass. An incomplete or contradictory grade, a grading error, or a run limit
+never counts as success. If you clarify a stalled check in your own words,
+Talon regrades the saved result first. You can explicitly waive a requirement.
+The remaining criteria still need evidence. If grading times out, Talon retries
+verification of the saved result. A failed check guides the next attempt.
+
+If a grade uses file, shell, MCP, or Worker output, Talon asks you to confirm completion.
+Check the saved result with `/goal` before approving. Denying pauses the goal.
+
+### Waiting, notifications, and restarts
+
+A **waiting** goal records why and when to check again. For example, while a
+build runs, Talon can schedule a later check without creating a cron job. No
+message from you is needed, and the wake grants no extra permissions. Use
+`/goal` to see the reason and wake time. A **blocked** goal needs your input.
+
+Talon tries authorized fixes and backs off after transient failures. After three
+checks without progress, Talon asks for a decision. Satisfying more criteria
+resets that count. Errors and external waits don't count as stalled checks.
+Routine checks, failed grades, and fixes stay quiet. The goal list shows the
+latest reviewed result and verdict separately from the wait reason and owner
+direction. Talon reports completion and asks for decisions in the original
+conversation. To request file delivery for a goal, explicitly turn it on with
+`/goal files [ID] on`. Turn it off at any time with `/goal files [ID] off`;
+redirecting or amending a goal also turns it off. If the completion message
+fails to send, Talon retries delivery, not the work.
+
+After a restart, Talon resumes active work with its saved history and rubric,
+runs overdue checks, and honors future wake times. Paused, blocked, and completed
+goals stay idle; cleared goals stay absent.
+
+### Questions and approvals
+
+Talon queues questions and goal approvals per user across conversations on a channel.
+[Tool approvals](#tool-approvals) for live chat arrive immediately, even while a
+question is pending. Reply directly to the prompt or react to it when several
+requests are open in the same conversation.
+
+- **Question:** Choose a numbered option or reply to the question. For a goal,
+  you can also use `/goal answer 2 Use the CSV fixture`.
+- **Approval:** Follow the original prompt's reply or reaction instructions.
+  For a goal, you can also send its decision code followed by `approve` or `deny`. A clarification or stale reply cannot
+  authorize a tool.
+- **Decide later:** `/goal defer` exposes the next request without answering
+  the current one. Use `/goal` in the original conversation to find it again.
+  Pending and deferred goal requests survive restarts without repeat prompts.
+  Pausing, amending, or clearing a goal invalidates its outstanding request.
 
 ## MCP Tools
 
@@ -900,6 +1005,8 @@ Sensitive local state is stored under `~/.deepagents/<assistant_id>/` by default
 - `channels/whatsapp/` stores WhatsApp `LocalAuth` credentials and Chromium profile state. These credentials are retained until the operator deletes the directory, because automatic deletion would silently unpair the channel.
 - `media/inbound/` is reserved for downloaded inbound media. Files older than `DEEPAGENTS_TALON_INBOUND_MEDIA_RETENTION_HOURS`, default `24`, are deleted on startup. Inbound and outbound channel media are capped by `DEEPAGENTS_TALON_MAX_MEDIA_BYTES`, default `1073741824` (1 GiB); WhatsApp is further clamped to `67108864` (64 MiB). The WhatsApp bridge stores downloaded inbound media under the assistant's inbound media directory and passes local paths plus MIME metadata to the host.
 - `checkpoints.sqlite` stores conversation checkpoints, including private sessions, unless you configure a different [checkpoint backend](#checkpoint-backends).
+
+[Conversation history](#conversation-history) and [goals](#conversation-goals) persist across restarts. Goal state includes objectives, owner and conversation IDs, rubrics, and pending decisions. Treat this data as sensitive.
 
 ## Development
 

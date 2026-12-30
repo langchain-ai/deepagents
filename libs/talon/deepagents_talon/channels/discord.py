@@ -1003,6 +1003,8 @@ class DiscordChannel:
         }
         if inbound.history_chat is not None:
             metadata["history_chat"] = inbound.history_chat
+        elif inbound.parent_id is not None:
+            metadata["thread_parent"] = inbound.parent_id
         message = ChannelMessage(
             conversation_id=inbound.channel_id,
             text=f"{command.text} {inbound.argument}" if inbound.argument else command.text,
@@ -1474,6 +1476,8 @@ def _message_metadata(inbound: _DiscordInboundMessage) -> dict[str, object]:
         metadata["quoted_message_id"] = inbound.quoted_message_id
     if inbound.history_chat is not None:
         metadata["history_chat"] = inbound.history_chat
+    elif inbound.parent_id is not None:
+        metadata["thread_parent"] = inbound.parent_id
     if inbound.attachments:
         attachment = next(
             (a for a in inbound.attachments if _attachment_media_type(a) != "document"),

@@ -739,6 +739,8 @@ class TalonHost:
             conversation_root, message.sender_id
         ):
             return "Deferred. Reply to the original prompt to decide later."
+        if self._privacy.get(conversation_root):
+            return "Goals save their own history. Leave privacy mode to manage them."
         if not _is_operator(channel, message):
             return "Only an operator can manage goals."
         # Unlike model names or pairing codes, objectives may span multiple lines.
@@ -1319,7 +1321,9 @@ class TalonHost:
                         and self._files_allowed(route.parent_goal)
                     ),
                 ),
-                goal_handler=self.goals.control(
+                goal_handler=None
+                if private
+                else self.goals.control(
                     channel, route.message, turn.conversation_root, background=unattended
                 ),
                 model=turn.model,
@@ -2418,7 +2422,11 @@ class TalonHost:
         self, channel: ChannelAdapter, message: ChannelMessage, root: str
     ) -> bool:
         # A deferred prompt can still receive an explicit reply while another is active.
-        if _is_operator(channel, message) and await self.goals.reply(channel, message, root):
+        if (
+            not self._privacy.get(root)
+            and _is_operator(channel, message)
+            and await self.goals.reply(channel, message, root)
+        ):
             return True
         key = self._agent_conversation_id(root)
         if await self._intercept_tool_approval_reply(channel, message, key):

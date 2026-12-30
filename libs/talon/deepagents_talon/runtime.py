@@ -2493,11 +2493,7 @@ def _history_context(request: AgentRequest) -> Generator[None]:
     """Read existing history without archiving private or scheduled turns."""
     scope = _history_scope(request)
     history = _HISTORY_SCOPE.set(scope)
-    read_only = (
-        _SCHEDULED_TURN.get()
-        or request.metadata.get("trigger") == "goal"
-        or is_private_session(request.conversation_id)
-    )
+    read_only = _SCHEDULED_TURN.get() or is_private_session(request.conversation_id)
     archive = ACTIVE_ARCHIVE_SCOPE.set(None if read_only else scope)
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:

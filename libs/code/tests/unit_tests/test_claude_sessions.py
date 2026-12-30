@@ -1,0 +1,225 @@
+"""Tests for importing local Claude Code sessions."""
+
+import io
+import json
+import sys
+from typing import TYPE_CHECKING
+
+import pytest
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from rich.console import Console
+
+from deepagents_code import sessions
+from deepagents_code.claude_sessions import (
+    ClaudeSessionError,
+    import_session,
+    select_session,
+)
+from deepagents_code.main import parse_args
+from deepagents_code.thread_ownership import OWNER_KEY, ensure_owned
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from langchain_core.runnables import RunnableConfig
+
+
+_SESSION = "69d9800a-6513-4d20-ad28-48738b79130e"
+
+
+def _write_session(
+    root: Path, cwd: Path, *, prompt: str = "Find the failing test"
+) -> Path:
+    directory = root / "projects" / "project"
+    directory.mkdir(parents=True)
+    transcript = directory / f"{_SESSION}.jsonl"
+    rows = [
+        ("cmd", None, "user", "<command-name>/model</command-name>"),
+        (
+            "output",
+            "cmd",
+            "user",
+            [
+                {
+                    "type": "text",
+                    "text": "<local-command-stdout>Model set</local-command-stdout>",
+                }
+            ],
+        ),
+        ("u", "output", "user", prompt),
+        ("old", "u", "assistant", "Abandoned answer after rewind"),
+        (
+            "a",
+            "u",
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "call_a",
+                    "name": "Read",
+                    "input": {"file_path": "a.py"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "call_b",
+                    "name": "Read",
+                    "input": {"file_path": "b.py"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "call_cancelled",
+                    "name": "Bash",
+                    "input": {},
+                },
+            ],
+        ),
+        (
+            "r1",
+            "a",
+            "user",
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_a",
+                    "content": "first result",
+                }
+            ],
+        ),
+        (
+            "r2",
+            "a",
+            "user",
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_b",
+                    "content": "second result",
+                }
+            ],
+        ),
+        ("meta", "r2", "user", "old harness instruction"),
+        ("answer", "meta", "assistant", [{"type": "text", "text": "Found it"}]),
+    ]
+    transcript.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "uuid": uid,
+                    "parentUuid": parent,
+                    "type": role,
+                    "cwd": str(cwd),
+                    "message": {"content": content},
+                    "isMeta": uid == "meta",
+                }
+            )
+            for uid, parent, role, content in rows
+        )
+        + "\n{",
+        encoding="utf-8",
+    )
+    return transcript
+
+
+async def test_import_continues_as_dcode_history_without_replaying_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    transcript = _write_session(tmp_path, tmp_path)
+    original = transcript.read_bytes()
+    session = select_session(_SESSION, Console())
+    assert session is not None
+    thread_id = await import_session(session, agent_name="agent", cwd=str(tmp_path))
+    assert await sessions.get_thread_cwd(thread_id) == str(tmp_path)
+    lease = ensure_owned(thread_id)
+    try:
+        async with sessions.get_checkpointer() as saver:
+            graph = create_agent(
+                FakeListChatModel(responses=["Continuing"]), checkpointer=saver
+            )
+            config: RunnableConfig = {
+                "configurable": {"thread_id": thread_id, OWNER_KEY: lease.token}
+            }
+            state = await graph.aget_state(config)
+            assert not state.next
+            user, call, first, second, answer = state.values["messages"]
+            assert isinstance(user, HumanMessage)
+            assert user.text == "Find the failing test"
+            assert isinstance(call, AIMessage)
+            assert [tool["id"] for tool in call.tool_calls] == ["call_a", "call_b"]
+            assert isinstance(first, ToolMessage)
+            assert first.text == "first result"
+            assert isinstance(second, ToolMessage)
+            assert second.text == "second result"
+            assert isinstance(answer, AIMessage)
+            assert answer.text == "Found it"
+            await graph.ainvoke({"messages": [HumanMessage("Continue")]}, config)
+            assert (
+                await import_session(session, agent_name="agent", cwd=str(tmp_path))
+                == thread_id
+            )
+            assert (await graph.aget_state(config)).values["messages"][
+                -1
+            ].text == "Continuing"
+    finally:
+        lease.release()
+    assert transcript.read_bytes() == original
+
+
+def test_select_from_recent_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    transcript = _write_session(tmp_path, tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("1\n"))
+    output = io.StringIO()
+    session = select_session("", Console(file=output, width=120))
+    assert session is not None
+    assert session.path == transcript
+    assert "Find the failing test" in output.getvalue()
+    assert "<command-name>" not in output.getvalue()
+    with pytest.raises(ClaudeSessionError, match="Expected a Claude Code session UUID"):
+        select_session("*", Console(file=output))
+
+
+async def test_picker_and_import_preserve_user_skill_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    _write_session(
+        tmp_path,
+        tmp_path,
+        prompt="<command-message>review</command-message>\n"
+        "<command-name>/review</command-name>\n"
+        "<command-args>fix the auth bug</command-args>",
+    )
+    session = select_session(_SESSION, Console())
+    assert session is not None
+    assert session.title == "/review fix the auth bug"
+    thread = await import_session(session, agent_name="agent", cwd=str(tmp_path))
+    assert (await sessions.read_thread_messages(thread))[0].text == session.title
+
+
+@pytest.mark.parametrize("stdin", ["", "\n"], ids=["ctrl-d", "enter"])
+def test_cancel_session_picker(
+    stdin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _write_session(tmp_path, tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    assert select_session("", Console(file=io.StringIO())) is None
+
+
+@pytest.mark.parametrize(
+    "argv", [["--resume-claude", "--resume"], ["--resume-claude", "-n", "continue"]]
+)
+def test_rejects_ambiguous_resume_args(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["dcode", *argv])
+    with pytest.raises(SystemExit) as error:
+        parse_args()
+    assert error.value.code == 2

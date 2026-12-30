@@ -4514,6 +4514,7 @@ class DeepAgentsApp(App):
         `_grader_display_values` when no runtime spec resolves.
         """
 
+        self._preflight_thread_id: str | None = None
         self._model_params_override: dict[str, Any] | None = (
             model_kwargs.get("extra_kwargs") if model_kwargs is not None else None
         )
@@ -21290,6 +21291,29 @@ class DeepAgentsApp(App):
             )
         await self._send_to_agent(message)
 
+    async def _primary_endpoint_ready(self) -> bool:
+        from deepagents_code.model_readiness import _local_endpoint_problem
+
+        spec = self._effective_model_spec()
+        if (
+            spec is None
+            or self._hosted_session() is not None
+            or (
+                self._preflight_thread_id is not None
+                and self._preflight_thread_id == self._lc_thread_id
+            )
+        ):
+            return True
+        problem = await asyncio.to_thread(
+            _local_endpoint_problem, spec, self._model_params_override
+        )
+        if problem is None:
+            self._preflight_thread_id = self._lc_thread_id
+            return True
+        await self._mount_message(ErrorMessage(problem.message))
+        await self._show_model_selector()
+        return False
+
     async def _send_to_agent(
         self,
         message: str,
@@ -21338,6 +21362,9 @@ class DeepAgentsApp(App):
             # missed release costs.
             worker_started = False
             try:
+                if not await self._primary_endpoint_ready():
+                    return
+
                 # Flush any buffered non-incognito `!` shell output into thread
                 # state so this turn's model sees commands run since the last turn.
                 await self._flush_pending_shell_messages()
@@ -35730,6 +35757,8 @@ class DeepAgentsApp(App):
 
             resolved_spec = f"{result.provider}:{result.model_name}"
             display = resolved_spec
+
+            self._preflight_thread_id = None
 
             # Check if already using this exact model
             if unchanged:

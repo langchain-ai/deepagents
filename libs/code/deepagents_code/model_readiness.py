@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from deepagents_code.model_config import ModelConfig, ModelSpec
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,96 @@ class InvalidModelConfig:
 
     message: str
     """The configuration error, suitable to show the user verbatim."""
+
+
+@dataclass(frozen=True, slots=True)
+class EndpointUnreachable:
+    """The selected local endpoint refused a TCP connection."""
+
+    message: str
+
+
+def _local_endpoint_problem(
+    model_spec: str, overrides: Mapping[str, object] | None = None
+) -> EndpointUnreachable | None:
+    from deepagents_code.model_config import ModelConfig, ModelSpec
+
+    spec = ModelSpec.try_parse(model_spec)
+    if spec is None:
+        return None
+    endpoint = _effective_endpoint(ModelConfig.load(), spec, overrides)
+    return _probe_local_endpoint(endpoint)
+
+
+def _effective_endpoint(
+    config: ModelConfig, spec: ModelSpec, overrides: Mapping[str, object] | None
+) -> object:
+    from deepagents_code.config import _PROVIDER_BASE_URL_ALIASES
+    from deepagents_code.model_config import (
+        OLLAMA_DEFAULT_BASE_URL,
+        PROVIDER_HOST_ENV,
+        resolve_env_var,
+    )
+
+    kwargs = config.get_effective_kwargs(
+        spec.provider, model_name=spec.model, overrides=overrides
+    )
+    if kwargs.get("client") is not None or kwargs.get("async_client") is not None:
+        return None
+    if spec.provider == "ollama" and not config.providers.get("ollama", {}).get(
+        "class_path"
+    ):
+        return (
+            kwargs.get("base_url")
+            or resolve_env_var(PROVIDER_HOST_ENV["ollama"])
+            or OLLAMA_DEFAULT_BASE_URL
+        )
+    alias = _PROVIDER_BASE_URL_ALIASES.get(spec.provider)
+    return kwargs.get("base_url", kwargs.get(alias) if alias else None)
+
+
+def _probe_local_endpoint(endpoint: object) -> EndpointUnreachable | None:
+    from urllib.parse import urlparse
+
+    from deepagents_code.model_config import _is_local_endpoint
+
+    if (
+        not isinstance(endpoint, str)
+        or not endpoint
+        or not _is_local_endpoint(endpoint)
+    ):
+        return None
+    try:
+        parsed = urlparse(endpoint if "://" in endpoint else f"http://{endpoint}")
+        host = parsed.hostname
+        if host is None or parsed.scheme not in {"http", "https"}:
+            return None
+        port = parsed.port
+        if port is None:
+            port = 443 if parsed.scheme == "https" else 80
+    except ValueError:
+        return None
+    if _connection_refused(host, port):
+        return EndpointUnreachable(
+            f"Local model server refused a connection to {host!r} on port {port}."
+        )
+    return None
+
+
+def _connection_refused(host: str, port: int) -> bool:
+    from deepagents_code.model_config import _connect_endpoint
+
+    try:
+        _connect_endpoint(host, port, timeout=0.2, all_errors=True)
+    except ConnectionRefusedError:
+        return True
+    except ExceptionGroup as errors:
+        return all(
+            isinstance(error, ConnectionRefusedError) for error in errors.exceptions
+        )
+    except OSError:
+        return False
+    return False
 
 
 @dataclass(frozen=True, slots=True)

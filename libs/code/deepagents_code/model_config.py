@@ -2401,6 +2401,17 @@ def _get_ollama_installed_models(endpoint: str | None) -> list[str]:
     return list(models)
 
 
+def _connect_endpoint(
+    host: str, port: int, *, timeout: float, all_errors: bool = False
+) -> None:
+    """Open and close a TCP connection to the endpoint."""
+    import socket
+
+    options = {"all_errors": True} if all_errors else {}
+    with socket.create_connection((host, port), timeout=timeout, **options):
+        pass
+
+
 def _ollama_host_reachable(
     base: str, *, timeout: float = OLLAMA_DISCOVERY_TIMEOUT_SECONDS
 ) -> bool:
@@ -2428,8 +2439,6 @@ def _ollama_host_reachable(
             connect timeout -- so the caller defers to the HTTP probe; `False`
             when the connection is definitively refused.
     """
-    import socket
-
     parsed = urlparse(base)
     host = parsed.hostname
     if not host:
@@ -2454,8 +2463,7 @@ def _ollama_host_reachable(
     # `Exception` (not `OSError`), so the broad branch catches it. The socket
     # is its own context manager, so `with` closes the probe connection.
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
+        _connect_endpoint(host, port, timeout=timeout)
     except TimeoutError:
         return True
     except OSError:
@@ -2468,6 +2476,8 @@ def _ollama_host_reachable(
             exc,
         )
         return False
+    else:
+        return True
 
 
 def _fetch_ollama_installed_models(

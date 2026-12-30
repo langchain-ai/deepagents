@@ -4962,6 +4962,30 @@ class TestMessageQueue:
 
             assert app._active_turn_visible_output_started is False
 
+    async def test_local_refusal_opens_model_selector_before_turn(self) -> None:
+        from deepagents_code.tui.widgets.model_selector import ModelSelectorScreen
+
+        app = DeepAgentsApp()
+        app._agent = MagicMock()
+        app._ui_adapter = MagicMock()
+        app._session_state = MagicMock()
+        app._session_state.hooks = HooksManager.inert()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._model_override = "ollama:test"
+            app._model_params_override = {"base_url": "http://localhost:1234"}
+            with (
+                patch(
+                    "deepagents_code.model_config._connect_endpoint",
+                    side_effect=ConnectionRefusedError,
+                ),
+                patch.object(app, "_run_agent_task", new_callable=AsyncMock) as run,
+            ):
+                await app._send_to_agent("next question")
+                await pilot.pause()
+                assert isinstance(app.screen, ModelSelectorScreen)
+                run.assert_not_awaited()
+
     async def test_cleanup_agent_task_resets_visible_output_started_flag(self) -> None:
         """Turn cleanup clears the output-started flag alongside its siblings.
 

@@ -9,12 +9,14 @@ import pytest
 
 from deepagents_code import auth_store, model_config
 from deepagents_code.model_readiness import (
+    EndpointUnreachable,
     InvalidModelConfig,
     LaunchOptions,
     MissingProviderKey,
     NoModelSelected,
     Ready,
     UnverifiedProviderAuth,
+    _local_endpoint_problem,
     check_readiness,
     construction_problem,
     keyed_providers,
@@ -257,3 +259,32 @@ def test_model_override_outside_allowlist_is_a_config_error(
 
     assert isinstance(problem, InvalidModelConfig)
     assert "openai:gpt-test" in problem.message
+
+
+@pytest.mark.usefixtures("config_path")
+@pytest.mark.parametrize(
+    ("endpoint", "failure", "blocked"),
+    [
+        ("http://user:secret@localhost:1234/?key=secret", ConnectionRefusedError, True),
+        ("http://localhost:1234", TimeoutError, False),
+        ("http://example.com:1234", ConnectionRefusedError, False),
+    ],
+)
+def test_local_endpoint_refusal(
+    endpoint: str,
+    failure: type[OSError],
+    blocked: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def connect(*_args: object, **_kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    problem = _local_endpoint_problem("ollama:test", {"base_url": endpoint})
+    if blocked:
+        assert isinstance(problem, EndpointUnreachable)
+        assert "localhost" in problem.message
+        assert "1234" in problem.message
+        assert "secret" not in problem.message
+    else:
+        assert problem is None

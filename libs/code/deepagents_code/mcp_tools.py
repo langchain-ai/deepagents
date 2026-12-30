@@ -2086,6 +2086,25 @@ async def _gather_bounded[T](
         raise
 
 
+async def _preserve_mcp_401(response: httpx2.Response) -> None:  # noqa: RUF029 - async HTTP client hook
+    """Keep the challenge before the MCP SDK turns a failed POST into JSON-RPC.
+
+    Raises:
+        httpx2.HTTPStatusError: If the server rejects the POST with HTTP 401.
+    """
+    from http import HTTPStatus
+
+    import httpx2
+
+    if (
+        response.request.method == "POST"
+        and response.status_code == HTTPStatus.UNAUTHORIZED
+    ):
+        # `raise_for_status` puts the request URL in the exception message.
+        msg = "MCP server returned HTTP 401 Unauthorized."
+        raise httpx2.HTTPStatusError(msg, request=response.request, response=response)
+
+
 def _remote_http_client(
     headers: dict[str, str] | None = None,
     timeout: httpx2.Timeout | None = None,
@@ -2104,6 +2123,8 @@ def _remote_http_client(
         timeout=timeout,
         auth=auth,
         follow_redirects=follow_redirects,
+        # Response hooks run before the OAuth provider can refresh and retry.
+        event_hooks={"response": [_preserve_mcp_401]} if auth is None else None,
         verify=verify,
     )
 
@@ -2380,10 +2401,13 @@ def _classify_connect_failure(
         find_oauth_challenge,
         find_reauth_required,
         format_login_failure,
+        is_unauthorized,
     )
 
+    unauthorized = False
     try:
         reauth = find_reauth_required(exc)
+        unauthorized = is_unauthorized(exc)
         challenge = None if reauth is not None else find_oauth_challenge(exc)
     except Exception:
         logger.debug(
@@ -2413,6 +2437,14 @@ def _classify_connect_failure(
             format_login_failure(exc),
         )
         return ("unauthenticated", error)
+
+    if unauthorized:
+        error = (
+            "HTTP 401 Unauthorized. Check the server's authentication settings "
+            "and credentials, then reconnect."
+        )
+        logger.warning("MCP server '%s' skipped: %s", server_name, error)
+        return ("error", error)
 
     if redact:
         logger.warning(

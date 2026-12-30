@@ -1818,6 +1818,103 @@ class TestLoadToolsFromConfigOAuth:
         assert infos[0].uses_oauth is False
         await manager.cleanup()
 
+    @pytest.mark.parametrize(
+        ("status", "challenge", "static_auth", "expected"),
+        [
+            (
+                401,
+                'Bearer resource_metadata="https://example.invalid/meta"',
+                False,
+                "unauthenticated",
+            ),
+            (
+                401,
+                'Bearer resource_metadata="https://example.invalid/meta"',
+                True,
+                "error",
+            ),
+            (401, 'Basic realm="private"', False, "error"),
+            (401, None, False, "error"),
+            (
+                503,
+                'Bearer resource_metadata="https://example.invalid/meta"',
+                False,
+                "error",
+            ),
+        ],
+    )
+    async def test_streamable_http_discovery_auth_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status: int,
+        challenge: str | None,
+        static_auth: bool,
+        expected: str,
+    ) -> None:
+        """Exercise the SDK's real initialization POST, not a synthetic exception."""
+        from deepagents_code.launch_status import public_status_error
+
+        requests: list[str] = []
+
+        async def respond(
+            _transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+        ) -> httpx2.Response:
+            requests.append(request.method)
+            headers = {"WWW-Authenticate": challenge} if challenge else {}
+            return httpx2.Response(status, headers=headers, text="private server error")
+
+        monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+        server = {
+            "type": "http",
+            "url": "https://example.invalid/mcp?private=value",
+            "headers": {"Authorization": "Bearer example"} if static_auth else {},
+        }
+        _, manager, infos = await _load_tools_from_config(
+            {"mcpServers": {"tracker": server}}, tool_cache=False
+        )
+        assert manager is not None
+        await manager.cleanup()
+        assert requests == ["POST"]
+        (info,) = infos
+        assert info.status == expected
+        message = public_status_error(info.error, status=info.status) or ""
+        assert "private" not in message
+        assert "example.invalid" not in message
+        if expected == "unauthenticated":
+            assert "mcp login tracker" in message
+        elif status == 401:
+            assert "HTTP 401 Unauthorized" in message
+            assert "reconnect" in message
+        else:
+            assert "401" not in message
+
+    async def test_discovery_does_not_interrupt_auth_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An OAuth provider must see its first 401 so it can retry the POST."""
+        from collections.abc import Generator
+
+        from deepagents_code.mcp_tools import _remote_http_client
+
+        class RetryingAuth(httpx2.Auth):
+            def auth_flow(
+                self, request: httpx2.Request
+            ) -> Generator[httpx2.Request, httpx2.Response]:
+                response = yield request
+                if response.status_code == 401:
+                    request.headers["Authorization"] = "Bearer refreshed"
+                    yield request
+
+        async def respond(
+            _transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+        ) -> httpx2.Response:
+            return httpx2.Response(200 if "Authorization" in request.headers else 401)
+
+        monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+        async with _remote_http_client(auth=RetryingAuth()) as client:
+            response = await client.post("https://example.invalid/mcp")
+            assert response.status_code == 200
+
     async def test_discovery_401_challenge_marks_unauthenticated(
         self,
         caplog: pytest.LogCaptureFixture,

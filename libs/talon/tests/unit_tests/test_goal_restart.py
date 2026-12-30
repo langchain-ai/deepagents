@@ -183,7 +183,7 @@ async def test_start_automatically_recovers_goal_from_sqlite(
             await asyncio.wait_for(in_flight.wait(), timeout=3)
             assert original.status == "active"
         else:
-            await until(lambda: original.status == "waiting")
+            await until(lambda: original.status == "waiting" and not host.goals.tasks)
             assert original.due == 1060
         assert len(chat.sent) == 1
 
@@ -347,6 +347,13 @@ async def test_reopened_goal_follows_latest_job_without_restarting_work(
         assert work == ["launch", "A", "docs", "B"]
 
 
+async def _approve_result(host: TalonHost, chat: Chat, room: str) -> None:
+    await until(lambda: bool(chat.prompts(room, "complete_goal")))
+    (goal,) = host.goals.items.values()
+    assert goal.attention
+    await chat.say(room, f"{goal.attention.code} approve")
+
+
 @pytest.mark.parametrize("worker", [False, True])
 async def test_goal_wait_does_not_also_schedule_cron(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, worker: bool
@@ -400,6 +407,8 @@ async def test_goal_wait_does_not_also_schedule_cron(
         ]
     )
     async with _boot(tmp_path, monkeypatch, resumed, [check_release]) as (host, chat):
+        if worker:
+            await _approve_result(host, chat, "ops")
         await until(lambda: bool(chat.prompts("ops", "Release verified")))
         assert "Cron jobs are read-only" not in resumed.seen[0][-1].text
         store = CronJobStore(assistant_id=host.config.assistant_id, cron_dir=host.config.cron_dir)
@@ -678,6 +687,8 @@ async def test_worker_completion_requires_a_tool_receipt(
     async with _boot(tmp_path, monkeypatch, model, [inspect_release]) as (host, chat):
         await chat.say("room", "/goal Publish")
         (goal,) = host.goals.items.values()
+        if verified:
+            await _approve_result(host, chat, "room")
         await until(lambda: goal.status in {"completed", "waiting"})
         if verified:
             assert goal.status == "completed"
@@ -721,6 +732,7 @@ async def test_worker_receipt_survives_wait_alongside_direct_check(
         wake = len(model.seen)
         now += 60
         host.goals.wake.set()
+        await _approve_result(host, chat, "room")
         await until(lambda: bool(chat.prompts("room", "completed")))
         assert "Audit receipt 918" in model.seen[wake][-1].text
         evidence = model.seen[-1][-1].text

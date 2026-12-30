@@ -340,8 +340,10 @@ class AttentionQueue:
 QUEUE_ACTIONS = {"queue", "defer", "prioritize", "answer_queue"}
 _PAIR_SIZE = 2
 _SCOPED = re.compile(
-    r"(.+?) (?:for|on|to) ((?:all|both|each of) (?:.+ )?(?:goals|questions)(?: here)?"
-    r"|goals? #?\d{1,9}(?:(?:, | and )#?\d{1,9})*)"
+    r"(?P<choice>.+?) (?:for|on|to) (?:"
+    r"(?P<ids>goals? #?\d{1,9}(?:(?:, | and )#?\d{1,9})*)"
+    r"|(?P<group>all|both|each)(?: of)? (?:(?:my|the|these|those) )?"
+    r"(?:(?:pending|open) )?(?:(?P<name>.+) )?(?:goals|questions)(?: here)?)"
 )
 _PREVIEW = re.compile(
     r"(?:what(?:'?s| is) (?:the )?(?:current|next|active)(?: question| decision)?"
@@ -382,23 +384,17 @@ def _scoped_answer(instruction: str, objectives: dict[int, str]) -> tuple[str, s
     match = _SCOPED.fullmatch(_command(instruction))
     if not match or redact_credentials(instruction) != instruction:
         return "", set()
-    choice, scope = match.groups()
-    if scope.startswith("goal"):
-        return choice, {int(n) for n in re.findall(r"\d+", scope)}
-    group = re.fullmatch(
-        r"(all|both|each of) (?:(?:my|the) )?(?:(.+) )?(?:goals|questions)(?: here)?", scope
-    )
-    if not group:
-        return "", set()
-    name = group[2]
+    if match["ids"]:
+        return match["choice"], {int(n) for n in re.findall(r"\d+", match["ids"])}
+    name = match["name"]
     numbers = {
         number
         for number, objective in objectives.items()
         if not name or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", objective.casefold())
     }
-    if group[1] == "both" and len(numbers) != _PAIR_SIZE:
+    if match["group"] == "both" and len(numbers) != _PAIR_SIZE:
         return "", set()
-    return choice, numbers
+    return match["choice"], numbers
 
 
 _READ_ONLY = re.compile(

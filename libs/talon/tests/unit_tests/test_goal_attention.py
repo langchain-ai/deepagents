@@ -890,7 +890,12 @@ async def test_shared_answers_require_a_matching_choice(tmp_path: Path, chat: Ch
             assert "Goal 2 still needs a separate decision" in response
 
 
-async def test_shared_choice_is_limited_to_owner_named_goals(tmp_path: Path, chat: Chat) -> None:
+@pytest.mark.parametrize(
+    "group", ["all my Analytics", "both of the Analytics", "all pending Analytics"]
+)
+async def test_shared_choice_is_limited_to_owner_named_goals(
+    tmp_path: Path, chat: Chat, group: str
+) -> None:
     async with running(tmp_path, chat) as (_, agent):
         for index, name in enumerate(("Analytics A", "Analytics B", "Billing"), 1):
             options = [QuestionOption(label="Read-only token"), QuestionOption(label="PDF")]
@@ -902,9 +907,9 @@ async def test_shared_choice_is_limited_to_owner_named_goals(tmp_path: Path, cha
             await chat.say("room", f"/goal {name}")
             await until(lambda index=index: len(agent.requests) == index)
         assert "continuing" not in await chat.ask("Use read-only token for both goals")
-        response = await chat.ask("Use read-only token for all my Analytics goals")
+        response = await chat.ask(f"Use read-only token for {group} goals")
         assert "Goal 1 continuing" in response
         assert "Goal 2 continuing" in response
         assert "Goal 3 continuing" not in response
         assert "Billing" in response
-        assert "Goal 3 continuing" in await chat.ask("Use read-only token for goal 3")
+        assert "Goal 3 continuing" in await chat.ask("Use read-only token for all of my goals")

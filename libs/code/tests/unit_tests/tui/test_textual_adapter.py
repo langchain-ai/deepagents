@@ -2410,6 +2410,62 @@ class TestExecuteTaskTextualAutoApproveInput:
         assert session_state.approval_mode is ApprovalMode.AUTO
 
 
+class TestPluginReload:
+    async def test_resumes_checkpoint_on_new_client_without_another_prompt(
+        self,
+    ) -> None:
+        request = {"type": "plugin_reload", "plugin_id": "linear@official"}
+        chunk = _hitl_interrupt_chunk(request)
+        original = _SequencedAgent([[chunk]])
+        replacement = _SequencedAgent([[chunk], []])
+        reload_plugin = AsyncMock(return_value=(replacement, "Reloaded"))
+        await execute_task_textual(
+            user_input="post the rollout note",
+            agent=original,
+            assistant_id="assistant",
+            session_state=_session_state(),
+            adapter=TextualUIAdapter(
+                mount_message=_mock_mount,
+                update_status=_noop_status,
+                request_approval=_mock_approval,
+            ),
+            request_reload=reload_plugin,
+        )
+        reload_plugin.assert_awaited_once_with("thread-1", "linear@official")
+        assert len(original.stream_inputs) == 1
+        resumed, duplicate = replacement.stream_inputs
+        assert isinstance(resumed, Command)
+        assert resumed.resume == {"interrupt-1": "Reloaded"}
+        assert isinstance(duplicate, Command)
+        assert isinstance(duplicate.resume, dict)
+        assert "unavailable" in duplicate.resume["interrupt-1"]
+        assert original.contexts[0]["turn_id"] == replacement.contexts[0]["turn_id"]
+        assert replacement.configs[0]["configurable"]["thread_id"] == "thread-1"
+
+    async def test_subagent_cannot_restart_the_parent(self) -> None:
+        request = {"type": "plugin_reload", "plugin_id": "linear@official"}
+        _, mode, data = _hitl_interrupt_chunk(request)
+        agent = _SequencedAgent([[(("task:child",), mode, data)], []])
+        reload_plugin = AsyncMock()
+        await execute_task_textual(
+            user_input="hello",
+            agent=agent,
+            assistant_id="assistant",
+            session_state=_session_state(),
+            adapter=TextualUIAdapter(
+                mount_message=_mock_mount,
+                update_status=_noop_status,
+                request_approval=_mock_approval,
+            ),
+            request_reload=reload_plugin,
+        )
+        reload_plugin.assert_not_awaited()
+        resumed = agent.stream_inputs[-1]
+        assert isinstance(resumed, Command)
+        assert isinstance(resumed.resume, dict)
+        assert "unavailable" in resumed.resume["interrupt-1"]
+
+
 def _ask_user_interrupt_chunk(payload: dict[str, Any]) -> tuple[Any, ...]:
     """Build an updates-stream chunk containing one ask_user interrupt."""
     interrupt = SimpleNamespace(id="interrupt-1", value=payload)

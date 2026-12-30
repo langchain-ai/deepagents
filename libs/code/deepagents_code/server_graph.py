@@ -587,6 +587,11 @@ async def _make_graphs_in_environment(
             else None
         )
 
+        if config.interactive and config.enable_ask_user and sandbox_backend is None:
+            from deepagents_code.plugins.reload import request_reload
+
+            tools.append(request_reload)
+
         agent, composite_backend = create_cli_agent(
             model=result.model,
             assistant_id=config.assistant_id,

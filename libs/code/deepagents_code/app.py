@@ -20464,7 +20464,91 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             return await self._reload_settings_from_environment()
 
-    async def _run_reload_unlocked(self) -> None:
+    async def _request_plugin_reload(
+        self, thread_id: str, plugin_id: str
+    ) -> tuple[RemoteAgent | None, str]:
+        """Confirm a newly enabled plugin at a main-agent interrupt checkpoint.
+
+        Returns:
+            The replacement client, if any, and a result for the paused tool.
+
+        Raises:
+            RuntimeError: If the original checkpoint cannot be resumed safely.
+        """
+        import re
+
+        original = self._remote_agent()
+        if (
+            original is None
+            or self._server_proc is None
+            or self._server_kwargs is None
+            or self._sandbox_type
+            or not thread_id
+            or thread_id != self._lc_thread_id
+            or not re.fullmatch(r"[\w.-]+@[\w.-]+", plugin_id, re.ASCII)
+        ):
+            return None, "Plugin reload requires a local interactive session."
+
+        discovered, fingerprints = await asyncio.to_thread(
+            self._discover_plugins_with_fingerprints
+        )
+        if (
+            plugin_id in self._session_plugin_ids
+            or fingerprints.keys() != self._session_plugin_ids | {plugin_id}
+            or discovered.broken
+        ):
+            return None, "No single newly enabled plugin matches. Check /plugins."
+        confirm = "Reload and continue"
+        answer = await self._request_ask_user(
+            [
+                {
+                    "type": "multiple_choice",
+                    "question": (
+                        f"Activate {plugin_id}? This reloads all configuration, "
+                        "including hooks and MCP servers, and restarts the agent."
+                    ),
+                    "choices": [{"value": "Cancel"}, {"value": confirm}],
+                }
+            ]
+        )
+        decision = await answer
+        if decision["type"] != "answered" or decision["answers"] != [confirm]:
+            return None, "User declined reload. Do not retry."
+        async with self._environment_mutation_lock:
+            _, current = await asyncio.to_thread(
+                self._discover_plugins_with_fingerprints
+            )
+            if self._plugin_fingerprints_changed(fingerprints, current):
+                return (
+                    None,
+                    "Plugin files changed during confirmation. Run /reload manually.",
+                )
+            if (
+                self._exiting
+                or self._agent is not original
+                or self._lc_thread_id != thread_id
+            ):
+                msg = "Session changed before plugin reload."
+                raise RuntimeError(msg)
+            await self._run_reload_unlocked(at_plugin_checkpoint=True)
+            replacement = self._remote_agent()
+            if replacement is original:
+                return (
+                    None,
+                    "Reload did not restart the server. Check the reload report.",
+                )
+            if replacement is None or self._lc_thread_id != thread_id or self._exiting:
+                msg = "Cannot resume the plugin reload. Check the session and restart."
+                raise RuntimeError(msg)
+            await replacement.aensure_thread({"configurable": {"thread_id": thread_id}})
+            if plugin_id not in self._session_plugin_ids:
+                return replacement, "Server restarted but the plugin was not loaded."
+            return replacement, (
+                "Server restarted. Check the refreshed tools and sign-in requirements "
+                "before continuing the original task."
+            )
+
+    async def _run_reload_unlocked(self, *, at_plugin_checkpoint: bool = False) -> None:
         """Run `/reload` while the environment mutation lock is held."""
         from deepagents_code.config import get_glyphs
 
@@ -20678,7 +20762,11 @@ class DeepAgentsApp(App):
                     )
 
                 if self._server_proc is not None and self._server_kwargs is not None:
-                    if self._agent_running and self._agent_worker:
+                    if at_plugin_checkpoint:
+                        # The TUI worker owns the pending Command(resume=...).
+                        # Keep it and its queue alive across the server restart.
+                        preserved = []
+                    elif self._agent_running and self._agent_worker:
                         # `/reload` runs detached, so submissions can queue
                         # while discovery is in progress. `_cancel_worker()`
                         # clears the queue, but these messages belong to the
@@ -22490,6 +22578,7 @@ class DeepAgentsApp(App):
                 graph_input=graph_input,
                 rubric=rubric,
                 goal_active=goal_backed_grading,
+                request_reload=self._request_plugin_reload,
                 on_rubric_evaluation_end=(
                     _record_goal_grading_run if goal_backed_grading else None
                 ),

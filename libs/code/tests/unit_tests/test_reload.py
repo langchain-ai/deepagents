@@ -1022,7 +1022,9 @@ class TestReloadFromEnvironment:
         "key",
         [
             "ALL_PROXY",
+            "AWS_CA_BUNDLE",
             "CURL_CA_BUNDLE",
+            "grpc_proxy",
             "HTTPS_PROXY",
             "https_proxy",
             "HTTP_PROXY",
@@ -1030,6 +1032,8 @@ class TestReloadFromEnvironment:
             "REQUESTS_CA_BUNDLE",
             "SSL_CERT_DIR",
             "SSL_CERT_FILE",
+            "WSS_PROXY",
+            "WS_PROXY",
         ],
     )
     def test_dotenv_network_settings_require_a_trusted_source(

@@ -422,13 +422,17 @@ _PROJECT_DOTENV_DENIED_ENV_KEYS = frozenset(
         SHELL_ALLOW_LIST,
         EXTRA_SKILLS_DIRS,
         "ALL_PROXY",
+        "AWS_CA_BUNDLE",
         "CURL_CA_BUNDLE",
+        "GRPC_PROXY",
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "NO_PROXY",
         "REQUESTS_CA_BUNDLE",
         "SSL_CERT_DIR",
         "SSL_CERT_FILE",
+        "WSS_PROXY",
+        "WS_PROXY",
     }
 )
 """Env keys a *project* `.env` must not inject, even though they are otherwise

@@ -22592,14 +22592,15 @@ class DeepAgentsApp(App):
                 # Merged counts can newly make the total partial; an
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
-            detaching_hosted = self._exiting and self._hosted_agent() is not None
-            # Settle the display on the committed total. Only a completed turn
-            # is read back: a cancelled run does not store the step it was in,
-            # and the streamed totals already seen are closer to what was
-            # actually spent than that turn's stale checkpoint.
+            hosted = self._hosted_agent() is not None
+            detaching_hosted = self._exiting and hosted
+            # Settle the local display on the committed total after a completed
+            # turn. A cancelled run has a stale checkpoint, and hosted turns
+            # get their displayed cost from the background thread refresh.
             if turn_completed and self._lc_thread_id is not None:
-                await self._sync_session_cost_from_checkpoint()
-                await self._refresh_cache_timing()
+                if not hosted:
+                    await self._sync_session_cost_from_checkpoint()
+                    await self._refresh_cache_timing()
             elif not detaching_hosted and turn_stats.request_count > 0:
                 # An interrupted turn never reads the checkpoint back (its
                 # last step is not stored), but the model *was* reached,

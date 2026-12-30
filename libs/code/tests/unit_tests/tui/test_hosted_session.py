@@ -1382,6 +1382,50 @@ class TestHostedAgent:
         # Not blamed on an agent of this machine's: the sentence stands alone.
         assert shown == [said]
 
+    async def test_a_hosted_turn_skips_post_turn_checkpoint_state_reads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        get_state = AsyncMock()
+        monkeypatch.setattr(agent, "aget_state", get_state, raising=False)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            with patch(
+                "deepagents_code.tui.textual_adapter.execute_task_textual",
+                new_callable=AsyncMock,
+            ):
+                await app._run_agent_task("hello")
+                await pilot.pause()
+
+            assert not app._agent_running
+            get_state.assert_not_awaited()
+
+    async def test_a_hosted_prompt_skips_local_cold_cache_checks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        app = _hosted_app(_Hosted())
+        cold_warning = AsyncMock(return_value=None)
+        handoff = AsyncMock(return_value=True)
+        process = AsyncMock()
+        monkeypatch.setattr(app, "_cold_cache_warning_for", cold_warning)
+        monkeypatch.setattr(app, "_should_offer_cache_handoff", handoff)
+        monkeypatch.setattr(app, "_process_message", process)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._context_tokens = 10_000
+            assert app._status_bar is not None
+            app._status_bar.cache_expires_at = datetime.now(UTC) - timedelta(minutes=10)
+
+            await app._submit_input("hello robin", "normal")
+
+        cold_warning.assert_not_awaited()
+        handoff.assert_not_awaited()
+        process.assert_awaited_once_with("hello robin", "normal")
+
 
 class _HostedAsks(_Hosted):
     """A hosted agent whose turn stops for a tool call and carries on once answered."""

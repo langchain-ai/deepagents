@@ -11776,6 +11776,8 @@ class DeepAgentsApp(App):
         from deepagents_code.cold_cache import parse_cache_timestamp
         from deepagents_code.sessions import refresh_thread_activity
 
+        if self._hosted_agent() is not None:
+            return
         thread_id = self._lc_thread_id
         if not self._agent or not thread_id:
             return
@@ -15146,16 +15148,22 @@ class DeepAgentsApp(App):
         cost warning applies.
         """
         hosted = self._hosted_agent()
-        if hosted is not None and message.mode == "normal":
-            # Only a prompt the service itself announced is work it already
-            # has. The same words typed here are a new message to send.
-            sent_from = hosted.next_turn_shows(
-                message.correlation_id if message.origin == "external" else None
-            )
-            if sent_from:
-                # A prompt nobody typed here would otherwise read as one that
-                # was. The words are the agent's own, not the service's.
-                await self._mount_message(AppMessage(sent_from))
+        if hosted is not None:
+            if message.mode == "normal":
+                # Only a prompt the service itself announced is work it already
+                # has. The same words typed here are a new message to send.
+                sent_from = hosted.next_turn_shows(
+                    message.correlation_id if message.origin == "external" else None
+                )
+                if sent_from:
+                    # A prompt nobody typed here would otherwise read as one that
+                    # was. The words are the agent's own, not the service's.
+                    await self._mount_message(AppMessage(sent_from))
+            # Hosted services pick their own model and manage prompt caching
+            # remotely, so skip local cache-expiry / cold-cache checks before
+            # mounting the prompt.
+            await self._process_message(message.text, message.mode)
+            return
         mode = _load_cache_prompt_mode()
         if mode == "off":
             await self._process_message(message.text, message.mode)
@@ -15309,7 +15317,9 @@ class DeepAgentsApp(App):
             )
             queued_widget = QueuedUserMessage(value)
             self._queued_widgets.append(queued_widget)
-            await self._mount_message(queued_widget)
+            await self._mount_message(
+                queued_widget, jump_to_tail=origin == "interactive"
+            )
             self._sync_status_queued()
             if self._connecting:
                 self._reveal_connection_status()
@@ -16820,7 +16830,11 @@ class DeepAgentsApp(App):
                 deferred when graph middleware must first repair dangling tool
                 calls.
         """
-        if not self._agent or not self._lc_thread_id:
+        if (
+            not self._agent
+            or not self._lc_thread_id
+            or self._hosted_agent() is not None
+        ):
             return True
         thread_id = self._lc_thread_id
         # Skip and mark only when this call reads the thread itself. A caller
@@ -22592,22 +22606,28 @@ class DeepAgentsApp(App):
                 # Merged counts can newly make the total partial; an
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
-            detaching_hosted = self._exiting and self._hosted_agent() is not None
+            hosted_agent = self._hosted_agent() is not None
+            detaching_hosted = self._exiting and hosted_agent
             # Settle the display on the committed total. Only a completed turn
             # is read back: a cancelled run does not store the step it was in,
             # and the streamed totals already seen are closer to what was
-            # actually spent than that turn's stale checkpoint.
-            if turn_completed and self._lc_thread_id is not None:
-                await self._sync_session_cost_from_checkpoint()
-                await self._refresh_cache_timing()
-            elif not detaching_hosted and turn_stats.request_count > 0:
-                # An interrupted turn never reads the checkpoint back (its
-                # last step is not stored), but the model *was* reached,
-                # and the checkpoint read is the only other thing that advances
-                # the in-memory request time. Leaving it stale would make the
-                # very next send report "no record of when this thread last
-                # reached the model" seconds after a turn that plainly did.
-                await self._stamp_cache_identity_locally()
+            # actually spent than that turn's stale checkpoint. Hosted services
+            # do not persist dcode's local cost or prompt-cache channels in
+            # graph state (`session.refresh_thread` below refreshes hosted cost
+            # asynchronously), so skip checkpoint reconciliation for them.
+            if not hosted_agent:
+                if turn_completed and self._lc_thread_id is not None:
+                    await self._sync_session_cost_from_checkpoint()
+                    await self._refresh_cache_timing()
+                elif turn_stats.request_count > 0:
+                    # An interrupted turn never reads the checkpoint back (its
+                    # last step is not stored), but the model *was* reached,
+                    # and the checkpoint read is the only other thing that
+                    # advances the in-memory request time. Leaving it stale
+                    # would make the very next send report "no record of when
+                    # this thread last reached the model" seconds after a turn
+                    # that plainly did.
+                    await self._stamp_cache_identity_locally()
             if not detaching_hosted:
                 # Finalize any subagent rows left "running" — an interrupt
                 # cancels the worker before the bridge emits terminal events (a
@@ -24406,7 +24426,13 @@ class DeepAgentsApp(App):
         if isinstance(widget, QueuedUserMessage):
             # Queued placeholders mount at the bottom and stay out of the
             # message store; drain remounts them as real UserMessage widgets.
+            if jump_to_tail and self._message_store.has_messages_below:
+                await self._ensure_transcript_spacers(messages)
+                await self._move_transcript_window_to_tail(messages, jump_to_tail=True)
             await messages.mount(widget)
+            if jump_to_tail:
+                with suppress(NoMatches, ScreenStackError):
+                    self.query_one("#chat", VerticalScroll).anchor()
             try:
                 input_container = self.query_one("#bottom-app-container", Container)
                 input_container.scroll_visible()

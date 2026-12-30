@@ -33,11 +33,13 @@ CHAT_CHANGES = frozenset(
         "create",
         "direct",
         "resume",
+        "check",
         "answer",
         "pause",
         "clear",
         "defer",
         "prioritize",
+        "ask",
         "answer_queue",
     }
 )
@@ -219,18 +221,20 @@ QUESTION_CHOICES = TypeAdapter(list[QuestionChoice])
 
 
 @tool
-async def manage_goal(
+async def manage_goal(  # noqa: PLR0913  # Keep existing tool arguments and add ordered goal IDs.
     action: Literal[
         "list",
         "create",
         "direct",
         "pause",
         "resume",
+        "check",
         "clear",
         "answer",
         "queue",
         "defer",
         "prioritize",
+        "ask",
         "answer_queue",
         "stop_files",
         "wait",
@@ -240,6 +244,7 @@ async def manage_goal(
     seconds: int | None = None,
     *,
     answers: list[QuestionChoice] | None = None,
+    goal_ids: list[int] | None = None,
 ) -> str:
     """Manage the owner's finite goals in this conversation.
 
@@ -256,21 +261,32 @@ async def manage_goal(
     Check the source for live status; never infer completion from the list.
     When the owner asks to stop goal files, call stop_files immediately. Omit goal_id
     for a standing preference covering all their goals here, even if also saving it in memory.
-    Use explicit commands like "pause goal 2", "resume goal 2" or "clear goal 2".
+    For "resume the blocked goals", call resume once without IDs to send pending
+    questions one at a time. Never choose answers or approve tools for the owner.
+    For "resume disabled goals" or "resume paused goals", call resume without IDs.
+    For "check waiting goals", call check without IDs to schedule fresh dependency
+    checks. Report what was scheduled and what stayed on hold. For status inquiries
+    use list. For individual changes, use pause, resume or clear with the goal ID.
     Clear removes it permanently. If unclear, ask only "Should I clear goal 2?"
     (substitute the action and number). Require a direct reply or an explicit command.
     Use queue for the current, next or deferred questions. Show the requested
     decisions with goal IDs, objectives, choices and recommendations. Previewing
-    changes nothing. Use defer to set aside the current decision or prioritize
-    with the requested goal_id to take its question next. Call changes alone.
-    For a shared answer, read queue first. Match only current steps in the
-    owner's explicit scope, including queued and deferred questions. Call
-    answer_queue once with each matching question_id and its own choice number
-    by meaning. Read-only never covers a write, review or merge. Skip a broader
+    changes nothing. When asked to send, repeat or walk through questions, use
+    ask to deliver the actual structured prompts one at a time. Omit IDs for
+    the current question or pass goal_ids in order for a group. Do not paraphrase
+    the prompts or create replacements with ask_user. Use defer to set aside the
+    current decision or prioritize to take a question next. Call changes alone.
+    For an explicit shared option or label like "For goals 1 and 3, option 1
+    for each", call answer_queue without arguments and Talon matches the owner's
+    message against current questions. Otherwise read queue first and supply
+    answers for matching questions in the owner's explicit scope, including
+    deferred questions. Never infer a group from a bare yes.
+    Read-only never covers a write, review or merge. Skip a broader
     request unless it offers the narrower option. Never include recovery retries
     or tool approvals. A bare reply applies only to an unambiguous current prompt.
     If scope is uncertain ask once, naming the proposed group and asking for an
-    explicit reply like "Use CSV for goals 1 and 3". Report goals continuing,
+    explicit reply like "Use CSV for goals 1 and 3". If matching fails, use ask
+    to present the pending questions directly. Report goals continuing,
     changed or still pending. Keep question IDs internal.
     For "for goal 2, my answer is CSV", pass the answer verbatim (CSV), never
     use answer for tool approvals. Apply multiple requested changes one at a
@@ -288,34 +304,43 @@ async def manage_goal(
     authorized fixes first. Use ask_user for a necessary owner decision.
 
     Args:
-        action: In chat: list, create, direct, pause, resume, clear, answer, queue,
-            defer, prioritize, answer_queue or stop_files.
+        action: In chat: list, create, direct, pause, resume, check, clear, answer, queue,
+            defer, prioritize, ask, answer_queue or stop_files.
             On unattended turns: list, direct or resume. During goal work: wait.
-        goal_id: Conversation-local number. Omit for create, wait or a unique target.
+        goal_id: Conversation-local number. Omit for groups, create, wait or a unique target.
         text: New objective, owner direction, explicit answer or worker finding.
             For wait, identify the pending condition and next permitted check.
             To defer, quote the owner's hold or known future event verbatim in double quotes.
         seconds: Positive delay for wait only. Talon resumes automatically.
-        answers: For answer_queue, copy each goal_id and question_id from queue
-            and select its matching numbered option.
+        answers: Omit for automatic matching. Otherwise copy each goal_id and
+            question_id from queue and select its matching numbered option.
+        goal_ids: For ask, goal numbers in presentation order instead of goal_id.
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
         return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
     if action in {"create", "direct", "answer", "wait"} and not text.strip():
         return f"Provide text for {action}."
+    if action == "ask":
+        if goal_ids is not None and (not goal_ids or goal_id is not None):
+            return "Provide either goal_id or a nonempty list of goal_ids."
+        text = " ".join(map(str, goal_ids or []))
     if action == "answer_queue":
-        if not answers:
-            return "Select matching questions from queue."
-        text = QUESTION_CHOICES.dump_json(answers).decode()
+        if goal_id is not None or goal_ids is not None:
+            return "Use answers for selected questions or omit IDs for automatic matching."
+        text = QUESTION_CHOICES.dump_json(answers).decode() if answers is not None else ""
     if action == "wait":
         if seconds is None or seconds <= 0:
             return "Provide a positive wait duration in seconds."
         text = f"{seconds} {text.strip()}"
     result = await handler(action, goal_id, text)
+    _record_goal_result(action, result)
+    return result
+
+
+def _record_goal_result(action: str, result: str) -> None:
     if chat := _CHAT.get():
         if isinstance(result, GoalHandoff):
             chat.handoff = True
         elif action == "list":
             chat.listed = True
-    return result

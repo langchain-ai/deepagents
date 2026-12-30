@@ -128,8 +128,32 @@ def _chat_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
 _VERBS = {"pause": "pause", "resume": "resume", "clear": "clear", "delete": "clear"}
 
 
+def _group_request(message: str) -> tuple[str, str] | None:
+    """Bind a group operation to the owner's complete request."""
+    match = re.fullmatch(
+        r"(?:(?:can|could|would) you )?(?:please,? )?"
+        r"(resume|check(?: on)?) (?:all (?:of )?)?(?:(?:the|my) )?"
+        r"(blocked|paused|disabled|waiting) goals(?: here)?(?: now)?[.!?]?",
+        " ".join(message.casefold().split()),
+    )
+    if not match:
+        return None
+    action, status = match.groups()
+    if action == "resume" and status != "waiting":
+        return action, "paused" if status == "disabled" else status
+    if action.startswith("check") and status == "waiting":
+        return "check", status
+    return None
+
+
 def _owner_changes(text: str) -> set[tuple[str, int]]:
     """Accept only complete instructions, never a command embedded in other prose."""
+    text = re.sub(r"^goal (pause|resume) ", r"\1 goal ", text)
+    request = re.fullmatch(
+        r"(?:can|could|would) you (?:please )?((?:pause|resume) goals? [#\d ,&]+)\??", text
+    )
+    if request:
+        text = request[1]
     changes = set()
     for clause in re.split(r"(?:,? and |, )(?=[a-z])", text):
         match = re.fullmatch(
@@ -602,11 +626,29 @@ class Goals:
         session = session or root
         if background:
             return self.background_control(channel, root, message.sender_id, session)
+        return self._chat_control(channel, message, identity, session, proposal)
+
+    def _chat_control(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        identity: tuple[str, str],
+        session: str,
+        proposal: tuple[str, Goal | None] | None,
+    ) -> GoalHandler:
         applied: set[str] = set()
         questions = attention.QuestionTurn(self, channel, identity, message.text)
+        group = _group_request(message.text)
+        targets = []
+        if group and group[1] != "blocked":
+            targets = [
+                (g, g.due)
+                for g in self._owned(*identity)
+                if g.status == group[1] and self.authorized(channel, g)
+            ]
 
         async def handle(action: str, number: int | None, text: str) -> str:
-            if not _allows_request(channel, message, root):
+            if not _allows_request(channel, message, identity[0]):
                 return "Goal access is unavailable here."
             if action == "list":
                 return self._snapshot(*identity)
@@ -620,14 +662,58 @@ class Goals:
                 or (action == "create" and number is not None)
             ):
                 return "That operation is unavailable or already applied."
-            result = await self._chat_update(
-                channel, message, identity, session, action, number, text, proposal, questions
-            )
+            if group and action == group[0] and number is None:
+                applied.add(action)
+                result = (
+                    questions.resume_blocked()
+                    if group[1] == "blocked"
+                    else self._run_group(channel, group[1], targets)
+                )
+            else:
+                result = await self._chat_update(
+                    channel, message, identity, session, action, number, text, proposal, questions
+                )
             if isinstance(result, GoalHandoff) and action != "resume":
                 applied.add(action)
             return result
 
         return handle
+
+    def _run_group(
+        self, channel: ChannelAdapter, status: str, targets: list[tuple[Goal, float]]
+    ) -> str:
+        results = []
+        changed = False
+        for goal, due in targets:
+            if (
+                self.items.get(goal.thread) is not goal
+                or goal.status != status
+                or goal.due != due
+                or not self.authorized(channel, goal)
+            ):
+                continue
+            if goal.resume_when or goal.review_pending or goal.thread in self._drafting:
+                results.append(f"Goal {goal.number} remains on hold.")
+            elif status == "paused":
+                goal.status = "active"
+                results.append(f"Goal {goal.number} resumed.")
+                changed = True
+            elif (
+                not goal.wait_reason
+                or goal.retry_reason
+                or goal.failures
+                or re.search(r'"[^"]+"', goal.wait_reason)
+            ):
+                results.append(f"Goal {goal.number} kept its scheduled retry or quoted wait.")
+            else:
+                goal.due = 0
+                results.append(f"Goal {goal.number} scheduled for a fresh check.")
+                changed = True
+        report = "\n".join(results) or f"No matching {status} goals here."
+        if changed:
+            self.save()
+            return GoalHandoff(report)
+        return report
 
     async def _chat_update(  # noqa: PLR0913  # Separate host identity from tool arguments.
         self,

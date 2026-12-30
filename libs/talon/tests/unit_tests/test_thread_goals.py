@@ -1156,7 +1156,8 @@ async def test_chat_binds_each_requested_change_to_its_goal(script: Script) -> N
     assert script.statuses() == {1: "active"}
 
 
-async def test_chat_pause_resume_and_clear(script: Script) -> None:
+@pytest.mark.parametrize("resume", ["Resume it", "goal resume 1", "Can you resume goal #1?"])
+async def test_chat_pause_resume_and_clear(script: Script, resume: str) -> None:
     await script.send("/goal Check export")
     running = await script.next_turn()
     await script.send("Pause goal 1")
@@ -1164,7 +1165,7 @@ async def test_chat_pause_resume_and_clear(script: Script) -> None:
     chat.finish(await chat.act("pause", "", 1))
     await _until(running.result.cancelled)
     assert script.statuses() == {1: "paused"}
-    await script.send("Resume it")
+    await script.send(resume)
     chat = await script.next_turn()
     chat.finish(await chat.act("resume", ""))
     resumed = await script.next_turn()
@@ -1510,3 +1511,70 @@ async def test_stop_files_revokes_running_goals_for_one_owner(script: Script) ->
     await script.send("/goal files all off", owner="bob")
     assert handlers[2] is not None
     assert not (await handlers[2](b"fixture", "report.csv", None)).success
+
+
+@pytest.mark.parametrize(
+    "instruction", ["resume disabled goals", "Please resume all my paused goals."]
+)
+async def test_resume_group_respects_holds_and_ownership(script: Script, instruction: str) -> None:
+    for name, owner, room in [
+        ("export", "alice", "room"),
+        ("build", "alice", "room"),
+        ("publish", "alice", "room"),
+        ("private", "bob", "room"),
+        ("other", "alice", "elsewhere"),
+    ]:
+        await script.send(f"/goal {name}", owner=owner, chat=room)
+        await script.next_turn()
+        await script.send("/goal pause all", owner=owner, chat=room)
+    await script.send("/goal pause 3 until goal 1 completes")
+    await script.send(instruction)
+    chat = await script.next_turn()
+    result = await chat.act("resume", "")
+    chat.finish(result)
+    assert script.statuses() == {1: "active", 2: "active", 3: "paused", 4: "paused"}
+    assert script.statuses("elsewhere") == {1: "paused"}
+    assert "Goal 3" in result
+    assert "hold" in result
+
+
+async def test_check_waiting_goals_rechecks_dependencies_without_retrying_failures(
+    script: Script,
+) -> None:
+    await script.send("/goal export")
+    first = await script.next_turn()
+    await first.act("wait", "3600 awaiting build")
+    await script.send("/goal publish")
+    (await script.next_turn()).result.set_exception(TimeoutError())
+    await _until(lambda: script.statuses() == {1: "waiting", 2: "waiting"})
+    await script.send("/goal Wait until Friday")
+    held = await script.next_turn()
+    await held.act("wait", '3600 Owner hold: "Wait until Friday"')
+    await script.send("check waiting goals")
+    chat = await script.next_turn()
+    result = await chat.act("check", "")
+    assert "Goal 1" in result
+    assert "Goal 2" in result
+    chat.finish(result)
+    check = await script.next_turn()
+    assert check.request.conversation_id == first.request.conversation_id
+    assert "awaiting build" in check.request.text
+    assert script.statuses() == {1: "active", 2: "waiting", 3: "waiting"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Don't resume disabled goals",
+        "Which goals are paused?",
+        "Resume disabled goals except goal 1",
+    ],
+)
+async def test_group_resume_requires_owner_direction(script: Script, message: str) -> None:
+    await script.send("/goal export")
+    await script.next_turn()
+    await script.send("/goal pause 1")
+    await script.send(message)
+    chat = await script.next_turn()
+    chat.finish(await chat.act("resume", ""))
+    assert script.statuses() == {1: "paused"}

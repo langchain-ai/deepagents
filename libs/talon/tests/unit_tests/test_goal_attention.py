@@ -124,9 +124,18 @@ class Agent(BlockingAgent):
         actions = {
             "What's next?": {"action": "queue"},
             "Let's skip this one": {"action": "defer"},
+            "For goals 1, 2": {"action": "answer_queue"},
+            "For goals 1 and 2, pick option 1": {"action": "answer_queue"},
+            "Resume the blocked goals": {"action": "resume"},
+            "Send me the questions": {"action": "ask"},
+            "Ask about storage again": {"action": "ask", "goal_id": 1},
+            "Walk me through region then storage": {"action": "ask", "goal_ids": [2, 1]},
+            "Send the approval again": {"action": "ask", "goal_id": 3},
             "Take goal 1 next": {"action": "prioritize", "goal_id": 1},
         }
-        if request.text.startswith(("Use ", "Allow ", "CSV ", "yes")):
+        if request.text not in actions and request.text.startswith(
+            ("Use ", "Allow ", "CSV ", "yes", "For ", "Option ", "1 for ")
+        ):
             with goal_scope(request.goal_handler):
                 if self.instruction != request.text:
                     self.instruction = request.text
@@ -913,3 +922,106 @@ async def test_shared_choice_is_limited_to_owner_named_goals(
         assert "Goal 3 continuing" not in response
         assert "Billing" in response
         assert "Goal 3 continuing" in await chat.ask("Use read-only token for all of my goals")
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "For goals 1, 3, 4 and 5, my answer is option 1 for each",
+        "Option 1 for goals 1, 3, 4, and 5",
+        "1 for goals 1, 3, 4 and 5",
+    ],
+)
+async def test_numbered_answer_applies_only_to_named_goals(
+    tmp_path: Path, chat: Chat, instruction: str
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        for index in range(1, 6):
+            await chat.say("room", f"/goal choose storage {index}")
+            await until(lambda index=index: len(agent.requests) == index)
+        response = await chat.ask(instruction)
+        assert "Goal 2 outside" in response
+        await until(lambda: len(agent.requests) == 9)
+        assert all("Answer: Postgres" in r.text for r in agent.requests[5:])
+        assert "Goal 2" in await chat.ask("What's next?")
+
+
+async def test_host_matches_explicit_options_without_agent_selections(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        await chat.say("room", "/goal select region")
+        await until(lambda: len(agent.requests) == 2)
+        assert "continuing" not in await chat.ask("For goals 1, 2")
+        response = await chat.ask("For goals 1 and 2, pick option 1")
+        assert "Goal 1 continuing" in response
+        assert "Goal 2 continuing" in response
+        await until(lambda: len(agent.requests) == 4)
+        assert "Answer: Postgres" in agent.requests[2].text
+        assert "Answer: eu-west" in agent.requests[3].text
+
+
+async def test_numbered_answer_rejects_mismatched_selection(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Which database?")))
+        assert "still needs" in await chat.ask("For goal 1, choose option 2")
+        assert "continuing" not in await chat.ask("Option 1 for all goals except goal 1")
+        assert len(agent.requests) == 1
+
+
+async def test_ask_reposts_structured_questions_in_order(tmp_path: Path, chat: Chat) -> None:
+    async with running(tmp_path, chat) as (_, agent):
+        chat.next_message_id = "old"
+        await chat.say("room", "/goal choose storage")
+        await until(lambda: bool(chat.prompts("room", "Goal 1: Storage")))
+        await chat.say("room", "/goal select region")
+        await chat.say("room", "/goal publish report")
+        await until(lambda: len(agent.requests) == 3)
+        assert "No matching" in await chat.ask("Ask about storage again", "elsewhere")
+        assert "No matching" in await chat.ask("Send the approval again")
+        chat.next_message_id = "new"
+        await chat.ask("Send me the questions")
+        await until(lambda: len(chat.prompts("room", "Goal 1: Storage")) == 2)
+        assert not chat.prompts("room", "Goal 2: Deployment")
+        await chat.ask("Walk me through region then storage")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Deployment")))
+        await chat.say("room", "1")
+        await until(lambda: len(chat.prompts("room", "Goal 1: Storage")) == 3)
+        await chat.say("room", "2", quote="old")
+        assert "Which database?" in await chat.ask("What's next?")
+        await chat.say("room", "1", quote="new")
+        await until(lambda: len(agent.requests) == 5)
+        assert "Answer: eu-west" in agent.requests[3].text
+        assert "Answer: Postgres" in agent.requests[4].text
+        assert not agent.decisions
+
+
+async def test_resume_blocked_restores_questions_without_deciding_approvals(
+    tmp_path: Path, chat: Chat
+) -> None:
+    async with running(tmp_path, chat) as (host, agent):
+        chat.next_message_id = "approval"
+        await chat.say("room", "/goal publish report")
+        await until(lambda: bool(chat.prompts("room", "send_report")))
+        await chat.say("room", "/goal choose storage")
+        await chat.say("room", "/goal select region")
+        await until(lambda: sum(g.status == "blocked" for g in host.goals.items.values()) == 3)
+        await chat.say("room", "/goal defer")
+        await until(lambda: bool(chat.prompts("room", "Goal 2: Storage")))
+        await chat.say("room", "/goal defer")
+        await until(lambda: bool(chat.prompts("room", "Goal 3: Deployment")))
+        chat.next_message_id = "new"
+        response = await chat.ask("Resume the blocked goals")
+        assert "Goal 1" in response
+        assert "approval" in response
+        await until(lambda: len(chat.prompts("room", "Goal 3: Deployment")) == 2)
+        assert len(agent.requests) == 3
+        await chat.say("room", "1")
+        await until(lambda: len(chat.prompts("room", "Goal 2: Storage")) == 2)
+        assert not agent.decisions
+        await chat.say("room", "deny", quote="approval")
+        await until(lambda: bool(agent.decisions))
+        assert agent.decisions == [(agent.requests[0].conversation_id, "reject")]

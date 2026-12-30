@@ -688,6 +688,12 @@ async def test_removed_room_releases_owner_queue_after_restart(tmp_path: Path, c
         await chat.say("new", "ask me")
         await until(lambda: bool(chat.prompts("new", "Which format?")))
         assert len(chat.prompts("old", "Which database?")) == 1
+        await chat.say("new", "1")
+        await chat.say("new", "/goal select region")
+        await until(lambda: bool(chat.prompts("new", "Which region?")))
+        await chat.say("new", "/goal defer")
+        assert "elsewhere" not in await chat.ask("What's next?", "new")
+        assert "Current: Goal 1" in await chat.ask("Take goal 1 next", "new")
 
 
 async def test_preview_defer_and_prioritize_questions_across_restart(

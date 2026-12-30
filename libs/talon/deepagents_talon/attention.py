@@ -285,7 +285,9 @@ class AttentionQueue:
         for other, pending in _pending(self.goals):
             if (other.provider, other.owner) != key or not pending.delivered or pending.deferred:
                 continue
-            if other.root != goal.root or not self.goals.authorized(channel, other):
+            if not self.goals.authorized(channel, other):
+                continue
+            if other.root != goal.root:
                 return "A prompt is active elsewhere. Answer or defer it there first."
             pending.deferred = True
         item.deferred = False
@@ -492,6 +494,7 @@ class QuestionTurn:
             and goal.root != root
             and item.delivered
             and not item.deferred
+            and self.goals.authorized(self.channel, goal)
             for goal, item in _pending(self.goals)
         ):
             return "Active elsewhere"

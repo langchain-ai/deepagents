@@ -4015,7 +4015,7 @@ def _select_claude_session(session_id: str) -> ClaudeSession | None:
         )
         sys.exit(2)
     try:
-        session = select_session(session_id, stderr)
+        session = select_session(session_id)
         if session is not None:
             os.chdir(session.cwd)
     except (OSError, ClaudeSessionError) as exc:

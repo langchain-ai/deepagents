@@ -12,14 +12,12 @@ from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from rich.text import Text
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
     from langchain_core.messages import BaseMessage
     from langchain_core.messages.tool import ToolCall
-    from rich.console import Console
 
 
 class ClaudeSessionError(Exception):
@@ -245,7 +243,7 @@ def _history(records: list[dict[str, object]]) -> list[BaseMessage]:
     return messages
 
 
-def select_session(session_id: str, console: Console) -> ClaudeSession | None:
+def select_session(session_id: str) -> ClaudeSession | None:
     """Resolve a Claude Code UUID or let the user select a recent transcript.
 
     Returns:
@@ -264,29 +262,25 @@ def select_session(session_id: str, console: Console) -> ClaudeSession | None:
             return session
         msg = f"No unique readable Claude Code session found for {session_id}."
         raise ClaudeSessionError(msg)
-    paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-    sessions = list(
-        islice((session for path in paths if (session := _describe(path))), 20)
-    )
+    return _browse_sessions(paths)
+
+
+def _browse_sessions(paths: list[Path]) -> ClaudeSession | None:
+    from deepagents_code.tui.screens.claude_session_picker import ClaudeSessionPicker
+
+    sessions: list[tuple[ClaudeSession, float]] = []
+    for path in paths:
+        try:
+            modified_at = path.stat().st_mtime
+        except OSError:
+            continue
+        if session := _describe(path):
+            sessions.append((session, modified_at))
     if not sessions:
         msg = "No local Claude Code sessions found."
         raise ClaudeSessionError(msg)
-    for index, session in enumerate(sessions, 1):
-        label = "".join(char for char in session.title if char.isprintable())[:80]
-        console.print(Text(f"{index:>2}. {label} ({str(session.cwd)!r})"))
-    from rich.prompt import Prompt
-
-    try:
-        selection = Prompt.ask(
-            "Resume Claude Code session (Enter to cancel)",
-            choices=[str(index) for index in range(1, len(sessions) + 1)],
-            show_choices=False,
-            default="",
-            console=console,
-        )
-    except EOFError:
-        return None
-    return sessions[int(selection) - 1] if selection else None
+    sessions.sort(key=lambda entry: (-entry[1], entry[0].path))
+    return ClaudeSessionPicker(sessions).run()
 
 
 async def import_session(session: ClaudeSession, *, agent_name: str, cwd: str) -> str:

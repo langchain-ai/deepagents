@@ -198,7 +198,7 @@ async def test_start_automatically_recovers_goal_from_sqlite(
         assert len(chat.sent) == 1
 
 
-@pytest.mark.parametrize("source", ["read_file", "mcp"])
+@pytest.mark.parametrize("source", ["read_file", "mcp", "worker"])
 @pytest.mark.parametrize("decision", ["approve", "deny"])
 async def test_external_receipt_needs_owner_confirmation_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, decision: str
@@ -211,15 +211,25 @@ async def test_external_receipt_needs_owner_confirmation_after_restart(
     release_status.metadata = {"_deepagents_talon_mcp": True}
     monkeypatch.chdir(tmp_path)
     (tmp_path / "result.txt").write_text("Release published")
-    check = (
-        call("read_file", file_path=str(tmp_path / "result.txt"))
-        if source == "read_file"
-        else dispatch("release_status")
-    )
+
+    @tool
+    def check_build() -> str:
+        """Read the build status."""
+        return "Built"
+
+    read = call("read_file", file_path=str(tmp_path / "result.txt"))
+    checks = [read] if source == "read_file" else [dispatch("release_status")]
+    if source == "worker":
+        checks = [
+            call("task", description="Check publication", tools=["read_file"]),
+            read,
+            AIMessage("Published"),
+            call("check_build"),
+        ]
     model = ToolRecorder(
         responses=[
             call("GoalProposal", objective="Check release", criteria="- Published"),
-            check,
+            *checks,
             AIMessage("Release verified"),
             call(
                 "GraderResponse",
@@ -229,7 +239,7 @@ async def test_external_receipt_needs_owner_confirmation_after_restart(
             ),
         ]
     )
-    async with _boot(tmp_path, monkeypatch, model, [release_status]) as (host, chat):
+    async with _boot(tmp_path, monkeypatch, model, [release_status, check_build]) as (host, chat):
         await chat.say("room", "/goal Check release")
         (goal,) = host.goals.items.values()
         await until(lambda: goal.status != "active")

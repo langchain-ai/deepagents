@@ -29,9 +29,23 @@ _MAX_REPORT_CHUNKS = 8
 
 
 def needs_confirmation(message: BaseMessage) -> bool:
-    """Require owner review when file, shell or MCP content can influence the verdict."""
+    """Require owner review when file, shell, MCP or Worker content can influence the verdict."""
     return isinstance(message, ToolMessage) and (
-        message.name in {"read_file", "grep", "ls", "glob", "execute", "call_tool"}
+        message.name
+        in {
+            "read_file",
+            "grep",
+            "ls",
+            "glob",
+            "execute",
+            "call_tool",
+            "task",
+            "start_async_task",
+            "check_async_task",
+            "list_async_tasks",
+            "inspect_subagent",
+            "list_subagents",
+        }
         or message.additional_kwargs.get(MCP_TOOL_METADATA_KEY) is True
     )
 

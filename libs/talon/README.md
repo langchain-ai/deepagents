@@ -670,7 +670,7 @@ Talon regrades the saved result first. You can explicitly waive a requirement.
 The remaining criteria still need evidence. If grading times out, Talon retries
 verification of the saved result. A failed check guides the next attempt.
 
-If a grade uses file, shell, or MCP output, Talon asks you to confirm completion.
+If a grade uses file, shell, MCP, or Worker output, Talon asks you to confirm completion.
 Check the saved result with `/goal` before approving. Denying pauses the goal.
 
 ### Waiting, notifications, and restarts

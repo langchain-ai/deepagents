@@ -1435,6 +1435,27 @@ class TestAHostedTurnStopsToAsk:
         assert agent.answers == [{"ask-1": {"decisions": [{"type": "approve"}]}}]
 
 
+async def test_hosted_turn_finishes_without_reading_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _hosted_app(_Hosted())
+    checkpoint = AsyncMock(return_value={})
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._lc_thread_id = "t1"
+        monkeypatch.setattr(app, "_get_thread_state_values", checkpoint)
+        app._set_agent_running(True)
+        with patch(
+            "deepagents_code.tui.textual_adapter.execute_task_textual",
+            new_callable=AsyncMock,
+        ) as execute:
+            await app._run_agent_task("hello", goal_notice_current=True)
+
+        execute.assert_awaited_once()
+        assert not app._agent_running
+        checkpoint.assert_not_awaited()
+
+
 async def test_live_context_uses_the_latest_hosted_answer() -> None:
     from langchain_core.messages import AIMessageChunk
 

@@ -340,6 +340,8 @@ def _run_trial(
     )
     print(f"$ {' '.join(cmd)}", flush=True)
 
+    # A reused output directory may contain a report from a previous run.
+    report_path.unlink(missing_ok=True)
     # `check=False`: a failing trial may still write a partial report we want
     # to aggregate; the caller inspects the returncode to decide what to do.
     result = subprocess.run(

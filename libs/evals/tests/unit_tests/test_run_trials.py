@@ -6,9 +6,11 @@ import argparse
 import importlib.util
 import json
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -608,10 +610,10 @@ class TestMain:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        def fail(**_: object) -> object:
-            return run_trials._TrialOutcome(report_path=None, returncode=1)
-
-        monkeypatch.setattr(run_trials, "_run_trial", fail)
+        (tmp_path / "evals_report_trial_001.json").write_text('{"correctness": 1.0}')
+        monkeypatch.setattr(
+            run_trials.subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 2))
+        )
         rc = run_trials.main(
             [
                 "--model",
@@ -624,6 +626,7 @@ class TestMain:
         )
         assert rc == 1
         assert "no trial produced a report" in capsys.readouterr().err
+        assert not (tmp_path / "trials_summary.json").exists()
 
     def test_main_aggregates_when_run_trial_succeeds(
         self,

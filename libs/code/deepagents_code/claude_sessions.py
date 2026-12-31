@@ -31,6 +31,8 @@ class ClaudeSession:
     path: Path
     cwd: Path
     title: str
+    git_branch: str | None = None
+    created_at: str | None = None
 
     @property
     def thread_id(self) -> str:
@@ -97,7 +99,7 @@ def _transcripts(session_id: str | None) -> list[Path]:
 
 
 def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
-    cwd = title = ""
+    cwd = title = git_branch = created_at = ""
     records = _records(path)
     try:
         for record in records if full else islice(records, 100):
@@ -107,6 +109,8 @@ def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
             }:
                 continue
             cwd = cwd or _string(record.get("cwd"))
+            git_branch = git_branch or _string(record.get("gitBranch"))
+            created_at = created_at or _string(record.get("timestamp"))
             if record.get("type") == "user":
                 title = title or _user_text(record).strip()
             if cwd and title:
@@ -116,7 +120,13 @@ def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
     finally:
         records.close()
     if cwd and Path(cwd).is_absolute():
-        return ClaudeSession(path, Path(cwd), title or path.stem)
+        return ClaudeSession(
+            path,
+            Path(cwd),
+            title or path.stem,
+            git_branch=git_branch or None,
+            created_at=created_at or None,
+        )
     return None
 
 
@@ -243,6 +253,20 @@ def _history(records: list[dict[str, object]]) -> list[BaseMessage]:
     return messages
 
 
+def list_sessions() -> list[tuple[ClaudeSession, float]]:
+    """Return readable local Claude Code transcripts with mtimes, newest first."""
+    sessions: list[tuple[ClaudeSession, float]] = []
+    for path in _transcripts(None):
+        try:
+            modified_at = path.stat().st_mtime
+        except OSError:
+            continue
+        if session := _describe(path):
+            sessions.append((session, modified_at))
+    sessions.sort(key=lambda entry: (-entry[1], entry[0].path))
+    return sessions
+
+
 def select_session(session_id: str) -> ClaudeSession | None:
     """Resolve a Claude Code UUID or let the user select a recent transcript.
 
@@ -256,31 +280,23 @@ def select_session(session_id: str) -> ClaudeSession | None:
     if session_id and canonical_id is None:
         msg = "Expected a Claude Code session UUID."
         raise ClaudeSessionError(msg)
-    paths = _transcripts(canonical_id)
     if session_id:
+        paths = _transcripts(canonical_id)
         if len(paths) == 1 and (session := _describe(paths[0], full=True)):
             return session
         msg = f"No unique readable Claude Code session found for {session_id}."
         raise ClaudeSessionError(msg)
-    return _browse_sessions(paths)
+    return _browse_sessions()
 
 
-def _browse_sessions(paths: list[Path]) -> ClaudeSession | None:
-    from deepagents_code.tui.screens.claude_session_picker import ClaudeSessionPicker
+def _browse_sessions() -> ClaudeSession | None:
+    from deepagents_code.tui.claude_thread_source import pick_claude_session
 
-    sessions: list[tuple[ClaudeSession, float]] = []
-    for path in paths:
-        try:
-            modified_at = path.stat().st_mtime
-        except OSError:
-            continue
-        if session := _describe(path):
-            sessions.append((session, modified_at))
+    sessions = list_sessions()
     if not sessions:
         msg = "No local Claude Code sessions found."
         raise ClaudeSessionError(msg)
-    sessions.sort(key=lambda entry: (-entry[1], entry[0].path))
-    return ClaudeSessionPicker(sessions).run()
+    return pick_claude_session(sessions)
 
 
 async def import_session(session: ClaudeSession, *, agent_name: str, cwd: str) -> str:

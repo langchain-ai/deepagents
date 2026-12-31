@@ -9,18 +9,22 @@ import pytest
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from textual.widgets import OptionList
 
 from deepagents_code import sessions
 from deepagents_code.claude_sessions import (
     ClaudeSession,
     ClaudeSessionError,
     import_session,
+    list_sessions,
     select_session,
 )
 from deepagents_code.main import parse_args
 from deepagents_code.thread_ownership import OWNER_KEY, ensure_owned
-from deepagents_code.tui.screens.claude_session_picker import ClaudeSessionPicker
+from deepagents_code.tui.claude_thread_source import (
+    ClaudeSessionPickerApp,
+    build_picker_app,
+)
+from deepagents_code.tui.widgets.thread_selector import ThreadOption
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -184,17 +188,32 @@ async def test_picker_finds_older_sessions_and_imports_highlighted_result(
         path.rename(target)
         os.utime(target, (1 + i, 1 + i))
 
-    pickers: list[ClaudeSessionPicker] = []
-    monkeypatch.setattr(ClaudeSessionPicker, "run", lambda self: pickers.append(self))
-    select_session("")
-    picker = pickers[0]
-    async with picker.run_test() as pilot:
-        assert picker.query_one(OptionList).option_count == 23
+    launched: list[ClaudeSessionPickerApp] = []
+
+    def _capture(self: ClaudeSessionPickerApp) -> str | None:
+        launched.append(self)
+        return None
+
+    monkeypatch.setattr(ClaudeSessionPickerApp, "run", _capture)
+    assert select_session("") is None
+    assert len(launched) == 1
+
+    monkeypatch.chdir(tmp_path)
+    app, source = build_picker_app(list_sessions())
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        visible = [w for w in app.screen.query(ThreadOption) if w.display]
+        assert len(visible) == 23
         await pilot.press(*"BILLING")
-        assert picker.query_one(OptionList).option_count == 2
+        await pilot.pause()
+        visible = [w for w in app.screen.query(ThreadOption) if w.display]
+        assert len(visible) == 2
         await pilot.press("down", "enter")
-    assert picker.return_value is not None
-    assert picker.return_value.title == "Fix [bold] billing 0"
+        await pilot.pause()
+    assert app.return_value is not None
+    chosen = source.session_for(app.return_value)
+    assert chosen is not None
+    assert chosen.title == "Fix [bold] billing 0"
     with pytest.raises(ClaudeSessionError, match="Expected a Claude Code session UUID"):
         select_session("*")
 
@@ -219,15 +238,24 @@ async def test_picker_and_import_preserve_user_skill_arguments(
 
 
 async def test_picker_does_not_select_when_search_has_no_results(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session = ClaudeSession(tmp_path / f"{_SESSION}.jsonl", tmp_path, "Fix billing")
-    picker = ClaudeSessionPicker([(session, 100.0)])
-    async with picker.run_test() as pilot:
-        await pilot.press("z", "enter")
-        assert picker.query_one(OptionList).option_count == 0
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+    session = ClaudeSession(tmp_path / f"{_SESSION}.jsonl", other_dir, "Fix billing")
+    app, _source = build_picker_app([(session, 100.0)])
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        visible = [w for w in app.screen.query(ThreadOption) if w.display]
+        assert len(visible) == 1
+        await pilot.press("z", "z", "z", "enter")
+        await pilot.pause()
+        visible = [w for w in app.screen.query(ThreadOption) if w.display]
+        assert len(visible) == 0
         await pilot.press("escape")
-    assert picker.return_value is None
+        await pilot.pause()
+    assert app.return_value is None
 
 
 @pytest.mark.parametrize(

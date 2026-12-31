@@ -2369,13 +2369,14 @@ Two seconds balances responsiveness with avoiding accidental approval
 key presses.
 """
 
-_FULL_COLLECTION_QUIET_SECONDS: float = 2.0
+_FULL_COLLECTION_QUIET_SECONDS: float = 15.0
 """Seconds without a key press, mouse event, or paste after which the user
 counts as idle for the garbage collection that scans the whole heap.
 
 That collection stops the UI thread for hundreds of milliseconds in a long
-session. Two seconds is longer than a pause between words, and short enough
-that the collection is over before most users type the next message.
+session. Fifteen seconds stays out of normal pauses to read a reply or review a
+draft before hitting Enter, while still collecting during genuine lulls (and
+`_FORCED_FULL_COLLECTION_TURNS` still bounds deferred cycles if no lull occurs).
 
 The app looks for input once per period, not per key press. The collection
 therefore starts between one and two periods after the last input.
@@ -3455,6 +3456,11 @@ class _TranscriptSpacer(Static):
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         """Return the spacer row count as its content height."""
         return self._rows
+
+
+@lays_out_once()
+class _MessageTimestampFooter(Static):
+    """Single-pass timestamp footer row under a transcript message."""
 
 
 @lays_out_once(unless_resized=True)
@@ -5648,6 +5654,7 @@ class DeepAgentsApp(App):
                 slash_commands=(
                     self._command_menu() if self._hosted_agent() is not None else None
                 ),
+                hold_paint_on_submit=True,
                 id="input-area",
             )
 
@@ -7985,10 +7992,19 @@ class DeepAgentsApp(App):
                     from deepagents.backends import (  # noqa: F401
                         DEFAULT_EXECUTE_TIMEOUT,
                     )
+                    from genai_prices import Usage, calc_price  # noqa: F401
+                    from genai_prices.data import (  # noqa: F401
+                        providers as _price_providers,
+                    )
                     from langchain.agents.middleware.human_in_the_loop import (  # noqa: F401
                         ApproveDecision,
                     )
                     from langgraph.types import Command  # noqa: F401
+
+                    from deepagents_code import (  # noqa: F401
+                        cold_cache as _cold_cache,
+                        cost_tracking as _cost_tracking,
+                    )
         except Exception:
             logger.warning("Could not prewarm third-party imports", exc_info=True)
 
@@ -11199,7 +11215,27 @@ class DeepAgentsApp(App):
 
     def _check_cache_expiring(self) -> None:
         """Dispatch cache notifications without blocking the UI or other hooks."""
-        if self._cache_expiring_worker and not self._cache_expiring_worker.is_finished:
+        if (
+            self._exiting
+            or self._thread_switching
+            or self._hosted_agent() is not None
+            or self._cache_reconciliation_pending
+            or (
+                self._cache_expiring_worker
+                and not self._cache_expiring_worker.is_finished
+            )
+        ):
+            return
+        expires_at = self._status_bar.cache_expires_at if self._status_bar else None
+        thread_id = self._lc_thread_id
+        if (
+            not thread_id
+            or expires_at is None
+            or self._cache_expiring_seen.get(thread_id) == expires_at
+            or not 0
+            < (expires_at - datetime.now(UTC)).total_seconds()
+            <= _CACHE_EXPIRING_LEAD_SECONDS
+        ):
             return
         self._cache_expiring_worker = self.run_worker(
             self._notify_cache_expiring(), group="cache-expiring", exit_on_error=False
@@ -12311,7 +12347,7 @@ class DeepAgentsApp(App):
         )
         if is_transcript_widget and widget.id != _MESSAGE_BOTTOM_SPACER_ID:
             with suppress(NoMatches):
-                anchor = container.query_one(f"#{_MESSAGE_BOTTOM_SPACER_ID}")
+                anchor = container.get_child_by_id(_MESSAGE_BOTTOM_SPACER_ID)
 
         spinner = self._loading_widget
         if (
@@ -12362,8 +12398,8 @@ class DeepAgentsApp(App):
     def _bottom_spacer(container: Container) -> _TranscriptSpacer | None:
         """Return the bottom transcript spacer if it is mounted."""
         with suppress(NoMatches):
-            return container.query_one(
-                f"#{_MESSAGE_BOTTOM_SPACER_ID}", _TranscriptSpacer
+            return container.get_child_by_id(
+                _MESSAGE_BOTTOM_SPACER_ID, _TranscriptSpacer
             )
         return None
 
@@ -12433,9 +12469,9 @@ class DeepAgentsApp(App):
             except NoMatches:
                 return
         try:
-            top = container.query_one(f"#{_MESSAGE_TOP_SPACER_ID}", _TranscriptSpacer)
-            bottom = container.query_one(
-                f"#{_MESSAGE_BOTTOM_SPACER_ID}", _TranscriptSpacer
+            top = container.get_child_by_id(_MESSAGE_TOP_SPACER_ID, _TranscriptSpacer)
+            bottom = container.get_child_by_id(
+                _MESSAGE_BOTTOM_SPACER_ID, _TranscriptSpacer
             )
         except NoMatches:
             return
@@ -12691,7 +12727,8 @@ class DeepAgentsApp(App):
             self._loading_widget = LoadingWidget(
                 status, started_at=started_at, effort=effort
             )
-            await self._mount_before_queued(messages, self._loading_widget)
+            with self.batch_update():
+                await self._mount_before_queued(messages, self._loading_widget)
         else:
             # A fresh status update means the agent is active again, so
             # un-pause as a backstop in case an approval future was ever
@@ -15373,26 +15410,34 @@ class DeepAgentsApp(App):
             )
         )
 
+    def _release_submit_paint(self) -> None:
+        """End any submission paint hold once the prompt and spinner mount."""
+        if self._chat_input is not None:
+            self._chat_input.release_submit_paint()
+
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         """Handle submitted input from ChatInput widget."""
-        if self._exiting:
-            return
+        try:
+            if self._exiting:
+                return
 
-        self._last_typed_at = None
-        value = event.value
-        mode: InputMode = event.mode  # ty: ignore[invalid-assignment]  # Textual event mode is str at type level but InputMode at runtime
+            self._last_typed_at = None
+            value = event.value
+            mode: InputMode = event.mode  # ty: ignore[invalid-assignment]  # Textual event mode is str at type level but InputMode at runtime
 
-        # Reset quit pending state on any input
-        self._quit_pending = False
+            # Reset quit pending state on any input
+            self._quit_pending = False
 
-        # A bare `exit` quits the app (REPL convention), mirroring `/quit`.
-        # Gated to this interactive path only, so external/scripted callers
-        # (on_external_input) can still send the literal "exit" to the agent.
-        if self._is_exit_keyword(value, mode):
-            self.exit()
-            return
+            # A bare `exit` quits the app (REPL convention), mirroring `/quit`.
+            # Gated to this interactive path only, so external/scripted callers
+            # (on_external_input) can still send the literal "exit" to the agent.
+            if self._is_exit_keyword(value, mode):
+                self.exit()
+                return
 
-        await self._submit_input(value, mode)
+            await self._submit_input(value, mode)
+        finally:
+            self._release_submit_paint()
 
     async def _restore_startup_tip_after_resume_fallback(self) -> None:
         """Mount a startup tip when resume resolution starts a fresh session.
@@ -15446,9 +15491,11 @@ class DeepAgentsApp(App):
         Latching `_startup_tip_dismissed` matters even when no tip is mounted:
         under `-r` the tip is skipped in `compose`, and the flag is what stops
         `_restore_startup_tip_after_resume_fallback` from mounting one after a
-        fallback. Repeat calls are idempotent — the flag is already set and
-        `query_one` raises `NoMatches` for the missing widget.
+        fallback. Repeat calls short-circuit once the flag is latched so later
+        submissions avoid scanning the full transcript DOM for a removed widget.
         """
+        if self._startup_tip_dismissed:
+            return
         self._startup_tip_dismissed = True
         with suppress(NoMatches):
             await self.query_one("#startup-tip", StartupTip).remove()
@@ -21323,6 +21370,9 @@ class DeepAgentsApp(App):
             # here so the elapsed counter includes the whole setup window.
             turn_started_at = time.time()
             await self._set_spinner("Thinking", started_at=turn_started_at)
+            # Release any submit paint hold now that both the prompt and
+            # spinner are mounted, before any awaited turn setup below.
+            self._release_submit_paint()
             if not self._plugin_auto_update_started:
                 self._plugin_auto_update_started = True
                 self._start_plugin_auto_update()
@@ -24164,7 +24214,7 @@ class DeepAgentsApp(App):
         classes = _MESSAGE_TIMESTAMP_FOOTER_CLASS
         if visible:
             classes = f"{classes} {_MESSAGE_TIMESTAMP_FOOTER_VISIBLE_CLASS}"
-        return Static(
+        return _MessageTimestampFooter(
             Content.styled(label, "dim"),
             id=_message_timestamp_footer_id(data.id),
             classes=classes,

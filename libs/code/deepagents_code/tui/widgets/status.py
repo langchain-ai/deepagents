@@ -24,6 +24,7 @@ from deepagents_code._env_vars import HIDE_CWD, HIDE_GIT_BRANCH, is_env_truthy
 from deepagents_code._session_stats import format_cost, format_token_count
 from deepagents_code.config import get_glyphs
 from deepagents_code.tui.widgets._condense_path import condense_path
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets.loading import Spinner
 
 logger = logging.getLogger(__name__)
@@ -567,6 +568,11 @@ class MetricsLine(Widget):
         return first + ellipsis
 
 
+@lays_out_once()
+class _StatusLabel(Static):
+    """Single-pass status-bar label that avoids a second full-screen layout."""
+
+
 class StatusBar(Vertical):
     """Two-line status bar for session identity and runtime metrics."""
 
@@ -828,8 +834,10 @@ class StatusBar(Vertical):
             yield Static("", classes="status-rubric", id="rubric-display")
             yield ModelLabel(id="model-display")
         with Horizontal(classes="status-metrics"):
-            yield Static("", classes="status-connection", id="connection-indicator")
-            yield Static("", classes="status-message", id="status-message")
+            yield _StatusLabel(
+                "", classes="status-connection", id="connection-indicator"
+            )
+            yield _StatusLabel("", classes="status-message", id="status-message")
             yield MetricsLine(classes="status-cache-line", id="cache-display")
             yield MetricsLine(classes="status-context-line", id="tokens-display")
 

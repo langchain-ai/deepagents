@@ -11,6 +11,7 @@ from textual.widgets import Static
 
 from deepagents_code.config import get_glyphs
 from deepagents_code.formatting import format_duration
+from deepagents_code.tui.widgets._layout_once import lays_out_once
 from deepagents_code.tui.widgets._static_update import update_in_place
 
 if TYPE_CHECKING:
@@ -51,6 +52,17 @@ class Spinner:
         return self.frames[self._position]
 
 
+@lays_out_once()
+class _LoadingRow(Horizontal):
+    """Single-pass container row for `LoadingWidget`."""
+
+
+@lays_out_once()
+class _LoadingPart(Static):
+    """Single-pass text cell for `LoadingWidget`."""
+
+
+@lays_out_once()
 class LoadingWidget(Static):
     """Animated loading indicator with status text and elapsed time.
 
@@ -122,16 +134,18 @@ class LoadingWidget(Static):
         Yields:
             Widgets for spinner, status text, and hint.
         """
-        with Horizontal(classes="loading-container"):
-            self._spinner_widget = Static(
+        with _LoadingRow(classes="loading-container"):
+            self._spinner_widget = _LoadingPart(
                 self._spinner.current_frame(), classes="loading-spinner"
             )
             yield self._spinner_widget
 
-            self._status_widget = Static(self._status_text(), classes="loading-status")
+            self._status_widget = _LoadingPart(
+                self._status_text(), classes="loading-status"
+            )
             yield self._status_widget
 
-            self._hint_widget = Static(self._hint_text(0), classes="loading-hint")
+            self._hint_widget = _LoadingPart(self._hint_text(0), classes="loading-hint")
             yield self._hint_widget
 
     def on_mount(self) -> None:

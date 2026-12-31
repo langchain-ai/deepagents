@@ -743,6 +743,7 @@ class _UserMessageContent(Content):
         return strips if height is None else strips[:height]
 
 
+@lays_out_once()
 class UserMessage(Static):
     """Widget displaying a user message.
 
@@ -791,7 +792,7 @@ class UserMessage(Static):
     """
     """`-cancelled` dims a prompt whose turn was interrupted by the user."""
 
-    _expanded: var[bool] = var(False)
+    _expanded: var[bool] = var(False, init=False)
 
     def __init__(
         self,
@@ -1132,6 +1133,7 @@ class UserMessage(Static):
         self.styles.pointer = "default"
 
 
+@lays_out_once()
 class QueuedUserMessage(Static):
     """Widget displaying a queued (pending) user message in grey.
 

@@ -180,6 +180,13 @@ the draft. The timeout only bounds a hold whose release never arrives, so a
 lost release costs one late frame instead of a frozen screen.
 """
 
+_SUBMIT_PAINT_HOLD_TIMEOUT_SECONDS = 0.05
+"""Longest time `ChatInput` may hold the paint across prompt submission.
+
+Holds the composer clear until the app mounts the submitted prompt and loading
+indicator in one frame, while still letting a slow command or check repaint.
+"""
+
 _PAINT_HOLD_MAX_FILES = 1000
 """Largest `@` file index for which a draft edit may hold the paint.
 
@@ -2422,6 +2429,7 @@ class ChatInput(Vertical):
         defer_cache_warmers: bool = False,
         thread_references: bool = True,
         slash_commands: list[CommandEntry] | None = None,
+        hold_paint_on_submit: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2439,12 +2447,16 @@ class ChatInput(Vertical):
                 this machine. Off when the agent cannot read those threads.
             slash_commands: Initial slash-command entries, overriding the
                 default registry list on mount.
+            hold_paint_on_submit: Hold painting while `Submitted` bubbles up so
+                the owner can mount the prompt and clear the composer in one
+                layout pass, then end the hold via `release_submit_paint`.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
         self._defer_cache_warmers = defer_cache_warmers
         self._thread_references = thread_references
         self._initial_slash_commands = slash_commands
+        self._hold_paint_on_submit = hold_paint_on_submit
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2458,6 +2470,7 @@ class ChatInput(Vertical):
         # popup that follows it share one frame. See `_hold_paint`.
         self._paint_hold: contextlib.ExitStack | None = None
         self._waiting_for_prompt_search_paint = False
+        self._waiting_for_submit_paint = False
         self._completion_manager: MultiCompletionManager | None = None
         self._completion_view: _CompletionViewAdapter | None = None
         self._slash_controller: SlashCommandController | None = None
@@ -2921,7 +2934,7 @@ class ChatInput(Vertical):
                 return
         self._hold_paint()
 
-    def _hold_paint(self) -> None:
+    def _hold_paint(self, *, timeout: float = _PAINT_HOLD_TIMEOUT_SECONDS) -> None:
         """Suspend painting until `_release_paint` runs.
 
         A draft change can paint at once, but the completion popup is rebuilt a
@@ -2935,15 +2948,14 @@ class ChatInput(Vertical):
             # The normal release runs on the message loops of this widget and
             # of the popup. A plain event-loop timer also ends the hold when
             # one of them is busy or gone.
-            timer = asyncio.get_running_loop().call_later(
-                _PAINT_HOLD_TIMEOUT_SECONDS, self._release_paint
-            )
+            timer = asyncio.get_running_loop().call_later(timeout, self._release_paint)
             stack.callback(timer.cancel)
             self._paint_hold = stack.pop_all()
 
     def _release_paint(self) -> None:
         """End the paint hold and let the screens paint what it held back."""
         self._waiting_for_prompt_search_paint = False
+        self._waiting_for_submit_paint = False
         hold, self._paint_hold = self._paint_hold, None
         if hold is None:
             return
@@ -2958,6 +2970,24 @@ class ChatInput(Vertical):
                 # repaint request for a child that already left the DOM, and a
                 # paint of such a child fails. A layout pass drops it first.
                 screen.refresh(layout=True, repaint=False)
+
+    def release_submit_paint(self) -> None:
+        """End a submission paint hold once the screen has queued its layouts."""
+        if not self._waiting_for_submit_paint:
+            return
+        if self.is_attached:
+            loop = asyncio.get_running_loop()
+            self.screen.call_next(
+                self.screen.call_next,
+                loop.call_soon,
+                self._release_submit_paint_now,
+            )
+        else:
+            self._release_paint()
+
+    def _release_submit_paint_now(self) -> None:
+        if self._waiting_for_submit_paint:
+            self._release_paint()
 
     def _release_paint_after_popup(self) -> None:
         """End the paint hold once the popup has caught up with the draft.
@@ -2980,7 +3010,9 @@ class ChatInput(Vertical):
             popup.call_next(popup.call_next, loop.call_soon, self._release_edit_paint)
 
     def _release_edit_paint(self) -> None:
-        if not self._waiting_for_prompt_search_paint:
+        if not (
+            self._waiting_for_prompt_search_paint or self._waiting_for_submit_paint
+        ):
             self._release_paint()
 
     def on_prompt_search_panel_rows_changed(
@@ -3479,6 +3511,10 @@ class ChatInput(Vertical):
             self._release_paint()
             self._hold_paint()
             self._waiting_for_prompt_search_paint = self._paint_hold is not None
+        elif self._hold_paint_on_submit:
+            self._release_paint()
+            self._hold_paint(timeout=_SUBMIT_PAINT_HOLD_TIMEOUT_SECONDS)
+            self._waiting_for_submit_paint = self._paint_hold is not None
 
         if self._completion_manager:
             self._completion_manager.reset()

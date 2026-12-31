@@ -926,6 +926,36 @@ def test_grep_explicit_dotfile_glob(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert [match["path"] for match in result.matches] == ["/.settings.fixture"]
 
 
+@pytest.mark.parametrize("use_ripgrep", [True, False], ids=["ripgrep", "python"])
+def test_grep_explicit_file_path_honors_nonmatching_glob(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, use_ripgrep: bool) -> None:
+    """An explicit file excluded by `glob` yields no match in both engines (#8849)."""
+    if use_ripgrep:
+        require_ripgrep()
+    else:
+        monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+    (tmp_path / "guide.md").write_text("needle\n")
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    assert backend.grep("needle", path="/guide.md", glob="*.py").matches == []
+    matching = backend.grep("needle", path="/guide.md", glob="*.md").matches
+    assert matching is not None
+    assert [match["path"] for match in matching] == ["/guide.md"]
+
+
+def test_grep_explicit_file_excluded_by_glob_skips_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The glob check on an explicit file happens before ripgrep runs (#8849)."""
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        msg = "ripgrep must not run for a file excluded by the glob"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", _fail)
+    (tmp_path / "guide.md").write_text("needle\n")
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    assert backend.grep("needle", path="/guide.md", glob="*.py").matches == []
+
+
 def test_grep_ignore_case_python_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`ignore_case=True` finds every capitalization via the Python fallback (#6889)."""
     monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))

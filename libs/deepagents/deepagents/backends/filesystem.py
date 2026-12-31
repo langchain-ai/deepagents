@@ -710,7 +710,7 @@ class FilesystemBackend(BackendProtocol):
         except (OSError, RuntimeError) as e:
             return DeleteResult(error=f"Error deleting '{file_path}': {e}")
 
-    def grep(  # noqa: C901 -- path resolution, glob validation, engine selection, and context attach are each guarded early-exits; splitting them would scatter the partial-error bookkeeping
+    def grep(  # noqa: C901, PLR0911 -- path resolution, glob validation, engine selection, and context attach are each guarded early-exits; splitting them would scatter the partial-error bookkeeping
         self,
         pattern: str,
         path: str | None = None,
@@ -779,6 +779,11 @@ class FilesystemBackend(BackendProtocol):
         except OSError as e:
             search_path = path or "."
             return GrepResult(error=f"Error searching path '{search_path}': {e}", matches=[])
+
+        # ripgrep ignores `--glob` for an explicit file path, so apply the shared
+        # include matcher here, as the Python fallback does for a single file.
+        if glob and base_full.is_file() and not compile_grep_include_glob(glob)(base_full.name):
+            return GrepResult(matches=[])
 
         # Try ripgrep first (with -F flag for literal search)
         results, truncated = self._ripgrep_search(pattern, base_full, glob, max_count, ignore_case=ignore_case)
@@ -1073,8 +1078,8 @@ class FilesystemBackend(BackendProtocol):
         # != search root (#2732). For a directory, set `cwd=base_full` and
         # use `.` as the search path so `--glob` resolves correctly. For a
         # single file, leave `cwd` unset and keep the absolute path —
-        # passing a file path as `cwd` raises `NotADirectoryError`, and globs
-        # are irrelevant for single-file searches.
+        # passing a file path as `cwd` raises `NotADirectoryError`. The glob
+        # for a single file is applied in `grep()` before this call.
         rg_cwd: str | None = None
         if base_full.is_dir():
             cmd.extend(["--", pattern, "."])

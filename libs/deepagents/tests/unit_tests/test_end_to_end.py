@@ -5752,6 +5752,74 @@ def test_file_reference_reaches_model_unchanged(file_block: dict[str, str]) -> N
     assert human_message.content_blocks[0] == file_block
 
 
+@pytest.mark.parametrize("model_type", [RecordingChatOpenAI, RecordingAzureChatOpenAI])
+@pytest.mark.parametrize(
+    ("use_responses_api", "attached"),
+    [(True, True), (False, False), (None, False)],
+)
+def test_openai_url_file_reference_gated_on_responses_api(
+    model_type: type[RecordingChatOpenAI | RecordingAzureChatOpenAI],
+    *,
+    use_responses_api: bool | None,
+    attached: bool,
+) -> None:
+    file_block = {"type": "file", "url": "https://example.com/report.csv", "mime_type": "text/csv"}
+    model = model_type.model_construct(messages=iter([AIMessage(content="ok")]), use_responses_api=use_responses_api)
+    agent = create_deep_agent(model=model)
+
+    agent.invoke({"messages": [HumanMessage(content=[{"type": "text", "text": "Summarize this file."}, file_block])]})
+
+    human_message = next(message for message in model.captured_messages[0] if isinstance(message, HumanMessage))
+    assert human_message.content_blocks[1]["type"] == ("file" if attached else "text")
+    if attached:
+        assert human_message.content_blocks[1] == file_block
+
+
+def test_openai_file_id_reference_reaches_chat_completions_unchanged() -> None:
+    file_block = {"type": "file", "file_id": "file_abc123"}
+    model = RecordingChatOpenAI.model_construct(messages=iter([AIMessage(content="ok")]), use_responses_api=False)
+    agent = create_deep_agent(model=model)
+
+    agent.invoke({"messages": [HumanMessage(content=[file_block])]})
+
+    human_message = next(message for message in model.captured_messages[0] if isinstance(message, HumanMessage))
+    assert human_message.content_blocks[0] == file_block
+
+
+def test_openai_implicit_responses_api_preserves_url_file_reference() -> None:
+    file_block = {"type": "file", "url": "https://example.com/report.pdf", "mime_type": "application/pdf"}
+    model = RecordingChatOpenAI.model_construct(
+        messages=iter([AIMessage(content="ok")]),
+        use_responses_api=None,
+        output_version="responses/v1",
+    )
+    agent = create_deep_agent(model=model)
+
+    agent.invoke({"messages": [HumanMessage(content=[file_block])]})
+
+    human_message = next(message for message in model.captured_messages[0] if isinstance(message, HumanMessage))
+    assert human_message.content_blocks[0] == file_block
+
+
+def test_openai_chat_completions_thread_survives_url_file_block() -> None:
+    file_block = {"type": "file", "url": "https://example.com/report.csv", "mime_type": "text/csv"}
+    model = RecordingChatOpenAI.model_construct(
+        messages=iter([AIMessage(content="first"), AIMessage(content="second")]),
+        use_responses_api=None,
+    )
+    agent = create_deep_agent(model=model, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "url-file-thread"}}
+
+    agent.invoke({"messages": [HumanMessage(content=[{"type": "text", "text": "Summarize this file."}, file_block])]}, config)
+    agent.invoke({"messages": [HumanMessage(content="Hello?")]}, config)
+
+    # Both turns ran with the URL file block scrubbed, while the checkpoint retains the original block.
+    first_human = next(m for m in model.captured_messages[1] if isinstance(m, HumanMessage))
+    assert first_human.content_blocks[1]["type"] == "text"
+    kept = agent.get_state(config).values["messages"]
+    assert any(block["type"] == "file" for m in kept if isinstance(m, HumanMessage) for block in m.content_blocks)
+
+
 def test_utf8_text_read_reaches_model_as_text() -> None:
     model = FixedGenericFakeChatModel(messages=iter([]))
     _read_file_agent(model=model, file_path="/notes.txt", file_content="plain text", encoding="utf-8")

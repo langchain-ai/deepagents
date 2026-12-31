@@ -82,6 +82,17 @@ def _is_inline_document(block: ContentBlock) -> bool:
     return block["type"] == "file" and "base64" in block and block.get("mime_type") != _PDF_MIME_TYPE
 
 
+def _is_url_file(block: ContentBlock) -> bool:
+    """Return whether `block` is a URL-backed `file` reference."""
+    return (
+        block["type"] == "file"
+        and "url" in block
+        and "base64" not in block
+        and "file_id" not in block
+        and block.get("source_type") not in {"base64", "id"}
+    )
+
+
 def _openai_file_model_types() -> tuple[type[Any], ...]:
     """Return the loaded `ChatOpenAI` and `AzureChatOpenAI` classes.
 
@@ -96,9 +107,23 @@ def _openai_file_model_types() -> tuple[type[Any], ...]:
     return tuple(cls for cls in found if cls is not None)
 
 
+def _uses_openai_responses_api(model: BaseChatModel) -> bool:
+    """Return whether a `ChatOpenAI` / `AzureChatOpenAI` model routes to the Responses API."""
+    use_responses_flag = getattr(model, "use_responses_api", None)
+    if isinstance(use_responses_flag, bool):
+        return use_responses_flag
+    use_responses = getattr(model, "_use_responses_api", None)
+    if callable(use_responses):
+        try:
+            return bool(use_responses({}))
+        except (AttributeError, TypeError):
+            return False
+    return False
+
+
 def _openai_responses_accepts(block: ContentBlock, model: BaseChatModel) -> bool:
     """Return whether `model` is an OpenAI Responses model accepting `block`'s MIME type."""
-    return block.get("mime_type") in _OPENAI_FILE_MIME_TYPES and isinstance(model, _openai_file_model_types()) and bool(model.use_responses_api)
+    return block.get("mime_type") in _OPENAI_FILE_MIME_TYPES and isinstance(model, _openai_file_model_types()) and _uses_openai_responses_api(model)
 
 
 def _read_file_placeholder(block: ContentBlock, message: AnyMessage) -> ContentBlock:
@@ -151,6 +176,8 @@ class UnsupportedContentMiddleware(AgentMiddleware[AgentState[ResponseT], Contex
         """
         if _is_inline_document(block):
             return _openai_responses_accepts(block, model)
+        if _is_url_file(block) and isinstance(model, _openai_file_model_types()):
+            return _uses_openai_responses_api(model)
         return _profile_accepts(block, model.profile or {}, in_tool_message=in_tool_message)
 
     def _replace(self, block: ContentBlock, message: AnyMessage) -> ContentBlock:

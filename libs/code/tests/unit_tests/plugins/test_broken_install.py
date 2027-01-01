@@ -17,6 +17,7 @@ from deepagents_code.plugins import (
     install_plugin,
     reinstall_plugin,
     set_installed_plugin_enabled,
+    uninstall_plugin,
 )
 from deepagents_code.plugins.adapters.hooks import discover_plugin_hook_sources
 from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
@@ -225,6 +226,34 @@ def test_manager_shows_needs_repair_with_reinstall_action() -> None:
         option.id for option in _installed_details_options(healthy, divider_width=8)
     ]
     assert "action:reinstall" not in healthy_ids
+
+
+@pytest.mark.usefixtures("plugins")
+def test_cli_distinguishes_disabled_from_not_installed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    text_args = argparse.Namespace(plugin_command="list")
+    json_args = argparse.Namespace(plugin_command="list", output_format="json")
+
+    set_installed_plugin_enabled(HEALTHY, enabled=False)
+    execute_plugin_command(text_args)
+    assert f"disabled {HEALTHY}" in capsys.readouterr().out
+    execute_plugin_command(json_args)
+    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["data"]}
+    assert rows[HEALTHY]["installed"] is True
+    assert rows[HEALTHY]["enabled"] is False
+    assert rows[HEALTHY]["needs_repair"] is False
+    assert rows[BROKEN]["installed"] is True
+    assert rows[BROKEN]["needs_repair"] is True
+
+    uninstall_plugin(HEALTHY)
+    execute_plugin_command(text_args)
+    assert f"not installed {HEALTHY}" in capsys.readouterr().out
+    execute_plugin_command(json_args)
+    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["data"]}
+    assert rows[HEALTHY]["installed"] is False
+    assert rows[HEALTHY]["enabled"] is False
+    assert rows[HEALTHY]["needs_repair"] is False
 
 
 @pytest.mark.usefixtures("plugins")

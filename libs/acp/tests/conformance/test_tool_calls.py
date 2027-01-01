@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool, ToolException, tool
 from langgraph.checkpoint.memory import MemorySaver
 
+from deepagents_acp.server import AgentServerACP
 from tests.conformance.harness import (
     Harness,
     call,
@@ -123,3 +124,24 @@ async def test_edit_file_gets_a_final_update() -> None:
     assert _replies(harness, session_id) == ["Edited"]
     assert harness.client.tool_call(session_id, "call-write_file")[-1].status == "completed"
     check_tool_call(harness.client.tool_call(session_id, "call-edit_file"), "completed")
+
+
+async def test_model_calls_from_an_internal_source_are_not_shown() -> None:
+    class Server(AgentServerACP):
+        internal_model_sources = frozenset({"classifier"})
+
+    nested = scripted_model("Nested reply")
+
+    @tool
+    async def review() -> str:
+        """Ask another model."""
+        await nested.ainvoke("Check", config={"metadata": {"lc_source": "classifier"}})
+        return "reviewed"
+
+    model = scripted_model(reply("", call("review")), "Done")
+    harness = Harness.start(deep_agent(model, tools=[review]), server_class=Server)
+    session_id = await harness.new_session()
+
+    await harness.prompt(session_id, "Go")
+
+    assert _replies(harness, session_id) == ["Done"]

@@ -12,14 +12,12 @@ from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from rich.text import Text
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
     from langchain_core.messages import BaseMessage
     from langchain_core.messages.tool import ToolCall
-    from rich.console import Console
 
 
 class ClaudeSessionError(Exception):
@@ -33,6 +31,8 @@ class ClaudeSession:
     path: Path
     cwd: Path
     title: str
+    git_branch: str | None = None
+    created_at: str | None = None
 
     @property
     def thread_id(self) -> str:
@@ -99,7 +99,7 @@ def _transcripts(session_id: str | None) -> list[Path]:
 
 
 def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
-    cwd = title = ""
+    cwd = title = git_branch = created_at = ""
     records = _records(path)
     try:
         for record in records if full else islice(records, 100):
@@ -109,6 +109,8 @@ def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
             }:
                 continue
             cwd = cwd or _string(record.get("cwd"))
+            git_branch = git_branch or _string(record.get("gitBranch"))
+            created_at = created_at or _string(record.get("timestamp"))
             if record.get("type") == "user":
                 title = title or _user_text(record).strip()
             if cwd and title:
@@ -118,7 +120,13 @@ def _describe(path: Path, *, full: bool = False) -> ClaudeSession | None:
     finally:
         records.close()
     if cwd and Path(cwd).is_absolute():
-        return ClaudeSession(path, Path(cwd), title or path.stem)
+        return ClaudeSession(
+            path,
+            Path(cwd),
+            title or path.stem,
+            git_branch=git_branch or None,
+            created_at=created_at or None,
+        )
     return None
 
 
@@ -245,7 +253,21 @@ def _history(records: list[dict[str, object]]) -> list[BaseMessage]:
     return messages
 
 
-def select_session(session_id: str, console: Console) -> ClaudeSession | None:
+def list_sessions() -> list[tuple[ClaudeSession, float]]:
+    """Return readable local Claude Code transcripts with mtimes, newest first."""
+    sessions: list[tuple[ClaudeSession, float]] = []
+    for path in _transcripts(None):
+        try:
+            modified_at = path.stat().st_mtime
+        except OSError:
+            continue
+        if session := _describe(path):
+            sessions.append((session, modified_at))
+    sessions.sort(key=lambda entry: (-entry[1], entry[0].path))
+    return sessions
+
+
+def select_session(session_id: str) -> ClaudeSession | None:
     """Resolve a Claude Code UUID or let the user select a recent transcript.
 
     Returns:
@@ -258,35 +280,23 @@ def select_session(session_id: str, console: Console) -> ClaudeSession | None:
     if session_id and canonical_id is None:
         msg = "Expected a Claude Code session UUID."
         raise ClaudeSessionError(msg)
-    paths = _transcripts(canonical_id)
     if session_id:
+        paths = _transcripts(canonical_id)
         if len(paths) == 1 and (session := _describe(paths[0], full=True)):
             return session
         msg = f"No unique readable Claude Code session found for {session_id}."
         raise ClaudeSessionError(msg)
-    paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-    sessions = list(
-        islice((session for path in paths if (session := _describe(path))), 20)
-    )
+    return _browse_sessions()
+
+
+def _browse_sessions() -> ClaudeSession | None:
+    from deepagents_code.tui.claude_thread_source import pick_claude_session
+
+    sessions = list_sessions()
     if not sessions:
         msg = "No local Claude Code sessions found."
         raise ClaudeSessionError(msg)
-    for index, session in enumerate(sessions, 1):
-        label = "".join(char for char in session.title if char.isprintable())[:80]
-        console.print(Text(f"{index:>2}. {label} ({str(session.cwd)!r})"))
-    from rich.prompt import Prompt
-
-    try:
-        selection = Prompt.ask(
-            "Resume Claude Code session (Enter to cancel)",
-            choices=[str(index) for index in range(1, len(sessions) + 1)],
-            show_choices=False,
-            default="",
-            console=console,
-        )
-    except EOFError:
-        return None
-    return sessions[int(selection) - 1] if selection else None
+    return pick_claude_session(sessions)
 
 
 async def import_session(session: ClaudeSession, *, agent_name: str, cwd: str) -> str:

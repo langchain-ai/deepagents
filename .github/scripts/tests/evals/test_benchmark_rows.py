@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import uuid
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -89,6 +91,8 @@ def _rows(
     model: str = MODEL,
     benchmark: str = "harvey",
     tasks: list[str] | None = None,
+    harness: str = "bare",
+    commit: str = "",
 ) -> list[dict[str, Any]]:
     """Run the script and return its trial rows.
 
@@ -120,7 +124,9 @@ def _rows(
         "--model",
         model,
         "--harness",
-        "bare",
+        harness,
+        "--commit-sha",
+        commit,
         "--langsmith-experiment",
         "exp",
     ]
@@ -299,6 +305,56 @@ def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:
     assert (run["input_tokens"], run["output_tokens"]) == (400, 40)
 
 
+def test_run_starts_with_its_earliest_trial(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    _trial(root, "a__1", started_at="2026-12-01T09:00:00Z")
+    # Harbor sometimes writes UTC times without an offset.
+    _trial(root, "b__1", started_at="2026-12-01T08:00:00")
+    _trial(root, "c__1", started_at=None)
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out)
+
+    [run] = _read(out / "run.jsonl")
+    assert run["started_at"] == "2026-12-01T08:00:00"
+
+
+def test_cli_harness_version_is_what_most_trials_report(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    for trial, version in (("a__1", "2.1.330"), ("b__1", "2.1.330"),
+                           ("c__1", "2.1.331"), ("d__1", "unknown"),
+                           ("e__1", "unknown"), ("f__1", "unknown")):  # fmt: skip
+        _trial(root, trial, agent_info={"name": "claude-code", "version": version})
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out, harness="claude-code")
+
+    [run] = _read(out / "run.jsonl")
+    assert run["harness_version"] == "2.1.330"
+
+
+def test_deepagents_harness_version_is_the_package_at_the_commit(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    # Harbor's LangGraph agent reports LangGraph's version, not Deep Agents'.
+    _trial(root, "a__1", agent_info={"name": "langgraph", "version": "1.2.25"})
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607  # git on PATH
+        check=True, capture_output=True, text=True, cwd=REPO_ROOT,
+    ).stdout.strip()  # fmt: skip
+    pyproject = (REPO_ROOT / "libs" / "deepagents" / "pyproject.toml").read_text()
+    version = mod.tomllib.loads(pyproject)["project"]["version"]
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out, harness="bare", commit=head)
+
+    [run] = _read(out / "run.jsonl")
+    assert run["harness_version"] == version
+
+
 def test_run_without_trials_has_an_empty_summary(
     mod: ModuleType, tmp_path: Path
 ) -> None:
@@ -418,6 +474,14 @@ def test_docs_baseline_scores_every_task_set(mod: ModuleType) -> None:
         tasks = mod.task_set(baseline, row["benchmark"], row["model"])
         assert tasks is not None
         assert row["n_tasks"] == len(tasks)
+
+
+def test_docs_baseline_rows_say_when_and_with_what_they_ran(mod: ModuleType) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())
+
+    for row in baseline["results"]:
+        assert datetime.fromisoformat(row["started_at"]).tzinfo is not None
+        assert row["harness_version"]
 
 
 @pytest.mark.parametrize(

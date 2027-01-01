@@ -1657,6 +1657,9 @@ jobs:
           ROW_SHA: ${{ inputs.branch_sha || github.sha }}
         run: |
           experiment="$(python3 .github/scripts/evals/experiment_name.py)"
+          # A Deep Agents graph's version is read from its pyproject at the
+          # commit it ran, which a branch run must fetch.
+          git fetch --quiet --depth=1 origin "$ROW_SHA" || echo "::warning::Could not fetch $ROW_SHA; its harness version stays empty."
           python3 .github/scripts/evals/benchmark_rows.py \
             --results-dir _shards \
             --out-dir _rows \

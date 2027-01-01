@@ -2,6 +2,113 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.31](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.30...deepagents-code==0.2.31) (2027-01-01)
+
+
+### Features
+
+* **code:** add on-demand session recaps ([#8789](https://github.com/langchain-ai/deepagents/issues/8789)) ([38f094e](https://github.com/langchain-ai/deepagents/commit/38f094ee02fd08f63cd32c419bab3bf737eb0bbf))
+* **code:** add opt-in Vim keybindings for input prompts ([#8858](https://github.com/langchain-ai/deepagents/issues/8858)) ([fa399b1](https://github.com/langchain-ai/deepagents/commit/fa399b1056c8f58bfc9464caa191a1dbe53ed2a6))
+* **code:** chat with Robin from the terminal with `dcode robin` ([#8778](https://github.com/langchain-ai/deepagents/issues/8778)) ([b3ef955](https://github.com/langchain-ai/deepagents/commit/b3ef95517e58a21a330a5b33dddd9e59b8a0a6bf))
+* **code:** fall back to `CLAUDE.md` for project instructions ([#8894](https://github.com/langchain-ai/deepagents/issues/8894)) ([cdef447](https://github.com/langchain-ai/deepagents/commit/cdef44779622792c832248783711c2cbb5b60c52))
+* **code:** load startup instructions along the launch path ([#8895](https://github.com/langchain-ai/deepagents/issues/8895)) ([3df0618](https://github.com/langchain-ai/deepagents/commit/3df06188b3d51bc15aba457a72d3384b90208dae))
+* **code:** make `/resume` and `/compact` the primary slash commands ([#8897](https://github.com/langchain-ai/deepagents/issues/8897)) ([a3d819d](https://github.com/langchain-ai/deepagents/commit/a3d819de7196cfa956a4cdf93548197281e5ddc4))
+* **code:** move a session to Robin and back with `/robin` and `/local` ([#8779](https://github.com/langchain-ai/deepagents/issues/8779)) ([0e5ebc4](https://github.com/langchain-ai/deepagents/commit/0e5ebc41de32bb64ad8335c24862c6a65f2a82e4))
+* **code:** open the hosted thread from its status badge ([#8928](https://github.com/langchain-ai/deepagents/issues/8928)) ([ed71e1d](https://github.com/langchain-ai/deepagents/commit/ed71e1d4afefeda5799ed93a5178eb734f73b945))
+* **code:** prepare Auto approval for remote sandboxes ([#8914](https://github.com/langchain-ai/deepagents/issues/8914)) ([c13c08a](https://github.com/langchain-ai/deepagents/commit/c13c08a318aee78b99278f45faa7f9dd05a62231))
+* **code:** render Markdown in reasoning cards ([#8963](https://github.com/langchain-ai/deepagents/issues/8963)) ([466b1ae](https://github.com/langchain-ai/deepagents/commit/466b1ae3c2390566ad2a7e3f4a7848b3a6852172))
+* **code:** resume Claude Code sessions ([#8903](https://github.com/langchain-ai/deepagents/issues/8903)) ([603e508](https://github.com/langchain-ai/deepagents/commit/603e508787f41480825158e5599fb48493ce19d6))
+* **code:** run `!` commands in a Robin thread's sandbox ([#8787](https://github.com/langchain-ai/deepagents/issues/8787)) ([3e80cfe](https://github.com/langchain-ai/deepagents/commit/3e80cfea7db49d2803aefd3a329b017e43f9b91c))
+* **code:** show how full a Robin thread's context is ([#8797](https://github.com/langchain-ai/deepagents/issues/8797)) ([0660693](https://github.com/langchain-ai/deepagents/commit/066069365cdbc38b76a5621c933d9d123f7e3427))
+* **code:** show the model Robin Auto picked ([#8961](https://github.com/langchain-ai/deepagents/issues/8961)) ([3f3fab0](https://github.com/langchain-ai/deepagents/commit/3f3fab046852d5c6865cc23d23325da43cf98658))
+* **code:** sign in to LangSmith from `/auth` ([#8698](https://github.com/langchain-ai/deepagents/issues/8698)) ([325e295](https://github.com/langchain-ai/deepagents/commit/325e2956c174ce51fcb4a013efc1ce3079df48a8))
+* **code:** sign in to LangSmith through the browser ([#8697](https://github.com/langchain-ai/deepagents/issues/8697)) ([c662657](https://github.com/langchain-ai/deepagents/commit/c66265787a8204f7b1038c22b1627c6456c2cc1b))
+* **code:** sign in to model providers with `dcode auth login <provider>` ([#8281](https://github.com/langchain-ai/deepagents/issues/8281)) ([1a7f913](https://github.com/langchain-ai/deepagents/commit/1a7f9131fdc8d36c60cee00f4c6c5b44349a4ac1))
+* **code:** support Claude Opus 5.6 and Sonnet 5.6 ([#8852](https://github.com/langchain-ai/deepagents/issues/8852)) ([8fb5093](https://github.com/langchain-ai/deepagents/commit/8fb50932fba868d194768d476b83183403201794))
+* **code:** support fixed loopback callbacks for MCP OAuth clients ([#8931](https://github.com/langchain-ai/deepagents/issues/8931)) ([5ae1d6a](https://github.com/langchain-ai/deepagents/commit/5ae1d6ab78546a569d3103d975ee8d0aaca8ae0c))
+* **code:** support path-prefixed Robin backends ([#8962](https://github.com/langchain-ai/deepagents/issues/8962)) ([13978eb](https://github.com/langchain-ai/deepagents/commit/13978eb6ef2d5c11c59dcbe248e0c10e1f452e0f))
+* **code:** support Robin Auto model mode in dcode robin ([#8910](https://github.com/langchain-ai/deepagents/issues/8910)) ([0a53e6d](https://github.com/langchain-ai/deepagents/commit/0a53e6dbe02aaf4ba35eeb25e36cd973f5eda287))
+
+
+### Bug Fixes
+
+* **code:** align hosted status bar, welcome banner, and debug console with local sessions ([#8925](https://github.com/langchain-ai/deepagents/issues/8925)) ([2c0110b](https://github.com/langchain-ai/deepagents/commit/2c0110b14e167100b71fe760db1fb72b7a262894))
+* **code:** clarify `/cost` breakdown for resumed Claude Code threads ([#9008](https://github.com/langchain-ai/deepagents/issues/9008)) ([23dfc57](https://github.com/langchain-ai/deepagents/commit/23dfc5728baec4927534cddc4106e64ab28993c0))
+* **code:** clarify the hosted `/effort` hint ([#8966](https://github.com/langchain-ai/deepagents/issues/8966)) ([737942f](https://github.com/langchain-ai/deepagents/commit/737942f0444042b4fd22144a3f9d00bcb8f44a24))
+* **code:** close Robin event streams on early exit ([#8926](https://github.com/langchain-ai/deepagents/issues/8926)) ([f6d16c6](https://github.com/langchain-ai/deepagents/commit/f6d16c61bae4ab2fbabd67d5c2471c41024f0811))
+* **code:** compact the MCP login warning ([#8909](https://github.com/langchain-ai/deepagents/issues/8909)) ([01523e3](https://github.com/langchain-ai/deepagents/commit/01523e3c2e9f8879163ef8e15338121f6af637f8))
+* **code:** correct bundled skill guidance ([#8890](https://github.com/langchain-ai/deepagents/issues/8890)) ([ec4aa4d](https://github.com/langchain-ai/deepagents/commit/ec4aa4d457c6e492106dd990dae0fcf3366fbfe8))
+* **code:** count OpenAI Priority and Flex cache usage in the footer ([#8964](https://github.com/langchain-ai/deepagents/issues/8964)) ([a2771f8](https://github.com/langchain-ai/deepagents/commit/a2771f8cbbd6bb0b3158955317710728a5810c6d))
+* **code:** detach hosted sessions on exit without terminating ongoing widgets ([#8965](https://github.com/langchain-ai/deepagents/issues/8965)) ([9093b99](https://github.com/langchain-ai/deepagents/commit/9093b9966c8215db954c1e35de063153d7bfa9b5))
+* **code:** exit when a terminating signal arrives twice ([#8831](https://github.com/langchain-ai/deepagents/issues/8831)) ([651dc1f](https://github.com/langchain-ai/deepagents/commit/651dc1f4cbef864312c5a381944e915cb5b7c45c))
+* **code:** explain when the subagent shortcut is unavailable ([#8969](https://github.com/langchain-ai/deepagents/issues/8969)) ([657e31a](https://github.com/langchain-ai/deepagents/commit/657e31ae36c2c39f5de54ec07cd5e5cf8e6e82a5))
+* **code:** forward `ignore_case` in the rubric grader’s `grep` tool ([#8974](https://github.com/langchain-ai/deepagents/issues/8974)) ([0533a32](https://github.com/langchain-ai/deepagents/commit/0533a32d6141fc65039bf1fa3633af67e425a294))
+* **code:** identify built-in skills in `/context-doctor` ([#8905](https://github.com/langchain-ai/deepagents/issues/8905)) ([9233277](https://github.com/langchain-ai/deepagents/commit/9233277684215d6a56b29eafbe176aa15686d080))
+* **code:** keep debug console pull request rows compact ([#9011](https://github.com/langchain-ai/deepagents/issues/9011)) ([a0d4e8c](https://github.com/langchain-ai/deepagents/commit/a0d4e8c9654b84e019c25752a01e9cdfe023260c))
+* **code:** keep local TUI commands available during startup ([#8892](https://github.com/langchain-ai/deepagents/issues/8892)) ([fa327c2](https://github.com/langchain-ai/deepagents/commit/fa327c29cf02080e5514ff4c2cc8a76d290bccd0))
+* **code:** keep new Robin chats responsive during skill discovery ([#8929](https://github.com/langchain-ai/deepagents/issues/8929)) ([a800d23](https://github.com/langchain-ai/deepagents/commit/a800d23796dcb5978b01f884c5023342679e419e)), refs [#8927](https://github.com/langchain-ai/deepagents/issues/8927)
+* **code:** label turns sent from Robin's desktop app ([#8912](https://github.com/langchain-ai/deepagents/issues/8912)) ([77b1811](https://github.com/langchain-ai/deepagents/commit/77b1811f6078a059270c9f01e6ee26522dcef632))
+* **code:** label unspecified reasoning effort as default ([#9002](https://github.com/langchain-ai/deepagents/issues/9002)) ([1319d49](https://github.com/langchain-ai/deepagents/commit/1319d4982eba44da51d60a3cd0ca633df9c9affd))
+* **code:** let Robin users choose which pull request to open ([#8968](https://github.com/langchain-ai/deepagents/issues/8968)) ([8ab1340](https://github.com/langchain-ai/deepagents/commit/8ab1340578704c3b335daa9536e9f8f57522e499))
+* **code:** load model choices without waiting for MCP discovery ([#8891](https://github.com/langchain-ai/deepagents/issues/8891)) ([38e07af](https://github.com/langchain-ai/deepagents/commit/38e07afaa9c7534bf05c3031f6c342f40085efb9))
+* **code:** make `/context-doctor` easier to scan ([#8904](https://github.com/langchain-ai/deepagents/issues/8904)) ([b1f790b](https://github.com/langchain-ai/deepagents/commit/b1f790bc6a8c49970b28423c53ff469fbf45656a))
+* **code:** make the hosted approval toast provider-neutral ([#9007](https://github.com/langchain-ai/deepagents/issues/9007)) ([27a1908](https://github.com/langchain-ai/deepagents/commit/27a190898f268aa9e93d1886bf51792aa74a0d9c))
+* **code:** offer editable dependency refresh before Robin chat ([#8916](https://github.com/langchain-ai/deepagents/issues/8916)) ([500de2d](https://github.com/langchain-ai/deepagents/commit/500de2df178ce1416154741fff7f841a3b243c0e))
+* **code:** open local links to a section of a page ([#8853](https://github.com/langchain-ai/deepagents/issues/8853)) ([150fc17](https://github.com/langchain-ai/deepagents/commit/150fc17e9145564df1020ecbec7175a681cdd814))
+* **code:** prevent Robin transcript restore import deadlock ([#8943](https://github.com/langchain-ai/deepagents/issues/8943)) ([c362b74](https://github.com/langchain-ai/deepagents/commit/c362b746315ab5992d0937d6f871ab8df7e1ee20))
+* **code:** read piped prompts as UTF-8 on Windows ([#8845](https://github.com/langchain-ai/deepagents/issues/8845)) ([0bcc74f](https://github.com/langchain-ai/deepagents/commit/0bcc74f83ac1021542cc7173c43dd35a04581242))
+* **code:** refresh hosted thread titles while streaming and pending ([#9006](https://github.com/langchain-ai/deepagents/issues/9006)) ([0cc60a7](https://github.com/langchain-ai/deepagents/commit/0cc60a72887e5faf3752b96a35bef1ccf0dcdf82))
+* **code:** remove compaction archives when a thread is deleted ([#8856](https://github.com/langchain-ai/deepagents/issues/8856)) ([d2b1db6](https://github.com/langchain-ai/deepagents/commit/d2b1db6aa45f04b27a6dc967e9c9dbae14e77820))
+* **code:** render Robin `slack_reply` and `linear_comment` calls as visible replies ([#8923](https://github.com/langchain-ai/deepagents/issues/8923)) ([5404c69](https://github.com/langchain-ai/deepagents/commit/5404c69176997300b62d7c7219ca80e1ce2f1911))
+* **code:** restore footer cache hit rate on session resume ([#8920](https://github.com/langchain-ai/deepagents/issues/8920)) ([8a3795d](https://github.com/langchain-ai/deepagents/commit/8a3795db9872f00c94ec6ebf91a800f3a07f5644))
+* **code:** scope triple-click selection to one text block ([#9010](https://github.com/langchain-ai/deepagents/issues/9010)) ([36f6c4b](https://github.com/langchain-ai/deepagents/commit/36f6c4b6adfb74314490eefce009723418316f86))
+* **code:** scroll resumed sessions to the bottom after layout ([#8924](https://github.com/langchain-ai/deepagents/issues/8924)) ([2bb3690](https://github.com/langchain-ai/deepagents/commit/2bb36908c60a0de675947452c695be8cecad68e3))
+* **code:** show Claude skills in CLI list and info ([#8907](https://github.com/langchain-ai/deepagents/issues/8907)) ([98b1f71](https://github.com/langchain-ai/deepagents/commit/98b1f7136ee0a5e2db8a04b03dc09d055af98665))
+* **code:** show estimated Robin thread costs in the footer ([#8922](https://github.com/langchain-ai/deepagents/issues/8922)) ([c13d8b8](https://github.com/langchain-ai/deepagents/commit/c13d8b8520b3e7b7158d8734fa790f304d2e99ef))
+* **code:** show MCP loading progress in header and generalize footer activity ([#8906](https://github.com/langchain-ai/deepagents/issues/8906)) ([25ec96c](https://github.com/langchain-ai/deepagents/commit/25ec96c2aba82ba5fa52511fa3fc59aff3945131))
+* **code:** show submitted prompts immediately in hosted and queued turns ([#9005](https://github.com/langchain-ai/deepagents/issues/9005)) ([2b73e10](https://github.com/langchain-ai/deepagents/commit/2b73e10e0b29e00b05b7d5b927f307dd792f7b99))
+* **code:** show working while tools are running ([#8893](https://github.com/langchain-ai/deepagents/issues/8893)) ([3da4748](https://github.com/langchain-ai/deepagents/commit/3da47487a1d100bd24f2cabcf45c3ba437b33002))
+* **code:** skip release updates for installs from git ([#8808](https://github.com/langchain-ai/deepagents/issues/8808)) ([1bf425a](https://github.com/langchain-ai/deepagents/commit/1bf425a8a3899ad51e5cfe237d2d1be9313cd239))
+* **code:** skip the blank frame when opening prompt history ([#8970](https://github.com/langchain-ai/deepagents/issues/8970)) ([5addf3b](https://github.com/langchain-ai/deepagents/commit/5addf3bdd7204719be30a267c74afe1f30a07a5e))
+* **code:** skip the post-turn checkpoint read for hosted sessions ([#9004](https://github.com/langchain-ai/deepagents/issues/9004)) ([f29720b](https://github.com/langchain-ai/deepagents/commit/f29720b8a12af45248942dd083cf6c32071281cf))
+* **code:** start typing when a Vim change command runs on a blank line ([#8983](https://github.com/langchain-ai/deepagents/issues/8983)) ([fba26bb](https://github.com/langchain-ai/deepagents/commit/fba26bb4ba98d228fc4ea03975d28ef5b91f5198))
+* **code:** stop child processes when a shell command is cancelled on Windows ([#8953](https://github.com/langchain-ai/deepagents/issues/8953)) ([3d30f81](https://github.com/langchain-ai/deepagents/commit/3d30f819554393ab99fc93eb38ba4f858b3ae077))
+* **code:** tell users to send a message before renaming a new hosted thread ([#8967](https://github.com/langchain-ai/deepagents/issues/8967)) ([2077b8a](https://github.com/langchain-ai/deepagents/commit/2077b8a6f2412be792b1552a4fb63f9d14be9e25))
+* **code:** upgrade `genai-prices` to 0.4 ([#8705](https://github.com/langchain-ai/deepagents/issues/8705)) ([fd833ee](https://github.com/langchain-ai/deepagents/commit/fd833ee48f1dfabb7e6cdec279233446dd1d0d8d))
+* **code:** use native tool search on Claude Fable 5.2 and Mythos 5.2 ([#8876](https://github.com/langchain-ai/deepagents/issues/8876)) ([8c4e2d3](https://github.com/langchain-ai/deepagents/commit/8c4e2d34a0893fd8f412b7eaa403f362494089e1))
+
+
+### Performance Improvements
+
+* **code:** avoid redundant transcript layout on prompt submission ([#8959](https://github.com/langchain-ai/deepagents/issues/8959)) ([6040f20](https://github.com/langchain-ai/deepagents/commit/6040f20ef989439e7a62c284b4a476e602b96af5))
+* **code:** load hook modules while Robin checks access ([#8951](https://github.com/langchain-ai/deepagents/issues/8951)) ([0fcabd9](https://github.com/langchain-ai/deepagents/commit/0fcabd970d8e4ff2bf93a143521191736757676f))
+* **code:** load Robin thread details and model options in parallel ([#8915](https://github.com/langchain-ai/deepagents/issues/8915)) ([5b13c4d](https://github.com/langchain-ai/deepagents/commit/5b13c4df43d2a29ad6ea2a08af882aacabaf3c52))
+* **code:** reduce chat input submission latency ([#8888](https://github.com/langchain-ai/deepagents/issues/8888)) ([ef6440d](https://github.com/langchain-ai/deepagents/commit/ef6440d5dd4b9b2637d1f0e29442b70c80d2c1b7))
+* **code:** reduce prompt submission latency in local and hosted modes ([#9019](https://github.com/langchain-ai/deepagents/issues/9019)) ([55c6a4d](https://github.com/langchain-ai/deepagents/commit/55c6a4df15866f4e97fd4e5470999a8373240bb9))
+* **code:** reduce reply layout work when submitting a prompt ([#8955](https://github.com/langchain-ai/deepagents/issues/8955)) ([f9cd581](https://github.com/langchain-ai/deepagents/commit/f9cd5819cef01f88443638704e7795a22a787053))
+* **code:** resolve Markdown component styles on demand ([#8949](https://github.com/langchain-ai/deepagents/issues/8949)) ([7221b20](https://github.com/langchain-ai/deepagents/commit/7221b206f9b43b32d6f0b2d95ba5a246cb130345))
+* **code:** restore a viewport of history when submitting from scrollback ([#8958](https://github.com/langchain-ai/deepagents/issues/8958)) ([32a555e](https://github.com/langchain-ai/deepagents/commit/32a555e258855c771e27b7f2ebfd6e95d045c0d8))
+* **code:** reuse the Robin sign-in connection for chat ([#8917](https://github.com/langchain-ai/deepagents/issues/8917)) ([65be834](https://github.com/langchain-ai/deepagents/commit/65be8345af2907267063bf800496e14b89c1211c))
+* **code:** share the first Robin run list when resuming a chat ([#8946](https://github.com/langchain-ai/deepagents/issues/8946)) ([1191f8c](https://github.com/langchain-ai/deepagents/commit/1191f8c843a2a6919858c300afa7409fc57cb178))
+* **code:** show new prompts sooner when submitting from scrollback ([#8956](https://github.com/langchain-ai/deepagents/issues/8956)) ([7cf8f34](https://github.com/langchain-ai/deepagents/commit/7cf8f341398f99d354d2e5907f9789045c243ed1))
+* **code:** show the Robin prompt while checking a remembered sign-in ([#8944](https://github.com/langchain-ai/deepagents/issues/8944)) ([1124bc1](https://github.com/langchain-ai/deepagents/commit/1124bc1afa678cdb3ef6f86ba56740ad306e1f5e))
+* **code:** show the Robin prompt while checking access on resume ([#8945](https://github.com/langchain-ai/deepagents/issues/8945)) ([e30a298](https://github.com/langchain-ai/deepagents/commit/e30a298868feb19d0f31c4643de0c5493bf3f4e2))
+* **code:** skip checkpoint loading for new Robin chats ([#8950](https://github.com/langchain-ai/deepagents/issues/8950)) ([44df81d](https://github.com/langchain-ai/deepagents/commit/44df81dda20fddb612a5648100934886f8a306aa))
+* **code:** skip local trace metadata for Robin turns ([#8952](https://github.com/langchain-ai/deepagents/issues/8952)) ([8b32089](https://github.com/langchain-ai/deepagents/commit/8b32089e240d67f09a5c88794112c807cf249ecb))
+* **code:** speed up `/theme` in long threads ([#8948](https://github.com/langchain-ai/deepagents/issues/8948)) ([ea14592](https://github.com/langchain-ai/deepagents/commit/ea14592c371c124ad116cc994865c1b21bdb927a))
+* **code:** speed up `dcode robin` startup ([#8913](https://github.com/langchain-ai/deepagents/issues/8913)) ([1f4d128](https://github.com/langchain-ai/deepagents/commit/1f4d128a997bbb6529f96907a5cb066de9c63edc))
+* **code:** speed up `dcode robin` time to first paint ([#8927](https://github.com/langchain-ai/deepagents/issues/8927)) ([6bf237a](https://github.com/langchain-ai/deepagents/commit/6bf237a7cb07ae99fd6c1e4bfa82078a139ab1f2))
+
+### Dependencies
+
+- `deepagents`: `==0.7.56` → `==0.7.58`
+- `genai-prices`: `>=0.3.0,<0.4.0` → `>=0.4.2,<0.5.0`
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langchain-aws`: `>=1.10.4,<2.0.0` → `>=1.10.6,<2.0.0` (`bedrock` extra)
+- `langchain-core`: `>=1.9.6,<2.0.0` → `>=1.9.8,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.4`
+- Added `websockets` `>=15.0.1` (`robin` extra)
+
 ## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
 
 ### Features

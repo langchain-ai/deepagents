@@ -2208,6 +2208,8 @@ class ToolCallMessage(Vertical):
         self,
         tool_name: str,
         args: dict[str, Any] | None = None,
+        *,
+        worker_launch: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize a tool call message.
@@ -2215,10 +2217,12 @@ class ToolCallMessage(Vertical):
         Args:
             tool_name: Name of the tool being called
             args: Tool arguments (optional)
+            worker_launch: Whether this is the Robin worker launch tool.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
         self._tool_name = tool_name
+        self.worker_launch = worker_launch
         self._args = args or {}
         self.set_class(is_skill_read(tool_name, self._args), "-skill-read")
         self._status: _ToolStatus = "pending"  # Waiting for approval or auto-approve
@@ -2279,11 +2283,15 @@ class ToolCallMessage(Vertical):
         Yields:
             Widgets for header, arguments, status, and output display.
         """
-        tool_label = format_tool_display(self._tool_name, self._args)
+        tool_label = (
+            "Worker launch"
+            if self.worker_launch
+            else format_tool_display(self._tool_name, self._args)
+        )
         yield Static(tool_label, markup=False, classes="tool-header", id="tool-header")
         # Task: dedicated description line (dim, truncated). A long description
         # collapses to a truncated preview that expands on click or Ctrl+O.
-        if self._tool_name == "task":
+        if self._tool_name == "task" or self.worker_launch:
             if self._task_description():
                 yield Static(
                     self._task_desc_content(),
@@ -4573,7 +4581,7 @@ class ToolCallMessage(Vertical):
         A non-string `description` (schema-typed as a string) is coerced to
         `""` so downstream length/slice logic stays safe; the anomaly is logged.
         """
-        if self._tool_name != "task":
+        if self._tool_name != "task" and not self.worker_launch:
             return ""
         desc = self._args.get("description", "")
         if isinstance(desc, str):

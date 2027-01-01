@@ -1736,6 +1736,7 @@ def _convert_tool_message(data: dict[str, Any]) -> Any:  # noqa: ANN401
             name=data.get("name", ""),
             id=data.get("id"),
             status=data.get("status", "success"),
+            artifact=data.get("artifact"),
             additional_kwargs=(
                 additional_kwargs if isinstance(additional_kwargs, dict) else {}
             ),

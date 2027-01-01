@@ -1922,6 +1922,8 @@ async def execute_task_textual(
     from langchain_core.messages import HumanMessage, ToolMessage
     from langgraph.types import Command
     from pydantic import ValidationError
+    from textual.content import Content
+    from textual.style import Style
 
     from deepagents_code.approval_mode import ApprovalMode, awrite_approval_mode
     from deepagents_code.auto_mode import (
@@ -1929,6 +1931,7 @@ async def execute_task_textual(
         USER_PROMPT_METADATA_KEY,
         user_prompt_metadata,
     )
+    from deepagents_code.client.robin_agent import RobinWebAction
     from deepagents_code.client.robin_replies import is_robin_reply_tool
     from deepagents_code.hooks.client_lifecycle import ClientHookStopError
     from deepagents_code.hooks.models.domain import HookEvent
@@ -1988,6 +1991,8 @@ async def execute_task_textual(
     else:
         turn_id, turn_number = None, None
     from deepagents_code.client.hosted_agent import HostedAgent
+    from deepagents_code.client.robin_workers import WORKER_LAUNCH_TOOL, WorkerResult
+    from deepagents_code.tui.widgets.worker_result import WorkerResultMessage
 
     hosted = isinstance(agent, HostedAgent)
     if hosted:
@@ -2007,6 +2012,7 @@ async def execute_task_textual(
             auto_approve=bool(session_state.auto_approve),
             skill_name=skill_name,
         )
+    displayed_worker_results: set[str] = set()
 
     captured_input_tokens = 0
     captured_output_tokens = 0
@@ -2194,6 +2200,7 @@ async def execute_task_textual(
     try:
         while True:
             interrupt_occurred = False
+            web_paused = False
             suppress_resumed_output = False
             pending_interrupts: dict[str, tuple[tuple[Any, ...], HITLRequest]] = {}
             pending_ask_user: dict[str, AskUserRequest] = {}
@@ -2316,6 +2323,27 @@ async def execute_task_textual(
                 # nested custom events never reach the panel; forwarding must
                 # never raise into the stream loop.
                 if current_stream_mode == "custom":
+                    if is_main_agent and isinstance(data, RobinWebAction):
+                        links = list(data.links)
+                        if data.thread_url:
+                            links.append(("Open in Robin", data.thread_url))
+                        await adapter._mount_message(
+                            AppMessage(
+                                Content.assemble(
+                                    data.text,
+                                    *(
+                                        Content.assemble(
+                                            "  ",
+                                            (label, Style(underline=True, link=url)),
+                                        )
+                                        for label, url in links
+                                    ),
+                                )
+                            )
+                        )
+                        _notify_user_visible_output_started()
+                        web_paused = web_paused or data.paused
+                        continue
                     # A nested request's usage arrives as soon as it completes,
                     # so a long subagent shows its spend while it runs rather
                     # than only once it returns. Consume the event whatever came
@@ -2969,6 +2997,16 @@ async def execute_task_textual(
                             )
 
                     if isinstance(message, HumanMessage):
+                        result = (
+                            WorkerResult.parse(message.additional_kwargs)
+                            if hosted
+                            else None
+                        )
+                        if (
+                            result is not None
+                            and result.event_id in displayed_worker_results
+                        ):
+                            continue
                         if (
                             is_main_agent
                             and adapter._on_skill_pinned is not None
@@ -2997,6 +3035,12 @@ async def execute_task_textual(
                             # must start a new bubble rather than appending to
                             # the pre-revision one.
                             assistant_message_by_namespace.pop(ns_key, None)
+                        if result is not None and await adapter._mount_message(
+                            WorkerResultMessage(result)
+                        ):
+                            displayed_worker_results.add(result.event_id)
+                            assistant_message_by_namespace.pop(ns_key, None)
+                            _notify_user_visible_output_started()
                         continue
 
                     if isinstance(message, ToolMessage):
@@ -3500,7 +3544,12 @@ async def execute_task_textual(
                                     RobinReplyMessage(buffer_name, parsed_args)
                                     if hosted
                                     and is_robin_reply_tool(buffer_name, parsed_args)
-                                    else ToolCallMessage(buffer_name, parsed_args)
+                                    else ToolCallMessage(
+                                        buffer_name,
+                                        parsed_args,
+                                        worker_launch=hosted
+                                        and buffer_name == WORKER_LAUNCH_TOOL,
+                                    )
                                 )
                                 try:
                                     await adapter._mount_message(tool_msg)
@@ -3577,6 +3626,15 @@ async def execute_task_textual(
             pending_text_by_namespace.clear()
             assistant_message_by_namespace.clear()
             await _stop_reasoning_streams(adapter, reasoning_message_by_namespace)
+
+            if web_paused:
+                if adapter._current_tool_messages:
+                    adapter.finalize_pending_tools_with_error(
+                        "Waiting for input in Robin"
+                    )
+                turn_stats.wall_time_seconds = time.monotonic() - start_time
+                _report_tokens(adapter, captured_input_tokens, captured_output_tokens)
+                return turn_stats
 
             # Handle HITL after stream completes
             if interrupt_occurred:

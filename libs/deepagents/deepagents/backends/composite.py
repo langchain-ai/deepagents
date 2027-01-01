@@ -297,12 +297,32 @@ class CompositeBackend(BackendProtocol):
             return raw
         return LsResult(entries=raw)
 
+    def _merge_ls_mounts(self, path: str, raw: LsResult | list[FileInfo], route_prefix: str | None) -> LsResult:
+        """Remap the backend's entries and include immediate children of the virtual directory."""
+        result = self._coerce_ls_result(raw)
+        if result.error:
+            return result
+        entries = [_remap_file_info_path(entry, route_prefix) if route_prefix is not None else entry for entry in (result.entries or [])]
+        if path == "/" and route_prefix is None:
+            mounted = {route for route, _ in self.sorted_routes}
+        else:
+            directory = path.rstrip("/") + "/"
+            mounted = {
+                f"{directory}{route[len(directory) :].partition('/')[0]}/"
+                for route, _ in self.sorted_routes
+                if route.startswith(directory) and route != directory
+            }
+            if not mounted:
+                return LsResult(entries=entries) if route_prefix is not None else result
+            entries = [entry for entry in entries if f"{entry['path'].rstrip('/')}/" not in mounted]
+        entries.extend(FileInfo(path=mount, is_dir=True, size=0, modified_at="") for mount in mounted)
+        return LsResult(entries=sorted(entries, key=lambda entry: entry["path"]))
+
     def ls(self, path: str) -> LsResult:
         """List directory contents (non-recursive).
 
-        If path matches a route, lists only that backend. If path is `"/"`,
-        aggregates default backend plus virtual route directories.
-        Otherwise lists default backend.
+        List the selected backend and include immediate child directories
+        leading to routes beneath `path`. A root listing includes all routes.
 
         Args:
             path: Absolute directory path starting with `"/"`.
@@ -316,77 +336,13 @@ class CompositeBackend(BackendProtocol):
             result = composite.ls("/memories/")
             ```
         """
-        backend, backend_path, route_prefix = _route_for_path(
-            default=self.default,
-            sorted_routes=self.sorted_routes,
-            path=path,
-        )
-        if route_prefix is not None:
-            ls_result = self._coerce_ls_result(backend.ls(backend_path))
-            if ls_result.error:
-                return ls_result
-            return LsResult(entries=[_remap_file_info_path(fi, route_prefix) for fi in (ls_result.entries or [])])
-
-        # At root, aggregate default and all routed backends
-        if path == "/":
-            results: list[FileInfo] = []
-            default_result = self._coerce_ls_result(self.default.ls(path))
-            if default_result.error:
-                return default_result
-            results.extend(default_result.entries or [])
-            for route_prefix, _backend in self.sorted_routes:
-                # Add the route itself as a directory (e.g., /memories/)
-                results.append(
-                    FileInfo(
-                        path=route_prefix,
-                        is_dir=True,
-                        size=0,
-                        modified_at="",
-                    )
-                )
-
-            results.sort(key=lambda x: x.get("path", ""))
-            return LsResult(entries=results)
-
-        # Path doesn't match a route: query only default backend
-        return self._coerce_ls_result(self.default.ls(path))
+        backend, backend_path, route_prefix = _route_for_path(default=self.default, sorted_routes=self.sorted_routes, path=path)
+        return self._merge_ls_mounts(path, backend.ls(backend_path), route_prefix)
 
     async def als(self, path: str) -> LsResult:
         """Async version of ls."""
-        backend, backend_path, route_prefix = _route_for_path(
-            default=self.default,
-            sorted_routes=self.sorted_routes,
-            path=path,
-        )
-        if route_prefix is not None:
-            ls_result = self._coerce_ls_result(await backend.als(backend_path))
-            if ls_result.error:
-                return ls_result
-            return LsResult(entries=[_remap_file_info_path(fi, route_prefix) for fi in (ls_result.entries or [])])
-
-        # At root, aggregate default and all routed backends
-        if path == "/":
-            results: list[FileInfo] = []
-            default_result = self._coerce_ls_result(await self.default.als(path))
-            if default_result.error:
-                return default_result
-            results.extend(default_result.entries or [])
-            for route_prefix, _backend in self.sorted_routes:
-                # Add the route itself as a directory (e.g., /memories/)
-                results.append(
-                    {
-                        "path": route_prefix,
-                        "is_dir": True,
-                        "size": 0,
-                        "modified_at": "",
-                    }
-                )
-
-            results.sort(key=lambda x: x.get("path", ""))
-            return LsResult(entries=results)
-
-        # Path doesn't match a route: query only default backend
-        return self._coerce_ls_result(await self.default.als(path))
+        backend, backend_path, route_prefix = _route_for_path(default=self.default, sorted_routes=self.sorted_routes, path=path)
+        return self._merge_ls_mounts(path, await backend.als(backend_path), route_prefix)
 
     def read(
         self,

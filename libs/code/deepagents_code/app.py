@@ -1076,15 +1076,21 @@ def _format_mcp_server_changes(
     config_errors = sorted(s.name for s in current if s.transport == "config")
     needs_login = {name for name, s in servers.items() if s.needs_attention()}
     new_needs_login = needs_login - before.keys() if previous is not None else set()
+    labels = {s.name: s.display_name for s in [*(previous or []), *current]}
+
+    def names(keys: list[str]) -> str:
+        return ", ".join(labels[key] for key in keys)
+
     login_hints = []
     for name in sorted(needs_login):
         status = (
-            f"Added {name}. Sign-in required."
+            f"Added {labels[name]}. Sign-in required."
             if name in new_needs_login
-            else f"Sign-in required: {name}."
+            else f"Sign-in required: {labels[name]}."
         )
+        target = servers[name].plugin_alias or name
         login_hints.append(
-            f"  - {status} Run /mcp login {name}, then choose Reconnect."
+            f"  - {status} Run /mcp login {target}, then choose Reconnect."
         )
 
     if previous is None:
@@ -1093,11 +1099,11 @@ def _format_mcp_server_changes(
         # server "loaded" contradicts the rule the bucketing below applies.
         usable = sorted(name for name, s in servers.items() if s.status == "ok")
         unusable = sorted(
-            f"{name} ({s.status})"
+            f"{labels[name]} ({s.status})"
             for name, s in servers.items()
             if s.status != "ok" and name not in needs_login
         )
-        parts = [f"currently loaded: {', '.join(usable) or 'none'}"]
+        parts = [f"currently loaded: {names(usable) or 'none'}"]
         if unusable:
             parts.append(f"unavailable: {', '.join(unusable)}")
         if config_errors:
@@ -1217,29 +1223,31 @@ def _format_mcp_server_changes(
     ):
         summary = "MCP server changes: no metadata changes detected"
         if stuck:
-            summary += f" (still needs attention: {', '.join(stuck)}; use /mcp)"
+            summary += f" (still needs attention: {names(stuck)}; use /mcp)"
         return "\n".join([f"{summary}.", *login_hints])
 
     lines = ["MCP server changes:"]
     if loaded:
-        lines.append(f"  - Loaded: {', '.join(loaded)}")
+        lines.append(f"  - Loaded: {names(loaded)}")
     if removed:
-        lines.append(f"  - Removed: {', '.join(removed)}")
+        lines.append(f"  - Removed: {names(removed)}")
     if needs_approval:
         lines.append(
-            f"  - Needs approval: {', '.join(needs_approval)} (restart to review "
+            f"  - Needs approval: {names(needs_approval)} (restart to review "
             "project MCP servers, or launch with --trust-project-mcp)"
         )
     if failing:
-        lines.append(f"  - Failed to load: {', '.join(failing)} (use /mcp for details)")
+        lines.append(f"  - Failed to load: {names(failing)} (use /mcp for details)")
     if unavailable:
-        statuses = ", ".join(f"{name} ({servers[name].status})" for name in unavailable)
+        statuses = ", ".join(
+            f"{labels[name]} ({servers[name].status})" for name in unavailable
+        )
         lines.append(f"  - Unavailable: {statuses} (use /mcp for details)")
     if recovered:
-        lines.append(f"  - Recovered: {', '.join(recovered)}")
+        lines.append(f"  - Recovered: {names(recovered)}")
     if status_changed:
         transitions = ", ".join(
-            f"{name} ({before[name].status} {glyphs.arrow_right} "
+            f"{labels[name]} ({before[name].status} {glyphs.arrow_right} "
             f"{servers[name].status})"
             for name in status_changed
         )
@@ -1250,11 +1258,12 @@ def _format_mcp_server_changes(
             was, now = before[name], servers[name]
             if was.transport != now.transport:
                 edits.append(
-                    f"{name} ({was.transport} {glyphs.arrow_right} {now.transport})"
+                    f"{labels[name]} ({was.transport} {glyphs.arrow_right} "
+                    f"{now.transport})"
                 )
             else:
                 edits.append(
-                    f"{name} ({len(was.tools)} {glyphs.arrow_right} "
+                    f"{labels[name]} ({len(was.tools)} {glyphs.arrow_right} "
                     f"{len(now.tools)} tools)"
                 )
         lines.append(f"  - Reconfigured: {', '.join(edits)}")
@@ -1263,7 +1272,7 @@ def _format_mcp_server_changes(
     if resolved_config_errors:
         lines.append(f"  - Resolved config errors: {', '.join(resolved_config_errors)}")
     if stuck:
-        lines.append(f"  - Still needs attention: {', '.join(stuck)} (use /mcp)")
+        lines.append(f"  - Still needs attention: {names(stuck)} (use /mcp)")
     return "\n".join([*lines, *login_hints])
 
 
@@ -31827,7 +31836,9 @@ class DeepAgentsApp(App):
         if not server_name:
             logger.debug("Empty server name in disable toggle; ignoring")
             return
-        known_names = {info.name for info in self._mcp_server_info or ()}
+        known_names = {
+            info.name: info.display_name for info in self._mcp_server_info or ()
+        }
         if server_name not in known_names:
             logger.warning(
                 "Unknown server %r in disable toggle; ignoring",
@@ -31845,6 +31856,7 @@ class DeepAgentsApp(App):
             set_server_disabled,
         )
 
+        label = known_names[server_name]
         currently_disabled = await asyncio.to_thread(is_server_disabled, server_name)
         new_state = not currently_disabled
         ok, detail = await asyncio.to_thread(
@@ -31853,7 +31865,7 @@ class DeepAgentsApp(App):
             new_state,
         )
         if not ok:
-            message = f"Could not persist disabled state for {server_name!r}"
+            message = f"Could not persist disabled state for {label!r}"
             if detail:
                 message += f": {detail}"
             else:
@@ -31875,11 +31887,11 @@ class DeepAgentsApp(App):
         if new_state:
             self._pending_mcp_disable_reconnect_servers.add(server_name)
             message = (
-                f"MCP server {server_name!r} {verb}. "
+                f"MCP server {label!r} {verb}. "
                 "Run `/mcp reconnect` or press Ctrl+R to apply."
             )
         else:
-            message = f"MCP server {server_name!r} {verb}."
+            message = f"MCP server {label!r} {verb}."
             if had_original:
                 self._pending_mcp_disable_reconnect_servers.discard(server_name)
             else:
@@ -31949,6 +31961,8 @@ class DeepAgentsApp(App):
                 updated.append(
                     MCPServerInfo(
                         name=entry.name,
+                        plugin_label=entry.plugin_label,
+                        plugin_alias=entry.plugin_alias,
                         transport=entry.transport,
                         status="disabled",
                         error="Disabled by user (pending reconnect).",
@@ -31969,6 +31983,8 @@ class DeepAgentsApp(App):
                     updated.append(
                         MCPServerInfo(
                             name=entry.name,
+                            plugin_label=entry.plugin_label,
+                            plugin_alias=entry.plugin_alias,
                             transport=entry.transport,
                             status="disabled",
                             error=MCP_REENABLED_PENDING_ERROR,
@@ -32003,6 +32019,8 @@ class DeepAgentsApp(App):
             updated.append(
                 MCPServerInfo(
                     name=entry.name,
+                    plugin_label=entry.plugin_label,
+                    plugin_alias=entry.plugin_alias,
                     transport=entry.transport,
                     status="awaiting_reconnect",
                     error="Authenticated — run `/mcp reconnect` to load tools.",
@@ -32213,11 +32231,13 @@ class DeepAgentsApp(App):
 
         from deepagents_code.mcp_tools import _resolve_server_type
 
+        server_name = selection.server_name
+        label = resolution.plugin_labels.get(server_name, server_name)
         transport = _resolve_server_type(selection.server_config)
         if transport not in {"http", "sse"}:
             await self._mount_message(
                 ErrorMessage(
-                    f"MCP server {server_name!r} uses {transport!r} transport; "
+                    f"MCP server {label!r} uses {transport!r} transport; "
                     "OAuth login is only valid for http/sse.",
                 ),
             )
@@ -32230,7 +32250,7 @@ class DeepAgentsApp(App):
             MCPLoginScreen,
         )
 
-        screen = MCPLoginScreen(server_name)
+        screen = MCPLoginScreen(label)
         outcome_future: asyncio.Future[LoginOutcome | None] = (
             asyncio.get_running_loop().create_future()
         )
@@ -32250,7 +32270,7 @@ class DeepAgentsApp(App):
 
         try:
             with self._agent_status.blocked(
-                BlockedKind.AUTH, f"Sign in to MCP server {server_name}"
+                BlockedKind.AUTH, f"Sign in to MCP server {label}"
             ):
                 await mcp_login(
                     server_name=server_name,
@@ -32276,7 +32296,7 @@ class DeepAgentsApp(App):
             screen.finish(success=False, message="Login cancelled.")
             await asyncio.wait_for(outcome_future, timeout=5.0)
             await self._mount_message(
-                AppMessage(f"MCP login for {server_name!r} cancelled."),
+                AppMessage(f"MCP login for {label!r} cancelled."),
             )
             return
 
@@ -32292,15 +32312,13 @@ class DeepAgentsApp(App):
             screen.finish(success=False, message=f"Login failed: {summary}")
             await asyncio.wait_for(outcome_future, timeout=5.0)
             await self._mount_message(
-                ErrorMessage(f"MCP login for {server_name!r} failed: {summary}"),
+                ErrorMessage(f"MCP login for {label!r} failed: {summary}"),
             )
             return
 
         screen.finish(
             success=True,
-            message=(
-                f"Logged in to {server_name!r}. Reconnect required to load new tools."
-            ),
+            message=(f"Logged in to {label!r}. Reconnect required to load new tools."),
         )
         await asyncio.wait_for(outcome_future, timeout=5.0)
 
@@ -32308,7 +32326,7 @@ class DeepAgentsApp(App):
         # reconnect toasts are transient, so an inline message is the only
         # lasting confirmation once they dismiss.
         await self._mount_message(
-            AppMessage(f"Logged in to {server_name!r}."),
+            AppMessage(f"Logged in to {label!r}."),
         )
 
         # Ask the user whether to restart now or defer. Deferring lets them
@@ -32329,7 +32347,7 @@ class DeepAgentsApp(App):
             self._sync_pending_mcp_reconnect()
             self._apply_optimistic_mcp_login_pending_state(server_name)
             self.notify(
-                f"Logged in to {server_name!r} but the reconnect prompt "
+                f"Logged in to {label!r} but the reconnect prompt "
                 "failed. Run `/mcp reconnect` when ready to load the new tools.",
                 severity="warning",
                 timeout=8,
@@ -32347,6 +32365,14 @@ class DeepAgentsApp(App):
             MCPReconnectPromptScreen,
         )
 
+        label = next(
+            (
+                s.display_name
+                for s in self._mcp_server_info or ()
+                if s.name == server_name
+            ),
+            server_name,
+        )
         choice_future: asyncio.Future[ReconnectChoice | None] = (
             asyncio.get_running_loop().create_future()
         )
@@ -32357,7 +32383,7 @@ class DeepAgentsApp(App):
 
         choice: ReconnectChoice | None
         try:
-            self.push_screen(MCPReconnectPromptScreen(server_name), _on_dismiss)
+            self.push_screen(MCPReconnectPromptScreen(label), _on_dismiss)
         except Exception:
             # Modal could not be mounted (e.g. another modal hijacked the
             # stack). Fall back to defer so the login isn't silently lost.
@@ -32396,7 +32422,7 @@ class DeepAgentsApp(App):
                     ),
                 )
                 self.notify(
-                    f"Logged in to {server_name!r}. The server will reconnect "
+                    f"Logged in to {label!r}. The server will reconnect "
                     "once the current task completes.",
                     severity="information",
                     timeout=8,
@@ -32421,7 +32447,7 @@ class DeepAgentsApp(App):
         self._apply_optimistic_mcp_login_pending_state(server_name)
         if choice == "later":
             self.notify(
-                f"Logged in to {server_name!r}. Run `/mcp reconnect` when ready "
+                f"Logged in to {label!r}. Run `/mcp reconnect` when ready "
                 "to load the new tools.",
                 severity="information",
                 timeout=8,

@@ -66,7 +66,7 @@ class MCPServersScreen(ModalScreen[None]):
         try:
             details = (
                 "\n".join(
-                    f"{sanitize_control_chars(server.name)} ({server.status})"
+                    f"{sanitize_control_chars(server.display_name)} ({server.status})"
                     for server in self._provider()
                 )
                 or "No MCP servers configured"

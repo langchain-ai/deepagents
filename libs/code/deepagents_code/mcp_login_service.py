@@ -148,6 +148,12 @@ class ConfigResolution:
     the reason is already embedded in `message`, so the field lives only here.
     See `format_load_errors_notice`."""
 
+    plugin_labels: dict[str, str] = field(default_factory=dict, kw_only=True)
+    """Display names for plugin servers, including those without aliases."""
+
+    plugin_aliases: dict[str, str] = field(default_factory=dict, kw_only=True)
+    """Scoped server names mapped to readable login arguments."""
+
     includes_plugins: bool = field(default=False, kw_only=True)
     """Whether enabled plugins contributed to the merged configuration."""
 
@@ -236,7 +242,10 @@ def resolve_mcp_config(
             used_paths=(Path(config_path),),
         )
 
-    from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
+    from deepagents_code.plugins.adapters.mcp import (
+        discover_plugin_mcp_configs,
+        plugin_server_names,
+    )
 
     found = discover_mcp_config_sources()
     plugin_project_root = _resolve_project_config_base(None)
@@ -374,8 +383,12 @@ def resolve_mcp_config(
             malformed_approvals=malformed_approvals,
         )
 
+    merged = merge_mcp_configs(configs)
+    labels, aliases = plugin_server_names(plugin_configs, merged["mcpServers"])
     return ConfigResolution(
-        config=merge_mcp_configs(configs),
+        config=merged,
+        plugin_labels=labels,
+        plugin_aliases=aliases,
         used_paths=tuple(used_paths),
         includes_plugins=includes_plugins,
         untrusted_project_paths=untrusted,
@@ -404,12 +417,18 @@ def select_server(
     from deepagents_code.mcp_tools import _validate_server_config
 
     servers = resolution.config.get("mcpServers", {})
+    aliases = resolution.plugin_aliases
     if server not in servers:
+        server = next(
+            (name for name, alias in aliases.items() if alias == server), server
+        )
+    if server not in servers:
+        known = sorted(aliases.get(name, name) for name in servers)
         return ConfigResolutionError(
             kind=ConfigErrorKind.UNKNOWN_SERVER,
             message=(
                 f"Server {server!r} not found in {resolution.search_label}. "
-                f"Known servers: {sorted(servers)}"
+                f"Known servers: {known}"
             ),
         )
 

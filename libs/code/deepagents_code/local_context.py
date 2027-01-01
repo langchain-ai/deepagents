@@ -156,6 +156,7 @@ def _build_mcp_context(servers: list[MCPServerInfo]) -> str:
     lines = [f"**MCP Servers** ({len(servers)} servers, {total_tools} tools):"]
 
     for server in servers:
+        header = f"- **{server.display_name}** ({server.transport}):"
         if not server.tools:
             # `status`/`error` always exist on the frozen dataclass; the
             # `__post_init__` invariant guarantees a non-`ok` status carries a
@@ -163,50 +164,42 @@ def _build_mcp_context(servers: list[MCPServerInfo]) -> str:
             # so it is sanitized and isolated in an `<error>` delimiter before
             # reaching the prompt.
             if server.status == "error":
-                detail = _sanitize_error_detail(server.error)
+                detail = _sanitize_error_detail(server.display_error)
                 lines.append(
-                    f"- **{server.name}** ({server.transport}): "
+                    f"{header} "
                     f"FAILED TO LOAD — <error>{detail}</error>. "
                     "Treat this integration as temporarily unavailable; "
                     "tell the user the server failed to load and suggest "
                     "restarting the MCP server."
                 )
             elif server.status == "unauthenticated":
-                detail = _sanitize_error_detail(server.error)
+                detail = _sanitize_error_detail(server.display_error)
                 lines.append(
-                    f"- **{server.name}** ({server.transport}): "
+                    f"{header} "
                     f"NEEDS LOGIN — <error>{detail}</error>. "
                     "Tell the user to run "
-                    f"`/mcp login {server.name}` in the interactive session, "
+                    f"`/mcp login {server.plugin_alias or server.name}` "
+                    "in the interactive session, "
                     "then choose Reconnect after signing in to load its tools. "
                     "Do not attempt the login through a shell tool."
                 )
             elif server.status == "disabled":
-                lines.append(
-                    f"- **{server.name}** ({server.transport}): (disabled by user)"
-                )
+                lines.append(f"{header} (disabled by user)")
             else:
                 # `ok` with no tools (genuinely empty). `awaiting_reconnect` is a
                 # transient UI-only status that never reaches this function (the
                 # middleware is always built from a fresh preload), but it would
                 # also render benignly here.
-                lines.append(
-                    f"- **{server.name}** ({server.transport}): (no tools registered)"
-                )
+                lines.append(f"{header} (no tools registered)")
             continue
 
         names = [t.name for t in server.tools]
         if len(names) > _TOOL_NAME_DISPLAY_LIMIT:
             shown = ", ".join(names[:_TOOL_NAME_DISPLAY_LIMIT])
             remaining = len(names) - _TOOL_NAME_DISPLAY_LIMIT
-            lines.append(
-                f"- **{server.name}** ({server.transport}): "
-                f"{shown}, and {remaining} more"
-            )
+            lines.append(f"{header} {shown}, and {remaining} more")
         else:
-            lines.append(
-                f"- **{server.name}** ({server.transport}): {', '.join(names)}"
-            )
+            lines.append(f"{header} {', '.join(names)}")
 
     return "\n".join(lines)
 

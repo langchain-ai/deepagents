@@ -482,7 +482,9 @@ def split_mcp_server_info(
                 ToolEntry(name=tool.name, description=_first_line(tool.description))
                 for tool in server.tools
             )
-            groups.append(ToolGroup(label=server.name, source="mcp", tools=entries))
+            groups.append(
+                ToolGroup(label=server.display_name, source="mcp", tools=entries)
+            )
         elif server.status != "ok":
             # A server that loaded but has no tools *and* is not "ok" is broken,
             # unauthenticated, or disabled — report it so the omission is
@@ -493,12 +495,12 @@ def split_mcp_server_info(
             # left disabled. Other statuses retain discovery's reason string —
             # not a stack trace, but config-load failures can include the local
             # config file path — see `UnavailableServer.detail`.
-            detail = server.error or ""
+            detail = server.display_error or ""
             if server.status == "disabled" and not server.pending_reconnect:
                 detail = ""
             unavailable.append(
                 UnavailableServer(
-                    name=server.name,
+                    name=server.display_name,
                     status=server.status,
                     detail=detail,
                 )

@@ -2247,14 +2247,28 @@ def _oauth_resource_challenge(headers: httpx2.Headers) -> str | None:
     return None
 
 
+def is_unauthorized(exc: BaseException) -> bool:
+    """Return whether the nested HTTP failure rejected the request's credentials.
+
+    Args:
+        exc: Root exception to inspect.
+
+    Returns:
+        Whether the server returned HTTP 401.
+    """
+    error = _find_nested(exc, httpx2.HTTPStatusError)
+    return error is not None and error.response.status_code == 401  # noqa: PLR2004 - HTTP Unauthorized
+
+
 def find_oauth_challenge(exc: BaseException) -> str | None:
     """Return the `resource_metadata` URL of a 401 OAuth challenge in `exc`.
 
     Per the MCP authorization spec (RFC 9728), a server requiring OAuth
     answers an unauthenticated request with HTTP 401 plus a Bearer
     `WWW-Authenticate` challenge pointing at its protected-resource metadata.
-    The MCP client surfaces that as an `httpx2.HTTPStatusError` (the MCP
-    SDK's HTTP client, which dcode's own calls also use). Walks
+    The discovery client preserves that response in `httpx2.HTTPStatusError`.
+    A configured Authorization header takes precedence over stored OAuth, so
+    signing in would not fix a rejected static credential. Walks
     `exceptions` (for `ExceptionGroup`), then `__cause__`/`__context__`,
     tracking visited nodes to terminate on cyclic chains.
 
@@ -2275,7 +2289,9 @@ def find_oauth_challenge(exc: BaseException) -> str | None:
         if isinstance(current, httpx2.HTTPStatusError):
             response = current.response
             if (
-                response is not None and response.status_code == 401  # noqa: PLR2004  # HTTP Unauthorized
+                response is not None
+                and response.status_code == 401  # noqa: PLR2004 - HTTP Unauthorized
+                and "authorization" not in current.request.headers
             ):
                 challenge = _oauth_resource_challenge(response.headers)
                 if challenge is not None:

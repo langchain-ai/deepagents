@@ -1,16 +1,23 @@
 """Tests for artifacts_root parameterization."""
 
+import json
+import re
 from hashlib import sha256
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain.tools import ToolRuntime
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.store.memory import InMemoryStore
 
-from deepagents.backends.composite import CompositeBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.backends.langsmith import LangSmithSandbox
 from deepagents.backends.protocol import BackendProtocol, WriteResult
+from deepagents.backends.sandbox import MAX_OUTPUT_BYTES, TRUNCATION_MSG
 from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
+from deepagents.middleware._overflow_clip import _aclip_overflow_tail, _clip_overflow_tail
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from tests.unit_tests.chat_model import GenericFakeChatModel as FakeChatModel
@@ -49,6 +56,116 @@ async def test_eviction_advertises_backend_path(*, asynchronous: bool, routing: 
     expected = requested if routing == "routed" else resolved_path or requested
     assert isinstance(result, ToolMessage)
     assert f"at this path: {expected}" in result.content
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_single_line_offload_read_continues_without_loss(tmp_path: Path, *, asynchronous: bool) -> None:
+    backend = CompositeBackend(default=FilesystemBackend(root_dir=tmp_path, virtual_mode=True), routes={}, artifacts_root="/artifacts")
+    middleware = FilesystemMiddleware(backend=backend)
+    source = json.dumps({"items": [f"item-{i:04}-é" for i in range(5785)]}, ensure_ascii=False, separators=(",", ":"))
+    message = ToolMessage(content=source, tool_call_id="json_result")
+    path = "/artifacts/large_tool_results/json_result"
+    evicted = await middleware._aintercept_large_tool_result(message) if asynchronous else middleware._intercept_large_tool_result(message)
+    assert path in evicted.content
+    reader = next(tool for tool in middleware.tools if tool.name == "read_file")
+    read = reader.ainvoke if asynchronous else reader.invoke
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+
+    offset = char_offset = 0
+    chunks = []
+    for _ in range(20):
+        args = {"runtime": runtime, "file_path": path, "limit": 1, "offset": offset, "char_offset": char_offset}
+        result = await read(args) if asynchronous else read(args)
+        assert result.status == "success"
+        assert len(result.text) <= 8000
+        header, chunk = result.text.split("@@\n", 1)
+        assert chunk
+        chunks.append(chunk)
+        cursor = re.search(r"continue with offset=(\d+), char_offset=(\d+)", header)
+        if cursor is None:
+            break
+        offset, char_offset = map(int, cursor.groups())
+        assert "next offset" not in header
+    assert len(chunks) > 1
+    assert "".join(chunks) == source
+    assert backend.download_files([path])[0].content == source.encode()
+
+    ordinary_path = "/artifacts/large_tool_results_backup/result"
+    assert backend.write(ordinary_path, source).error is None
+    args = {"runtime": runtime, "file_path": ordinary_path, "limit": 1}
+    ordinary = await read(args) if asynchronous else read(args)
+    assert len(ordinary.text) > 75_000
+    assert "char_offset=" not in ordinary.text
+
+
+def test_multiline_offload_read_resumes_at_next_unshown_line() -> None:
+    backend = _make_store_backend()
+    path = "/large_tool_results/multiline_result"
+    rows = [f"row-{i:03} " + "x" * 810 for i in range(110)]
+    middleware = FilesystemMiddleware(backend=backend)
+    evicted = middleware._intercept_large_tool_result(ToolMessage(content="\n".join(rows), tool_call_id="multiline_result"))
+    assert path in evicted.content
+    reader = next(tool for tool in middleware.tools if tool.name == "read_file")
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+
+    offset = 0
+    seen = []
+    for _ in range(20):
+        result = reader.invoke({"runtime": runtime, "file_path": path, "offset": offset, "limit": 100})
+        assert result.status == "success"
+        assert len(result.text) <= 8000
+        header, body = result.text.split("@@\n", 1)
+        seen.extend(body.split("\n"))
+        cursor = re.search(r"next offset (\d+)", header)
+        if cursor is None:
+            break
+        offset = int(cursor[1])
+        assert offset == len(seen)
+    assert seen == rows
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_overflow_read_preview_does_not_keep_stale_cursor(*, asynchronous: bool) -> None:
+    backend = _make_store_backend()
+    path = "/large_tool_results/overflow"
+    source = "abcd" * 5000
+    assert backend.write(path, source).error is None
+    reader = next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "read_file")
+    args = {"file_path": path, "offset": 0, "limit": 1, "char_offset": 17}
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+    page = reader.invoke({**args, "runtime": runtime})
+    assert "continue with offset=" in page.text
+    call = AIMessage(content="", tool_calls=[{"name": "read_file", "id": "read", "args": args}])
+    options = {"keep": ("tokens", 1), "max_input_tokens": None, "token_counter": len, "large_tool_results_prefix": "/large_tool_results"}
+    if asynchronous:
+        _, [clipped] = await _aclip_overflow_tail([call, page], backend, **options)
+    else:
+        _, [clipped] = _clip_overflow_tail([call, page], backend, **options)
+    assert "continue with offset=" not in clipped.text
+    assert "same starting point with a smaller limit" in clipped.text
+    assert "If one line is still too large, use grep" in clipped.text
+    assert source[17:1017] in clipped.text
+    assert reader.invoke({**args, "runtime": runtime}).text == page.text
+
+
+def test_offload_read_discloses_capped_sandbox_line() -> None:
+    sdk = Mock()
+    sdk.read.return_value = ("x" * (MAX_OUTPUT_BYTES + 100) + "\nfollowing line").encode()
+    backend = LangSmithSandbox(sandbox=sdk)
+    reader = next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "read_file")
+    runtime = ToolRuntime(state={}, context=None, tool_call_id="read", store=None, stream_writer=lambda _: None, config={})
+    args = {"runtime": runtime, "file_path": "/large_tool_results/capped", "limit": 1}
+    page = reader.invoke(args)
+    assert "unavailable through read_file" in page.text
+    assert "continue with offset=0, char_offset=" in page.text
+    assert len(page.text) <= 8000
+
+    prefix_length = MAX_OUTPUT_BYTES - len(TRUNCATION_MSG.encode())
+    last_page = reader.invoke({**args, "char_offset": prefix_length - 10})
+    assert "unavailable through read_file" in last_page.text
+    assert "next offset" not in last_page.text
+    assert "continue with offset=" not in last_page.text
+    assert last_page.text.split("@@\n", 1)[1] == "x" * 10
 
 
 class TestCompositeBackendArtifactsRoot:

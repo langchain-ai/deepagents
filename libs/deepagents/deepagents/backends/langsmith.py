@@ -267,6 +267,7 @@ class LangSmithSandbox(BaseSandbox):
         encoded = content.encode("utf-8")
         msg_bytes = TRUNCATION_MSG.encode("utf-8")
         effective_limit = MAX_OUTPUT_BYTES - len(msg_bytes)
+        first_line_truncated = False
         if len(encoded) > effective_limit:
             truncated = encoded[:effective_limit].decode("utf-8", errors="ignore")
             # The byte cap can drop whole lines from the page and cut the final
@@ -276,7 +277,9 @@ class LangSmithSandbox(BaseSandbox):
             # partial boundary line is re-read from its start. Fall back to 1
             # when even the first line overflows the cap, to guarantee forward
             # progress instead of re-reading the same truncated page.
-            returned_lines = truncated.count("\n") or 1
+            complete_lines = truncated.count("\n")
+            first_line_truncated = complete_lines == 0
+            returned_lines = complete_lines or 1
             content = truncated + TRUNCATION_MSG
 
         end_line = offset + returned_lines
@@ -288,6 +291,7 @@ class LangSmithSandbox(BaseSandbox):
             start_line=offset + 1,
             end_line=end_line,
             next_offset=next_offset,
+            first_line_truncated=first_line_truncated,
         )
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:

@@ -24,6 +24,12 @@
       "name": "read_file",
       "parameters": {
         "properties": {
+          "char_offset": {
+            "default": 0,
+            "description": "For offloaded tool results only: characters to skip on the first requested line. Use the continuation values returned by read_file.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "file_path": {
             "description": "Absolute path to the file to read. Must be absolute, not relative.",
             "type": "string"

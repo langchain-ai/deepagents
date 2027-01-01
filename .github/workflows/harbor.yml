@@ -85,7 +85,7 @@ on:
           - docker
           - langsmith
       agent_impl:
-        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3), or Harbor's built-in codex, claude-code, pi, copilot-cli, or antigravity (Google's Antigravity CLI). Built-in harnesses can't run every model: codex runs OpenAI and Fireworks models (not Anthropic), claude-code runs Anthropic and Fireworks models (not OpenAI), and pi and copilot-cli run OpenAI, Anthropic and Fireworks models. antigravity runs Gemini natively and other providers through their OpenAI-compatible endpoints. Other pairings still run, with a warning, and will likely fail."
+        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3; threadfs-grep/sql/full for datasets/threadfs-memory), or Harbor's built-in codex, claude-code, pi, copilot-cli, or antigravity (Google's Antigravity CLI). Built-in harnesses can't run every model: codex runs OpenAI and Fireworks models (not Anthropic), claude-code runs Anthropic and Fireworks models (not OpenAI), and pi and copilot-cli run OpenAI, Anthropic and Fireworks models. antigravity runs Gemini natively and other providers through their OpenAI-compatible endpoints. Other pairings still run, with a warning, and will likely fail."
         required: true
         default: "dcode"
         type: choice
@@ -93,6 +93,9 @@ on:
           - dcode
           - bare
           - tau3
+          - threadfs-grep
+          - threadfs-sql
+          - threadfs-full
           - codex
           - claude-code
           - pi

@@ -55,6 +55,9 @@ def test_langgraph_config_points_to_deepagent_factory() -> None:
         "dcode": "./langgraph_agent.py:make_graph",
         "bare": "./langgraph_agent.py:make_bare_graph",
         "tau3": "./langgraph_agent.py:make_tau3_graph",
+        "threadfs-grep": "./threadfs_memory.py:make_grep_graph",
+        "threadfs-sql": "./threadfs_memory.py:make_sql_graph",
+        "threadfs-full": "./threadfs_memory.py:make_full_graph",
     }
     assert not (project_path / "langsmith.py").exists()
 

@@ -169,8 +169,12 @@ def test_native_impls_reject_minimal_reasoning_effort(tmp_path, monkeypatch):
 
 
 def test_module_impl_sets_match_registry():
-    assert up.KNOWN_AGENT_IMPLS == {"bare", "dcode", "tau3", "codex", "claude-code", "pi", "copilot-cli"}
-    assert up.CODE_AGENT_IMPLS == {"bare", "dcode", "codex", "claude-code", "pi", "copilot-cli"}
+    assert up.KNOWN_AGENT_IMPLS == {
+        "bare", "dcode", "tau3", "threadfs-grep", "threadfs-sql", "threadfs-full", "codex", "claude-code", "pi", "copilot-cli"
+    }
+    assert up.CODE_AGENT_IMPLS == {
+        "bare", "dcode", "threadfs-grep", "threadfs-sql", "threadfs-full", "codex", "claude-code", "pi", "copilot-cli"
+    }
 
 def test_main_rejects_invalid_profile(tmp_path, monkeypatch):
     import pytest

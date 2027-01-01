@@ -99,6 +99,16 @@
 * **code:** speed up `dcode robin` startup ([#8913](https://github.com/langchain-ai/deepagents/issues/8913)) ([1f4d128](https://github.com/langchain-ai/deepagents/commit/1f4d128a997bbb6529f96907a5cb066de9c63edc))
 * **code:** speed up `dcode robin` time to first paint ([#8927](https://github.com/langchain-ai/deepagents/issues/8927)) ([6bf237a](https://github.com/langchain-ai/deepagents/commit/6bf237a7cb07ae99fd6c1e4bfa82078a139ab1f2))
 
+### Dependencies
+
+- `deepagents`: `==0.7.56` → `==0.7.58`
+- `genai-prices`: `>=0.3.0,<0.4.0` → `>=0.4.2,<0.5.0`
+- `langchain-anthropic`: `>=1.9.2,<2.0.0` → `>=1.9.3,<2.0.0`
+- `langchain-aws`: `>=1.10.4,<2.0.0` → `>=1.10.6,<2.0.0` (`bedrock` extra)
+- `langchain-core`: `>=1.9.6,<2.0.0` → `>=1.9.8,<2.0.0`
+- `langsmith`: `>=0.18.2` → `>=0.18.4`
+- Added `websockets` `>=15.0.1` (`robin` extra)
+
 ## [0.2.30](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.29...deepagents-code==0.2.30) (2026-12-23)
 
 ### Features

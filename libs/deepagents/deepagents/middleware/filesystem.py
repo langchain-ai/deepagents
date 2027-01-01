@@ -52,6 +52,7 @@ from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -1486,19 +1487,6 @@ def _routes_to_state_backend(backend: BackendProtocol, path: str) -> bool:
         routed, routed_path, _ = _route_for_path(default=backend.default, sorted_routes=backend.sorted_routes, path=path)
         return _routes_to_state_backend(routed, routed_path)
     return isinstance(backend, StateBackend)
-
-
-def _command_messages(command: Command | None) -> list[Any]:
-    update = command.update if command is not None else None
-    return list(update.get("messages", [])) if isinstance(update, dict) else []
-
-
-def _with_update(command: Command | None, updates: dict[str, Any]) -> Command | None:
-    """Return `command` with `updates` merged into its state update."""
-    if not updates:
-        return command
-    update = {**cast("dict[str, Any]", command.update), **updates} if command is not None else updates
-    return replace(command, update=update) if command is not None else Command(update=update)
 
 
 GREP_GLOB_DESCRIPTION = (
@@ -3585,54 +3573,68 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
 
         return request
 
+    def before_model(self, state: FilesystemState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
+        """Save filesystem message updates before model wrappers read state."""
+        messages = state["messages"]
+        indices = self._eviction_candidates(messages)
+        evicted: dict[int, str] = {}
+        for index in indices:
+            file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
+            if not self.backend.write(file_path, _extract_text_from_message(messages[index])).error:
+                evicted[index] = file_path
+        updates = self._tag_evicted_messages(messages, evicted)
+        if not self._offload_binary_content:
+            return {"messages": updates} if updates else None
+
+        cached = state.get(_BLOB_PAYLOADS_KEY) or {}
+        payloads = dict(cached)
+        updates = _offload_history_messages(messages, updates, self.backend, self._blobs_prefix, payloads)
+        return self._model_state_updates(updates, cached, payloads)
+
+    async def abefore_model(self, state: FilesystemState, runtime: Runtime[ContextT]) -> dict[str, Any] | None:  # noqa: ARG002
+        """Save filesystem message updates before async model wrappers read state."""
+        messages = state["messages"]
+        indices = self._eviction_candidates(messages)
+        evicted: dict[int, str] = {}
+        for index in indices:
+            file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
+            if not (await self.backend.awrite(file_path, _extract_text_from_message(messages[index]))).error:
+                evicted[index] = file_path
+        updates = self._tag_evicted_messages(messages, evicted)
+        if not self._offload_binary_content:
+            return {"messages": updates} if updates else None
+
+        cached = state.get(_BLOB_PAYLOADS_KEY) or {}
+        payloads = dict(cached)
+        updates = await _aoffload_history_messages(messages, updates, self.backend, self._blobs_prefix, payloads)
+        return self._model_state_updates(updates, cached, payloads)
+
+    @staticmethod
+    def _model_state_updates(messages: list[Any], cached: dict[str, str], payloads: dict[str, str]) -> dict[str, Any] | None:
+        """Collect changed messages and any new blob cache entries."""
+        updates: dict[str, Any] = {"messages": messages} if messages else {}
+        if payloads.keys() != cached.keys():
+            updates[_BLOB_PAYLOADS_KEY] = payloads
+        return updates or None
+
+    def _prepare_model_request(self, request: ModelRequest[ContextT]) -> ModelRequest[ContextT]:
+        """Build the model's view of filesystem messages without changing state."""
+        request = self._filter_unsupported_tools_and_apply_prompt(request)
+        messages = self._truncate_evicted_messages(_move_media_results_after_tool_results(request.messages))
+        return request.override(messages=messages) if messages != request.messages else request
+
     def wrap_model_call(
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
     ) -> ModelResponse[ResponseT] | ExtendedModelResponse:
-        """Update the system prompt, filter tools, and evict oversized HumanMessages.
-
-        In addition to the system-prompt and tool-filtering logic, this method
-        handles large HumanMessage eviction:
-
-        1. Any message already tagged with `lc_evicted_to` in
-            `additional_kwargs` is replaced with a truncated preview for the
-            model request (content in state is unchanged).
-        2. If the most recent message is an untagged HumanMessage exceeding the
-            eviction threshold, its content is written to the backend and the
-            message is tagged in state via `ExtendedModelResponse`. The same
-            applies to the HumanMessage before any trailing notifications.
-
-        Args:
-            request: The model request being processed.
-            handler: The handler function to call with the modified request.
-
-        Returns:
-            The model response, or an `ExtendedModelResponse` with a state
-                update tagging a newly evicted message.
-        """
-        request = self._filter_unsupported_tools_and_apply_prompt(request)
-
-        request_messages = _move_media_results_after_tool_results(list(request.messages))
-        if request_messages != list(request.messages):
-            request = request.override(messages=request_messages)
-
-        state_command = None
-        eviction_result = self._evict_and_truncate_messages(request)
-        if eviction_result is not None:
-            messages, state_command = eviction_result
-            request = request.override(messages=messages)
+        """Apply filesystem prompt and tool settings and render offloaded messages."""
+        request = self._prepare_model_request(request)
+        cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
+        payloads = dict(cached)
         if self._offload_binary_content:
-            cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
-            payloads = dict(cached)
-            offloaded = _offload_history_messages(
-                request.state.get("messages", []), _command_messages(state_command), self.backend, self._blobs_prefix, payloads
-            )
             request = request.override(messages=_hydrate_messages(request.messages, self.backend, self._blobs_prefix, payloads))
-            updates: dict[str, Any] = {"messages": offloaded} if offloaded else {}
-            if payloads.keys() != cached.keys():
-                updates[_BLOB_PAYLOADS_KEY] = payloads
-            state_command = _with_update(state_command, updates)
+        replacements = []
         try:
             response = handler(request)
         except ModelInvalidRequestError:
@@ -3641,53 +3643,21 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 raise
             response = handler(request.override(messages=messages))
             replacements = [message for original, message in zip(request.messages, messages, strict=True) if message is not original]
-            update = dict(cast("dict[str, Any]", state_command.update)) if state_command is not None else {}
-            update["messages"] = [*update.get("messages", []), *replacements]
-            state_command = replace(state_command, update=update) if state_command is not None else Command(update=update)
-        if state_command is not None:
-            return ExtendedModelResponse(model_response=response, command=state_command)
-        return response
+        updates = self._model_state_updates(replacements, cached, payloads)
+        return ExtendedModelResponse(model_response=response, command=Command(update=updates)) if updates else response
 
     async def awrap_model_call(
         self,
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], Awaitable[ModelResponse[ResponseT]]],
     ) -> ModelResponse[ResponseT] | ExtendedModelResponse:
-        """(async) Update the system prompt and filter tools based on backend capabilities.
-
-        Also evicts oversized HumanMessages to the filesystem. See
-        `wrap_model_call` for full documentation.
-
-        Args:
-            request: The model request being processed.
-            handler: The handler function to call with the modified request.
-
-        Returns:
-            The model response from the handler, or an `ExtendedModelResponse`
-                with a state update tagging newly evicted messages.
-        """
-        request = self._filter_unsupported_tools_and_apply_prompt(request)
-
-        request_messages = _move_media_results_after_tool_results(list(request.messages))
-        if request_messages != list(request.messages):
-            request = request.override(messages=request_messages)
-
-        state_command = None
-        eviction_result = await self._aevict_and_truncate_messages(request)
-        if eviction_result is not None:
-            messages, state_command = eviction_result
-            request = request.override(messages=messages)
+        """Apply filesystem prompt and tool settings and render offloaded messages (async)."""
+        request = self._prepare_model_request(request)
+        cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
+        payloads = dict(cached)
         if self._offload_binary_content:
-            cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
-            payloads = dict(cached)
-            offloaded = await _aoffload_history_messages(
-                request.state.get("messages", []), _command_messages(state_command), self.backend, self._blobs_prefix, payloads
-            )
             request = request.override(messages=await _ahydrate_messages(request.messages, self.backend, self._blobs_prefix, payloads))
-            updates: dict[str, Any] = {"messages": offloaded} if offloaded else {}
-            if payloads.keys() != cached.keys():
-                updates[_BLOB_PAYLOADS_KEY] = payloads
-            state_command = _with_update(state_command, updates)
+        replacements = []
         try:
             response = await handler(request)
         except ModelInvalidRequestError:
@@ -3696,12 +3666,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 raise
             response = await handler(request.override(messages=messages))
             replacements = [message for original, message in zip(request.messages, messages, strict=True) if message is not original]
-            update = dict(cast("dict[str, Any]", state_command.update)) if state_command is not None else {}
-            update["messages"] = [*update.get("messages", []), *replacements]
-            state_command = replace(state_command, update=update) if state_command is not None else Command(update=update)
-        if state_command is not None:
-            return ExtendedModelResponse(model_response=response, command=state_command)
-        return response
+        updates = self._model_state_updates(replacements, cached, payloads)
+        return ExtendedModelResponse(model_response=response, command=Command(update=updates)) if updates else response
 
     def _process_large_message(
         self,
@@ -3779,10 +3745,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return message, False
         return processed_message, True
 
-    def _check_eviction_needed(
-        self,
-        messages: list[AnyMessage],
-    ) -> tuple[bool, list[int]]:
+    def _eviction_candidates(self, messages: list[AnyMessage]) -> list[int]:
         """Check whether any message processing is needed.
 
         A new eviction is considered for the last message and, when that is a
@@ -3795,15 +3758,12 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             messages: The message list to inspect.
 
         Returns:
-            Tuple of `(has_tagged, evict_indices)`, where `evict_indices` are
-                the positions of oversized human messages that are not evicted
-                yet, in list order.
+            Positions of oversized human messages that are not evicted yet.
         """
         if not self._human_message_token_limit_before_evict:
-            return False, []
+            return []
 
         threshold = NUM_CHARS_PER_TOKEN * self._human_message_token_limit_before_evict
-        has_tagged = any(isinstance(msg, HumanMessage) and msg.additional_kwargs.get("lc_evicted_to") for msg in messages)
         evict_indices: list[int] = []
         for index in range(len(messages) - 1, -1, -1):
             msg = messages[index]
@@ -3814,117 +3774,30 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             if get_notification_metadata(msg) is None:
                 break
         evict_indices.reverse()
-        return has_tagged, evict_indices
+        return evict_indices
 
     @staticmethod
-    def _apply_eviction_and_truncate(
-        messages: list[AnyMessage],
-        evicted: dict[int, str],
-    ) -> tuple[list[AnyMessage], Command | None]:
-        """Tag newly evicted messages and truncate all tagged messages.
-
-        When a new eviction fires, emits a `Command` whose messages update
-        contains only the tagged `HumanMessage`s. Because `ensure_message_ids`
-        stamps a stable UUID onto the original write before it is checkpointed,
-        each tagged copy (which reuses that ID) is deduped in-place by the
-        `DeltaChannel` reducer — no `REMOVE_ALL_MESSAGES` sentinel is needed.
-        Using a sentinel would also clobber the `AIMessage` that the model node
-        writes in the same super-step.
-
-        Args:
-            messages: The message list.
-            evicted: Path each newly evicted message was written to, keyed by
-                the message's position in `messages`. Empty if no new eviction
-                succeeded.
-
-        Returns:
-            Tuple of `(processed_messages, state_command)`.
-        """
-        state_command: Command | None = None
-
-        if evicted:
-            messages = list(messages)
-            tagged_messages: list[AnyMessage] = []
-            for index, file_path in evicted.items():
-                original = messages[index]
-                tagged = original.model_copy(
-                    update={
-                        "id": original.id if original.id is not None else str(uuid.uuid4()),
-                        "additional_kwargs": {
-                            **original.additional_kwargs,
-                            "lc_evicted_to": file_path,
-                        },
-                    }
+    def _tag_evicted_messages(messages: list[AnyMessage], evicted: dict[int, str]) -> list[AnyMessage]:
+        """Return full messages carrying their offload paths."""
+        tagged: list[AnyMessage] = []
+        for index, path in evicted.items():
+            message = messages[index]
+            tagged.append(
+                message.model_copy(
+                    update={"additional_kwargs": {**message.additional_kwargs, "lc_evicted_to": path}},
                 )
-                messages[index] = tagged
-                tagged_messages.append(tagged)
-            state_command = Command(update={"messages": tagged_messages})
+            )
+        return tagged
 
-        processed: list[AnyMessage] = []
-        for msg in messages:
-            if isinstance(msg, HumanMessage) and msg.additional_kwargs.get("lc_evicted_to"):
-                processed.append(_build_truncated_human_message(msg, msg.additional_kwargs["lc_evicted_to"]))
-            else:
-                processed.append(msg)
-
-        return processed, state_command
-
-    def _evict_and_truncate_messages(
-        self,
-        request: ModelRequest[ContextT],
-    ) -> tuple[list[AnyMessage], Command | None] | None:
-        """Evict new oversized `HumanMessage`s and truncate all tagged messages.
-
-        Returns `None` if no messages needed processing (fast path). Otherwise
-        returns `(processed_messages, command)` where `command` is a state
-        update tagging the newly evicted messages, or `None` if only
-        previously-tagged messages were truncated.
-
-        Args:
-            request: The model request being processed.
-
-        Returns:
-            Tuple of `(messages, command)` if any processing occurred, else `None`.
-        """
-        messages = list(request.messages)
-        has_tagged, evict_indices = self._check_eviction_needed(messages)
-        if not has_tagged and not evict_indices:
-            return None
-
-        evicted: dict[int, str] = {}
-        for index in evict_indices:
-            file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = self.backend.write(file_path, _extract_text_from_message(messages[index]))
-            if not write_result.error:
-                evicted[index] = file_path
-
-        return self._apply_eviction_and_truncate(messages, evicted)
-
-    async def _aevict_and_truncate_messages(
-        self,
-        request: ModelRequest[ContextT],
-    ) -> tuple[list[AnyMessage], Command | None] | None:
-        """Async version of `_evict_and_truncate_messages`.
-
-        Args:
-            request: The model request being processed.
-
-        Returns:
-            Tuple of `(messages, command)` if any processing occurred, else `None`.
-        """
-        messages = list(request.messages)
-        has_tagged, evict_indices = self._check_eviction_needed(messages)
-        if not has_tagged and not evict_indices:
-            return None
-
-        evicted: dict[int, str] = {}
-        for index in evict_indices:
-            file_path = f"{self._conversation_history_prefix}/{uuid.uuid4()}.md"
-            write_result = await self.backend.awrite(file_path, _extract_text_from_message(messages[index]))
-            if not write_result.error:
-                evicted[index] = file_path
-
-        return self._apply_eviction_and_truncate(messages, evicted)
+    @staticmethod
+    def _truncate_evicted_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
+        """Render previews of evicted messages for the model only."""
+        return [
+            _build_truncated_human_message(message, path)
+            if isinstance(message, HumanMessage) and (path := message.additional_kwargs.get("lc_evicted_to"))
+            else message
+            for message in messages
+        ]
 
     @staticmethod
     def _unwrap_command_messages(update: Mapping[str, Any]) -> tuple[Any, bool]:

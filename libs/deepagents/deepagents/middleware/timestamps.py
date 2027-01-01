@@ -1,0 +1,270 @@
+"""Middleware that stamps message timestamps into state and renders them for the model."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    AgentState,
+    ContextT,
+    ExtendedModelResponse,
+    ModelRequest,
+    ModelResponse,
+    ResponseT,
+    TracePolicy,
+    omit_payload,
+)
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+if TYPE_CHECKING:
+    from langchain.agents.middleware.types import ToolCallRequest
+
+_TURN_CONTEXT_PREFIX = "<turn_context "
+_SKIPPED_HUMAN_SOURCES = frozenset({"pinned_skill", "summarization"})
+_MessageT = TypeVar("_MessageT", bound=BaseMessage)
+
+
+def _default_clock() -> datetime:
+    """Return the current UTC instant."""
+    return datetime.now(UTC)
+
+
+def _format_utc_iso(instant: datetime) -> str:
+    """Format a `datetime` as an RFC 3339 / ISO-8601 UTC string with millisecond precision."""
+    utc_dt = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    return utc_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def get_message_timestamp(message: BaseMessage) -> str | None:
+    """Read a non-empty string timestamp from `response_metadata`."""
+    value = message.response_metadata.get("created_at")
+    return value if isinstance(value, str) and value else None
+
+
+def _with_timestamp(message: _MessageT, timestamp: str) -> _MessageT:
+    """Return a copy of `message` with `response_metadata.created_at` set."""
+    return message.model_copy(update={"response_metadata": {**message.response_metadata, "created_at": timestamp}})
+
+
+def format_turn_context_tag(timestamp: str) -> str:
+    """Render a deterministic `<turn_context ... />` tag from an ISO-8601 timestamp string.
+
+    Args:
+        timestamp: Message timestamp string (typically RFC 3339 / ISO-8601).
+
+    Returns:
+        Compact XML tag carrying the second-precision timestamp and weekday name.
+    """
+    try:
+        parsed = datetime.fromisoformat(timestamp)
+    except ValueError:
+        escaped = timestamp.replace('"', "&quot;")
+        return f'<turn_context timestamp="{escaped}" />'
+
+    rendered_ts = parsed.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    day = parsed.strftime("%A")
+    return f'<turn_context timestamp="{rendered_ts}" day="{day}" />'
+
+
+def _has_turn_context_tag(content: str | list[str | dict[Any, Any]]) -> bool:
+    """Return whether `content` already contains a `<turn_context ` tag."""
+    if isinstance(content, str):
+        return content.startswith(_TURN_CONTEXT_PREFIX)
+    if isinstance(content, list) and content:
+        first = content[0]
+        if isinstance(first, str):
+            return first.startswith(_TURN_CONTEXT_PREFIX)
+        if isinstance(first, dict) and first.get("type") == "text":
+            text = first.get("text")
+            return isinstance(text, str) and text.startswith(_TURN_CONTEXT_PREFIX)
+    return False
+
+
+def _is_skipped_human_message(message: HumanMessage) -> bool:
+    """Return whether a synthetic `HumanMessage` should bypass timestamping and rendering."""
+    kwargs = message.additional_kwargs
+    if kwargs.get("read_file_media_result") or kwargs.get("skill"):
+        return True
+    return kwargs.get("lc_source") in _SKIPPED_HUMAN_SOURCES
+
+
+def _render_human_message(message: HumanMessage) -> HumanMessage:
+    """Return a copy of `message` carrying its `<turn_context ... />` tag."""
+    if _is_skipped_human_message(message):
+        return message
+    timestamp = get_message_timestamp(message)
+    if timestamp is None or _has_turn_context_tag(message.content):
+        return message
+
+    tag = format_turn_context_tag(timestamp)
+    content = message.content
+    if isinstance(content, str):
+        new_content: str | list[str | dict[Any, Any]] = f"{tag}\n{content}" if content else tag
+    elif isinstance(content, list):
+        new_content = [{"type": "text", "text": tag}, *content]
+    else:
+        return message
+    return message.model_copy(update={"content": new_content})
+
+
+def _stamp_message_sequence(
+    messages: list[_MessageT],
+    *,
+    matches: Callable[[_MessageT], bool],
+    clock: Callable[[], str],
+) -> tuple[list[_MessageT], str | None]:
+    """Stamp matching messages with one lazily generated timestamp."""
+    timestamp: str | None = None
+    stamped: list[_MessageT] = []
+    for msg in messages:
+        if matches(msg) and get_message_timestamp(msg) is None:
+            if timestamp is None:
+                timestamp = clock()
+            stamped.append(_with_timestamp(msg, timestamp))
+        else:
+            stamped.append(msg)
+    return stamped, timestamp
+
+
+class MessageTimestampMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, ResponseT]):
+    """Timestamp messages in `response_metadata.created_at`.
+
+    New human turns get a prompt tag before the model call and a stored timestamp
+    after it. Model replies and tool results are stamped when they return.
+    Existing non-empty string timestamps and stored message content are preserved.
+    Set `include_in_prompt=False` to record timestamps without tags.
+    """
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
+    """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
+
+    def __init__(
+        self,
+        *,
+        include_in_prompt: bool = True,
+        clock: Callable[[], datetime] = _default_clock,
+    ) -> None:
+        """Configure prompt tags and the clock used for timestamps."""
+        super().__init__()
+        self._include_in_prompt = include_in_prompt
+        self._clock = clock
+
+    def _now(self) -> str:
+        """Return the current timestamp formatted as RFC 3339 / ISO-8601 UTC."""
+        return _format_utc_iso(self._clock())
+
+    def _prepare_request(
+        self,
+        request: ModelRequest[ContextT],
+    ) -> tuple[ModelRequest[ContextT], list[AnyMessage]]:
+        """Stamp trailing unstamped `HumanMessage`s and project `<turn_context />` tags."""
+        messages = request.messages
+        tail_start = 0
+        for index in range(len(messages) - 1, -1, -1):
+            if isinstance(messages[index], AIMessage):
+                tail_start = index + 1
+                break
+        tail = messages[tail_start:]
+        stamped_tail, timestamp = _stamp_message_sequence(
+            tail,
+            matches=lambda msg: isinstance(msg, HumanMessage) and not _is_skipped_human_message(msg),
+            clock=self._now,
+        )
+        updates: list[AnyMessage] = []
+        if timestamp is not None:
+            stamped_ids = {msg.id for original, msg in zip(tail, stamped_tail, strict=True) if msg is not original and msg.id is not None}
+            updates = [
+                _with_timestamp(msg, timestamp)
+                for msg in request.state.get("messages", [])
+                if isinstance(msg, HumanMessage)
+                and msg.id in stamped_ids
+                and not _is_skipped_human_message(msg)
+                and get_message_timestamp(msg) is None
+            ]
+            messages = [*messages[:tail_start], *stamped_tail]
+
+        if self._include_in_prompt:
+            rendered = [_render_human_message(msg) if isinstance(msg, HumanMessage) else msg for msg in messages]
+            if any(new is not old for new, old in zip(rendered, messages, strict=True)):
+                messages = rendered
+        if messages is not request.messages:
+            request = request.override(messages=messages)
+        return request, updates
+
+    def _finalize_model_response(
+        self,
+        response: ModelResponse[ResponseT],
+        updates: list[AnyMessage],
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
+        """Stamp returned `AIMessage`s and persist timestamps without writing prompt copies."""
+        stamped, timestamp = _stamp_message_sequence(
+            response.result,
+            matches=lambda msg: isinstance(msg, AIMessage),
+            clock=self._now,
+        )
+        if timestamp is not None:
+            response = replace(response, result=stamped)
+        if not updates:
+            return response
+        return ExtendedModelResponse(model_response=response, command=Command(update={"messages": updates}))
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[ContextT],
+        handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
+        """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s."""
+        prepared, updates = self._prepare_request(request)
+        response = handler(prepared)
+        return self._finalize_model_response(response, updates)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[ContextT],
+        handler: Callable[[ModelRequest[ContextT]], Awaitable[ModelResponse[ResponseT]]],
+    ) -> ModelResponse[ResponseT] | ExtendedModelResponse[ResponseT]:
+        """Stamp trailing `HumanMessage`s, render timestamps, and stamp returned `AIMessage`s (async)."""
+        prepared, updates = self._prepare_request(request)
+        response = await handler(prepared)
+        return self._finalize_model_response(response, updates)
+
+    def _stamp_tool_result(self, result: ToolMessage | Command[Any]) -> ToolMessage | Command[Any]:
+        """Stamp unstamped `ToolMessage`s returned directly or inside a `Command`."""
+        stamped_result: ToolMessage | Command[Any] = result
+        if isinstance(result, ToolMessage):
+            if get_message_timestamp(result) is None:
+                stamped_result = _with_timestamp(result, self._now())
+        elif isinstance(result, Command) and isinstance(result.update, Mapping) and "messages" in result.update:
+            raw_messages = result.update["messages"]
+            if isinstance(raw_messages, ToolMessage) and get_message_timestamp(raw_messages) is None:
+                stamped_result = replace(result, update={**result.update, "messages": _with_timestamp(raw_messages, self._now())})
+            elif isinstance(raw_messages, (list, tuple)):
+                stamped, timestamp = _stamp_message_sequence(
+                    list(raw_messages),
+                    matches=lambda msg: isinstance(msg, ToolMessage),
+                    clock=self._now,
+                )
+                if timestamp is not None:
+                    stamped_result = replace(result, update={**result.update, "messages": stamped})
+        return stamped_result
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        """Stamp returned `ToolMessage`s after tool execution."""
+        return self._stamp_tool_result(handler(request))
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        """Stamp returned `ToolMessage`s after tool execution (async)."""
+        return self._stamp_tool_result(await handler(request))

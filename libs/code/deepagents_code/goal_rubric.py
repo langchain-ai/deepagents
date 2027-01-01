@@ -33,6 +33,7 @@ from langchain_core.messages import (
     AnyMessage,
     BaseMessage,
     HumanMessage,
+    SystemMessage,
     ToolCall,
     ToolMessage,
     get_buffer_string,
@@ -58,7 +59,10 @@ from deepagents_code.goal_state_limits import (
     validate_goal_objective,
     validate_rubric,
 )
-from deepagents_code.goal_state_notice import is_conversation_control_message
+from deepagents_code.goal_state_notice import (
+    is_conversation_control_message,
+    latest_goal_state_notice,
+)
 from deepagents_code.resume_state import ResumeState
 
 if TYPE_CHECKING:
@@ -380,14 +384,20 @@ class RubricGraderState(AgentState[GraderResponse]):
 
 
 def _rubric_grader_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """Remove dcode control turns from the grader transcript.
+    """Keep the latest goal notice in place without showing prior verdicts.
 
     Returns:
         Transcript messages visible to the grader.
     """
-    return [
-        message for message in messages if not is_conversation_control_message(message)
-    ]
+    notice = latest_goal_state_notice(messages)
+    transcript: list[AnyMessage] = []
+    for index, message in enumerate(messages):
+        if notice is not None and index == notice[0]:
+            # The SDK pins the first HumanMessage as the original user request.
+            transcript.append(SystemMessage(content=message.content))
+        elif not is_conversation_control_message(message):
+            transcript.append(message)
+    return transcript
 
 
 def _rubric_grader_state(state: RubricState, iteration: int) -> dict[str, str]:

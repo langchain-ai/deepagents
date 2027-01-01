@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from pydantic import TypeAdapter
 
     from deepagents_code._ask_user_types import AskUserWidgetResult, Question
+    from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.cold_cache import CacheActivity
     from deepagents_code.hooks.models.domain import ToolCallData
     from deepagents_code.resume_state import RubricResult
@@ -1865,6 +1866,8 @@ async def execute_task_textual(
     rubric: str | None = None,
     goal_active: bool = False,
     on_rubric_evaluation_end: Callable[[RubricEvaluationEnd], None] | None = None,
+    request_reload: Callable[[str, str], Awaitable[tuple[RemoteAgent | None, str]]]
+    | None = None,
     turn_stats: _session_stats.SessionStats | None = None,
 ) -> _session_stats.SessionStats:
     """Execute a task with output directed to Textual UI.
@@ -1898,6 +1901,8 @@ async def execute_task_textual(
         on_rubric_evaluation_end: Optional callback receiving a validated
             `RubricEvaluationEnd` (grading run ID and verdict) for each
             main-agent `rubric_evaluation_end` event.
+        request_reload: Confirm a plugin reload for this thread and return
+            the replacement client, if any, and the tool result.
         turn_stats: Pre-created `SessionStats` to accumulate into.
 
             When the caller holds a reference to the same object, stats are
@@ -2190,6 +2195,7 @@ async def execute_task_textual(
             )
 
     stream_completed = False
+    reload_requested = False
     usage_round = None
     try:
         while True:
@@ -2197,6 +2203,7 @@ async def execute_task_textual(
             suppress_resumed_output = False
             pending_interrupts: dict[str, tuple[tuple[Any, ...], HITLRequest]] = {}
             pending_ask_user: dict[str, AskUserRequest] = {}
+            pending_reloads: dict[str, str | None] = {}
             pending_hook_resumes: dict[str, dict[str, Any]] = {}
             pending_skill_trust: dict[str, SkillTrustRequest | None] = {}
 
@@ -2706,6 +2713,21 @@ async def execute_task_textual(
                         if interrupts:
                             for interrupt_obj in interrupts:
                                 iv = interrupt_obj.value
+                                if (
+                                    isinstance(iv, dict)
+                                    and iv.get("type") == "plugin_reload"
+                                ):
+                                    plugin_id = iv.get("plugin_id")
+                                    # A child interrupt also appears at the root
+                                    # with the same ID. Never undo its rejection.
+                                    if is_main_agent and isinstance(plugin_id, str):
+                                        pending_reloads.setdefault(
+                                            interrupt_obj.id, plugin_id
+                                        )
+                                    else:
+                                        pending_reloads[interrupt_obj.id] = None
+                                    interrupt_occurred = True
+                                    continue
                                 if is_hook_interrupt_payload(iv):
                                     resume_value = await hooks.fulfill_interrupt(iv)
                                     pending_hook_resumes[interrupt_obj.id] = (
@@ -4182,6 +4204,27 @@ async def execute_task_textual(
 
                         if any_rejected:
                             break
+
+                # The server has checkpointed the interrupt and closed its
+                # stream. Only now may a local client replace that server.
+                for interrupt_id, plugin_id in pending_reloads.items():
+                    reload_result = "Plugin reload unavailable. Do not retry this turn."
+                    if (
+                        plugin_id
+                        and request_reload is not None
+                        and not hosted
+                        and not reload_requested
+                        and len(pending_reloads) == 1
+                        and not resume_payload
+                        and not any_rejected
+                    ):
+                        reload_requested = True
+                        replacement, reload_result = await request_reload(
+                            thread_id, plugin_id
+                        )
+                        if replacement is not None:
+                            agent = replacement
+                    resume_payload[interrupt_id] = reload_result
 
                 suppress_resumed_output = any_rejected
 

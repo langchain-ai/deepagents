@@ -2857,6 +2857,180 @@ class TestReloadPluginsViaReload:
             else:
                 assert "hasn't started yet" in text
 
+    @pytest.mark.parametrize("approve", [True, False])
+    async def test_plugin_checkpoint_keeps_worker_and_queue(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, approve: bool
+    ) -> None:
+        from deepagents_code.app import (
+            DeepAgentsApp,
+            QueuedMessage,
+            _ServerRespawnResult,
+        )
+        from deepagents_code.client.remote_client import RemoteAgent
+        from deepagents_code.plugins.models import (
+            BrokenPluginInstall,
+            ComponentInventory,
+            PluginDiscoveryResult,
+            PluginInstance,
+        )
+
+        broken = BrokenPluginInstall(
+            plugin_id="missing@official", install_path=str(tmp_path / "missing")
+        )
+        plugin = PluginInstance(
+            plugin_id="linear@official",
+            name="linear",
+            marketplace="official",
+            version="1",
+            root=tmp_path,
+            data_dir=tmp_path / "data",
+            manifest=None,
+            inventory=ComponentInventory(),
+        )
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_proc = MagicMock()
+            app._server_kwargs = {}
+            original = MagicMock(spec=RemoteAgent)
+            replacement = MagicMock(spec=RemoteAgent)
+            app._agent = original
+            worker = MagicMock()
+            app._agent_worker = worker
+            app._set_agent_running(True)
+            app._pending_messages.append(QueuedMessage("follow up", "normal"))
+            app._session_plugin_ids = frozenset()
+            app._lc_thread_id = "thread-1"
+            monkeypatch.setattr(app, "_discover_skills", AsyncMock(return_value=True))
+            monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+            monkeypatch.setattr(
+                "deepagents_code.plugins.discover_plugins",
+                lambda: PluginDiscoveryResult(plugins=(plugin,), broken=(broken,)),
+            )
+
+            async def restart() -> _ServerRespawnResult:
+                await asyncio.sleep(0)
+                app._agent = replacement
+                return _ServerRespawnResult(restarted=True)
+
+            monkeypatch.setattr(app, "_restart_server_manual_result", restart)
+            request = asyncio.create_task(
+                app._request_plugin_reload("thread-1", "linear@official")
+            )
+            async with asyncio.timeout(5):
+                while app._pending_ask_user_widget is None and not request.done():
+                    await pilot.pause()
+                await pilot.pause()
+                if approve:
+                    await pilot.press("down")
+                await pilot.press("enter")
+                client, result = await request
+            assert app._agent_running
+            worker.cancel.assert_not_called()
+            assert [m.text for m in app._pending_messages] == ["follow up"]
+            if approve:
+                assert client is replacement
+                assert app._session_plugin_ids == {plugin.plugin_id}
+                replacement.aensure_thread.assert_awaited_once_with(
+                    {"configurable": {"thread_id": "thread-1"}}
+                )
+            else:
+                assert client is None
+                assert "declined" in result
+                assert app._agent is original
+            app._set_agent_running(False)
+            app._agent_worker = None
+            app._pending_messages.clear()
+
+    @pytest.mark.parametrize("shutdown", [False, True])
+    async def test_plugin_restart_survives_turn_cancellation_but_not_shutdown(
+        self, monkeypatch: pytest.MonkeyPatch, *, shutdown: bool
+    ) -> None:
+        from deepagents_code.app import DeepAgentsApp, _PluginFingerprint
+        from deepagents_code.client.remote_client import RemoteAgent
+        from deepagents_code.plugins.models import PluginDiscoveryResult
+
+        app = DeepAgentsApp(agent=MagicMock(spec=RemoteAgent))
+        replacement = MagicMock(spec=RemoteAgent)
+        detached = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def restart(*, at_plugin_checkpoint: bool) -> None:
+            assert at_plugin_checkpoint
+            app._agent = None
+            detached.set()
+            await finish.wait()
+            app._agent = replacement
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_proc = MagicMock()
+            app._server_kwargs = {}
+            app._session_plugin_ids = frozenset()
+            app._lc_thread_id = "thread-1"
+            fingerprints = {"linear@official": _PluginFingerprint("1", None, ())}
+            monkeypatch.setattr(
+                app,
+                "_discover_plugins_with_fingerprints",
+                lambda: (PluginDiscoveryResult(plugins=()), fingerprints),
+            )
+            answer = asyncio.get_running_loop().create_future()
+            answer.set_result({"type": "answered", "answers": ["Reload and continue"]})
+            monkeypatch.setattr(
+                app, "_request_ask_user", AsyncMock(return_value=answer)
+            )
+            monkeypatch.setattr(app, "_run_reload_unlocked", restart)
+            request = asyncio.create_task(
+                app._request_plugin_reload("thread-1", "linear@official")
+            )
+            try:
+                async with asyncio.timeout(5):
+                    await detached.wait()
+                    request.cancel()
+                    await asyncio.sleep(0)
+                    request.cancel()
+                    await asyncio.sleep(0)
+                    assert not request.done()
+                    assert app._environment_mutation_lock.locked()
+                    if shutdown:
+                        app.exit()
+                    else:
+                        finish.set()
+                    await asyncio.wait((request,))
+                    with pytest.raises(asyncio.CancelledError):
+                        request.result()
+                assert not app._environment_mutation_lock.locked()
+                assert app._agent is (None if shutdown else replacement)
+                replacement.aensure_thread.assert_not_awaited()
+            finally:
+                finish.set()
+                await asyncio.gather(request, return_exceptions=True)
+
+    async def test_no_reload_for_unowned_server_or_unchanged_plugins(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.client.remote_client import RemoteAgent
+        from deepagents_code.plugins.models import PluginDiscoveryResult
+
+        app = DeepAgentsApp(agent=MagicMock(spec=RemoteAgent))
+        app._lc_thread_id = "thread-1"
+        confirm = AsyncMock()
+        monkeypatch.setattr(app, "_request_ask_user", confirm)
+        monkeypatch.setattr(
+            app,
+            "_discover_plugins_with_fingerprints",
+            lambda: (PluginDiscoveryResult(plugins=()), {}),
+        )
+        client, _ = await app._request_plugin_reload("thread-1", "linear@official")
+        assert client is None
+        app._server_proc = MagicMock()
+        app._server_kwargs = {}
+        client, _ = await app._request_plugin_reload("thread-1", "linear@official")
+        assert client is None
+        confirm.assert_not_awaited()
+
     async def test_preserves_messages_queued_before_cancelling_for_restart(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

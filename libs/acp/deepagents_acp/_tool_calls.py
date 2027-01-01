@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from acp.schema import (
     AgentPlanUpdate,
@@ -65,6 +65,8 @@ class _ToolCall:
     name: str
     args: dict[str, Any]
     finished: bool = False
+    scope: tuple[str, ...] = ()
+    """The agent that made the call: `()` for the main agent, else the subagent's namespace root."""
 
 
 def _tool_title(name: str, args: Mapping[str, Any]) -> str:
@@ -150,14 +152,40 @@ def _create_tool_call_start(
     )
 
 
-def _plan_update(todos: list[dict[str, Any]]) -> AgentPlanUpdate:
-    """Build the plan update for a `write_todos` list; an unknown status shows as pending."""
-    entries = []
-    for todo in todos:
-        status = todo.get("status", "pending")
-        if status not in ("pending", "in_progress", "completed"):
-            status = "pending"
-        entries.append(PlanEntry(content=todo.get("content", ""), status=status, priority="medium"))
+_PLAN_STATUSES: tuple[Literal["pending", "in_progress", "completed"], ...] = (
+    "pending",
+    "in_progress",
+    "completed",
+)
+
+
+def _plan_entries(args: object) -> list[PlanEntry]:
+    """Read the plan from `write_todos` arguments, whatever shape the model sent.
+
+    The model can send `todos` as `None`, as plain strings, or with fields of the
+    wrong type. Each entry keeps its text, and an unknown status shows as pending,
+    so a malformed plan can't end the turn.
+    """
+    todos = args.get("todos") if isinstance(args, dict) else None
+    if not isinstance(todos, list):
+        return []
+    return [_plan_entry(todo) for todo in todos]
+
+
+def _plan_entry(todo: object) -> PlanEntry:
+    """Show one `write_todos` entry as a plan entry."""
+    if not isinstance(todo, dict):
+        return PlanEntry(content=str(todo), status="pending", priority="medium")
+    given = todo.get("status")
+    status = next((known for known in _PLAN_STATUSES if given == known), "pending")
+    content = todo.get("content")
+    return PlanEntry(
+        content="" if content is None else str(content), status=status, priority="medium"
+    )
+
+
+def _plan_update(entries: list[PlanEntry]) -> AgentPlanUpdate:
+    """Build the update that shows the client a plan."""
     return AgentPlanUpdate(session_update="plan", entries=entries)
 
 
@@ -165,18 +193,21 @@ def _start_tool_call(calls: dict[str, _ToolCall], tool_id: str, call: _ToolCall)
     """Record a tool call and yield the updates that tell the client it started."""
     calls[tool_id] = call
     yield _create_tool_call_start(tool_id, call.name, call.args)
-    todos = call.args.get("todos")
-    if call.name == "write_todos" and isinstance(todos, list):
-        yield _plan_update(todos)
+    if call.name == "write_todos" and isinstance(call.args.get("todos"), list):
+        yield _plan_update(_plan_entries(call.args))
 
 
-def _start_message_tool_calls(calls: dict[str, _ToolCall], message: AIMessage) -> _Updates:
+def _start_message_tool_calls(
+    calls: dict[str, _ToolCall], message: AIMessage, scope: tuple[str, ...] = ()
+) -> _Updates:
     """Start the tool calls of a finished model message that are not started yet."""
     for tool_call in message.tool_calls:
         tool_id = tool_call.get("id")
         if tool_id and tool_id not in calls:
             args = tool_call.get("args")
-            call = _ToolCall(name=tool_call["name"], args=args if isinstance(args, dict) else {})
+            call = _ToolCall(
+                name=tool_call["name"], args=args if isinstance(args, dict) else {}, scope=scope
+            )
             yield from _start_tool_call(calls, tool_id, call)
 
 
@@ -226,7 +257,7 @@ def _start_streamed_tool_calls(
             continue
         if isinstance(args, dict):
             del chunks[key]
-            call = _ToolCall(name=acc["name"], args=args)
+            call = _ToolCall(name=acc["name"], args=args, scope=namespace[:1])
             yield from _start_tool_call(calls, acc["id"], call)
 
 

@@ -25,15 +25,21 @@ from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AllowedOutcome,
+    DeniedOutcome,
+    PermissionOption,
     PromptResponse,
+    RequestPermissionRequest,
+    RequestPermissionResponse,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    ToolCallUpdate,
 )
 from deepagents import create_deep_agent
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolCall
 from langchain_core.outputs import ChatGenerationChunk
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
@@ -41,9 +47,15 @@ from deepagents_acp.server import AgentServerACP, AgentSessionContext
 from tests.chat_model import GenericFakeChatModel
 
 AgentSource = CompiledStateGraph | Callable[[AgentSessionContext], CompiledStateGraph]
+PermissionReply = str | None
+"""The option id the client selects, or `None` to cancel the request."""
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
+
+
+class UnexpectedRequestError(Exception):
+    """The server sent a client request with no scripted reply queued."""
 
 
 class ScriptExhaustedError(Exception):
@@ -124,15 +136,23 @@ def _stream_chunks(message: AIMessage) -> list[AIMessageChunk]:
     ]
 
 
+@tool
+def echo(text: str) -> str:
+    """Return `text` unchanged."""
+    return text
+
+
 def deep_agent(
     model: ScriptedChatModel,
     *,
     tools: Sequence[BaseTool] = (),
+    interrupt_on: dict[str, bool] | None = None,
 ) -> CompiledStateGraph:
     """Build a real Deep Agent around a scripted model."""
     return create_deep_agent(
         model=model,
         tools=list(tools),
+        interrupt_on=interrupt_on,
         checkpointer=MemorySaver(),
     )
 
@@ -153,13 +173,36 @@ def summarize(update: Any) -> tuple[Any, ...]:
 
 
 class RecordingClient(Client):
-    """An in-process ACP client that records everything the server sends it."""
+    """An in-process ACP client that records everything the server sends it.
 
-    def __init__(self) -> None:
+    Permission requests are answered from a scripted queue. A request with
+    nothing queued raises `UnexpectedRequestError`; queue `None` to cancel one.
+    """
+
+    def __init__(self, *, permission_replies: Sequence[PermissionReply] = ()) -> None:
         self.updates: list[tuple[str, Any]] = []
+        self.permission_requests: list[RequestPermissionRequest] = []
+        self._permission_replies = list(permission_replies)
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         self.updates.append((session_id, update))
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        **kwargs: Any,
+    ) -> RequestPermissionResponse:
+        self.permission_requests.append(
+            RequestPermissionRequest(session_id=session_id, tool_call=tool_call, options=options)
+        )
+        if not self._permission_replies:
+            msg = f"unexpected permission request for {tool_call.title!r}"
+            raise UnexpectedRequestError(msg)
+        option_id = self._permission_replies.pop(0)
+        outcome = DeniedOutcome() if option_id is None else AllowedOutcome(option_id=option_id)
+        return RequestPermissionResponse(outcome=outcome)
 
     def session_updates(self, session_id: str) -> list[Any]:
         """Every update sent for `session_id`, in order."""
@@ -212,10 +255,12 @@ class Harness:
     client: RecordingClient
 
     @classmethod
-    def start(cls, agent: AgentSource, **server_options: Any) -> Harness:
+    def start(
+        cls, agent: AgentSource, *, client: RecordingClient | None = None, **server_options: Any
+    ) -> Harness:
         """Connect a server to a recording client; `server_options` go to the server."""
         server = AgentServerACP(agent=agent, **server_options)
-        client = RecordingClient()
+        client = client or RecordingClient()
         server.on_connect(client)
         return cls(server=server, client=client)
 

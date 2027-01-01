@@ -166,6 +166,10 @@ https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 Other providers (`google_genai`, `fireworks`, `xai`, ...) document no link
 between effort and cache identity, so their effort settings stay out of the
 projection: including them would fire the modal on a false premise.
+On GPT-6+, the SDK's `ConfigurationUpdateMiddleware` sends `/effort` changes
+in a `configuration_update` block instead, so `cache_identity_params_changed`
+leaves effort out of the comparison there.
+
 `openai_codex` resolves no cache policy today (`resolve_prompt_cache_policy`
 gates on the `openai` provider), so its entries matter only for checkpointed
 storage until that changes.
@@ -799,6 +803,34 @@ def _openai_uses_thirty_minute_cache(model_name: str) -> bool:
     return (major, minor) >= (5, 6)
 
 
+def configuration_update_supported(
+    model_spec: str | None, model_params: Mapping[str, Any] | None = None
+) -> bool:
+    """Return whether effort changes can ride a `configuration_update` block.
+
+    OpenAI documents the block for GPT-6 and newer on the Responses API, and
+    the SDK's `ConfigurationUpdateMiddleware` sends effort changes that way.
+
+    Args:
+        model_spec: `provider:model` spec of the active model.
+        model_params: Effective invocation params, when known; an explicit
+            `use_responses_api=False` rules the block out.
+
+    Returns:
+        `True` for an OpenAI GPT-6+ model not pinned to Chat Completions.
+    """
+    if not model_spec or ":" not in model_spec:
+        return False
+    provider, model_name = model_spec.split(":", 1)
+    if provider.strip().lower() != "openai":
+        return False
+    if model_params is not None and model_params.get("use_responses_api") is False:
+        return False
+    effective = _effective_model_name(provider, model_name.strip())
+    match = _OPENAI_MODEL_VERSION.match((effective or "").lower())
+    return match is not None and int(match.group("major")) >= 6  # noqa: PLR2004  # GPT-6 introduced `configuration_update`.
+
+
 def _anthropic_minimum_tokens(model_name: str) -> int:
     """Return the documented minimum cacheable prefix for a Claude model."""
     normalized = model_name.lower()
@@ -1046,6 +1078,62 @@ def cache_identity_params(
             result.update(_effort_identity_entries(model_params, provider))
             return result
     return {key: value for key, value in model_params.items() if key in keys}
+
+
+def cache_identity_params_changed(
+    current_params: Mapping[str, Any] | None,
+    last_params: Mapping[str, Any] | None,
+    *,
+    model_spec: str,
+    last_spec: str | None,
+) -> bool:
+    """Return whether cache-participating params moved since the last turn.
+
+    On a model that takes `configuration_update`, the SDK's
+    `ConfigurationUpdateMiddleware` keeps the thread's request-level effort and
+    carries a change in a block, so the effort no longer moves the cached
+    prefix there. The exception is a change back to the model's default when
+    the profile names no default level: no block can say that, so the
+    middleware sends it at request level and the cache is lost.
+
+    Args:
+        current_params: Effective params for the upcoming request.
+        last_params: Cache-identity params recorded by the last successful turn.
+        model_spec: `provider:model` spec for the upcoming request.
+        last_spec: Spec recorded by the last successful turn.
+
+    Returns:
+        `True` when a cache-identity param differs.
+    """
+    current = cache_identity_params(current_params, model_spec=model_spec)
+    last = cache_identity_params(last_params, model_spec=last_spec)
+    if _effort_rides_block(current, model_spec, last_spec, current_params):
+        current.pop(_EFFORT_IDENTITY_KEY, None)
+        last.pop(_EFFORT_IDENTITY_KEY, None)
+    return current != last
+
+
+def _effort_rides_block(
+    current: Mapping[str, Any],
+    model_spec: str,
+    last_spec: str | None,
+    current_params: Mapping[str, Any] | None,
+) -> bool:
+    """Return whether an effort change is carried in a `configuration_update`.
+
+    Returns:
+        `True` on an unchanged GPT-6+ model, unless the new effort is the
+            model default and its profile names no default level.
+    """
+    if model_spec != last_spec or not configuration_update_supported(
+        model_spec, current_params
+    ):
+        return False
+    if current.get(_EFFORT_IDENTITY_KEY) is not None:
+        return True
+    from deepagents_code.reasoning_effort import default_effort_for_model
+
+    return default_effort_for_model(model_spec) is not None
 
 
 def estimate_rewarm_cost(

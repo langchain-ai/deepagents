@@ -644,7 +644,7 @@ jobs:
       # test_release_notes.py shells out to `node --test`; pin Node so the
       # helper-script tests don't rely on whatever the runner image preinstalls.
       - name: "🟢 Setup Node"
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: "24"
       - name: "📦 Install Dependencies"

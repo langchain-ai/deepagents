@@ -172,12 +172,7 @@ async def test_acp_agent_prompt_streams_visible_reasoning_in_block_order() -> No
 
             return State()
 
-    agent = AgentServerACP(
-        agent=create_deep_agent(
-            model=GenericFakeChatModel(messages=iter([])), checkpointer=MemorySaver()
-        )
-    )
-    agent._agent = Graph()  # type: ignore[assignment]
+    agent = AgentServerACP(agent=lambda _context: Graph())  # type: ignore[arg-type]
     client = FakeACPClient()
     agent.on_connect(client)  # type: ignore[arg-type]
     session = await agent.new_session(cwd="/tmp", mcp_servers=[])
@@ -217,12 +212,7 @@ def _streaming_server(chunks: list[tuple[tuple[str, ...], Any]]) -> tuple[Any, F
 
             return State()
 
-    agent = AgentServerACP(
-        agent=create_deep_agent(
-            model=GenericFakeChatModel(messages=iter([])), checkpointer=MemorySaver()
-        )
-    )
-    agent._agent = Graph()  # type: ignore[assignment]
+    agent = AgentServerACP(agent=lambda _context: Graph())  # type: ignore[arg-type]
     client = FakeACPClient()
     agent.on_connect(client)  # type: ignore[arg-type]
     return agent, client
@@ -456,15 +446,7 @@ async def test_acp_agent_prompt_streams_list_content_blocks() -> None:
 
             return S()
 
-    agent = AgentServerACP(
-        agent=create_deep_agent(
-            model=GenericFakeChatModel(
-                messages=iter([AIMessage(content="ok")]), stream_delimiter=None
-            ),
-            checkpointer=MemorySaver(),
-        ),
-    )
-    agent._agent = Graph()  # type: ignore[assignment]
+    agent = AgentServerACP(agent=lambda _context: Graph())  # type: ignore[arg-type]
     client = FakeACPClient()
     agent.on_connect(client)  # type: ignore[arg-type]
 
@@ -737,6 +719,89 @@ async def test_acp_agent_load_session_restores_config_options() -> None:
     assert contexts[-1] == AgentSessionContext(cwd="/tmp", mode="manual", model="model-b")
 
 
+async def test_load_session_builds_the_agent_with_the_default_model() -> None:
+    checkpointer = MemorySaver()
+    contexts: list[AgentSessionContext] = []
+    models = [{"value": "model-a", "name": "Model A"}, {"value": "model-b", "name": "Model B"}]
+
+    def build_agent(context: AgentSessionContext) -> CompiledStateGraph:
+        contexts.append(context)
+        return _persistent_graph(checkpointer)
+
+    server = AgentServerACP(agent=build_agent, models=models, load_sessions=True)
+    server.on_connect(FakeACPClient())  # type: ignore[arg-type]
+    session = await server.new_session(cwd="/tmp", mcp_servers=[])
+    restarted = AgentServerACP(agent=build_agent, models=models, load_sessions=True)
+    restarted.on_connect(FakeACPClient())  # type: ignore[arg-type]
+
+    await restarted.load_session(cwd="/tmp", session_id=session.session_id, mcp_servers=[])
+
+    assert [context.model for context in contexts] == ["model-a", "model-a"]
+
+
+async def test_option_change_during_a_permission_request_is_saved_after_the_turn() -> None:
+    class SwitchingSaver(MemorySaver):
+        """Changes the model again while the held change is being saved."""
+
+        async def aput(self, *args: Any, **kwargs: Any) -> Any:
+            if args[0].get("metadata", {}).get("acp_model") == "model-b":
+                await server.set_config_option(
+                    config_id="model", session_id=session.session_id, value="model-c"
+                )
+            return await super().aput(*args, **kwargs)
+
+    checkpointer = SwitchingSaver()
+    models = [{"value": v, "name": v} for v in ("model-a", "model-b", "model-c")]
+
+    def build_agent(context: AgentSessionContext) -> CompiledStateGraph:
+        write = {"file_path": "/tmp/x.txt", "content": "hi"}
+        model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "write_file_tool", "args": write, "id": "call_1"}],
+                    ),
+                    AIMessage(content="done"),
+                ]
+            ),
+            stream_delimiter=None,
+        )
+        return create_deep_agent(
+            model=model,
+            tools=[write_file_tool],
+            middleware=[HumanInTheLoopMiddleware(interrupt_on={"write_file_tool": True})],
+            checkpointer=checkpointer,
+        )
+
+    server = AgentServerACP(agent=build_agent, models=models, load_sessions=True)
+
+    class SwitchingClient(FakeACPClient):
+        async def request_permission(self, *args: Any, **kwargs: Any) -> RequestPermissionResponse:
+            await server.set_config_option(
+                config_id="model", session_id=kwargs["session_id"], value="model-b"
+            )
+            return await super().request_permission(*args, **kwargs)
+
+    client = SwitchingClient()
+    server.on_connect(client)  # type: ignore[arg-type]
+    session = await server.new_session(cwd="/tmp", mcp_servers=[])
+
+    await server.prompt([TextContentBlock(type="text", text="hi")], session_id=session.session_id)
+
+    statuses = [
+        event["update"].status
+        for event in client.events
+        if event["type"] == "session_update"
+        and getattr(event["update"], "tool_call_id", None) == "call_1"
+    ]
+    assert statuses[-1] == "completed"
+    config = {"configurable": {"thread_id": session.session_id}}
+    saved = await checkpointer.aget_tuple(config)
+    assert saved is not None
+    assert saved.metadata["acp_model"] == "model-c"
+
+
 async def test_acp_agent_load_session_rejects_sessions_it_did_not_create() -> None:
     graph = _persistent_graph(MemorySaver())
     await graph.aupdate_state(
@@ -788,7 +853,7 @@ async def test_new_session_preserves_positional_mcp_servers_slot() -> None:
 
     session = await agent.new_session("/tmp", mcp_servers)
 
-    assert agent._session_mcp_servers[session.session_id] == mcp_servers
+    assert agent._sessions[session.session_id].mcp_servers == mcp_servers
 
 
 @tool(description="Write a file")
@@ -925,7 +990,7 @@ async def test_acp_agent_tool_result_completes_tool_call() -> None:
 
             return S()
 
-    agent._agent = Graph()  # type: ignore[assignment]
+    agent._sessions[session.session_id].agent = Graph()  # type: ignore[assignment]
 
     resp = await agent.prompt(
         [TextContentBlock(type="text", text="hi")], session_id=session.session_id
@@ -1384,24 +1449,18 @@ async def test_set_session_mode_resets_agent_with_new_mode() -> None:
     assert created_agents[0]["mode"] == "mode_a"
     assert created_agents[0]["cwd"] == "/tmp"
 
-    # Change the session mode to mode_b
+    # Changing the mode rebuilds the agent for the next turn, not immediately.
     await agent_server.set_session_mode(mode_id="mode_b", session_id=session_id)
+    assert len(created_agents) == 1
 
-    # Verify that changing mode created a new agent instance with mode_b
-    assert len(created_agents) == 2
-    assert created_agents[1]["mode"] == "mode_b"
-    assert created_agents[1]["cwd"] == "/tmp"
-
-    # Verify the agent was actually reset (not the same instance)
-    assert created_agents[0]["agent"] is not created_agents[1]["agent"]
-
-    # Make another prompt to ensure the new agent is being used
     await agent_server.prompt(
         [TextContentBlock(type="text", text="Test in mode B")], session_id=session_id
     )
 
-    # Should still be 2 agents (no new one created, just using the existing mode_b agent)
     assert len(created_agents) == 2
+    assert created_agents[1]["mode"] == "mode_b"
+    assert created_agents[1]["cwd"] == "/tmp"
+    assert created_agents[0]["agent"] is not created_agents[1]["agent"]
 
 
 async def test_reset_agent_with_compiled_state_graph() -> None:
@@ -1416,54 +1475,7 @@ async def test_reset_agent_with_compiled_state_graph() -> None:
     session = await agent_server.new_session(cwd="/tmp", mcp_servers=[])
     session_id = session.session_id
 
-    # Initially agent is None
-    assert agent_server._agent is None
-
-    # Call _reset_agent
-    agent_server._reset_agent(session_id)
-
-    # Agent should now be set to the compiled graph
-    assert agent_server._agent is compiled_graph
-
-
-async def test_reset_agent_preserves_session_cwd() -> None:
-    """Test that _reset_agent uses the correct cwd from session context."""
-    created_cwds: list[str] = []
-
-    def agent_factory(context: AgentSessionContext) -> CompiledStateGraph:
-        """Factory that tracks the cwd used to create each agent instance."""
-        created_cwds.append(context.cwd)
-        model = GenericFakeChatModel(
-            messages=iter([AIMessage(content="OK")]), stream_delimiter=None
-        )
-        return create_deep_agent(model=model, checkpointer=MemorySaver())
-
-    modes = SessionModeState(
-        current_mode_id="default",
-        available_modes=[SessionMode(id="default", name="Default", description="Default mode")],
-    )
-
-    agent_server = AgentServerACP(agent=agent_factory, modes=modes)
-    client = FakeACPClient()
-    agent_server.on_connect(client)  # type: ignore[arg-type]
-
-    # Create session with custom cwd
-    session = await agent_server.new_session(cwd="/custom/path", mcp_servers=[])
-    session_id = session.session_id
-
-    # Trigger agent creation
-    await agent_server.prompt([TextContentBlock(type="text", text="Test")], session_id=session_id)
-
-    # Verify the agent was created with the correct cwd
-    assert len(created_cwds) == 1
-    assert created_cwds[0] == "/custom/path"
-
-    # Change mode (which calls _reset_agent)
-    await agent_server.set_session_mode(mode_id="default", session_id=session_id)
-
-    # Verify the new agent was also created with the same cwd
-    assert len(created_cwds) == 2
-    assert created_cwds[1] == "/custom/path"
+    assert agent_server._reset_agent(session_id) is compiled_graph
 
 
 async def test_acp_agent_hitl_requests_permission_only_once() -> None:

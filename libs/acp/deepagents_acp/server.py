@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeAlias, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeGuard, cast
 from uuid import uuid4
 
 from acp import (
@@ -49,6 +51,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
 
+from deepagents_acp._errors import turn_error
 from deepagents_acp._messages import _content_updates, _prompt_content, _stop_reason
 from deepagents_acp._replay import _history_messages, _replay_updates
 from deepagents_acp._session import _Turn
@@ -61,7 +64,7 @@ from deepagents_acp._tool_calls import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 
     from acp.interfaces import Client
     from deepagents.graph import Checkpointer
@@ -79,6 +82,8 @@ McpServer: TypeAlias = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerSt
 
 _MCP_SERVER_TYPES = (HttpMcpServer, SseMcpServer, AcpMcpServer, McpServerStdio)
 """Runtime MCP server classes used to detect legacy positional `new_session` calls."""
+
+logger = logging.getLogger(__name__)
 
 _ACP_MODE_METADATA_KEY = "acp_mode"
 _ACP_MODEL_METADATA_KEY = "acp_model"
@@ -187,7 +192,7 @@ class AgentServerACP(ACPAgent):
         self._session_modes: dict[str, str] = {}
         self._session_mode_states: dict[str, SessionModeState] = {}
         self._session_models: dict[str, str] = {}  # Track current model per session
-        self._cancelled_sessions: set[str] = set()  # Session ids with a pending cancel
+        self._turns: dict[str, asyncio.Task[PromptResponse]] = {}
         self._session_plans: dict[str, list[dict[str, Any]]] = {}
         self._session_cwds: dict[str, str] = {}
         self._session_mcp_servers: dict[str, list[McpServer]] = {}
@@ -427,8 +432,11 @@ class AgentServerACP(ACPAgent):
         return SetSessionConfigOptionResponse(config_options=config_options)
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:  # noqa: ARG002  # ACP protocol interface parameters
-        """Cancel the current execution for the given session."""
-        self._cancelled_sessions.add(session_id)
+        """Cancel the session's running turn; its `session/prompt` returns `cancelled`."""
+        turn = self._turns.get(session_id)
+        # A turn already cancelling is closing its graph; a second cancel would cut that short.
+        if turn is not None and not turn.done() and not turn.cancelling():
+            turn.cancel()
 
     async def _log_text(self, session_id: str, text: str) -> None:
         """Send a text message update to the client."""
@@ -588,7 +596,39 @@ class AgentServerACP(ACPAgent):
         message_id: str | None = None,  # noqa: ARG002  # ACP protocol interface parameter
         **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
     ) -> PromptResponse:
-        """Process a user prompt and stream the agent response."""
+        """Run one turn and stream it to the client.
+
+        The turn runs as its own task so `session/cancel` can stop it at any
+        await, including inside a long tool call.
+        """
+        if session_id in self._turns:
+            raise RequestError.invalid_request(
+                {"message": "A prompt is already running in this session"}
+            )
+        turn = self._turns[session_id] = asyncio.create_task(self._run_turn(prompt, session_id))
+        try:
+            return await turn
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if turn.cancelled() and (current is None or not current.cancelling()):
+                return PromptResponse(stop_reason="cancelled")
+            raise
+        finally:
+            del self._turns[session_id]
+
+    async def _run_turn(self, prompt: Sequence[Any], session_id: str) -> PromptResponse:
+        """Run one turn, reporting any failure as a readable `RequestError`."""
+        try:
+            return await self._stream_turn(prompt, session_id)
+        except RequestError:
+            raise
+        except Exception as exc:
+            # Raising a `RequestError` skips the SDK's own logging, so log the traceback here.
+            logger.exception("Turn failed in session %s", session_id)
+            raise turn_error(exc) from exc
+
+    async def _stream_turn(self, prompt: Sequence[Any], session_id: str) -> PromptResponse:
+        """Stream the agent until it finishes, resolving interrupts along the way."""
         if self._agent is None or (
             self._agent_session_id is not None and self._agent_session_id != session_id
         ):
@@ -602,9 +642,6 @@ class AgentServerACP(ACPAgent):
             self._agent.checkpointer = MemorySaver()  # Guarded by getattr check above
         agent = self._agent
 
-        # Reset cancellation flag for new prompt
-        self._cancelled_sessions.discard(session_id)
-
         turn = _Turn()
         config = self._session_config(session_id)
         graph_input: Any = {
@@ -613,24 +650,21 @@ class AgentServerACP(ACPAgent):
         try:
             while True:
                 interrupts = await self._stream(session_id, agent, graph_input, config, turn)
-                if interrupts and session_id not in self._cancelled_sessions:
-                    decisions = await self._handle_interrupts(
-                        current_state=await agent.aget_state(config),
-                        session_id=session_id,
-                        pending_interrupts=interrupts,
-                    )
-                    graph_input = Command(resume={"decisions": decisions})
-                # Checked again after a permission answer, so a cancel never resumes the graph.
-                if session_id in self._cancelled_sessions:
-                    self._cancelled_sessions.discard(session_id)
-                    # The client marks open calls cancelled itself; `failed` would overwrite that.
-                    turn.calls.clear()
-                    return PromptResponse(stop_reason="cancelled")
                 if not interrupts:
                     return PromptResponse(stop_reason=turn.stop_reason)
+                decisions = await self._handle_interrupts(
+                    current_state=await agent.aget_state(config),
+                    session_id=session_id,
+                    pending_interrupts=interrupts,
+                )
+                graph_input = Command(resume={"decisions": decisions})
         except ModelRefusalError:
             # Deep Agents raises on a refusal block; its text has already streamed.
             return PromptResponse(stop_reason="refusal")
+        except asyncio.CancelledError:
+            # The client marks open calls cancelled itself; `failed` would overwrite that.
+            turn.calls.clear()
+            raise
         finally:
             # Also closes calls a graph ended without running, such as after a hook jumps to end.
             await self._fail_open_tool_calls(session_id, turn)
@@ -645,21 +679,22 @@ class AgentServerACP(ACPAgent):
     ) -> list[Interrupt]:
         """Stream one graph run to the client and return the interrupts it raised."""
         interrupts: list[Interrupt] = []
-        async for chunk in agent.astream(
-            graph_input,
-            config=config,
-            stream_mode=["messages", "updates"],
-            subgraphs=True,
-        ):
-            if session_id in self._cancelled_sessions:
-                break
-            if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # (namespace, mode, data)
-                continue
-            namespace, stream_mode, data = chunk
-            if stream_mode == "updates":
-                await self._handle_updates(session_id, turn, tuple(namespace), data, interrupts)
-            else:
-                await self._handle_message(session_id, turn, tuple(namespace), data)
+        stream = cast(
+            "AsyncGenerator[Any, None]",
+            agent.astream(
+                graph_input, config=config, stream_mode=["messages", "updates"], subgraphs=True
+            ),
+        )
+        # Closed explicitly, so a cancelled turn stops the graph's running nodes before it returns.
+        async with contextlib.aclosing(stream) as chunks:
+            async for chunk in chunks:
+                if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # (namespace, mode, data)
+                    continue
+                namespace, stream_mode, data = chunk
+                if stream_mode == "updates":
+                    await self._handle_updates(session_id, turn, tuple(namespace), data, interrupts)
+                else:
+                    await self._handle_message(session_id, turn, tuple(namespace), data)
         return interrupts
 
     async def _handle_updates(

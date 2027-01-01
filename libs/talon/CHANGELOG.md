@@ -64,6 +64,22 @@
 * **talon:** trace Planner batches independently ([#8545](https://github.com/langchain-ai/deepagents/issues/8545)) ([2e9bee3](https://github.com/langchain-ai/deepagents/commit/2e9bee35251efee3f2632be112898daa76c3aa45))
 * **talon:** verify current integration capabilities before denying access ([#8933](https://github.com/langchain-ai/deepagents/issues/8933)) ([d3ddf4f](https://github.com/langchain-ai/deepagents/commit/d3ddf4f50da9f600e5f60886774876cd3a872784))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.49` → `>=0.7.58`
+- `deepagents-code`: `>=0.2.21,<1.0.0` → `>=0.2.30,<1.0.0`
+- Added `jsonschema` `>=4.20.0`
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.1,<2.0.0`
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.8,<2.0.0`
+- `langchain-openai`: `>=1.8.8,<2.0.0` → `>=1.8.11,<2.0.0` (`history-openai` extra)
+- `langgraph`: `>=1.3.2,<2.0.0` → `>=1.3.6,<2.0.0`
+- `langgraph-checkpoint`: `>=4.3.2,<5.0.0` → `>=4.4.2,<5.0.0`
+- `langgraph-checkpoint-postgres`: `>=3.3.0,<3.4.0` → `>=3.3.1,<3.4.0` (`postgres` extra)
+- `langgraph-prebuilt`: `>=1.1.3,<2.0.0` → `>=1.2.0,<2.0.0`
+- `langgraph-sdk`: `>=0.4.16,<1.0.0` → `>=0.4.17,<1.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.18.4`
+- Added `referencing` `>=0.28.4`
+
 ## [0.1.3](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.2...deepagents-talon==0.1.3) (2026-12-12)
 
 ### ⚠ BREAKING CHANGES

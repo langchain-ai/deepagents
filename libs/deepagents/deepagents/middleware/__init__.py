@@ -54,6 +54,7 @@ from deepagents.middleware.async_subagents import (
 )
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.memory import MemoryMiddleware
+from deepagents.middleware.meter import METER_MESSAGE_SOURCE, MeterMiddleware
 from deepagents.middleware.rubric import (
     GRADER_SYSTEM_PROMPT,
     RUBRIC_GRADER_MESSAGE_SOURCE,
@@ -84,6 +85,7 @@ from deepagents.middleware.unsupported_content import UnsupportedContentMiddlewa
 __all__ = [
     "DEEPAGENTS_DEFAULT_SUMMARY_PROMPT",
     "GRADER_SYSTEM_PROMPT",
+    "METER_MESSAGE_SOURCE",
     "RUBRIC_GRADER_MESSAGE_SOURCE",
     "AsyncSubAgent",
     "AsyncSubAgentMiddleware",
@@ -96,6 +98,7 @@ __all__ = [
     "GraderResponse",
     "GraderVerdict",
     "MemoryMiddleware",
+    "MeterMiddleware",
     "RubricEvaluation",
     "RubricMiddleware",
     "RubricResult",

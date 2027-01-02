@@ -108,6 +108,11 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from deepagents.backends import CompositeBackend
+from deepagents.middleware._message_eviction import (
+    _aoffload_tool_message_content,
+    _extract_text_from_message,
+    _offload_tool_message_content,
+)
 from deepagents.middleware._overflow_clip import _aclip_overflow_tail, _clip_overflow_tail
 from deepagents.middleware._utils import append_to_system_message
 
@@ -149,6 +154,7 @@ _OUTPUT_RESERVE_CAP_DIVISOR = 4
 _OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 """Model settings that limit the length of a reply, across providers."""
 
+_RECOVERY_PREVIEW_CHARS = 1_000
 _INPUT_HEADROOM = 0.95
 """Share of the advertised input limit a request may fill."""
 
@@ -1760,6 +1766,59 @@ A condensed summary follows:
             msg = "Context remains above the input budget after compaction; reduce input, tools, or configured output tokens."
             raise ContextOverflowError(msg)
 
+    async def _ashrink_retained_tool_results(self, request: ModelRequest, replacements: list[AnyMessage]) -> ModelRequest:
+        """Shrink retained tool text until the request fits or candidates run out."""
+        messages = list(request.messages)
+        clipped_ids = {message.id for message in replacements}
+        for index, message, content in self._oversized_tool_results(messages):
+            if message.id in clipped_ids:
+                continue
+            replacement = await _aoffload_tool_message_content(
+                message, content, self._backend, self._large_tool_results_prefix, fallback_budget=_RECOVERY_PREVIEW_CHARS
+            )
+            if replacement is None or len(_extract_text_from_message(replacement)) >= len(content):
+                continue
+            if replacement.id is None:
+                replacement = replacement.model_copy(update={"id": str(uuid.uuid4())})
+            messages[index] = replacement
+            replacements.append(replacement)
+            request = request.override(messages=messages)
+            if not self._over_budget(request):
+                break
+        return request
+
+    def _shrink_retained_tool_results(self, request: ModelRequest, replacements: list[AnyMessage]) -> ModelRequest:
+        """Shrink retained tool text until the request fits or candidates run out."""
+        messages = list(request.messages)
+        clipped_ids = {message.id for message in replacements}
+        for index, message, content in self._oversized_tool_results(messages):
+            if message.id in clipped_ids:
+                continue
+            replacement = _offload_tool_message_content(
+                message, content, self._backend, self._large_tool_results_prefix, fallback_budget=_RECOVERY_PREVIEW_CHARS
+            )
+            if replacement is None or len(_extract_text_from_message(replacement)) >= len(content):
+                continue
+            if replacement.id is None:
+                replacement = replacement.model_copy(update={"id": str(uuid.uuid4())})
+            messages[index] = replacement
+            replacements.append(replacement)
+            request = request.override(messages=messages)
+            if not self._over_budget(request):
+                break
+        return request
+
+    @staticmethod
+    def _oversized_tool_results(messages: list[AnyMessage]) -> list[tuple[int, ToolMessage, str]]:
+        """Rank retained tool text by size without changing message order."""
+        candidates = []
+        for index, message in enumerate(messages):
+            if isinstance(message, ToolMessage):
+                content = _extract_text_from_message(message)
+                if len(content) > _RECOVERY_PREVIEW_CHARS:
+                    candidates.append((index, message, content))
+        return sorted(candidates, key=lambda candidate: len(candidate[2]), reverse=True)
+
     def _call_with_budget(
         self,
         request: ModelRequest,
@@ -1768,7 +1827,7 @@ A condensed summary follows:
         error: Exception | None = None,
         rejected: ModelRequest | None = None,
     ) -> tuple[ModelResponse, list[AnyMessage]]:
-        """Check the complete request and allow one strictly smaller tail recovery."""
+        """Check the complete request and allow one strictly smaller recovery."""
         original = rejected if rejected is not None else request
         replacements: list[AnyMessage] = []
         if error is not None or self._over_budget(request):
@@ -1781,6 +1840,8 @@ A condensed summary follows:
                 large_tool_results_prefix=self._large_tool_results_prefix,
             )
             request = request.override(messages=messages)
+            if self._over_budget(request):
+                request = self._shrink_retained_tool_results(request, replacements)
             self._check_reduction(original, request, error)
         try:
             return handler(request), replacements
@@ -1799,7 +1860,7 @@ A condensed summary follows:
         error: Exception | None = None,
         rejected: ModelRequest | None = None,
     ) -> tuple[ModelResponse, list[AnyMessage]]:
-        """Check the complete request and allow one strictly smaller tail recovery."""
+        """Check the complete request and allow one strictly smaller recovery."""
         original = rejected if rejected is not None else request
         replacements: list[AnyMessage] = []
         if error is not None or self._over_budget(request):
@@ -1812,6 +1873,8 @@ A condensed summary follows:
                 large_tool_results_prefix=self._large_tool_results_prefix,
             )
             request = request.override(messages=messages)
+            if self._over_budget(request):
+                request = await self._ashrink_retained_tool_results(request, replacements)
             self._check_reduction(original, request, error)
         try:
             return await handler(request), replacements
@@ -1838,13 +1901,13 @@ A condensed summary follows:
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
         - Recognized provider context errors fall back to summarization and
-            offloading large trailing tool results. At most one smaller retry
+            offloading large tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
         - The complete request is checked against the input budget after
             summarization. Irreducible input raises `ContextOverflowError`.
 
         History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
+        messages. Shortened tool results are persisted by message ID.
 
         Args:
             request: The model request to process.
@@ -1980,13 +2043,13 @@ A condensed summary follows:
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
         - Recognized provider context errors fall back to summarization and
-            offloading large trailing tool results. At most one smaller retry
+            offloading large tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
         - The complete request is checked against the input budget after
             summarization. Irreducible input raises `ContextOverflowError`.
 
         History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
+        messages. Shortened tool results are persisted by message ID.
 
         Args:
             request: The model request to process.

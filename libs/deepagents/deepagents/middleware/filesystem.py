@@ -3744,6 +3744,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             content_str,
             resolved_backend,
             self._large_tool_results_prefix,
+            fallback_budget=NUM_CHARS_PER_TOKEN * self._tool_token_limit_before_evict,
         )
         if processed_message is None:
             return message, False
@@ -3774,6 +3775,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             content_str,
             resolved_backend,
             self._large_tool_results_prefix,
+            fallback_budget=NUM_CHARS_PER_TOKEN * self._tool_token_limit_before_evict,
         )
         if processed_message is None:
             return message, False

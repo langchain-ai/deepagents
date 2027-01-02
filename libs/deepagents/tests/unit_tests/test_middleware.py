@@ -4016,9 +4016,12 @@ class TestBuiltinTruncationTools:
         assert mem_store.get(("filesystem",), "/large_tool_results/test_custom_123") is not None
         assert "Tool result too large" in result.content
 
-    def test_execute_tool_large_output_evicted(self) -> None:
+    @pytest.mark.parametrize("write_fails", [False, True])
+    def test_execute_tool_large_output_evicted(self, monkeypatch: pytest.MonkeyPatch, *, write_fails: bool) -> None:
         """Test that execute tool with large output gets evicted to filesystem."""
         backend, mem_store = _make_backend()
+        if write_fails:
+            monkeypatch.setattr(backend, "write", lambda *_args, **_kwargs: None)
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)  # Low threshold
         runtime = _runtime("test_exec_123")
 
@@ -4046,8 +4049,18 @@ class TestBuiltinTruncationTools:
 
         # Result SHOULD be intercepted - evicted file goes to store
         assert isinstance(result, ToolMessage)
-        assert mem_store.get(("filesystem",), "/large_tool_results/test_exec_123") is not None
-        assert "Tool result too large" in result.content
+        saved = mem_store.get(("filesystem",), "/large_tool_results/test_exec_123")
+        if write_fails:
+            assert saved is None
+            assert isinstance(result.content, str)
+            assert len(result.content) <= 4000
+            assert result.content.startswith("xxx")
+            assert result.content.endswith("[Command succeeded with exit code 0]")
+            assert "could not be saved" in result.content
+            assert "/large_tool_results/" not in result.content
+        else:
+            assert saved is not None
+            assert "Tool result too large" in result.content
 
         # Verify the message has the tool name preserved
         assert result.name == "execute"

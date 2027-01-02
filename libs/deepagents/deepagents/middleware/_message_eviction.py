@@ -11,6 +11,7 @@ Used by:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 from uuid import uuid4
@@ -257,24 +258,30 @@ def _render_too_large_tool_msg(*, tool_call_id: str, file_path: str, content_str
     )
 
 
+def _unsaved_tool_preview(message: ToolMessage, text: str, budget: int) -> ToolMessage:
+    """Replace unsaved tool text with a bounded head and tail preview."""
+    logging.getLogger(__name__).warning("Could not offload tool result for %s", message.tool_call_id)
+    notice = "\n[Output truncated. The full output could not be saved.]\n"[:budget]
+    head, remainder = divmod(budget - len(notice), 2)
+    tail = head + remainder
+    preview = text[:head] + notice + (text[-tail:] if tail else "")
+    return _build_evicted_tool_message(message, _build_evicted_content(message, preview))
+
+
 def _offload_tool_message_content(
     message: ToolMessage,
     content_str: str,
     backend: BackendProtocol,
     large_tool_results_prefix: str,
+    *,
+    fallback_budget: int | None = None,
 ) -> ToolMessage | None:
-    """Write `content_str` to `{prefix}/{tool_call_id}` and return a clipped replacement.
-
-    The replacement carries a head+tail preview and the offload path in
-    large-tool-result format so the agent can `read_file` the full content
-    by tool_call_id. Returns `None` if the backend write fails — caller should
-    keep the original message in that case.
-    """
+    """Offload tool text and use a bounded preview on failure when configured."""
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
     result = backend.write(file_path, content_str)
     if result is None or result.error:
-        return None
+        return None if fallback_budget is None else _unsaved_tool_preview(message, content_str, fallback_budget)
     replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
     return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
 
@@ -284,12 +291,14 @@ async def _aoffload_tool_message_content(
     content_str: str,
     backend: BackendProtocol,
     large_tool_results_prefix: str,
+    *,
+    fallback_budget: int | None = None,
 ) -> ToolMessage | None:
     """Async variant of `_offload_tool_message_content` using `backend.awrite`."""
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
     result = await backend.awrite(file_path, content_str)
     if result is None or result.error:
-        return None
+        return None if fallback_budget is None else _unsaved_tool_preview(message, content_str, fallback_budget)
     replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
     return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))

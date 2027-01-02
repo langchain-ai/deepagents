@@ -170,7 +170,9 @@ def _clip_overflow_tail(
             new_tail.append(m)
     if not any_clipped:
         return preserved_messages, []
-    return [*preserved_messages[:start], *new_tail], new_tail
+    return [*preserved_messages[:start], *new_tail], [
+        replacement for replacement, original in zip(new_tail, tail, strict=True) if replacement is not original
+    ]
 
 
 async def _aclip_overflow_tail(
@@ -203,4 +205,6 @@ async def _aclip_overflow_tail(
             new_tail.append(m)
     if not any_clipped:
         return preserved_messages, []
-    return [*preserved_messages[:start], *new_tail], new_tail
+    return [*preserved_messages[:start], *new_tail], [
+        replacement for replacement, original in zip(new_tail, tail, strict=True) if replacement is not original
+    ]

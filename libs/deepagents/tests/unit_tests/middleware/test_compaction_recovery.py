@@ -8,6 +8,7 @@ from langchain.agents.middleware.types import AgentState, ExtendedModelResponse,
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 
+from deepagents.backends.protocol import WriteResult
 from deepagents.middleware.summarization import SummarizationMiddleware
 from tests.unit_tests.middleware.test_summarization_middleware import MockBackend, make_mock_model, make_mock_runtime
 
@@ -61,6 +62,36 @@ async def _invoke(
 
         return await middleware.awrap_model_call(request, async_handler)
     return middleware.wrap_model_call(request, handler)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_oversized_retained_result_fits_after_followup(*, asynchronous: bool, write_fails: bool) -> None:
+    request = _request(limit=10000)
+    followup = HumanMessage(content="continue", id="followup")
+    request.messages.append(followup)
+
+    class ToolWriteBackend(MockBackend):
+        def write(self, path: str, content: str) -> WriteResult:
+            if write_fails and path.endswith("/large_tool_results/call"):
+                return WriteResult(error="Tool output storage unavailable")
+            return super().write(path, content)
+
+    backend = ToolWriteBackend()
+
+    def handler(current: ModelRequest) -> ModelResponse:
+        assert _count(current.messages) <= 9500
+        assert current.messages[-1] == followup
+        tool_result = current.messages[-2]
+        assert isinstance(tool_result, ToolMessage)
+        assert tool_result.tool_call_id == "call"
+        assert ("could not be saved" in tool_result.content) == write_fails
+        assert ("/large_tool_results/call" in tool_result.content) != write_fails
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    result = await _invoke(_middleware(request, backend, keep=4), request, handler, asynchronous=asynchronous)
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command.update["messages"][-1].id == "result"
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

@@ -26,7 +26,7 @@ import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import AgentMiddleware, AgentState
 from langchain.agents.structured_output import StructuredOutputValidationError
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, add_notification_metadata
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphBubbleUp
@@ -1229,6 +1229,58 @@ class TestTranscriptSkipsSelfInjected:
         # Injected feedback should NOT be the prepended "first human" --
         # it fell outside the tail and is correctly absent.
         assert "GRADER_FEEDBACK" not in text
+
+
+# ---------------------------------------------------------------------- #
+# Transcript builder: latest user request
+# ---------------------------------------------------------------------- #
+
+
+class TestTranscriptPinsLatestRequest:
+    """A later turn's request must survive the transcript window.
+
+    A sticky rubric grades every turn of a thread. When a turn runs long, its
+    request falls out of the `_MAX_TRANSCRIPT_MESSAGES` window, and without
+    pinning it the grader judges the turn against the thread's first prompt.
+    """
+
+    @staticmethod
+    def _steps() -> list[BaseMessage]:
+        # Enough messages to push everything before them out of the window.
+        return [AIMessage(content=f"step-{i}") for i in range(40)]
+
+    def test_latest_request_is_kept_after_a_long_turn(self) -> None:
+        messages = [
+            HumanMessage(content="FIRST_REQUEST"),
+            AIMessage(content="first answer"),
+            HumanMessage(content="LATEST_REQUEST"),
+            *self._steps(),
+        ]
+
+        text = _build_grader_transcript(messages)
+
+        # Both requests precede the window, in thread order.
+        assert text.index("FIRST_REQUEST") < text.index("LATEST_REQUEST") < text.index("step-10")
+
+    def test_harness_notification_is_not_taken_for_the_latest_request(self) -> None:
+        notice = add_notification_metadata(HumanMessage(content="TASK_NOTICE"), source="async_subagent")
+        messages = [
+            HumanMessage(content="FIRST_REQUEST"),
+            AIMessage(content="first answer"),
+            HumanMessage(content="LATEST_REQUEST"),
+            notice,
+            *self._steps(),
+        ]
+
+        text = _build_grader_transcript(messages)
+
+        assert "LATEST_REQUEST" in text
+        assert "TASK_NOTICE" not in text
+
+    def test_single_request_is_pinned_once(self) -> None:
+        messages = [HumanMessage(content="ONLY_REQUEST"), *self._steps()]
+
+        assert _build_grader_transcript(messages).count("ONLY_REQUEST") == 1
 
 
 # ---------------------------------------------------------------------- #

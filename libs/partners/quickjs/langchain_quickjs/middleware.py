@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
 
@@ -471,7 +471,7 @@ class CodeInterpreterMiddleware(
                     runtime.state,
                     code,
                     outer_runtime=_with_eval_callbacks(runtime, callbacks),
-                    tools=middleware._tools_for_eval(slot_id),
+                    tools=middleware._tools_for_eval(slot_id, runtime),
                     fs=middleware._fs,
                 )
             except _SnapshotRestoreError as exc:
@@ -493,7 +493,7 @@ class CodeInterpreterMiddleware(
                     runtime.state,
                     code,
                     outer_runtime=_with_eval_callbacks(runtime, callbacks),
-                    tools=middleware._tools_for_eval(slot_id),
+                    tools=middleware._tools_for_eval(slot_id, runtime),
                     outer_loop=asyncio.get_running_loop(),
                     fs=middleware._fs,
                 )
@@ -523,9 +523,25 @@ class CodeInterpreterMiddleware(
                 names.add(entry.name)
         return names
 
-    def _tools_for_eval(self, slot_id: str) -> _PTCBindings | None:
-        """Return current bindings without allocating an interpreter."""
-        return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
+    def _tools_for_eval(
+        self, slot_id: str, runtime: ToolRuntime[None, Any]
+    ) -> Sequence[BaseTool] | _PTCBindings | None:
+        """Return current bindings without allocating an interpreter.
+
+        Only a model call records bindings. An eval that runs before any, such
+        as one a run picked up in another process resumes at its tools node,
+        binds the tools of that node which `ptc` exposes.
+        """
+        if self._ptc is None:
+            return None
+        recorded = self._ptc_tools_by_slot.get(slot_id)
+        if recorded is not None or not runtime.tools:
+            return recorded
+        # Provider tool specs are dicts; skip them.
+        node_tools = [tool for tool in runtime.tools if isinstance(tool, BaseTool)]
+        return tuple(
+            filter_tools_for_ptc(node_tools, self._ptc, self_tool_name=self._tool_name)
+        )
 
     def _eval(
         self, slot: _Slot, state: Mapping[str, object], code: str, **kwargs: Any

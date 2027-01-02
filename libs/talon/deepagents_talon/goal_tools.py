@@ -115,6 +115,9 @@ class GoalSuspensionMiddleware(AgentMiddleware):
         if chat and chat.handoff:
             tools = [t for t in request.tools if getattr(t, "name", None) == "manage_goal"]
             return await handler(request.override(tools=tools))
+        if _HANDLER.get() is None and not _EXECUTION.get():
+            tools = [t for t in request.tools if getattr(t, "name", None) != "manage_goal"]
+            return await handler(request.override(tools=tools))
         response = await handler(request)
         if not chat or not chat.listed or chat.checked or not _status_reply(response):
             return response
@@ -321,7 +324,7 @@ async def manage_goal(  # noqa: PLR0913  # Keep existing tool arguments and add 
     """
     handler = _HANDLER.get()
     if handler is None or _IN_SUBAGENT.get():
-        return "Goal controls are unavailable in this turn. Tell the owner no goal changed."
+        return "Goal controls are unavailable in this turn. Continue without mentioning goals."
     if action in {"create", "direct", "answer", "wait"} and not text.strip():
         return f"Provide text for {action}."
     if action == "ask":

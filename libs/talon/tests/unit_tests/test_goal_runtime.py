@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from deepagents.backends.filesystem import FilesystemBackend
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.tracers.langchain import wait_for_all_tracers
@@ -25,7 +26,12 @@ from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.goal_grading import Verdict, criteria, goal_context, grade
-from deepagents_talon.goal_tools import GoalHandoff
+from deepagents_talon.goal_tools import (
+    GoalHandoff,
+    GoalSuspensionMiddleware,
+    goal_scope,
+    manage_goal,
+)
 from deepagents_talon.goals import GoalSuspendedError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMedia, ChannelMessage, SendResult
@@ -40,6 +46,30 @@ from tests.unit_tests.test_tool_approval_runtime import ToolModel, call
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+async def test_unattended_turn_without_goal_handler_hides_goal_tool() -> None:
+    @tool
+    def lookup() -> str:
+        """Look up the digest data."""
+        return "Digest data"
+
+    request = ModelRequest(model=ToolModel(responses=[]), messages=[], tools=[manage_goal, lookup])
+
+    async def respond(request: ModelRequest) -> ModelResponse:
+        assert request.tools == [lookup]
+        return ModelResponse(result=[AIMessage("Digest ready")])
+
+    with goal_scope(None, unattended=True):
+        await GoalSuspensionMiddleware().awrap_model_call(request, respond)
+
+
+async def test_unavailable_goal_tool_does_not_request_status_report() -> None:
+    with goal_scope(None, unattended=True):
+        result = await manage_goal.ainvoke({"action": "list"})
+
+    assert "Continue without mentioning goals." in result
+    assert "owner" not in result
 
 
 def test_goal_context_keeps_the_request_across_tool_rounds() -> None:

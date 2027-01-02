@@ -309,7 +309,7 @@ requires-dist = [
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-quickjs", marker = "extra == 'quickjs'", specifier = ">=0.4.3" },
     { name = "langgraph", specifier = ">=1.3.6,<2.0.0" },
-    { name = "langsmith", specifier = ">=0.18.4" },
+    { name = "langsmith", specifier = ">=0.18.5" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
     { name = "wcmatch", specifier = ">=13.0" },
@@ -739,7 +739,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.18.4"
+version = "0.18.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -757,9 +757,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6d/ed/c0858ebb900115499f566efa21d74e683386d1bb129a4304b1556782d153/langsmith-0.18.4.tar.gz", hash = "sha256:6e93c726b8abeb7155afbbdd48bfe78aec750ebf1eadf824d7ac5e9a14ed33c3", size = 5357925, upload-time = "2026-12-29T16:08:46.561Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/4f/bbbc0faf1bfc0faba82ec258596898f603b8eb58435406742444f335f25a/langsmith-0.18.5.tar.gz", hash = "sha256:a8cd897dc698e429f8fa0b3d753763e653e472d02fe6c7189ff785b9b3c87e5e", size = 5363893, upload-time = "2026-12-31T13:50:14.724Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/ba/16394f12c98b4dcde1622ed5be94beda42b27b3a7ca2a845d34a4423d486/langsmith-0.18.4-py3-none-any.whl", hash = "sha256:d4cb24d7eaccd1f00d99a660c88fe96764761b04299c9e8c93c643e4bb945776", size = 1267107, upload-time = "2026-12-29T16:08:44.498Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/f4/89d4b46c37782815d52b0f5725abb708ef2ae4a9f051ad7d71db17c76bc1/langsmith-0.18.5-py3-none-any.whl", hash = "sha256:98c427c2a51b4b1e8b68204e8d998640190e67283b7552d4d64956ee9585d73b", size = 1273827, upload-time = "2026-12-31T13:50:12.205Z" },
 ]
 
 [[package]]

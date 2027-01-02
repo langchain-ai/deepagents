@@ -1367,6 +1367,58 @@ def test_composite_root_bare_pattern_still_reaches_routes() -> None:
     assert {match["path"] for match in matches} == {"/top.py", "/memories/foo.py"}
 
 
+_ROOT_GLOB_FILES = (
+    "/top.md",
+    "/src/app.py",
+    "/memories/note.md",
+    "/memories/src/old.py",
+    "/memories/2025/note.md",
+    "/memories/memories/deep.md",
+    "/team/notes/plan.md",
+    "/.cache/stale.md",
+)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "src/*.py",
+        "*/note.md",
+        "**/memories/*.md",
+        "**/memories/**/*.md",
+        "{src,memories}/*.md",
+        "*/notes/*.md",
+        "/**/*.md",
+        "**/*.md",
+        "*.md",
+        "/*.md",
+        "memories/*.md",
+    ],
+)
+async def test_composite_root_glob_matches_a_single_backend(pattern: str) -> None:
+    """At the root, the composite returns what one backend holding every file returns.
+
+    A pattern containing `/` is relative to the search root, where a routed file
+    sits under its route's directories: `src/*.py` must not reach
+    `/memories/src/old.py`, and `*/note.md` matches `/memories/note.md`.
+    """
+    single = StoreBackend(store=InMemoryStore(), namespace=lambda _rt: ("single",))
+    store = InMemoryStore()
+    routes = {"/memories/": "memories", "/team/notes/": "notes", "/.cache/": "cache"}
+    comp = CompositeBackend(
+        default=StoreBackend(store=store, namespace=lambda _rt: ("default",)),
+        routes={prefix: StoreBackend(store=store, namespace=lambda _rt, ns=ns: (ns,)) for prefix, ns in routes.items()},
+    )
+    for path in _ROOT_GLOB_FILES:
+        single.write(path, "x")
+        comp.write(path, "x")
+
+    expected = sorted(match["path"] for match in single.glob(pattern, path="/").matches)
+
+    assert sorted(match["path"] for match in comp.glob(pattern, path="/").matches) == expected
+    assert sorted(match["path"] for match in (await comp.aglob(pattern, path="/")).matches) == expected
+
+
 def test_composite_glob_nested_path_in_route() -> None:
     """Test glob with nested path within route."""
     mem_store = InMemoryStore()

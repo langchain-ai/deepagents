@@ -5,10 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import pytest
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, get_notification_metadata
 
+from deepagents import create_deep_agent
+from deepagents.backends import FilesystemBackend
 from deepagents.backends.utils import format_content_with_line_numbers
 from deepagents.middleware.filesystem import _read_header
 from deepagents.profiles.harness._nvidia_nemotron_3_ultra import (
@@ -33,6 +36,7 @@ from deepagents.profiles.harness._nvidia_nemotron_3_ultra import (
     register,
 )
 from deepagents.profiles.harness.harness_profiles import _HARNESS_PROFILES
+from tests.unit_tests.chat_model import GenericFakeChatModel
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -146,6 +150,47 @@ def test_read_file_continuation_notice_marks_exact_limit_results() -> None:
     assert isinstance(result, ToolMessage)
     assert "read_file returned 3 lines starting at offset 9" in result.content
     assert "offset=12" in result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("line_count", "offset", "header", "next_offset"),
+    [
+        pytest.param(6, 3, "@@ lines 4-6 of 6 @@", None, id="exactly-at-eof"),
+        pytest.param(7, 3, "@@ lines 4-6 of 7 | next offset 6 @@", 6, id="more-lines"),
+        pytest.param(7, -1, "@@ lines 1-3 of 7 | next offset 3 @@", 3, id="clamped-offset"),
+    ],
+)
+async def test_read_file_continuation_matches_the_window_sent_to_nemotron(
+    tmp_path: Path, line_count: int, offset: int, header: str, next_offset: int | None, *, use_async: bool
+) -> None:
+    """The built-in profile should describe the file window the model actually receives."""
+
+    class NemotronModel(GenericFakeChatModel):
+        model_name: str = "nvidia:nvidia/nemotron-3-ultra-550b-a55b"
+
+    (tmp_path / "notes.txt").write_text("\n".join(f"Update {line}" for line in range(1, line_count + 1)), encoding="utf-8")
+    read_call = {
+        "name": "read_file",
+        "id": "read-notes",
+        "args": {"file_path": "/notes.txt", "offset": offset, "limit": 3},
+    }
+    model = NemotronModel(messages=iter([AIMessage(content="", tool_calls=[read_call]), AIMessage(content="I read the requested updates.")]))
+    agent = create_deep_agent(model=model, backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=True))
+    inputs = {"messages": [HumanMessage("Read the requested page from /notes.txt.")]}
+    if use_async:
+        await agent.ainvoke(inputs)
+    else:
+        agent.invoke(inputs)
+
+    model_inputs = model.call_history[1]["messages"]
+    result = next(message for message in model_inputs if isinstance(message, ToolMessage) and message.tool_call_id == "read-notes")
+    assert header in result.text
+    if next_offset is None:
+        assert "The file likely continues" not in result.text
+    else:
+        assert f"call read_file again with offset={next_offset}" in result.text
+        assert f"read_file returned 3 lines starting at offset {max(0, offset)}" in result.text
 
 
 def test_read_file_continuation_notice_skips_truncated_window() -> None:

@@ -689,6 +689,13 @@ class TestSliceReadResponse:
         assert "\r" not in content
         assert content == "foo\nbar\n"
 
+    def test_does_not_split_on_extra_unicode_line_separators(self) -> None:
+        """Only CR, CRLF, and LF delimit lines; other Unicode breaks stay inside a line."""
+        content = "line1\nline2\fline3\vline4\x1cline5\x85line6\u2028line7\u2029line8\nline9"
+        result = slice_read_response(self._file(content), offset=0, limit=2)
+        assert result.total_lines == 3
+        assert self._content(result) == "line1\nline2\fline3\vline4\x1cline5\x85line6\u2028line7\u2029line8\n"
+
     def test_partial_window_keeps_terminator_on_internal_lines(self) -> None:
         """A window ending on a non-terminal line still ends with that line's terminator."""
         result = slice_read_response(self._file("a\nb\nc\nd\n"), offset=1, limit=2)

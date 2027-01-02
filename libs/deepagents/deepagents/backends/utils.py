@@ -719,13 +719,15 @@ def slice_read_response(
     if limit == 0:
         return ReadResult(file_data=_copy_file_data_with_content(file_data, ""), no_lines_requested=True)
 
-    # `splitlines(keepends=True)` retains each line's terminator, including
+    # Split only on CR / CRLF / LF, retaining each line's terminator, including
     # the absence of one on the final line. Joining with `""` therefore
     # round-trips the trailing-newline state of the file faithfully —
-    # required so `edit()` can report EOF-newline mismatches accurately. It
-    # also splits on CR / CRLF, so line indexing matches the LF-normalized
-    # form without first rewriting the whole (potentially huge) string.
-    lines = content.splitlines(keepends=True)
+    # required so `edit()` can report EOF-newline mismatches accurately — and
+    # line indexing matches the LF-normalized form without first rewriting the
+    # whole (potentially huge) string. Unlike `splitlines(keepends=True)`,
+    # extra Unicode line boundaries (`\v`, `\f`, `\x1c`-`\x1e`, `\x85`,
+    # `\u2028`, `\u2029`) stay inside a line.
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", content)
     start_idx = offset
     end_idx = min(start_idx + limit, len(lines))
     total_lines = len(lines)

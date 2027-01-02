@@ -724,6 +724,36 @@ class TestIsEligibleForCompaction:
             result = mw._run_compact(runtime)
         assert "Nothing to compact" in result.update["messages"][0].content
 
+    @pytest.mark.parametrize("trigger", [("tokens", 100_000), ("fraction", 0.8)])
+    def test_counts_tokens_when_usage_is_not_reported(self, trigger: tuple[str, float]) -> None:
+        """A long history is eligible even when no response reported usage.
+
+        Streamed responses from OpenAI-compatible servers carry no usage
+        unless the request asks for it, so the gate falls back to the token
+        counter, as the auto-summarization trigger does.
+        """
+        mw = _make_middleware_with_trigger(trigger)
+        messages = [HumanMessage(content="word " * 80_000), AIMessage(content="response")]
+        runtime = _make_runtime(messages)
+        with (
+            patch.object(mw._summarization, "_determine_cutoff_index", return_value=1),
+            patch.object(mw._summarization, "_partition_messages", side_effect=lambda m, i: (m[:i], m[i:])),
+            patch.object(mw._summarization, "_create_summary", return_value="Summary."),
+            patch.object(mw._summarization, "_offload_to_backend", return_value=None),
+        ):
+            result = mw._run_compact(runtime)
+        assert "_summarization_event" in result.update
+
+    @pytest.mark.parametrize("trigger", [("tokens", 100_000), ("fraction", 0.8)])
+    def test_short_history_without_reported_usage_is_not_eligible(self, trigger: tuple[str, float]) -> None:
+        """The token counter fallback still refuses a history under the gate."""
+        mw = _make_middleware_with_trigger(trigger)
+        messages = [HumanMessage(content="hi"), AIMessage(content="response")]
+        runtime = _make_runtime(messages)
+        with patch.object(mw._summarization, "_determine_cutoff_index", return_value=1):
+            result = mw._run_compact(runtime)
+        assert "Nothing to compact" in result.update["messages"][0].content
+
     async def test_under_50pct_async(self) -> None:
         """Async path: under 50% → nothing to compact."""
         mw = _make_middleware_with_trigger(("tokens", 100_000))

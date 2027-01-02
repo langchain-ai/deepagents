@@ -1039,6 +1039,42 @@ class TestListTasksTool:
         assert "t1" in content
         assert "t2" not in content
 
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_lists_timed_out_tasks_through_the_agent(self, *, asynchronous: bool) -> None:
+        model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "check_async_task", "args": {"task_id": "thread_abc"}, "id": "check"}],
+                    ),
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "list_async_tasks", "args": {"status_filter": "timeout"}, "id": "list"}],
+                    ),
+                    AIMessage(content="Done"),
+                ]
+            )
+        )
+        agent = create_deep_agent(model=model, subagents=[_make_spec()])
+        tasks = {
+            **_make_runtime_with_task().state["async_tasks"],
+            **_make_runtime_with_task(task_id="finished", status="success").state["async_tasks"],
+        }
+        inputs = {"messages": [HumanMessage("Check the task and list timed-out tasks.")], "async_tasks": tasks}
+        client = MagicMock()
+        mock = AsyncMock if asynchronous else MagicMock
+        client.runs.get = mock(return_value={"run_id": "run_xyz", "status": "timeout"})
+        factory = "get_client" if asynchronous else "get_sync_client"
+
+        with patch(f"deepagents.middleware.async_subagents.{factory}", return_value=client):
+            result = await agent.ainvoke(inputs) if asynchronous else agent.invoke(inputs)
+
+        checked, listed = [msg for msg in result["messages"] if isinstance(msg, ToolMessage)]
+        assert json.loads(checked.content)["status"] == "timeout"
+        assert listed.status == "success", listed.content
+        assert listed.content == "1 tracked task(s):\n- task_id: thread_abc  agent: test-agent  status: timeout"
+
     async def test_async_list_returns_no_tasks(self) -> None:
         tools = _build_async_subagent_tools([_make_spec()])
         list_tool = tools[4]

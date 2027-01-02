@@ -288,12 +288,15 @@ class CancelAsyncTaskSchema(BaseModel):
     task_id: str = Field(description="The exact task_id string returned by start_async_task. Pass it verbatim.")
 
 
+_TaskStatusFilter = Literal["running", "pending", "waiting", "success", "error", "cancelled", "timeout", "all"]
+
+
 class ListAsyncTasksSchema(BaseModel):
     """Input schema for the `list_async_tasks` tool."""
 
-    status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = Field(
+    status_filter: _TaskStatusFilter | None = Field(
         default=None,
-        description="Filter tasks by status. One of: 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'all'. Defaults to 'all'.",
+        description="Filter tasks by status. Defaults to 'all'.",
     )
 
 
@@ -1500,7 +1503,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
 
     def list_async_tasks(
         runtime: ToolRuntime,
-        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = None,
+        status_filter: _TaskStatusFilter | None = None,
     ) -> str | Command:
         tasks: dict[str, AsyncTask] = runtime.state.get("async_tasks") or {}
         filtered = _filter_tasks(tasks, status_filter)
@@ -1511,7 +1514,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
 
     async def alist_async_tasks(
         runtime: ToolRuntime,
-        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = None,
+        status_filter: _TaskStatusFilter | None = None,
     ) -> str | Command:
         tasks: dict[str, AsyncTask] = runtime.state.get("async_tasks") or {}
         filtered = _filter_tasks(tasks, status_filter)
@@ -1527,7 +1530,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
         description=(
             "List tracked async subagent tasks with their current live statuses. "
             "By default shows all tasks. Use `status_filter` to narrow by status "
-            "(e.g. 'running', 'pending', 'waiting', 'success', 'error', 'cancelled'). "
+            "(e.g. 'running', 'waiting', 'timeout'). "
             "Use `check_async_task` to get the full result of a specific completed task, "
             "or what a `waiting` task is asking the user. "
             "Statuses shown earlier in the conversation are always stale, so call this to read current "

@@ -107,7 +107,7 @@ def _clip_one_tail_message(
     tc_index: dict[str, dict[str, Any]],
     backend: BackendProtocol,
     large_tool_results_prefix: str,
-) -> ToolMessage | None:
+) -> ToolMessage:
     """Apply the appropriate per-TM clip: read_file slice vs generic eviction."""
     original_path = _read_file_original_path(msg, tc_index)
     if original_path is not None:
@@ -120,12 +120,17 @@ async def _aclip_one_tail_message(
     tc_index: dict[str, dict[str, Any]],
     backend: BackendProtocol,
     large_tool_results_prefix: str,
-) -> ToolMessage | None:
+) -> ToolMessage:
     """Async variant of `_clip_one_tail_message`."""
     original_path = _read_file_original_path(msg, tc_index)
     if original_path is not None:
         return _slice_read_file_tm(msg, original_path)
     return await _aoffload_tool_message_content(msg, _extract_text_from_message(msg), backend, large_tool_results_prefix)
+
+
+def _ensure_id(msg: ToolMessage) -> AnyMessage:
+    """Give `msg` an id so the `add_messages` reducer overwrites the original in place."""
+    return msg if msg.id is not None else msg.model_copy(update={"id": str(uuid.uuid4())})
 
 
 def _clip_overflow_tail(
@@ -147,8 +152,8 @@ def _clip_overflow_tail(
     Returns `(modified preserved_messages, replacement TMs to persist in
     state)`. Replacements carry the original ids so the `add_messages`
     reducer overwrites the originals when the caller propagates them via
-    a `Command` update. The replacements list omits any TM whose backend
-    write failed (those keep their originals in both lists).
+    a `Command` update. A TM whose backend write failed is still replaced,
+    by a preview-only stub.
     """
     found = _find_tail_tool_message_batch(preserved_messages)
     if found is None:
@@ -157,19 +162,7 @@ def _clip_overflow_tail(
     if token_counter(tail) < _derive_overflow_clip_threshold_tokens(keep, max_input_tokens):
         return preserved_messages, []
     tc_index = _build_tool_call_index(preserved_messages)
-    new_tail: list[AnyMessage] = []
-    any_clipped = False
-    for m in tail:
-        r = _clip_one_tail_message(m, tc_index, backend, large_tool_results_prefix)
-        if r is not None:
-            if r.id is None:
-                r = r.model_copy(update={"id": str(uuid.uuid4())})
-            new_tail.append(r)
-            any_clipped = True
-        else:
-            new_tail.append(m)
-    if not any_clipped:
-        return preserved_messages, []
+    new_tail = [_ensure_id(_clip_one_tail_message(m, tc_index, backend, large_tool_results_prefix)) for m in tail]
     return [*preserved_messages[:start], *new_tail], new_tail
 
 
@@ -191,16 +184,5 @@ async def _aclip_overflow_tail(
         return preserved_messages, []
     tc_index = _build_tool_call_index(preserved_messages)
     results = await asyncio.gather(*(_aclip_one_tail_message(m, tc_index, backend, large_tool_results_prefix) for m in tail))
-    new_tail: list[AnyMessage] = []
-    any_clipped = False
-    for r, m in zip(results, tail, strict=True):
-        if r is not None:
-            if r.id is None:
-                r = r.model_copy(update={"id": str(uuid.uuid4())})  # noqa: PLW2901
-            new_tail.append(r)
-            any_clipped = True
-        else:
-            new_tail.append(m)
-    if not any_clipped:
-        return preserved_messages, []
+    new_tail = [_ensure_id(r) for r in results]
     return [*preserved_messages[:start], *new_tail], new_tail

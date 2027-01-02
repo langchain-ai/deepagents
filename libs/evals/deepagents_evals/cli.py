@@ -49,7 +49,7 @@ EXIT_EVAL_FAILURES = 1
 For `run`, set when `pytest` exited non-zero. For `trials` / `aggregate`,
 set when the aggregated summary's `counts.failed.mean` is greater than
 zero — `pytest_reporter` rewrites `session.exitstatus` to 0 even on test
-failures, so the per-trial returncodes are not a reliable signal.
+failures in trial runs, so the per-trial returncodes are not a reliable signal.
 """
 
 EXIT_CONFIG = 2
@@ -261,6 +261,7 @@ def _build_single_trial_argv(args: argparse.Namespace) -> list[str]:
         "--tb=short",
         "--model",
         args.model,
+        "--evals-preserve-exit-status",
     ]
     if args.report:
         cmd.extend(["--evals-report-file", str(args.report)])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -301,6 +302,76 @@ class TestExitCodeMapping:
         )
         rc = cli.main(["run", "--model", "openai:gpt-5.5"])
         assert rc == cli.EXIT_EVAL_FAILURES
+
+    @pytest.mark.parametrize(
+        ("outcome", "with_report", "expected_exit"),
+        [
+            pytest.param("failed", False, cli.EXIT_EVAL_FAILURES, id="failure-without-report"),
+            pytest.param("failed", True, cli.EXIT_EVAL_FAILURES, id="failure-with-report"),
+            pytest.param("passed", True, cli.EXIT_OK, id="passing-eval"),
+        ],
+    )
+    def test_run_returns_pytest_outcome_with_eval_reporter(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        outcome: str,
+        with_report: bool,
+        expected_exit: int,
+    ) -> None:
+        test_file = tmp_path / "test_answer.py"
+        test_file.write_text(
+            f"def test_answer():\n    assert {outcome!r} == 'passed'\n", encoding="utf-8"
+        )
+        (tmp_path / "conftest.py").write_text(
+            "def pytest_addoption(parser):\n    parser.addoption('--model')\n", encoding="utf-8"
+        )
+        run = subprocess.run
+
+        def run_local_pytest(
+            cmd: list[str], *, cwd: Path, env: dict[str, str], check: bool
+        ) -> subprocess.CompletedProcess[bytes]:
+            # Use the installed pytest and the real reporter with one offline case.
+            test_env = env.copy()
+            test_env.pop("LANGSMITH_TEST_SUITE", None)
+            test_env.pop("DEEPAGENTS_EVALS_REPORT_FILE", None)
+            test_env.pop("PYTEST_ADDOPTS", None)
+            test_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+            eval_args = cmd[cmd.index("tests/evals") + 1 :]
+            return run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-p",
+                    "tests.evals.pytest_reporter",
+                    "-p",
+                    "pytest_socket",
+                    "--disable-socket",
+                    str(test_file),
+                    *eval_args,
+                ],
+                cwd=cwd,
+                env=test_env,
+                check=check,
+                timeout=60,
+            )
+
+        monkeypatch.setattr(cli.subprocess, "run", run_local_pytest)
+        report_path = tmp_path / "report.json"
+        argv = ["run", "--model", "offline"]
+        if with_report:
+            argv.extend(["--report", str(report_path)])
+
+        rc = cli.main(argv)
+
+        assert f"1 {outcome}" in capfd.readouterr().out
+        if with_report:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            assert report["total"] == 1
+            assert report[outcome] == 1
+        assert rc == expected_exit
 
     def test_trials_failures_in_summary_returns_eval_failures(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

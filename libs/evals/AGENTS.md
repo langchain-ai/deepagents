@@ -90,7 +90,7 @@ and supports its own `--json` flag for compact stdout output.
 
 Use these codes to drive automation; do not parse human-readable output.
 
-The `pytest_reporter` plugin rewrites the per-trial pytest exit status to `0` even when individual evals fail (so a CI shell step doesn't fail the workflow). The CLI therefore reads `trials_summary.json`'s aggregated `counts.failed.mean` to decide whether to return `1`, not the per-trial `pytest_returncode` field.
+`deepagents-evals run` preserves pytest's exit status before mapping it to the CLI exit codes above. For trial runs, the `pytest_reporter` plugin rewrites the per-trial pytest exit status to `0` even when individual evals fail, so CI can aggregate the reports. The CLI reads `trials_summary.json`'s aggregated `counts.failed.mean` to decide whether to return `1`.
 
 ## Required environment
 

@@ -216,6 +216,11 @@ def pytest_collection_modifyitems(
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
+        "--evals-preserve-exit-status",
+        action="store_true",
+        help="Keep pytest's exit status when eval tests fail.",
+    )
+    parser.addoption(
         "--evals-report-file",
         action="store",
         default=os.environ.get("DEEPAGENTS_EVALS_REPORT_FILE"),
@@ -350,7 +355,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # reports) also leave `total == 0` and are treated as "no tests ran".
     # Non-1 exit codes (interrupt, internal error, usage error, no-tests-
     # collected) are never rewritten.
-    if session.exitstatus == 1 and _RESULTS["total"] > 0:
+    if (
+        session.exitstatus == 1
+        and _RESULTS["total"] > 0
+        and not session.config.getoption("--evals-preserve-exit-status")
+    ):
         session.exitstatus = 0
 
     if not _EXPERIMENT_LINKS:

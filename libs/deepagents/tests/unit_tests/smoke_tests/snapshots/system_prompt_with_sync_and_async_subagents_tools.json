@@ -295,7 +295,7 @@
   },
   {
     "function": {
-      "description": "Send updated instructions to an async subagent. Interrupts the current run and starts a new one on the same thread, so the subagent sees the full conversation history plus your new message. The task_id remains the same.",
+      "description": "Send updated instructions to an async subagent. Interrupts the current run and starts a new one on the same thread, so the subagent sees the full conversation history plus your new message. The task_id remains the same. Send one follow-up per task per turn. Combine several into one message.",
       "name": "update_async_task",
       "parameters": {
         "properties": {

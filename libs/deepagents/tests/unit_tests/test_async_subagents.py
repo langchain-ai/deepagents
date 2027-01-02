@@ -2476,25 +2476,39 @@ class TestQueuedUpdates:
         assert replaced.text.count("</task-notification>") == 1
 
     @pytest.mark.parametrize("asynchronous", [False, True])
-    async def test_parallel_follow_ups_to_one_task_send_only_the_first(self, *, asynchronous: bool) -> None:
+    @pytest.mark.parametrize("strategy", ["interrupt", "enqueue"])
+    async def test_parallel_follow_ups_to_one_task_send_only_the_first(self, strategy: str, *, asynchronous: bool) -> None:
+        start = AIMessage(
+            content="",
+            tool_calls=[{"name": "start_async_task", "args": {"subagent_type": "test-agent", "description": "Draft the report"}, "id": "tc_start"}],
+        )
         turn = AIMessage(
             content="",
-            tool_calls=[{"name": "update_async_task", "args": {"task_id": "thread_abc", "message": m}, "id": f"tc_{m}"} for m in ("first", "second")],
+            tool_calls=[
+                {"name": "update_async_task", "args": {"task_id": "thread_abc", "message": "Add a chart"}, "id": "tc_first"},
+                {"name": "update_async_task", "args": {"task_id": " thread_abc ", "message": "Use last month's data"}, "id": "tc_second"},
+            ],
         )
         client = MagicMock()
-        client.runs.create = (AsyncMock if asynchronous else MagicMock)(return_value={"run_id": "run_followup", "status": "pending"})
-        update = _get_tool(_build_async_subagent_tools([_make_spec(update_strategy="enqueue")]), "update_async_task")
-        results = []
+        mock = AsyncMock if asynchronous else MagicMock
+        client.threads.create = mock(return_value={"thread_id": "thread_abc"})
+        client.runs.create = mock(side_effect=[{"run_id": run_id, "status": "running"} for run_id in ("original", "followup", "duplicate")])
+        client.runs.get = mock(side_effect=lambda *, run_id, **_: {"run_id": run_id, "status": "running"})
+        model = GenericFakeChatModel(messages=iter([start, turn, AIMessage(content="Done")]))
+        spec = _make_spec(update_strategy="enqueue") if strategy == "enqueue" else _make_spec()
+        agent = create_deep_agent(model=model, subagents=[spec], checkpointer=InMemorySaver())
+        inputs = {"messages": [HumanMessage(content="Delegate a report and refine the instructions.")]}
+        config = {"configurable": {"thread_id": "parent"}}
         with patch(f"deepagents.middleware.async_subagents.{'get_client' if asynchronous else 'get_sync_client'}", return_value=client):
-            for tool_call_id in ("tc_first", "tc_second"):
-                runtime = _make_runtime_with_task(tool_call_id=tool_call_id)
-                runtime.state["messages"] = [turn]
-                kwargs = {"task_id": "thread_abc", "message": "Keep going", "runtime": runtime}
-                results.append(await update.coroutine(**kwargs) if asynchronous else update.func(**kwargs))
-        first, second = results
-        assert first.update["async_tasks"]["thread_abc"]["run_id"] == "run_followup"
-        assert second.startswith("Not sent")
-        client.runs.create.assert_called_once()
+            result = await agent.ainvoke(inputs, config) if asynchronous else agent.invoke(inputs, config)
+
+        follow_ups = client.runs.create.call_args_list[1:]
+        assert [call.kwargs["input"]["messages"][0]["content"] for call in follow_ups] == ["Add a chart"]
+        assert follow_ups[0].kwargs["multitask_strategy"] == strategy
+        replies = {message.tool_call_id: message.text for message in result["messages"] if isinstance(message, ToolMessage)}
+        assert replies["tc_second"].startswith("Not sent")
+        checkpoint = await agent.aget_state(config) if asynchronous else agent.get_state(config)
+        assert checkpoint.values["async_tasks"]["thread_abc"]["run_id"] == "followup"
 
     @pytest.mark.parametrize("asynchronous", [False, True])
     async def test_cancel_stops_queued_and_earlier_active_runs(self, *, asynchronous: bool) -> None:

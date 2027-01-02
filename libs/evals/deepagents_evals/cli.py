@@ -435,7 +435,7 @@ def _cmd_trials(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             else:
                 print(f"would retry {len(nodeids)} failed test(s):\n  " + "\n  ".join(nodeids))
             return EXIT_OK
-        rt_argv.extend(["--", *nodeids])
+        rt_argv.extend(f"--nodeid={nodeid}" for nodeid in nodeids)
     else:
         rt_argv.extend(args.pytest_extra or [])
 

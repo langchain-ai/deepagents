@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -230,49 +232,77 @@ class TestTrialsSubcommand:
         assert "discovered" in err
         assert "but none parsed" in err
 
-    def test_retry_failed_forwards_separator_to_run_trials(
+    def test_retry_failed_runs_only_failed_case(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # Capture the argv passed to run_trials.main when the dry-run shortcut
-        # is bypassed (no --dry-run flag).
-        report = {
-            "failures": [{"test_name": "tests/evals/test_x.py::test_a"}],
-        }
-        (tmp_path / "evals_report_trial_001.json").write_text(json.dumps(report))
+        evals = tmp_path / "tests" / "evals"
+        evals.mkdir(parents=True)
+        (evals / "conftest.py").write_text(
+            'def pytest_addoption(parser):\n    parser.addoption("--model")\n', encoding="utf-8"
+        )
+        (evals / "test_recall.py").write_text(
+            "from pathlib import Path\n"
+            "import pytest\n\n"
+            '@pytest.mark.parametrize("case", ["passed", "retry"])\n'
+            "def test_recall(case):\n"
+            '    assert Path("retry-mode").exists() == (case == "retry")\n',
+            encoding="utf-8",
+        )
 
-        captured: dict[str, list[str]] = {}
-
-        def fake_main(argv: list[str]) -> int:
-            captured["argv"] = list(argv)
-            # Write a passing summary so post-hoc resolution returns EXIT_OK.
-            summary_path = tmp_path / "trials_summary.json"
-            summary_path.write_text(json.dumps({"counts": {"failed": {"mean": 0}}}))
-            return 0
+        def run_pytest(
+            argv: list[str], *, cwd: Path, env: dict[str, str], check: bool
+        ) -> subprocess.CompletedProcess[str]:
+            # Run the generated pytest arguments against the miniature suite.
+            # Use this interpreter instead of having uv provision another environment.
+            python = sys.executable
+            assert python
+            pytest_args = argv[argv.index("pytest") + 1 :]
+            test_env = env.copy()
+            test_env.update(PYTHONPATH=str(cwd), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+            test_env.pop("LANGSMITH_TEST_SUITE", None)
+            return subprocess.run(
+                [
+                    python,
+                    "-m",
+                    "pytest",
+                    "-p",
+                    "tests.evals.pytest_reporter",
+                    "-p",
+                    "pytest_socket",
+                    "--disable-socket",
+                    "--allow-unix-socket",
+                    *pytest_args,
+                ],
+                cwd=tmp_path,
+                env=test_env,
+                check=check,
+                text=True,
+            )
 
         rt = cli._import_run_trials()
-        monkeypatch.setattr(rt, "main", fake_main)
-        # Force the summary path the CLI computes to land in tmp_path.
-        rc = cli.main(
-            [
-                "trials",
-                "--model",
-                "openai:gpt-5.5",
-                "--trials",
-                "1",
-                "--retry-failed",
-                str(tmp_path),
-                "--summary-out",
-                str(tmp_path / "trials_summary.json"),
-            ]
+        monkeypatch.setattr(rt, "subprocess", SimpleNamespace(run=run_pytest))
+        original_dir = tmp_path / "original"
+        retry_dir = tmp_path / "retry"
+        command = ["trials", "--model", "test:stub", "--trials", "1", "--out-dir"]
+        assert cli.main([*command, str(original_dir)]) == cli.EXIT_EVAL_FAILURES
+        original_report = json.loads(
+            (original_dir / "evals_report_trial_001.json").read_text(encoding="utf-8")
         )
+        assert original_report["total"] == 2
+        assert [failure["test_name"] for failure in original_report["failures"]] == [
+            "tests/evals/test_recall.py::test_recall[retry]"
+        ]
+
+        (tmp_path / "retry-mode").touch()
+        rc = cli.main([*command, str(retry_dir), "--retry-failed", str(original_dir)])
+        retry_report = json.loads(
+            (retry_dir / "evals_report_trial_001.json").read_text(encoding="utf-8")
+        )
+        assert retry_report["total"] == 1
+        assert retry_report["passed"] == 1
         assert rc == cli.EXIT_OK
-        argv = captured["argv"]
-        # The `--` must precede any node ID forwarded to pytest, otherwise
-        # `argparse.REMAINDER` parses node IDs as run_trials flags.
-        sep_idx = argv.index("--")
-        assert argv[sep_idx + 1] == "tests/evals/test_x.py::test_a"
 
 
 class TestExitCodeMapping:

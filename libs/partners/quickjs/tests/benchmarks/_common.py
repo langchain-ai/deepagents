@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import (
     Iterator,  # noqa: TC003  # pydantic resolves this annotation at runtime
 )
@@ -10,14 +11,14 @@ from typing import TYPE_CHECKING, Any
 from deepagents import create_deep_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 
 from langchain_quickjs import CodeInterpreterMiddleware
 from tests._common import FakeChatModel
+from tests.unit_tests._slots import drop_slots
 
 if TYPE_CHECKING:
     from typing import Literal
-
-    from langchain_quickjs.middleware import REPLState
 
 CONSOLE_LOG_CODE = "for (let i = 0; i < 200; i += 1) {  console.log(`line-${i}`);}'ok';"
 PTC_ONLY_CODE = (
@@ -109,34 +110,44 @@ def assert_eval_succeeded(result: dict[str, Any]) -> None:
     assert "<error" not in tool_message.content, tool_message.content
 
 
+def counter_script(turn_count: int) -> Iterator[AIMessage]:
+    """Script one counter `eval` per turn: declare it, then increment it."""
+    for index in range(turn_count):
+        code = COUNTER_INIT_CODE if index == 0 else COUNTER_NEXT_CODE
+        yield tool_call_message(code, call_id=f"call_{index}")
+        yield AIMessage(content="done")
+
+
 def run_counter_turns(
     *,
     turn_count: int,
     mode: Literal["thread", "turn"],
 ) -> list[str]:
-    """Run `turn_count` REPL turns and return counter values per turn."""
+    """Run `turn_count` agent turns on one checkpointed thread.
+
+    Each turn is its own `invoke`, so the snapshot record each turn writes goes
+    through the checkpointer and is replayed on the next turn, as in a deployed
+    agent.
+
+    Returns:
+        The counter value each turn's `eval` returned.
+    """
     middleware = CodeInterpreterMiddleware(mode=mode)
-    state: REPLState = {}
-    runtime: Any = None  # hooks ignore runtime; `None` keeps this path lightweight
+    agent = create_deep_agent(
+        model=FakeChatModel(messages=counter_script(turn_count)),
+        middleware=[middleware],
+        checkpointer=InMemorySaver(),
+    )
+    config = {"configurable": {"thread_id": "multi-turn-bench-thread"}}
     values: list[str] = []
     try:
-        for turn_index in range(turn_count):
-            before = middleware.before_agent(state=state, runtime=runtime)
-            if before is not None:
-                state.update(before)
-
-            repl = middleware._registry.get(middleware._fallback_thread_id)
-            code = COUNTER_INIT_CODE if turn_index == 0 else COUNTER_NEXT_CODE
-            outcome = repl.eval_sync(code)
-            assert outcome.error_type is None, outcome.error_message
-            assert outcome.result is not None
-            values.append(outcome.result)
-
-            after = middleware.after_agent(state=state, runtime=runtime)
-            if after is not None:
-                state.update(after)
+        for _ in range(turn_count):
+            result = agent.invoke(invoke_payload(), config=config)
+            content = eval_tool_message(result).content
+            match = re.search(r"<result>(.*)</result>", content, re.DOTALL)
+            values.append(match.group(1) if match else content)
     finally:
-        middleware._registry.close()
+        drop_slots(middleware)
     return values
 
 
